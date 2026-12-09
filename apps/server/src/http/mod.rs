@@ -1,9 +1,12 @@
+mod sources;
+
 use crate::{
     application::{Application, root_key},
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::{ArchiveOptions, valid_archive_options, valid_template},
+        sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
     infrastructure::{audio, discovery},
@@ -137,17 +140,11 @@ async fn create_job(
     if let Some(selection) = &mut input.selection {
         validate_selection(&app, input.kind, &mut input.directory, selection).await?;
     }
-    if input.kind == JobKind::Rename
-        && (!valid_template(&input.options.album_template)
-            || !valid_template(&input.options.loose_template))
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    if input.kind == JobKind::Rename {
+        validate_rename_options(&input.options)?;
     }
     if let Some(archive) = &input.archive {
-        if !valid_archive_options(archive) {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
-        }
-        require_directory(&app, &archive.destination).await?;
+        validate_archive(&app, archive).await?;
     }
     require_directory(&app, &input.directory).await?;
     let job = app
@@ -162,6 +159,20 @@ async fn create_job(
         .await
         .map_err(internal)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn validate_rename_options(options: &RenameOptions) -> Result<(), ApiError> {
+    if !valid_template(&options.album_template) || !valid_template(&options.loose_template) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    }
+    Ok(())
+}
+
+async fn validate_archive(app: &Application, options: &ArchiveOptions) -> Result<(), ApiError> {
+    if !valid_archive_options(options) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    }
+    require_directory(app, &options.destination).await
 }
 
 async fn require_directory(app: &Application, path: &str) -> Result<(), ApiError> {
@@ -306,7 +317,20 @@ async fn events(
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(directories, create_job, jobs, job, items, reason_counts, events),
+    paths(
+        directories,
+        create_job,
+        jobs,
+        job,
+        items,
+        reason_counts,
+        events,
+        sources::list,
+        sources::create,
+        sources::update,
+        sources::delete,
+        sources::scan
+    ),
     components(schemas(
         CreateJob,
         Directories,
@@ -321,7 +345,13 @@ async fn events(
         ArchiveOptions,
         TagSelection,
         TaggingOptions,
-        MatchMode
+        MatchMode,
+        Source,
+        SourceConfig,
+        DailySchedule,
+        SourceAction,
+        Trigger,
+        JobOrigin
     )),
     info(title = "MusicDrawer", version = "0.1.0")
 )]
@@ -329,6 +359,7 @@ pub struct ApiDoc;
 
 pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
+        .merge(sources::routes())
         .route("/directories", get(directories))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))

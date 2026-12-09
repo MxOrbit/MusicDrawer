@@ -83,6 +83,15 @@ pub struct TagIntent {
     overwrite: bool,
 }
 
+impl TagIntent {
+    pub(crate) fn output_identity(&self) -> Option<&FileIdentity> {
+        match &self.phase {
+            Phase::Ready { replacement, .. } => Some(replacement),
+            _ => None,
+        }
+    }
+}
+
 fn parse(file: &File, path: &str) -> Result<TaggedFile> {
     let mut reader = BufReader::new(file);
     reader.rewind()?;

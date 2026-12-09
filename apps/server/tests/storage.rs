@@ -8,6 +8,7 @@ use musicdrawer::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::ArchiveOptions,
+        sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
     infrastructure::storage::Store,
@@ -51,6 +52,7 @@ fn job(id: &str, created_at: i64) -> Job {
         tagging: TaggingOptions::default(),
         selection: None,
         archive: None,
+        origin: None,
         status: JobStatus::Queued,
         reason: None,
         updated: 0,
@@ -203,6 +205,10 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(
             "DROP TABLE file_intents;
+             DROP TABLE source_claims;
+             DROP TABLE source_seen;
+             DROP TABLE own_outputs;
+             DROP TABLE sources;
              DROP TABLE job_items;
              DROP TABLE jobs;
              DELETE FROM musicdrawer_migrations",
@@ -292,6 +298,48 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     fixture.execute(obstruct_v4).await?;
     assert_migration_rollback(url, fixture, 4, "archive_tracks").await?;
     fixture.execute(unblock_v4).await?;
+
+    let v4 = if pg {
+        include_str!("../migrations/postgres/0004_archive_tracks.sql")
+    } else {
+        include_str!("../migrations/sqlite/0004_archive_tracks.sql")
+    };
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 4, v4).await?;
+        tx.commit().await?;
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = ON").await?;
+    }
+    fixture
+        .execute("CREATE TABLE own_outputs (obstruction TEXT)")
+        .await?;
+    let err = Store::connect(url).await.err().context("v5 should fail")?;
+    assert!(
+        format!("{err:#}").contains("applying migration 5"),
+        "{err:#}"
+    );
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM musicdrawer_migrations")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(applied, 4);
+        sqlx::raw_sql(
+            "ALTER TABLE jobs ADD COLUMN origin TEXT;
+             CREATE TABLE sources (probe TEXT);
+             CREATE TABLE source_seen (probe TEXT);
+             CREATE TABLE source_claims (probe TEXT)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP TABLE own_outputs").await?;
 
     let store = competing_starters(url).await?;
     assert_eq!(store.get(&tagged.id).await?, Some(tagged));
@@ -567,6 +615,408 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
     Ok(())
 }
 
+fn source(id: &str, root_key: &str, directory: &str) -> Source {
+    Source {
+        id: id.into(),
+        config: SourceConfig {
+            directory: directory.into(),
+            watch: true,
+            schedule: Some(DailySchedule {
+                time: "07:30".into(),
+                timezone: "Asia/Shanghai".into(),
+                enabled: true,
+            }),
+            action: SourceAction::Rename {
+                options: RenameOptions::default(),
+            },
+        },
+        root_key: root_key.into(),
+        revision: 1,
+    }
+}
+
+fn source_job(id: &str, source: &Source, trigger: Trigger) -> Job {
+    let mut queued = job(id, 500);
+    queued.directory = source.config.directory.clone();
+    queued.origin = Some(JobOrigin {
+        source_id: source.id.clone(),
+        trigger,
+    });
+    queued
+}
+
+fn candidate(path: &str, version: &str) -> (String, String) {
+    (path.into(), version.into())
+}
+
+async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
+    let mut original = source("original", "library", "incoming/现场");
+    let independent = source("independent", "library", "incoming/现场");
+    store.create_source(&original).await?;
+    store.create_source(&independent).await?;
+    assert_eq!(
+        store.sources().await?,
+        [independent.clone(), original.clone()]
+    );
+
+    let id = "first-watch";
+    let same_path = "incoming/现场/a.flac";
+    let inputs = [candidate(same_path, "old"), candidate(same_path, "v1")];
+    let queued = source_job(id, &original, Trigger::Watch);
+    let saved = store
+        .enqueue_source(&original, &queued, &inputs, false)
+        .await?
+        .unwrap();
+    assert_eq!(
+        saved.selection,
+        Some(TagSelection::Paths {
+            paths: vec![same_path.into()]
+        })
+    );
+    assert_eq!(store.root_key(id).await?.as_deref(), Some("library"));
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(id).await?, Some(saved.clone()));
+    assert_eq!(reopened.snapshot(id).await?.unwrap().origin, saved.origin);
+    assert_eq!(
+        reopened
+            .list()
+            .await?
+            .into_iter()
+            .find(|job| job.id == id)
+            .unwrap()
+            .origin,
+        saved.origin
+    );
+    assert_eq!(
+        reopened.source_version(id, same_path).await?.as_deref(),
+        Some("v1")
+    );
+
+    let stale = original.clone();
+    original.config.watch = false;
+    original.config.schedule = None;
+    original.config.action = SourceAction::Scan;
+    assert!(store.update_source(&original).await?);
+    assert!(!store.update_source(&stale).await?);
+    original.revision += 1;
+    assert_eq!(reopened.source(&original.id).await?, Some(original.clone()));
+
+    let post_edit = source_job("after-edit", &original, Trigger::Watch);
+    assert!(
+        store
+            .enqueue_source(&original, &post_edit, &inputs, false)
+            .await?
+            .is_none()
+    );
+    let v2 = [candidate(same_path, "v2")];
+    assert!(
+        store
+            .enqueue_source(&stale, &post_edit, &v2, true)
+            .await?
+            .is_none()
+    );
+    assert!(!store.start_source_scan(&stale, &post_edit).await?);
+    let mut wrong_root = original.clone();
+    wrong_root.root_key = "other".into();
+    assert!(
+        store
+            .enqueue_source(&wrong_root, &post_edit, &v2, true)
+            .await?
+            .is_none()
+    );
+    assert!(!store.start_source_scan(&wrong_root, &post_edit).await?);
+
+    // A duplicate job ID fails after updating seen. Retrying with a fresh ID still claims v2.
+    assert!(
+        store
+            .enqueue_source(&original, &queued, &v2, false)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .enqueue_source(&original, &post_edit, &v2, false)
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        store.source_version(id, same_path).await?.as_deref(),
+        Some("v1")
+    );
+    assert_eq!(
+        store
+            .source_version(&post_edit.id, same_path)
+            .await?
+            .as_deref(),
+        Some("v2")
+    );
+
+    let alternate = source_job("independent-watch", &independent, Trigger::Watch);
+    assert!(
+        store
+            .enqueue_source(&independent, &alternate, &v2, false)
+            .await?
+            .is_some()
+    );
+    let empty = source_job("empty-watch", &original, Trigger::Watch);
+    assert_eq!(
+        store
+            .enqueue_source(&original, &empty, &v2, true)
+            .await?
+            .unwrap()
+            .selection,
+        Some(TagSelection::Paths { paths: vec![] })
+    );
+    Ok(())
+}
+
+async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
+    let mut source = source("paged", "library", "");
+    store.create_source(&source).await?;
+    let scan = source_job("paged-scan", &source, Trigger::Schedule);
+    assert!(store.start_source_scan(&source, &scan).await?);
+    assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
+
+    let watch = source_job("paged-watch", &source, Trigger::Watch);
+    let contested = [candidate("contested.flac", "v1")];
+    let (watch_claim, scan_claim) = tokio::join!(
+        store.enqueue_source(&source, &watch, &contested, false),
+        store.claim_source_page(&scan, "library", &contested)
+    );
+    assert_eq!(watch_claim?.is_some(), scan_claim?.is_empty());
+    // The job retains its submitted options after an edit, and can still claim pages.
+    source.config.action = SourceAction::Scan;
+    assert!(store.update_source(&source).await?);
+    assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
+    if store
+        .source_version(&scan.id, "contested.flac")
+        .await?
+        .is_some()
+    {
+        store.put_item(&scan.id, &item("contested.flac")).await?;
+    }
+    let page = [candidate("z.flac", "Z"), candidate("a.flac", "A")];
+    assert!(
+        store
+            .claim_source_page(&scan, "wrong-root", &page)
+            .await?
+            .is_empty()
+    );
+    let mut never_queued = scan.clone();
+    never_queued.id = "never-queued".into();
+    assert!(
+        store
+            .claim_source_page(&never_queued, "library", &page)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        store.claim_source_page(&scan, "library", &page).await?,
+        ["a.flac", "z.flac"]
+    );
+    store
+        .put_item(&scan.id, &item("already-terminal.flac"))
+        .await?;
+    assert!(
+        store
+            .claim_source_page(&scan, "library", &[candidate("already-terminal.flac", "T")])
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .source_version(&scan.id, "already-terminal.flac")
+            .await?,
+        None
+    );
+    assert_eq!(
+        store
+            .claim_source_page(&scan, "library", &[candidate("b.flac", "B")])
+            .await?,
+        ["b.flac"]
+    );
+    let mut moved = item("a.flac");
+    moved.actual_path = "z.flac".into();
+    store.put_item(&scan.id, &moved).await?;
+    let reopened = Store::connect(url).await?;
+    assert!(reopened.has_source_item(&scan.id, "a.flac").await?);
+    assert!(reopened.has_item(&scan.id, "z.flac").await?);
+    assert!(!reopened.has_source_item(&scan.id, "z.flac").await?);
+    assert_eq!(
+        reopened.unprocessed_source_paths(&scan.id, None, 1).await?,
+        ["b.flac"]
+    );
+    assert_eq!(
+        reopened
+            .unprocessed_source_paths(&scan.id, Some("b.flac"), 1)
+            .await?,
+        ["z.flac"]
+    );
+    assert!(
+        reopened
+            .unprocessed_source_paths(&scan.id, Some("z.flac"), 1)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        reopened.claim_source_page(&scan, "library", &page).await?,
+        ["z.flac"]
+    );
+    assert!(
+        reopened
+            .claim_source_page(&scan, "library", &[candidate("z.flac", "changed")])
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        reopened
+            .source_version(&scan.id, "z.flac")
+            .await?
+            .as_deref(),
+        Some("Z")
+    );
+
+    assert!(store.delete_source(&source.id).await?);
+    assert!(!store.delete_source(&source.id).await?);
+    assert!(reopened.source(&source.id).await?.is_none());
+    assert_eq!(
+        reopened
+            .claim_source_page(
+                &scan,
+                "library",
+                &[candidate("z.flac", "Z"), candidate("new.flac", "N")]
+            )
+            .await?,
+        ["z.flac"]
+    );
+    assert_eq!(reopened.get(&scan.id).await?.unwrap().origin, scan.origin);
+    assert_eq!(reopened.source_version(&scan.id, "new.flac").await?, None);
+    store.create_source(&source).await?;
+    let reset = source_job("recreated-source", &source, Trigger::Watch);
+    assert!(
+        reopened
+            .enqueue_source(&source, &reset, &page, false)
+            .await?
+            .is_some()
+    );
+    Ok(())
+}
+
+async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
+    let target = source("target", "output-root", "target/现场%_");
+    let other_root = source("different-root", "other-output-root", "");
+    store.create_source(&target).await?;
+    store.create_source(&other_root).await?;
+    let mover = job("output-origin", 600);
+    store.create_scoped(&mover, &target.root_key).await?;
+    let input = "elsewhere/source.flac";
+    let output = "target/现场%_/out.flac";
+    let mut moved = item(input);
+    moved.actual_path = output.into();
+    // A failed item can still have a verified move output.
+    moved.status = ItemStatus::Failed;
+    store.save_intent(&mover.id, input, "active").await?;
+    store
+        .complete_intent_observed(&mover.id, &moved, Some("recorded"))
+        .await?;
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.next_intent(&mover.id, None).await?, None);
+    assert_eq!(reopened.items(&mover.id, 0, 10, None).await?, [moved]);
+    assert!(
+        reopened
+            .is_own_output(&target.root_key, output, "recorded")
+            .await?
+    );
+    assert!(
+        !reopened
+            .is_own_output(&target.root_key, input, "recorded")
+            .await?
+    );
+    assert!(
+        !reopened
+            .is_own_output(&other_root.root_key, output, "recorded")
+            .await?
+    );
+    let notification = source_job("output-notification", &target, Trigger::Watch);
+    assert!(
+        reopened
+            .enqueue_source(
+                &target,
+                &notification,
+                &[candidate(output, "recorded")],
+                false
+            )
+            .await?
+            .is_none()
+    );
+    assert!(
+        reopened
+            .enqueue_source(
+                &target,
+                &notification,
+                &[candidate(output, "external-edit")],
+                false
+            )
+            .await?
+            .is_some()
+    );
+
+    for outside in [
+        "target/现场%_X/wrong.flac",
+        "target/现场XY/wrong.flac",
+        "target/现场%_",
+    ] {
+        let mut move_out = item(outside);
+        move_out.status = ItemStatus::Updated;
+        store
+            .complete_intent_observed(&mover.id, &move_out, Some("outside"))
+            .await?;
+        assert!(
+            !reopened
+                .is_own_output(&target.root_key, outside, "outside")
+                .await?
+        );
+    }
+    let old = job("unscoped-output", 601);
+    store.create(&old).await?;
+    store
+        .complete_intent_observed(&old.id, &item(output), Some("unscoped"))
+        .await?;
+    assert!(
+        !reopened
+            .is_own_output(&target.root_key, output, "unscoped")
+            .await?
+    );
+
+    let root_level = "root-level.flac";
+    let root_job = job("root-output", 602);
+    store.create_scoped(&root_job, &other_root.root_key).await?;
+    let mut updated = item(root_level);
+    updated.status = ItemStatus::Updated;
+    store
+        .complete_intent_observed(&root_job.id, &updated, Some("root"))
+        .await?;
+    assert!(
+        reopened
+            .is_own_output(&other_root.root_key, root_level, "root")
+            .await?
+    );
+    let scan = source_job("output-scan", &other_root, Trigger::Manual);
+    assert!(store.start_source_scan(&other_root, &scan).await?);
+    assert!(
+        store
+            .claim_source_page(
+                &scan,
+                &other_root.root_key,
+                &[candidate(root_level, "root")]
+            )
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -592,6 +1042,9 @@ async fn storage_contract() -> Result<()> {
     archive_contract(url, &store).await?;
     item_contract(url, &store, &mut fixture).await?;
     concurrency_contract(&store).await?;
+    source_queue_contract(url, &store).await?;
+    source_scan_contract(url, &store).await?;
+    own_output_contract(url, &store).await?;
     fixture
         .execute("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")
         .await?;

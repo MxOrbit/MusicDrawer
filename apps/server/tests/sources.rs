@@ -1,0 +1,520 @@
+use std::{
+    fs,
+    io::{Seek, SeekFrom, Write},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, Uri},
+    response::IntoResponse,
+};
+use lofty::{
+    config::WriteOptions,
+    prelude::{Accessor, TagExt},
+    tag::{Tag, TagType},
+};
+use musicdrawer::{
+    application::Application,
+    domain::{
+        jobs::{Job, JobItem, JobStatus},
+        sources::{JobOrigin, Trigger},
+    },
+    http::router,
+    infrastructure::{providers::Providers, storage::Store},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+fn app(root: &Path, store: Store) -> Result<Router> {
+    Ok(router(
+        Application::start(root.to_owned(), store, Providers::new()?),
+        root.join("web"),
+    ))
+}
+
+fn write_wav(path: &Path, title: Option<&str>) -> Result<()> {
+    // RIFF PCM, mono at 8 kHz with eight silent samples.
+    let data = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
+                 data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    fs::write(path, data)?;
+    if let Some(title) = title {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title(title.into());
+        tag.set_artist("Artist".into());
+        tag.save_to_path(path, WriteOptions::default())?;
+    }
+    Ok(())
+}
+
+async fn request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> Result<(StatusCode, Value)> {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))?;
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, body))
+}
+
+async fn create_source(app: &Router, config: Value) -> Result<Value> {
+    let (status, source) = request(app, "POST", "/api/sources", config).await?;
+    ensure!(
+        status == StatusCode::CREATED,
+        "create source: {status} {source}"
+    );
+    Ok(source)
+}
+
+async fn jobs(app: &Router) -> Result<Vec<Job>> {
+    let (status, body) = request(app, "GET", "/api/jobs", Value::Null).await?;
+    ensure!(status == StatusCode::OK, "list jobs: {status} {body}");
+    Ok(serde_json::from_value(body)?)
+}
+
+async fn items(app: &Router, job: &Job) -> Result<Vec<JobItem>> {
+    let path = format!("/api/jobs/{}/items", job.id);
+    let (status, body) = request(app, "GET", &path, Value::Null).await?;
+    ensure!(status == StatusCode::OK, "list items: {status} {body}");
+    Ok(serde_json::from_value(body)?)
+}
+
+async fn finish(app: &Router, id: &str) -> Result<Job> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (status, body) =
+                request(app, "GET", &format!("/api/jobs/{id}"), Value::Null).await?;
+            ensure!(status == StatusCode::OK, "get job: {status} {body}");
+            let job: Job = serde_json::from_value(body)?;
+            if job.status.is_terminal() {
+                assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+                return Ok(job);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?
+}
+
+async fn scan(app: &Router, id: &str) -> Result<Job> {
+    let (status, body) =
+        request(app, "POST", &format!("/api/sources/{id}/scan"), Value::Null).await?;
+    ensure!(
+        status == StatusCode::ACCEPTED,
+        "scan source: {status} {body}"
+    );
+    let job: Job = serde_json::from_value(body)?;
+    assert_eq!(
+        job.origin,
+        Some(JobOrigin {
+            source_id: id.into(),
+            trigger: Trigger::Manual,
+        })
+    );
+    finish(app, &job.id).await
+}
+
+async fn watch_job(app: &Router, id: &str, previous: Option<&Job>) -> Result<Job> {
+    let origin = JobOrigin {
+        source_id: id.into(),
+        trigger: Trigger::Watch,
+    };
+    let job = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(job) = jobs(app).await?.into_iter().find(|job| {
+                job.origin.as_ref() == Some(&origin) && previous.is_none_or(|old| job.id != old.id)
+            }) {
+                return Ok::<_, anyhow::Error>(job);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    finish(app, &job.id).await
+}
+
+async fn assert_job_count_stays(app: &Router, expected: usize) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let current = jobs(app).await?;
+        assert_eq!(current.len(), expected, "{current:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+async fn tag_metadata(uri: Uri) -> impl IntoResponse {
+    const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
+    let recording = json!({
+        "id":"12345678-1234-4abc-8abc-123456789012",
+        "title":"Revised externally",
+        "length":1,
+        "artist-credit":[{"name":"Artist"}]
+    });
+    let data = match uri.path() {
+        "/ws/2/recording" => json!({"count":1,"recordings":[recording]}),
+        "/ws/2/release" => json!({
+            "release-count":1,"release-offset":0,"releases":[{"id":RELEASE,"title":"Fixture Album"}]
+        }),
+        path if path.strip_prefix("/ws/2/release/") == Some(RELEASE) => json!({
+            "id":RELEASE,"title":"Fixture Album","date":"2026-01-01",
+            "artist-credit":[{"name":"Artist"}],
+            "media":[{"position":1,"tracks":[
+                {"position":1,"title":"Revised externally","length":1,"recording":recording}
+            ]}]
+        }),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    Json(data).into_response()
+}
+
+#[tokio::test]
+async fn sources_are_manual_by_default_and_scan_their_nested_directory() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("Inbox/Disc"))?;
+    write_wav(&root.join("Inbox/Disc/first.wav"), None)?;
+    write_wav(&root.join("outside.wav"), None)?;
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    assert_eq!(
+        request(&app, "GET", "/api/sources", Value::Null).await?,
+        (StatusCode::OK, json!([]))
+    );
+
+    let source = create_source(&app, json!({"directory":"Inbox"})).await?;
+    let id = source["id"].as_str().unwrap();
+    assert_eq!(
+        source,
+        json!({
+            "id": id,
+            "revision": 1,
+            "config": {"directory":"Inbox","watch":false,"schedule":null,"action":{"kind":"scan"}}
+        })
+    );
+    assert_job_count_stays(&app, 0).await?;
+    let job = scan(&app, id).await?;
+    let rows = items(&app, &job).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "Inbox/Disc/first.wav");
+    assert_eq!(job.unchanged, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    fs::create_dir(root.join("Destination"))?;
+    std::os::unix::fs::symlink("Destination", root.join("Link"))?;
+    let store = Store::connect("sqlite::memory:").await?;
+    let primary = app(&root, store.clone())?;
+    for (config, code) in [
+        (
+            json!({"directory":"Inbox","root_key":"foreign"}),
+            "invalid_source",
+        ),
+        (json!({"directory":"../"}), "directory_unavailable"),
+        (json!({"directory":"Link"}), "directory_unavailable"),
+        (
+            json!({"directory":"Inbox","schedule":{"time":"25:00","enabled":false}}),
+            "invalid_schedule",
+        ),
+        (
+            json!({"directory":"Inbox","schedule":{"time":"09:30","timezone":"Mars/Olympus_Mons","enabled":false}}),
+            "invalid_schedule",
+        ),
+        (
+            json!({"directory":"Inbox","action":{"kind":"rename","options":{
+                "album_template":"{bogus}","loose_template":"{title}"}}}),
+            "invalid_template",
+        ),
+        (
+            json!({"directory":"Inbox","action":{"kind":"archive_tracks","archive":{"destination":"Link"}}}),
+            "directory_unavailable",
+        ),
+    ] {
+        assert_eq!(
+            request(&primary, "POST", "/api/sources", config).await?,
+            (StatusCode::BAD_REQUEST, json!({"code":code}))
+        );
+    }
+
+    let source = create_source(&primary, json!({"directory":"Inbox"})).await?;
+    let id = source["id"].as_str().unwrap();
+    let path = format!("/api/sources/{id}");
+    assert_eq!(
+        request(&primary, "PUT", &path, json!({"directory":"Destination"})).await?,
+        (
+            StatusCode::CONFLICT,
+            json!({"code":"source_directory_locked"})
+        )
+    );
+    let config = json!({
+        "directory":"Inbox",
+        "watch":false,
+        "schedule":{"time":"09:30","timezone":"UTC","enabled":false},
+        "action":{"kind":"tag","tagging":{"match_mode":"relaxed","overwrite":true}}
+    });
+    let (status, updated) = request(&primary, "PUT", &path, config.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated, json!({"id":id,"config":config,"revision":2}));
+    assert_eq!(
+        request(&primary, "GET", "/api/sources", Value::Null).await?,
+        (StatusCode::OK, json!([updated]))
+    );
+
+    let other = root.join("Different");
+    fs::create_dir_all(other.join("Inbox"))?;
+    let different_root = app(&other, store)?;
+    assert_eq!(
+        request(&different_root, "PUT", &path, config).await?,
+        (StatusCode::CONFLICT, json!({"code":"music_root_changed"}))
+    );
+    let scan_path = format!("{path}/scan");
+    assert_eq!(
+        request(&different_root, "POST", &scan_path, Value::Null).await?,
+        (StatusCode::CONFLICT, json!({"code":"music_root_changed"}))
+    );
+    assert_eq!(
+        request(&primary, "DELETE", &path, Value::Null).await?,
+        (StatusCode::NO_CONTENT, Value::Null)
+    );
+    for (method, path, body) in [
+        ("PUT", path.as_str(), json!({"directory":"Inbox"})),
+        ("DELETE", path.as_str(), Value::Null),
+        ("POST", scan_path.as_str(), Value::Null),
+    ] {
+        assert_eq!(
+            request(&primary, method, path, body).await?,
+            (StatusCode::NOT_FOUND, json!({"code":"source_not_found"}))
+        );
+    }
+    assert_eq!(
+        request(&primary, "GET", "/api/sources", Value::Null).await?,
+        (StatusCode::OK, json!([]))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
+    let server =
+        tokio::spawn(async { axum::serve(listener, Router::new().fallback(tag_metadata)).await });
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            providers,
+        ),
+        root.join("web"),
+    );
+    let source = create_source(&app, json!({"directory":"Inbox","watch":true})).await?;
+    let id = source["id"].as_str().unwrap();
+
+    let relative = "Inbox/Concert/Disc/track.wav";
+    let file = root.join(relative);
+    fs::create_dir_all(file.parent().unwrap())?;
+    let incoming = root.join("incoming.wav");
+    write_wav(&incoming, Some("Imported"))?;
+    fs::rename(&incoming, &file)?;
+    let imported = watch_job(&app, id, None)
+        .await
+        .context("waiting for nested import")?;
+    let rows = items(&app, &imported).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, relative);
+    assert_eq!(
+        rows[0].media.as_ref().unwrap().title.as_deref(),
+        Some("Imported")
+    );
+    assert_job_count_stays(&app, 1).await?;
+
+    write_wav(&file, Some("Revised externally"))?;
+    let changed = watch_job(&app, id, Some(&imported))
+        .await
+        .context("waiting for external edit")?;
+    let rows = items(&app, &changed).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, relative);
+    assert_eq!(
+        rows[0].media.as_ref().unwrap().title.as_deref(),
+        Some("Revised externally")
+    );
+
+    let manual_scan = scan(&app, id).await?;
+    assert!(items(&app, &manual_scan).await?.is_empty());
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"rename","directory":"Inbox"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let rename = finish(&app, body["id"].as_str().unwrap()).await?;
+    assert_eq!(rename.updated, 1);
+    assert!(!file.exists());
+    let renamed = "Inbox/Concert/Disc/Artist - Revised externally.wav";
+    assert!(root.join(renamed).is_file());
+    assert_job_count_stays(&app, 4).await?;
+
+    let before_tag = fs::read(root.join(renamed))?;
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"tag","directory":"Inbox"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let tag = finish(&app, body["id"].as_str().unwrap()).await?;
+    let rows = items(&app, &tag).await?;
+    assert_eq!(tag.updated, 1, "{rows:?}");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, renamed);
+    assert_eq!(
+        rows[0].media.as_ref().unwrap().album.as_deref(),
+        Some("Fixture Album")
+    );
+    assert_ne!(fs::read(root.join(renamed))?, before_tag);
+    assert_job_count_stays(&app, 5).await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    write_wav(&root.join("Inbox/preexisting.wav"), None)?;
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let source = create_source(&app, json!({"directory":"Inbox","watch":true})).await?;
+    let id = source["id"].as_str().unwrap();
+
+    let growing = "Inbox/growing.wav";
+    let stable = "Inbox/stable.wav";
+    write_wav(&root.join(growing), None)?;
+    let mut import = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(growing))?;
+    import.seek(SeekFrom::End(0))?;
+    let mut writes = tokio::time::interval(Duration::from_millis(100));
+    writes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Let the watcher observe the growing file before its sibling arrives.
+    for _ in 0..12 {
+        writes.tick().await;
+        import.write_all(&[0; 128])?;
+    }
+    write_wav(&root.join(stable), None)?;
+
+    let sibling = async {
+        // Let the native notification arrive while the sibling is still in its quiet period.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(jobs(&app).await?.is_empty());
+        let mut config = source["config"].clone();
+        config["schedule"] = json!({"time":"09:30","timezone":"UTC","enabled":false});
+        let path = format!("/api/sources/{id}");
+        let (status, updated) = request(&app, "PUT", &path, config.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(updated, json!({"id":id,"revision":2,"config":config}));
+        watch_job(&app, id, None).await
+    };
+    tokio::pin!(sibling);
+    let sibling = loop {
+        tokio::select! {
+            result = &mut sibling => break result.context("waiting for the stable sibling during the import")?,
+            _ = writes.tick() => import.write_all(&[0; 128])?,
+        }
+    };
+    let rows = items(&app, &sibling).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, stable);
+    assert_eq!(sibling.unchanged, 1);
+    assert_eq!(jobs(&app).await?.len(), 1);
+
+    // Finish the copy by updating the RIFF and PCM data lengths in the header.
+    let len = u32::try_from(import.stream_position()?)?;
+    let final_write = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    import.seek(SeekFrom::Start(4))?;
+    import.write_all(&(len - 8).to_le_bytes())?;
+    import.seek(SeekFrom::Start(40))?;
+    import.write_all(&(len - 44).to_le_bytes())?;
+    drop(import);
+
+    let grown = watch_job(&app, id, Some(&sibling))
+        .await
+        .context("waiting for the completed import")?;
+    assert!(
+        u128::try_from(grown.created_at)? >= final_write + 2_000,
+        "the growing file was queued before two quiet seconds elapsed"
+    );
+    let rows = items(&app, &grown).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, growing);
+    assert_eq!(grown.unchanged, 1);
+    assert_job_count_stays(&app, 2).await?;
+    Ok(())
+}
+
+#[test]
+fn reopening_an_enabled_schedule_does_not_run_elapsed_occurrences() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let url = format!("sqlite://{}", root.join("sources.db").display());
+    fs::create_dir(root.join("Inbox"))?;
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+    };
+    let past_minute =
+        (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 60 - 2) % (24 * 60);
+    let time = format!("{:02}:{:02}", past_minute / 60, past_minute % 60);
+    let source = runtime()?.block_on(async {
+        let app = app(&root, Store::connect(&url).await?)?;
+        create_source(
+            &app,
+            json!({"directory":"Inbox","schedule":{"time":time,"enabled":true,"timezone":"UTC"}}),
+        )
+        .await
+    })?;
+
+    // The first application runtime has stopped. Add a track while the application is down.
+    write_wav(&root.join("Inbox/offline.wav"), None)?;
+    runtime()?.block_on(async {
+        let app = app(&root, Store::connect(&url).await?)?;
+        assert_eq!(
+            request(&app, "GET", "/api/sources", Value::Null).await?,
+            (StatusCode::OK, json!([source]))
+        );
+        assert_job_count_stays(&app, 0).await?;
+        let job = scan(&app, source["id"].as_str().unwrap()).await?;
+        let rows = items(&app, &job).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "Inbox/offline.wav");
+        Ok(())
+    })
+}

@@ -1,3 +1,4 @@
+mod sources;
 mod tagging;
 
 use crate::{
@@ -6,7 +7,7 @@ use crate::{
         organization::ArchiveOptions,
         tagging::TaggingOptions,
     },
-    infrastructure::{audio, discovery, filesystem, providers::Providers, storage::Store},
+    infrastructure::{audio, discovery, filesystem, monitor, providers::Providers, storage::Store},
 };
 use anyhow::{Context, Result};
 use filesystem::{Decision, archive};
@@ -17,10 +18,20 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{Notify, mpsc},
+    sync::{Mutex, Notify, mpsc, oneshot},
     task::spawn_blocking,
 };
 use uuid::Uuid;
+
+#[derive(Debug)]
+pub(crate) struct SourceChanged;
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("source changed before submission")
+    }
+}
+impl std::error::Error for SourceChanged {}
 
 #[derive(Clone)]
 pub struct Application {
@@ -28,17 +39,25 @@ pub struct Application {
     pub(crate) store: Store,
     wake: Arc<Notify>,
     providers: Arc<Providers>,
+    reload_sources: mpsc::Sender<oneshot::Sender<()>>,
+    // An event from a move or tag replacement may arrive before the result is
+    // committed. Serialize watch submissions with the filesystem+receipt step.
+    mutation: Arc<Mutex<()>>,
 }
 
 impl Application {
     pub fn start(root: PathBuf, store: Store, providers: Providers) -> Self {
+        let (reload_sources, reload) = mpsc::channel(8);
         let app = Self {
             root: Arc::new(root),
             store,
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
+            reload_sources,
+            mutation: Arc::new(Mutex::new(())),
         };
         tokio::spawn(app.clone().work());
+        tokio::spawn(app.clone().monitor_sources(reload));
         app
     }
 
@@ -52,24 +71,11 @@ impl Application {
         selection: Option<TagSelection>,
     ) -> Result<Job> {
         let job = Job {
-            id: Uuid::new_v4().to_string(),
-            kind,
-            directory,
             options,
             tagging,
             archive,
             selection,
-            created_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)?
-                .as_millis()
-                .try_into()?,
-            status: JobStatus::Queued,
-            reason: None,
-            updated: 0,
-            unchanged: 0,
-            skipped: 0,
-            failed: 0,
-            missing_tags: 0,
+            ..queued(kind, directory)?
         };
         self.store
             .create_scoped(&job, &root_key(&self.root)?)
@@ -138,7 +144,9 @@ impl Application {
             after = Some(path.clone());
             self.apply(job, path, operation).await?;
         }
-        if let Some(selection) = &job.selection {
+        if job.origin.is_some() && job.selection.is_none() {
+            return self.run_source_directory(job).await;
+        } else if let Some(selection) = &job.selection {
             self.run_selection(job, selection).await?;
         } else {
             return self.run_directory(job).await;
@@ -214,11 +222,24 @@ impl Application {
     }
 
     async fn process_new(&self, job: &Job, path: String) -> Result<()> {
-        if self.store.has_item(&job.id, &path).await? {
+        let processed = if job.origin.is_some() {
+            self.store.has_source_item(&job.id, &path).await?
+        } else {
+            self.store.has_item(&job.id, &path).await?
+        };
+        if processed {
             return Ok(());
         }
+        let expected = if job.origin.is_some() {
+            let Some(id) = self.current_claim(job, &path).await? else {
+                return self.store.put_item(&job.id, &changed_input(path)).await;
+            };
+            Some(id)
+        } else {
+            None
+        };
         let task = match job.kind {
-            JobKind::Tag => return self.tag(job, path).await,
+            JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
             JobKind::Scan => Inspect::Scan,
             JobKind::Rename => Inspect::Rename(job.options.clone()),
             JobKind::ArchiveTracks => {
@@ -227,7 +248,7 @@ impl Application {
         };
         let root = self.root.clone();
         let source = path.clone();
-        let result = spawn_blocking(move || inspect(&root, source, task))
+        let result = spawn_blocking(move || inspect(&root, source, task, expected.as_ref()))
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(job = %job.id, %path, %error, "inspection worker failed");
@@ -248,18 +269,49 @@ impl Application {
         use audio::tagging::Step;
         loop {
             let root = self.root.clone();
-            let outcome = spawn_blocking(move || match operation {
-                Operation::Rename(intent) => filesystem::apply(&root, &intent).map(Step::Done),
-                Operation::Archive(intent) => archive::apply(&root, &intent).map(Step::Done),
-                Operation::Tag(intent) => audio::tagging::advance(&root, &intent),
+            let _guard = self.mutation.lock().await;
+            let outcome = spawn_blocking(move || {
+                let (step, output) = match &operation {
+                    Operation::Rename(intent) => (
+                        Step::Done(filesystem::apply(&root, intent)?),
+                        Some(intent.output_identity()),
+                    ),
+                    Operation::Archive(intent) => (
+                        Step::Done(archive::apply(&root, intent)?),
+                        Some(intent.output_identity()),
+                    ),
+                    Operation::Tag(intent) => (
+                        audio::tagging::advance(&root, intent)?,
+                        intent.output_identity(),
+                    ),
+                };
+                let version = match (&step, output) {
+                    (Step::Done(item), Some(id))
+                        if !item.actual_path.is_empty()
+                            && (item.status == ItemStatus::Updated
+                                || item.actual_path != item.path) =>
+                    {
+                        monitor::fingerprint(&root, &item.actual_path)
+                            .ok()
+                            .filter(|(_, current)| current == id)
+                            .map(|(version, _)| version)
+                    }
+                    _ => None,
+                };
+                anyhow::Ok((step, version))
             })
             .await
             .context("joining filesystem operation")
             .and_then(|result| result);
 
             match outcome {
-                Ok(Step::Done(item)) => return self.store.complete_intent(&job.id, &item).await,
-                Ok(Step::Checkpoint(intent)) => {
+                Ok((Step::Done(item), version)) => {
+                    return self
+                        .store
+                        .complete_intent_observed(&job.id, &item, version.as_deref())
+                        .await;
+                }
+                Ok((Step::Checkpoint(intent), _)) => {
                     // The next mutation is safe to start once the observed staging
                     // inode and phase are committed in the same job's intent.
                     self.store
@@ -298,6 +350,45 @@ enum Inspect {
     Archive(ArchiveOptions),
 }
 
+fn now_millis() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
+fn queued(kind: JobKind, directory: String) -> Result<Job> {
+    Ok(Job {
+        id: Uuid::new_v4().to_string(),
+        kind,
+        directory,
+        options: RenameOptions::default(),
+        tagging: TaggingOptions::default(),
+        archive: None,
+        selection: None,
+        origin: None,
+        created_at: now_millis()?,
+        status: JobStatus::Queued,
+        reason: None,
+        updated: 0,
+        unchanged: 0,
+        skipped: 0,
+        failed: 0,
+        missing_tags: 0,
+    })
+}
+
+fn changed_input(path: String) -> JobItem {
+    JobItem {
+        path,
+        actual_path: String::new(),
+        status: ItemStatus::Skipped,
+        reason: Some("source_file_changed".into()),
+        missing: Vec::new(),
+        media: None,
+    }
+}
+
 pub(crate) fn root_key(root: &Path) -> Result<String> {
     let metadata = std::fs::symlink_metadata(root)?;
     anyhow::ensure!(metadata.is_dir(), "music root unavailable");
@@ -309,7 +400,12 @@ pub(crate) fn root_key(root: &Path) -> Result<String> {
     ))
 }
 
-fn inspect(root: &Path, path: String, task: Inspect) -> Decision<Operation> {
+fn inspect(
+    root: &Path,
+    path: String,
+    task: Inspect,
+    expected: Option<&filesystem::FileIdentity>,
+) -> Decision<Operation> {
     let (media, identity) = match audio::read_with_identity(root, &path) {
         Ok(media) => media,
         Err(error) => {
@@ -317,6 +413,9 @@ fn inspect(root: &Path, path: String, task: Inspect) -> Decision<Operation> {
             return filesystem::Decision::Done(JobItem::failed(path, "read_failed"));
         }
     };
+    if expected.is_some_and(|id| *id != identity) {
+        return Decision::Done(changed_input(path));
+    }
     let (planned, failure) = match task {
         Inspect::Scan => {
             return Decision::Done(JobItem {

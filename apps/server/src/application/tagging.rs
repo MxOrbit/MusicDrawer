@@ -1,13 +1,19 @@
-use super::{Application, Operation};
+use super::{Application, Operation, changed_input};
 use crate::{
     domain::jobs::{ItemStatus, Job, JobItem},
     infrastructure::audio::tagging::{self, Plan},
+    infrastructure::filesystem::FileIdentity,
 };
 use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
 
 impl Application {
-    pub(super) async fn tag(&self, job: &Job, path: String) -> Result<()> {
+    pub(super) async fn tag(
+        &self,
+        job: &Job,
+        path: String,
+        expected: Option<&FileIdentity>,
+    ) -> Result<()> {
         let root = self.root.clone();
         let source = path.clone();
         let inspected = spawn_blocking(move || tagging::inspect(&root, &source))
@@ -18,6 +24,9 @@ impl Application {
             Ok(file) => file,
             Err(error) => return self.tag_failure(job, path, "read_failed", error).await,
         };
+        if expected.is_some_and(|id| *id != identity) {
+            return self.store.put_item(&job.id, &changed_input(path)).await;
+        }
 
         let hints = hints.with_filename(&path);
         let values = match self.providers.lookup(&hints, job.tagging.match_mode).await {

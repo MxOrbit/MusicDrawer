@@ -125,6 +125,22 @@ export function toArchiveOptions(form: ArchiveForm & { destination: string }): A
   };
 }
 
+/** Rebuilds the form a saved set of API options was made from. */
+export function toArchiveForm(options: ArchiveOptions): ArchiveForm {
+  const directoryTemplate = options.directory_template ?? DEFAULT_ARCHIVE_FOLDER_TEMPLATE;
+  const layout: FolderLayout =
+    directoryTemplate === DEFAULT_ARCHIVE_FOLDER_TEMPLATE ? 'artist' : directoryTemplate === '' ? 'none' : 'custom';
+  const filenameTemplate = options.filename_template;
+  return {
+    destination: options.destination,
+    layout,
+    customFolders: layout === 'custom' ? directoryTemplate : DEFAULT_ARCHIVE_FORM.customFolders,
+    renameFiles: filenameTemplate !== null && filenameTemplate !== undefined,
+    filenameTemplate: filenameTemplate ?? DEFAULT_ARCHIVE_FORM.filenameTemplate,
+    includeAlbumTracks: options.include_album_tracks ?? DEFAULT_ARCHIVE_FORM.includeAlbumTracks,
+  };
+}
+
 const SAMPLE_VALUES: Record<string, string> = {
   artist: 'Example Artist',
   album_artist: 'Example Artist',

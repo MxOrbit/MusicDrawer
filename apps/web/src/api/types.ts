@@ -1,6 +1,8 @@
 import type { components } from './schema';
 
 export type Job = components['schemas']['Job'];
+export type JobOrigin = NonNullable<Job['origin']>;
+export type SourceTrigger = components['schemas']['Trigger'];
 export type JobItem = components['schemas']['JobItem'];
 export type JobKind = Job['kind'];
 export type JobStatus = Job['status'];
@@ -38,3 +40,9 @@ export function isJobActive(job: Pick<Job, 'status'>): boolean {
 export function processedCount(job: Job): number {
   return job.updated + job.unchanged + job.skipped + job.failed;
 }
+
+export type Source = components['schemas']['Source'];
+export type SourceConfig = components['schemas']['SourceConfig'];
+export type SourceSchedule = components['schemas']['DailySchedule'];
+export type SourceAction = components['schemas']['SourceAction'];
+export type SourceActionKind = SourceAction['kind'];

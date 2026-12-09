@@ -5,6 +5,7 @@ import {
   getArchiveErrors,
   parseStoredArchiveForm,
   sampleArchivePath,
+  toArchiveForm,
   toArchiveOptions,
   validateFilenameTemplate,
   validateFolderTemplate,
@@ -77,5 +78,20 @@ describe('archive options', () => {
       ...DEFAULT_ARCHIVE_FORM,
       destination: 'A',
     });
+  });
+
+  it('rebuilds the form from saved options for every folder layout', () => {
+    const forms = [
+      { ...DEFAULT_ARCHIVE_FORM, destination: 'Shelf' },
+      { ...DEFAULT_ARCHIVE_FORM, destination: '', layout: 'none' as const, renameFiles: true, filenameTemplate: '{title}' },
+      { ...DEFAULT_ARCHIVE_FORM, destination: 'A/B', layout: 'custom' as const, customFolders: '{artist}/{album}', includeAlbumTracks: true },
+    ];
+    for (const form of forms) {
+      expect(toArchiveForm(toArchiveOptions({ ...form, destination: form.destination }))).toEqual(form);
+    }
+  });
+
+  it('treats omitted optional archive options as the server defaults', () => {
+    expect(toArchiveForm({ destination: 'Shelf' })).toEqual({ ...DEFAULT_ARCHIVE_FORM, destination: 'Shelf' });
   });
 });

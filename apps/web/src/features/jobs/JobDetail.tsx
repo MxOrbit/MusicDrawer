@@ -5,6 +5,7 @@ import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
+import { OriginLabel } from '../sources/OriginLabel';
 import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
 import classes from './JobDetail.module.css';
@@ -124,6 +125,14 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
             <dt>{t('detail.folder')}</dt>
             <dd className={classes.path}>{job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`}</dd>
           </div>
+          {job.origin ? (
+            <div>
+              <dt>{t('detail.startedBy')}</dt>
+              <dd>
+                <OriginLabel origin={job.origin} directory={job.directory} />
+              </dd>
+            </div>
+          ) : null}
           {job.kind === 'rename' ? (
             <>
               <div>

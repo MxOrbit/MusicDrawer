@@ -61,3 +61,26 @@
     grid-template-rows: none;
   }
 }
+
+.nav {
+  display: flex;
+  gap: var(--mantine-spacing-xs);
+  margin-right: auto;
+  margin-left: var(--mantine-spacing-xl);
+}
+
+.navLink {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--md-ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.navLink[aria-current='page'] {
+  border-bottom-color: var(--mantine-primary-color-filled);
+  color: inherit;
+  font-weight: 600;
+}

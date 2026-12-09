@@ -19,7 +19,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
         4,
         include_str!("../../../migrations/sqlite/0004_archive_tracks.sql"),
     ),
+    (
+        5,
+        include_str!("../../../migrations/sqlite/0005_sources.sql"),
+    ),
 ];
+
+pub(super) const SOURCE_WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
 pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     let url = url

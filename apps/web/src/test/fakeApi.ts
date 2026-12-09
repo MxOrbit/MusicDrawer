@@ -1,5 +1,6 @@
 import { MAX_ITEMS_PER_REQUEST, type Api } from '../api/client';
-import type { Job, JobItem } from '../api/types';
+import type { Job, JobItem, Source, SourceConfig } from '../api/types';
+import { resolveSourceConfig } from '../features/sources/form';
 
 export function makeJob(overrides: Partial<Job> = {}): Job {
   return {
@@ -26,17 +27,42 @@ export function makeItem(index: number, overrides: Partial<JobItem> = {}): JobIt
   return { path, actual_path: path, status: 'skipped', reason: 'missing_tags', missing: ['title'], media: null, ...overrides };
 }
 
+export function makeSource(overrides: Partial<SourceConfig> = {}, id = 'source-1'): Source {
+  return { id, revision: 1, config: { directory: 'Inbox', watch: false, schedule: null, action: { kind: 'scan' }, ...overrides } };
+}
+
 export interface FakeApiState {
   jobs: Job[];
   items: Record<string, JobItem[]>;
   directories?: Record<string, string[]>;
   createFailure?: Error;
+  sources?: Source[];
+  sourceSaveFailure?: Error;
+  scanFailure?: Error;
 }
 
 export function createFakeApi(state: FakeApiState) {
   const itemRequests: { offset: number; limit: number; reason?: string }[] = [];
   const created: unknown[] = [];
   const reasonCountRequests: string[] = [];
+  const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan'; id?: string; config?: SourceConfig }[] = [];
+  let sources = state.sources ?? [];
+
+  function startSourceJob(source: Source): Job {
+    const { action, directory } = resolveSourceConfig(source.config);
+    const job = makeJob({
+      id: `job-${state.jobs.length + 1}`,
+      kind: action.kind,
+      directory,
+      status: 'queued',
+      origin: { source_id: source.id, trigger: 'manual' },
+      ...(action.kind === 'tag' ? { tagging: action.tagging } : {}),
+      ...(action.kind === 'rename' ? { options: action.options } : {}),
+      ...(action.kind === 'archive_tracks' ? { archive: action.archive } : {}),
+    });
+    state.jobs = [job, ...state.jobs];
+    return job;
+  }
 
   const api: Api = {
     async listDirectories(path) {
@@ -83,6 +109,46 @@ export function createFakeApi(state: FakeApiState) {
       }
       return counts;
     },
+    async listSources() {
+      return sources;
+    },
+    async createSource(config) {
+      sourceRequests.push({ method: 'create', config });
+      if (state.sourceSaveFailure !== undefined) {
+        throw state.sourceSaveFailure;
+      }
+      const source = makeSource(config, `source-${sources.length + 1}`);
+      sources = [...sources, source];
+      return source;
+    },
+    async updateSource(id, config) {
+      sourceRequests.push({ method: 'update', id, config });
+      if (state.sourceSaveFailure !== undefined) {
+        throw state.sourceSaveFailure;
+      }
+      const current = sources.find((candidate) => candidate.id === id);
+      if (current === undefined) {
+        throw new Error('missing source');
+      }
+      const updated = { ...current, revision: current.revision + 1, config };
+      sources = sources.map((candidate) => (candidate.id === id ? updated : candidate));
+      return updated;
+    },
+    async deleteSource(id) {
+      sourceRequests.push({ method: 'delete', id });
+      sources = sources.filter((candidate) => candidate.id !== id);
+    },
+    async scanSource(id) {
+      sourceRequests.push({ method: 'scan', id });
+      if (state.scanFailure !== undefined) {
+        throw state.scanFailure;
+      }
+      const source = sources.find((candidate) => candidate.id === id);
+      if (source === undefined) {
+        throw new Error('missing source');
+      }
+      return startSourceJob(source);
+    },
     async fetchAllJobItems(id, reason, options = {}) {
       const items: JobItem[] = [];
       for (;;) {
@@ -96,5 +162,5 @@ export function createFakeApi(state: FakeApiState) {
     },
   };
 
-  return { api, itemRequests, created, reasonCountRequests };
+  return { api, itemRequests, created, reasonCountRequests, sourceRequests };
 }

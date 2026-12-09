@@ -22,7 +22,16 @@ const MIGRATIONS: &[(i64, &str)] = &[
         4,
         include_str!("../../../migrations/postgres/0004_archive_tracks.sql"),
     ),
+    (
+        5,
+        include_str!("../../../migrations/postgres/0005_sources.sql"),
+    ),
 ];
+
+pub(super) const SOURCE_WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+// Serialize claims and observed writes for the same music root. This lock is
+// transaction-scoped so it also works through a transaction pooler.
+pub(super) const LOCK_SOURCE_ROOT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
 fn connect_options(url: &str) -> Result<PgConnectOptions> {
     let url = Url::parse(url)?;

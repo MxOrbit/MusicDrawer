@@ -1,0 +1,759 @@
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use notify::event::{AccessKind, AccessMode, CreateKind, MetadataKind, ModifyKind, RemoveKind};
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rustix::fs::{AtFlags, Dir, FileType, Stat, statat};
+use rustix::io::Errno;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
+
+use super::audio::{is_music, open_regular_file};
+use super::filesystem::{
+    DirectoryId, FileIdentity, LRC_EXTENSIONS, PinnedDirectory, open_directory, open_parent,
+};
+
+const MAX_PATHS: usize = 256;
+const COALESCE: Duration = Duration::from_millis(300);
+const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchEvent {
+    pub source_id: String,
+    /// An audio file or directory relative to the library root. None asks for
+    /// a rescan of the registered source.
+    pub path: Option<String>,
+}
+
+pub struct Monitor {
+    shared: Arc<Shared>,
+}
+
+pub struct MonitorEvents {
+    shared: Arc<Shared>,
+    health_at: Instant,
+    flush_at: Option<Instant>,
+    // Keep the task in self so cancelling recv in select does not lose its batch.
+    work: Option<JoinHandle<Vec<SourceChanges>>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    sources: Mutex<HashMap<String, Arc<Registration>>>,
+    wake: Arc<Notify>,
+    closed: AtomicBool,
+}
+
+struct Registration {
+    source_id: String,
+    directory: String,
+    queue: Arc<WatchQueue>,
+    native: Mutex<Native>,
+}
+
+struct WatchQueue {
+    root: PathBuf,
+    selected: PathBuf,
+    pending: Mutex<Pending>,
+    invalidated: AtomicBool,
+}
+
+#[derive(Default)]
+struct Pending {
+    rescan: bool,
+    // The boolean records whether the event could introduce a directory.
+    paths: BTreeMap<String, bool>,
+}
+
+#[derive(Default)]
+struct Native {
+    watcher: Option<(RecommendedWatcher, Vec<DirectoryId>)>,
+    recovering: bool,
+}
+
+struct SourceChanges {
+    source: Arc<Registration>,
+    paths: Vec<Option<String>>,
+}
+
+impl Monitor {
+    pub fn new() -> Result<(Self, MonitorEvents)> {
+        let shared = Arc::new(Shared::default());
+        Ok((
+            Self {
+                shared: shared.clone(),
+            },
+            MonitorEvents {
+                shared,
+                health_at: Instant::now() + HEALTH_INTERVAL,
+                flush_at: None,
+                work: None,
+            },
+        ))
+    }
+
+    /// Install a watch. An unavailable directory stays registered and is retried
+    /// while the event receiver is running.
+    pub fn register(&mut self, source_id: &str, root: &Path, directory: &str) -> Result<()> {
+        ensure!(root.is_absolute(), "music root must be absolute");
+        ensure!(
+            directory.is_empty() || valid_relative(directory),
+            "invalid relative music directory"
+        );
+        let mut sources = self.shared.sources.lock().unwrap();
+        if sources
+            .get(source_id)
+            .is_some_and(|source| source.queue.root == root && source.directory == directory)
+        {
+            return Ok(());
+        }
+        let source = Arc::new(Registration {
+            source_id: source_id.into(),
+            directory: directory.into(),
+            queue: Arc::new(WatchQueue {
+                root: root.to_owned(),
+                selected: root.join(directory),
+                pending: Mutex::default(),
+                invalidated: AtomicBool::new(false),
+            }),
+            native: Mutex::default(),
+        });
+        let previous = sources.insert(source_id.into(), source.clone());
+        drop(sources);
+        drop(previous);
+        source.refresh(&self.shared.wake);
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn unregister(&mut self, source_id: &str) {
+        let removed = self.shared.sources.lock().unwrap().remove(source_id);
+        drop(removed);
+        self.shared.wake.notify_one();
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+        let removed = std::mem::take(&mut *self.shared.sources.lock().unwrap());
+        drop(removed);
+        self.shared.wake.notify_one();
+    }
+}
+
+impl MonitorEvents {
+    /// Return one bounded coalesced batch. Safe to cancel in a Tokio select.
+    pub async fn recv(&mut self) -> Option<Vec<WatchEvent>> {
+        loop {
+            if self.shared.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(work) = &mut self.work {
+                let changes = work.await.expect("monitor worker panicked");
+                self.work = None;
+                let sources = self.shared.sources.lock().unwrap();
+                let events: Vec<_> = changes
+                    .into_iter()
+                    .filter(|batch| {
+                        sources
+                            .get(&batch.source.source_id)
+                            .is_some_and(|source| Arc::ptr_eq(source, &batch.source))
+                    })
+                    .flat_map(|batch| {
+                        batch.paths.into_iter().map(move |path| WatchEvent {
+                            source_id: batch.source.source_id.clone(),
+                            path,
+                        })
+                    })
+                    .collect();
+                if !events.is_empty() {
+                    return Some(events);
+                }
+                continue;
+            }
+
+            let now = Instant::now();
+            let health = now >= self.health_at;
+            let flush = self.flush_at.is_some_and(|deadline| now >= deadline);
+            if health || flush {
+                if health {
+                    self.health_at = now + HEALTH_INTERVAL;
+                }
+                if flush {
+                    self.flush_at = None;
+                }
+                let sources: Vec<_> = self
+                    .shared
+                    .sources
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect();
+                let wake = self.shared.wake.clone();
+                self.work = Some(tokio::task::spawn_blocking(move || {
+                    sources
+                        .into_iter()
+                        .filter_map(|source| {
+                            let repair = source.queue.invalidated.load(Ordering::Acquire);
+                            if health || repair {
+                                source.refresh(&wake);
+                            }
+                            let paths = if flush || repair {
+                                source.queue.collect()
+                            } else {
+                                Vec::new()
+                            };
+                            (!paths.is_empty()).then_some(SourceChanges { source, paths })
+                        })
+                        .collect()
+                }));
+                continue;
+            }
+
+            let deadline = self.health_at.min(self.flush_at.unwrap_or(self.health_at));
+            if timeout_at(deadline, self.shared.wake.notified())
+                .await
+                .is_ok()
+            {
+                self.flush_at
+                    .get_or_insert_with(|| Instant::now() + COALESCE);
+            }
+        }
+    }
+}
+
+impl Registration {
+    fn refresh(&self, wake: &Arc<Notify>) {
+        let mut native = self.native.lock().unwrap();
+        let queue = &self.queue;
+        let invalidated = queue.invalidated.swap(false, Ordering::AcqRel);
+        let opened = open_directory(&queue.root, &self.directory);
+        if !invalidated
+            && let (Some((_, identity)), Ok(opened)) = (&native.watcher, &opened)
+            && *identity == opened.ancestors
+        {
+            return;
+        }
+
+        let had_watch = native.watcher.take().is_some();
+        let result = opened.and_then(|opened| {
+            let callback_queue = queue.clone();
+            let event_wake = wake.clone();
+            let mut watcher = RecommendedWatcher::new(
+                move |event| callback_queue.on_event(event, &event_wake),
+                Config::default().with_follow_symlinks(false),
+            )?;
+            watcher.watch(&queue.selected, RecursiveMode::Recursive)?;
+            ensure!(
+                opened.ancestors == open_directory(&queue.root, &self.directory)?.ancestors,
+                "watch directory changed during registration"
+            );
+            Ok((watcher, opened.ancestors))
+        });
+        match result {
+            Ok(watcher) => {
+                native.watcher = Some(watcher);
+                if had_watch || native.recovering || invalidated {
+                    queue.pending.lock().unwrap().rescan();
+                    wake.notify_one();
+                }
+                native.recovering = false;
+            }
+            Err(error) => {
+                if !native.recovering {
+                    tracing::warn!(source_id = %self.source_id, %error, "music watch unavailable");
+                }
+                native.recovering = true;
+                if had_watch {
+                    queue.pending.lock().unwrap().rescan();
+                    wake.notify_one();
+                }
+            }
+        }
+    }
+}
+
+impl WatchQueue {
+    fn on_event(&self, event: notify::Result<Event>, wake: &Notify) {
+        let Ok(event) = event else {
+            self.invalidate(wake);
+            return;
+        };
+        if event.need_rescan() || event.info() == Some("root changed") {
+            self.invalidate(wake);
+            return;
+        }
+        if matches!(event.kind, EventKind::Access(kind) if kind != AccessKind::Close(AccessMode::Write))
+            || event.kind == EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
+        {
+            return;
+        }
+        let may_be_directory = matches!(
+            event.kind,
+            EventKind::Create(CreateKind::Any | CreateKind::Folder | CreateKind::Other)
+                | EventKind::Remove(RemoveKind::Any | RemoveKind::Folder | RemoveKind::Other)
+                | EventKind::Modify(ModifyKind::Name(_))
+                | EventKind::Any
+                | EventKind::Other
+        );
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && event.paths.iter().any(|path| path == &self.selected)
+        {
+            self.invalidate(wake);
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap();
+        if pending.rescan {
+            return;
+        }
+        for path in event.paths {
+            let Some(relative) = self.relative(&path) else {
+                continue;
+            };
+            if !may_be_directory && !is_music(&path) && !is_lyrics(&path) {
+                continue;
+            }
+            pending
+                .paths
+                .entry(relative.into())
+                .and_modify(|directory| *directory |= may_be_directory)
+                .or_insert(may_be_directory);
+            if pending.paths.len() > MAX_PATHS {
+                pending.rescan();
+                break;
+            }
+        }
+        if pending.rescan || !pending.paths.is_empty() {
+            wake.notify_one();
+        }
+    }
+
+    fn invalidate(&self, wake: &Notify) {
+        self.invalidated.store(true, Ordering::Release);
+        self.pending.lock().unwrap().rescan();
+        wake.notify_one();
+    }
+
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a str> {
+        if path
+            .strip_prefix(&self.selected)
+            .ok()?
+            .as_os_str()
+            .is_empty()
+        {
+            return None;
+        }
+        let relative = path.strip_prefix(&self.root).ok()?.to_str()?;
+        let staging = path.file_name().is_some_and(|name| {
+            let name = name.as_encoded_bytes();
+            name.starts_with(b".musicdrawer-") && name.ends_with(b".tmp")
+        });
+        (valid_relative(relative) && !staging).then_some(relative)
+    }
+
+    fn collect(&self) -> Vec<Option<String>> {
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        if pending.rescan {
+            return vec![None];
+        }
+        let mut paths = BTreeMap::new();
+        for (path, may_be_directory) in pending.paths {
+            if self
+                .collect_path(&path, may_be_directory, &mut paths)
+                .is_err()
+                || paths.len() > MAX_PATHS
+            {
+                return vec![None];
+            }
+        }
+        paths
+            .keys()
+            .filter(|path| !path_ancestors(path).any(|ancestor| paths.get(ancestor) == Some(&true)))
+            .cloned()
+            .map(Some)
+            .collect()
+    }
+
+    fn collect_path(
+        &self,
+        path: &str,
+        may_be_directory: bool,
+        paths: &mut BTreeMap<String, bool>,
+    ) -> Result<()> {
+        let (parent, name) = match open_parent(&self.root, path) {
+            Ok(pinned) => pinned,
+            Err(error) if missing(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let entry = stat_entry(&parent, name)?;
+        let kind = entry.map(|entry| FileType::from_raw_mode(entry.st_mode));
+        if kind == Some(FileType::Directory) {
+            if may_be_directory && open_directory(&self.root, path).is_ok() {
+                paths.insert(path.into(), true);
+            }
+        } else if kind == Some(FileType::RegularFile) && is_music(Path::new(name)) {
+            paths.insert(path.into(), false);
+        } else if is_lyrics(Path::new(name)) {
+            let prefix = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+            collect_siblings(&parent, name, prefix, paths)?;
+        }
+        Ok(())
+    }
+}
+
+impl Pending {
+    fn rescan(&mut self) {
+        self.rescan = true;
+        self.paths.clear();
+    }
+}
+
+fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
+    Path::new(path).ancestors().skip(1).filter_map(Path::to_str)
+}
+
+fn valid_relative(path: &str) -> bool {
+    path.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0']))
+}
+
+fn is_lyrics(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+}
+
+fn missing(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<Errno>(),
+        Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP)
+    )
+}
+
+fn stat_entry(parent: &PinnedDirectory, name: &str) -> Result<Option<Stat>> {
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(Errno::NOENT | Errno::NAMETOOLONG) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("inspect {name:?}")),
+    }
+}
+
+fn collect_siblings(
+    parent: &PinnedDirectory,
+    lyrics: &str,
+    prefix: &str,
+    output: &mut BTreeMap<String, bool>,
+) -> Result<()> {
+    let stem = Path::new(lyrics)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .context("invalid lyrics name")?;
+    let mut by_extension = HashMap::new();
+    for entry in Dir::read_from(parent)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let file = Path::new(name);
+        if !valid_relative(name) || !is_music(file) {
+            continue;
+        }
+        let ext = file.extension().and_then(|ext| ext.to_str()).unwrap();
+        // Stat a spelling with the LRC stem. On a case-insensitive volume
+        // it can resolve to a sibling whose on-disk spelling differs.
+        let (probe, matching) = if let Some(cached) = by_extension.get(ext) {
+            cached
+        } else {
+            let probe = format!("{stem}.{ext}");
+            let matching = stat_entry(parent, &probe)?;
+            by_extension
+                .entry(ext.to_owned())
+                .or_insert((probe, matching))
+        };
+        let Some(matching) = *matching else {
+            continue;
+        };
+        if FileType::from_raw_mode(matching.st_mode) != FileType::RegularFile {
+            continue;
+        }
+        if name != probe
+            && !stat_entry(parent, name)?.is_some_and(|actual| {
+                matching.st_nlink == 1
+                    && (actual.st_dev, actual.st_ino) == (matching.st_dev, matching.st_ino)
+            })
+        {
+            continue;
+        }
+        let path = if prefix.is_empty() {
+            name.into()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        output.insert(path, false);
+        if output.len() > MAX_PATHS {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Return a path-independent file version and the same audio identity that
+/// contributed to it. Run on a blocking worker.
+pub fn fingerprint(root: &Path, path: &str) -> Result<(String, FileIdentity)> {
+    ensure!(is_music(Path::new(path)), "unsupported music extension");
+    let (parent, name) = open_parent(root, path)?;
+    let audio = audio_identity(&parent, name)?;
+    let lyrics = lyric_identities(&parent, name)?;
+    let mut sidecars = Vec::with_capacity(lyrics.len());
+    for (name, identity) in &lyrics {
+        let file = open_regular_file(&parent, name)?;
+        ensure!(
+            FileIdentity::from_file(&file)? == *identity,
+            "lyrics changed before fingerprinting"
+        );
+        let mut hash = blake3::Hasher::new();
+        io::copy(&mut &file, &mut hash)?;
+        ensure!(
+            FileIdentity::from_file(&file)? == *identity,
+            "lyrics changed during fingerprinting"
+        );
+        sidecars.push((serde_json::to_vec(identity)?, hash.finalize()));
+    }
+    let (current_parent, _) = open_parent(root, path)?;
+    ensure!(
+        current_parent.ancestors == parent.ancestors
+            && audio_identity(&parent, name)? == audio
+            && lyric_identities(&parent, name)? == lyrics,
+        "music or lyrics changed during fingerprinting"
+    );
+
+    // Keep multiplicity for distinct hard links; case aliases count as one entry.
+    // Sorting by identity preserves the version on a same-filesystem move.
+    sidecars.sort_unstable_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.as_bytes().cmp(right.1.as_bytes()))
+    });
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"musicdrawer-file-version-v1\0");
+    hash.update(&serde_json::to_vec(&audio)?);
+    for (identity, contents) in sidecars {
+        hash.update(&identity);
+        hash.update(contents.as_bytes());
+    }
+    Ok((hash.finalize().to_hex().to_string(), audio))
+}
+
+pub fn version(root: &Path, path: &str) -> Result<String> {
+    fingerprint(root, path).map(|(version, _)| version)
+}
+
+fn audio_identity(parent: &PinnedDirectory, name: &str) -> Result<FileIdentity> {
+    stat_entry(parent, name)?
+        .as_ref()
+        .and_then(FileIdentity::of)
+        .context("expected a regular music file")
+}
+
+fn lyric_identities(parent: &PinnedDirectory, audio: &str) -> Result<Vec<(String, FileIdentity)>> {
+    let stem = Path::new(audio)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .context("invalid audio name")?;
+    let mut identities = Vec::new();
+    for extension in LRC_EXTENSIONS {
+        let name = format!("{stem}.{extension}");
+        let Some(entry) = stat_entry(parent, &name)? else {
+            continue;
+        };
+        if let Some(identity) = FileIdentity::of(&entry)
+            && (entry.st_nlink != 1 || !identities.iter().any(|(_, found)| found == &identity))
+        {
+            identities.push((name, identity));
+        }
+    }
+    Ok(identities)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink};
+
+    use notify::event::{DataChange, Flag, RenameMode};
+    use tempfile::tempdir;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[test]
+    fn fingerprints_audio_and_paired_lyrics_without_following_symlinks() -> Result<()> {
+        let temp = tempdir()?;
+        let root = fs::canonicalize(temp.path())?;
+        fs::write(root.join("track.mp3"), b"audio")?;
+        let (original, audio) = fingerprint(&root, "track.mp3")?;
+        assert_eq!(
+            audio,
+            super::super::filesystem::identity(&root, "track.mp3")?
+        );
+
+        fs::write(root.join("unrelated.lrc"), "not paired")?;
+        symlink("unrelated.lrc", root.join("track.lrc"))?;
+        assert_eq!(version(&root, "track.mp3")?, original);
+        fs::remove_file(root.join("track.lrc"))?;
+        fs::write(root.join("track.LrC"), "first line")?;
+        let (with_lyrics, same_audio) = fingerprint(&root, "track.mp3")?;
+        assert_ne!(original, with_lyrics);
+        assert_eq!(same_audio, audio);
+        let lyrics = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("track.LrC"))?;
+        let modified = lyrics.metadata()?.modified()?;
+        std::io::Write::write_all(&mut &lyrics, b"other line")?;
+        lyrics.set_times(fs::FileTimes::new().set_modified(modified))?;
+        let edited = version(&root, "track.mp3")?;
+        assert_ne!(with_lyrics, edited);
+        let other_spelling = root.join("track.lRc");
+        if !other_spelling.try_exists()? {
+            fs::write(&other_spelling, "another version")?;
+            assert_ne!(version(&root, "track.mp3")?, edited);
+            fs::remove_file(other_spelling)?;
+            assert_eq!(version(&root, "track.mp3")?, edited);
+        }
+        fs::create_dir(root.join("archive"))?;
+        fs::rename(root.join("track.mp3"), root.join("archive/renamed.mp3"))?;
+        fs::rename(root.join("track.LrC"), root.join("archive/renamed.lrc"))?;
+        assert_eq!(
+            fingerprint(&root, "archive/renamed.mp3")?,
+            (edited, audio.clone())
+        );
+
+        symlink("archive", root.join("link"))?;
+        symlink("archive/renamed.mp3", root.join("link.mp3"))?;
+        assert!(version(&root, "link/renamed.mp3").is_err());
+        assert!(version(&root, "link.mp3").is_err());
+        fs::write(root.join("replacement.mp3"), b"audio")?;
+        fs::rename(
+            root.join("replacement.mp3"),
+            root.join("archive/renamed.mp3"),
+        )?;
+        assert_ne!(fingerprint(&root, "archive/renamed.mp3")?.1, audio);
+        Ok(())
+    }
+
+    #[test]
+    fn coalesces_bounded_hints_and_emits_sticky_rescans() -> Result<()> {
+        let temp = tempdir()?;
+        let root = fs::canonicalize(temp.path())?;
+        let queue = WatchQueue {
+            root: root.clone(),
+            selected: root.clone(),
+            pending: Mutex::default(),
+            invalidated: AtomicBool::new(false),
+        };
+        let wake = Notify::new();
+        let on_event = |kind, path: &str| {
+            queue.on_event(Ok(Event::new(kind).add_path(root.join(path))), &wake);
+        };
+
+        fs::create_dir(root.join("album.mp3"))?;
+        fs::write(root.join("album.mp3/track.mp3"), "")?;
+        fs::write(root.join("read.mp3"), "")?;
+        fs::write(root.join(".musicdrawer-fake.tmp"), "")?;
+        symlink("read.mp3", root.join("link.mp3"))?;
+        let file_created = EventKind::Create(CreateKind::File);
+        let changed = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        on_event(
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            "read.mp3",
+        );
+        let moved = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        on_event(moved, ".musicdrawer-fake.tmp");
+        assert!(queue.pending.lock().unwrap().paths.is_empty());
+        on_event(file_created, "link.mp3");
+        on_event(changed, "album.mp3/track.mp3");
+        on_event(moved, "album.mp3");
+        on_event(changed, "album.mp3/track.mp3");
+        assert_eq!(queue.collect(), [Some("album.mp3".into())]);
+
+        for index in 0..=MAX_PATHS {
+            on_event(changed, &format!("track-{index}.flac"));
+        }
+        assert!(queue.pending.lock().unwrap().paths.is_empty());
+        on_event(changed, "read.mp3");
+        assert_eq!(queue.collect(), [None]);
+        on_event(changed, "read.mp3");
+        assert_eq!(queue.collect(), [Some("read.mp3".into())]);
+
+        queue.on_event(
+            Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
+            &wake,
+        );
+        assert!(queue.invalidated.load(Ordering::Acquire));
+        assert_eq!(queue.collect(), [None]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[cfg_attr(target_os = "macos", ignore = "requires access to macOS FSEvents")]
+    async fn native_watch_routes_lyrics_and_recovers_removed_source() -> Result<()> {
+        let temp = tempdir()?;
+        let root = fs::canonicalize(temp.path())?;
+        let selected = root.join("incoming");
+        fs::create_dir(&selected)?;
+        fs::write(selected.join("track.mp3"), "audio")?;
+        let (mut monitor, mut events) = Monitor::new()?;
+        monitor.register("test", &root, "incoming")?;
+
+        fs::write(selected.join("track.LrC"), "first line")?;
+        receive(&mut events, Some("incoming/track.mp3"))
+            .await
+            .context("create lyrics")?;
+        fs::remove_file(selected.join("track.LrC"))?;
+        receive(&mut events, Some("incoming/track.mp3"))
+            .await
+            .context("remove lyrics")?;
+
+        let staged = root.join("staged");
+        fs::create_dir(&staged)?;
+        fs::write(staged.join("import.flac"), "audio")?;
+        fs::rename(&staged, selected.join("album"))?;
+        receive(&mut events, Some("incoming/album")).await?;
+
+        fs::rename(&selected, root.join("old"))?;
+        receive(&mut events, None).await?;
+        fs::create_dir(&selected)?;
+        fs::write(selected.join("during-gap.mp3"), "audio")?;
+        receive(&mut events, None).await?;
+        fs::write(selected.join("after-attach.mp3"), "audio")?;
+        receive(&mut events, Some("incoming/after-attach.mp3")).await?;
+
+        drop(monitor);
+        assert!(events.recv().await.is_none());
+        Ok(())
+    }
+
+    async fn receive(events: &mut MonitorEvents, path: Option<&str>) -> Result<()> {
+        timeout(Duration::from_secs(8), async {
+            while let Some(batch) = events.recv().await {
+                if batch
+                    .iter()
+                    .any(|event| event.source_id == "test" && event.path.as_deref() == path)
+                {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("monitor closed");
+        })
+        .await
+        .with_context(|| format!("waiting for watch path {path:?}"))?
+    }
+}

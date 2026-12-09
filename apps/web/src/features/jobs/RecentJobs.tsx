@@ -64,6 +64,7 @@ export function RecentJobs({ selectedId, onSelect }: RecentJobsProps) {
                   </Text>
                   <Text size="xs" c="dimmed">
                     {format.relativeTime(job.created_at)} · {t('recent.processed', { count: processedCount(job) })}
+                    {job.origin ? ` · ${t(`origin.trigger.${job.origin.trigger}`)}` : null}
                   </Text>
                 </Stack>
               </UnstyledButton>

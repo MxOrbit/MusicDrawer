@@ -32,6 +32,12 @@ pub struct Intent {
     parent: String,
 }
 
+impl Intent {
+    pub(crate) fn output_identity(&self) -> &FileIdentity {
+        self.movement.output_identity()
+    }
+}
+
 fn suffix<'a>(anchor: &str, parent: &'a str) -> Result<impl Iterator<Item = &'a str>> {
     ensure!(
         parent.is_empty() || split_path(parent).is_some(),

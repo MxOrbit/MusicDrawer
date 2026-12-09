@@ -48,6 +48,12 @@ pub struct Intent {
     media: Media,
 }
 
+impl Intent {
+    pub(crate) fn output_identity(&self) -> &FileIdentity {
+        &self.audio.identity
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct FileMove {
     source: String,
@@ -77,7 +83,7 @@ impl FileIdentity {
     }
 
     #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-    fn of(stat: &Stat) -> Option<Self> {
+    pub(super) fn of(stat: &Stat) -> Option<Self> {
         (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(Self {
             device: stat.st_dev as u64,
             inode: stat.st_ino as u64,
@@ -532,12 +538,17 @@ fn apply_move(
             Some(target),
             &intent.audio.destination,
         )?;
+        // Other LRC extension spellings can occupy the destination on case-sensitive filesystems.
+        if !sidecars.destination_lyrics.is_empty()
+            && (intent.lyrics.is_none() || lyric_position == Position::Ready)
+        {
+            return Ok(blocked("destination_exists"));
+        }
         if let Some(plan) = &intent.lyrics {
             if lyric_position == Position::Ready
                 && (sidecars.source_shared
                     || sidecars.destination_shared
-                    || sidecars.source_lyrics.as_slice() != [plan.source.as_str()]
-                    || !sidecars.destination_lyrics.is_empty())
+                    || sidecars.source_lyrics.as_slice() != [plan.source.as_str()])
             {
                 return Ok(blocked("lyrics_conflict"));
             }
@@ -549,8 +560,6 @@ fn apply_move(
             {
                 return Ok(blocked("lyrics_conflict"));
             }
-        } else if !sidecars.destination_lyrics.is_empty() {
-            return Ok(blocked("destination_exists"));
         } else if !sidecars.source_lyrics.is_empty() && !sidecars.source_shared {
             return Ok(blocked("lyrics_conflict"));
         }

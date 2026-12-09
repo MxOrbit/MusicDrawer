@@ -57,6 +57,60 @@ macro_rules! write_item {
     }};
 }
 
+macro_rules! insert_job {
+    ($conn:expr, $job:expr, $root_key:expr) => {{
+        let job = $job;
+        sqlx::query(
+            "INSERT INTO jobs (
+                id, kind, directory, options, created_at, status, reason, root_key,
+                tagging, selection, archive, origin
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(&job.id)
+        .bind(match job.kind {
+            JobKind::Scan => "scan",
+            JobKind::Rename => "rename",
+            JobKind::Tag => "tag",
+            JobKind::ArchiveTracks => "archive_tracks",
+        })
+        .bind(&job.directory)
+        .bind(serde_json::to_string(&job.options)?)
+        .bind(job.created_at)
+        .bind(status_name(job.status))
+        .bind(job.reason.as_deref())
+        .bind($root_key)
+        .bind(serde_json::to_string(&job.tagging)?)
+        .bind(
+            job.selection
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
+        .bind(
+            job.archive
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
+        .bind(job.origin.as_ref().map(serde_json::to_string).transpose()?)
+        .execute($conn)
+        .await?;
+    }};
+}
+
+macro_rules! finish_intent {
+    ($conn:expr, $id:expr, $item:expr) => {{
+        write_item!($conn, $id, $item);
+        sqlx::query("DELETE FROM file_intents WHERE job_id = $1 AND path = $2")
+            .bind($id)
+            .bind(&$item.path)
+            .execute($conn)
+            .await?;
+    }};
+}
+
+mod sources;
+
 impl Store {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = match url.split_once(':').map(|(scheme, _)| scheme) {
@@ -89,41 +143,9 @@ impl Store {
     }
 
     async fn insert_job(&self, job: &Job, root_key: Option<&str>) -> Result<()> {
-        let tagging = serde_json::to_string(&job.tagging)?;
-        let selection = job
-            .selection
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-        let archive = job
-            .archive
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            sqlx::query(
-                "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key, tagging, selection, archive)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-            )
-            .bind(&job.id)
-            .bind(match job.kind {
-                JobKind::Scan => "scan",
-                JobKind::Rename => "rename",
-                JobKind::Tag => "tag",
-                JobKind::ArchiveTracks => "archive_tracks",
-            })
-            .bind(&job.directory)
-            .bind(serde_json::to_string(&job.options)?)
-            .bind(job.created_at)
-            .bind(status_name(job.status))
-            .bind(job.reason.as_deref())
-            .bind(root_key)
-            .bind(tagging)
-            .bind(selection)
-            .bind(archive)
-            .execute(&mut *tx)
-            .await?;
+            insert_job!(&mut *tx, job, root_key);
             tx.commit().await?;
             Ok(())
         })
@@ -131,7 +153,8 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<Job>> {
         self.read_jobs(
-            "SELECT id, kind, directory, options, tagging, archive, CAST(NULL AS TEXT) AS selection,
+            "SELECT id, kind, directory, options, tagging, archive, origin,
+                    CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs ORDER BY created_at DESC, id DESC LIMIT 100",
         )
@@ -161,7 +184,8 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, options, tagging, archive, CAST(NULL AS TEXT) AS selection,
+            "SELECT id, kind, directory, options, tagging, archive, origin,
+                    CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs WHERE id = $1",
             id,
@@ -313,12 +337,7 @@ impl Store {
     pub async fn complete_intent(&self, id: &str, item: &JobItem) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            write_item!(&mut *tx, id, item);
-            sqlx::query("DELETE FROM file_intents WHERE job_id = $1 AND path = $2")
-                .bind(id)
-                .bind(&item.path)
-                .execute(&mut *tx)
-                .await?;
+            finish_intent!(&mut *tx, id, item);
             tx.commit().await?;
             Ok(())
         })
@@ -350,6 +369,7 @@ where
     let tagging: Option<&str> = row.try_get("tagging")?;
     let selection: Option<&str> = row.try_get("selection")?;
     let archive: Option<&str> = row.try_get("archive")?;
+    let origin: Option<&str> = row.try_get("origin")?;
     Ok(Job {
         id: row.try_get("id")?,
         kind: enum_value(row.try_get("kind")?)?,
@@ -361,6 +381,7 @@ where
             .unwrap_or_default(),
         selection: selection.map(serde_json::from_str).transpose()?,
         archive: archive.map(serde_json::from_str).transpose()?,
+        origin: origin.map(serde_json::from_str).transpose()?,
         created_at: row.try_get("created_at")?,
         status: enum_value(row.try_get("status")?)?,
         reason: row.try_get("reason")?,

@@ -1,0 +1,49 @@
+.panel {
+  padding: var(--mantine-spacing-lg);
+  background: var(--md-surface);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.entry {
+  padding: var(--mantine-spacing-md) 0;
+}
+
+.entry + .entry {
+  border-top: 1px solid var(--md-rule);
+}
+
+.entryText {
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+
+.path,
+.pathInput {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-lg);
+  margin: var(--mantine-spacing-xs) 0 0;
+}
+
+.facts dt {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--md-ink-muted);
+}
+
+.facts dd {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}

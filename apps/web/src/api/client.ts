@@ -1,7 +1,7 @@
 import createClient from 'openapi-fetch';
 import { apiErrorFrom } from './errors';
 import type { paths } from './schema';
-import type { Job, JobItem, ReasonCounts } from './types';
+import type { Job, JobItem, ReasonCounts, Source, SourceConfig } from './types';
 
 export const MAX_ITEMS_PER_REQUEST = 500;
 
@@ -50,6 +50,29 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
       return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
+    },
+
+    async listSources(signal?: AbortSignal): Promise<Source[]> {
+      return unwrap(await client.GET('/api/sources', { signal }));
+    },
+
+    async createSource(body: SourceConfig): Promise<Source> {
+      return unwrap(await client.POST('/api/sources', { body }));
+    },
+
+    async updateSource(id: string, body: SourceConfig): Promise<Source> {
+      return unwrap(await client.PUT('/api/sources/{id}', { params: { path: { id } }, body }));
+    },
+
+    async deleteSource(id: string): Promise<void> {
+      const result = await client.DELETE('/api/sources/{id}', { params: { path: { id } } });
+      if (!result.response.ok) {
+        throw apiErrorFrom(result.response.status, result.error);
+      }
+    },
+
+    async scanSource(id: string): Promise<Job> {
+      return unwrap(await client.POST('/api/sources/{id}/scan', { params: { path: { id } } }));
     },
 
     async fetchAllJobItems(

@@ -5,6 +5,8 @@ use crate::infrastructure::filesystem::identity;
 
 const SOURCE: &str = "in/track.FlAc";
 const TARGET: &str = "out/artist/loose/track.FlAc";
+const SOURCE_LYRICS: &str = "in/track.LrC";
+const TARGET_LYRICS: &str = "out/artist/loose/track.lrc";
 
 fn options() -> ArchiveOptions {
     ArchiveOptions {
@@ -21,7 +23,7 @@ fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
     fs::create_dir(root.join("in"))?;
     fs::create_dir(root.join("out"))?;
     fs::write(root.join(SOURCE), b"audio")?;
-    fs::write(root.join("in/track.LrC"), b"lyrics")?;
+    fs::write(root.join(SOURCE_LYRICS), b"lyrics")?;
     Ok((temp, root))
 }
 
@@ -155,28 +157,65 @@ fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
 }
 
 #[test]
-fn collisions_before_and_after_one_move_report_the_observed_audio_path() -> Result<()> {
+fn collisions_before_either_move_report_the_source_audio_path() -> Result<()> {
     let (_temp, root) = fixture()?;
     let intent = plan(&root, &options())?;
     let dest = root.join("out/artist/loose");
     fs::create_dir_all(&dest)?;
-    for name in ["track.FlAc", "track.lrC"] {
+    for name in ["track.FlAc", "track.lrc", "track.lrC"] {
         symlink("missing", dest.join(name))?;
+        let planned = done(prepare_path(&root, SOURCE, &options())?);
         let blocked = apply(&root, &intent)?;
-        assert_eq!(blocked.reason.as_deref(), Some("destination_exists"));
-        assert_eq!(blocked.actual_path, SOURCE);
+        for item in [planned, blocked] {
+            assert_eq!(item.status, ItemStatus::Skipped, "{name}");
+            assert_eq!(item.reason.as_deref(), Some("destination_exists"), "{name}");
+            assert_eq!(item.actual_path, SOURCE, "{name}");
+        }
         assert_eq!(fs::read_link(dest.join(name))?, Path::new("missing"));
-        assert_eq!(fs::read(root.join("in/track.LrC"))?, b"lyrics");
+        assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
+        assert_eq!(fs::read(root.join(SOURCE_LYRICS))?, b"lyrics");
         fs::remove_file(dest.join(name))?;
     }
-    fs::rename(root.join(SOURCE), root.join(TARGET))?;
-    fs::write(dest.join("track.lrc"), b"existing")?;
-    let blocked = apply(&root, &intent)?;
-    assert_eq!(blocked.reason.as_deref(), Some("archive_incomplete"));
-    assert_eq!(blocked.actual_path, TARGET);
-    assert_eq!(fs::read(dest.join("track.lrc"))?, b"existing");
-    fs::remove_file(dest.join("track.lrc"))?;
-    assert_eq!(apply(&root, &intent)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
+fn collisions_after_either_move_report_the_observed_audio_path() -> Result<()> {
+    for (audio_moved, collision) in [
+        (true, "track.lrc"),
+        (true, "track.lrC"),
+        (false, "track.FlAc"),
+    ] {
+        let (_temp, root) = fixture()?;
+        let intent = plan(&root, &options())?;
+        let dest = root.join("out/artist/loose");
+        fs::create_dir_all(&dest)?;
+        let (audio, lyrics) = if audio_moved {
+            fs::rename(root.join(SOURCE), root.join(TARGET))?;
+            (TARGET, SOURCE_LYRICS)
+        } else {
+            fs::rename(root.join(SOURCE_LYRICS), root.join(TARGET_LYRICS))?;
+            (SOURCE, TARGET_LYRICS)
+        };
+        let collision = dest.join(collision);
+        fs::write(&collision, b"existing")?;
+        let blocked = apply(&root, &intent)?;
+        assert_eq!(blocked.status, ItemStatus::Failed);
+        assert_eq!(blocked.reason.as_deref(), Some("archive_incomplete"));
+        assert_eq!(blocked.actual_path, audio);
+        assert_eq!(fs::read(root.join(audio))?, b"audio");
+        assert_eq!(fs::read(root.join(lyrics))?, b"lyrics");
+        assert_eq!(fs::read(&collision)?, b"existing");
+
+        fs::remove_file(collision)?;
+        let recovered = apply(&root, &intent)?;
+        assert_eq!(recovered.status, ItemStatus::Updated);
+        assert_eq!(recovered.actual_path, TARGET);
+        assert_eq!(fs::read(root.join(TARGET))?, b"audio");
+        assert_eq!(fs::read(root.join(TARGET_LYRICS))?, b"lyrics");
+        assert!(!root.join(SOURCE).exists());
+        assert!(!root.join(SOURCE_LYRICS).exists());
+    }
     Ok(())
 }
 

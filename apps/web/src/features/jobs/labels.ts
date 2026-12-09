@@ -16,7 +16,7 @@ export function errorLabel(t: TFunction, error: ApiError): string {
     : t(`errors.${error.code}`, { defaultValue: t('errors.unknown', { code: error.code }) });
 }
 
-const SCAN_REASONS = ['read_failed', 'discovery_failed'];
+const SCAN_REASONS = ['read_failed', 'discovery_failed', 'source_file_changed'];
 
 const RENAME_REASONS = [
   'missing_tags',

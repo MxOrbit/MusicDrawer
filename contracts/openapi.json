@@ -303,6 +303,228 @@
           }
         }
       }
+    },
+    "/api/sources": {
+      "get": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Source"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Source"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/{id}": {
+      "put": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Source"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Source deleted"
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/scan": {
+      "post": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "scan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -378,6 +600,27 @@
                 "$ref": "#/components/schemas/TaggingOptions"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DailySchedule": {
+        "type": "object",
+        "required": [
+          "time",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "time": {
+            "type": "string",
+            "description": "Local wall time, in HH:MM."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone. Defaults to UTC."
           }
         },
         "additionalProperties": false
@@ -471,6 +714,16 @@
           "options": {
             "$ref": "#/components/schemas/RenameOptions"
           },
+          "origin": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobOrigin"
+              }
+            ]
+          },
           "reason": {
             "type": [
               "string",
@@ -548,6 +801,21 @@
           "tag",
           "archive_tracks"
         ]
+      },
+      "JobOrigin": {
+        "type": "object",
+        "required": [
+          "source_id",
+          "trigger"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Trigger"
+          }
+        }
       },
       "JobStatus": {
         "type": "string",
@@ -647,6 +915,127 @@
         },
         "additionalProperties": false
       },
+      "Source": {
+        "type": "object",
+        "required": [
+          "id",
+          "config",
+          "revision"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/SourceConfig"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SourceAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scan"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tagging",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tag"
+                ]
+              },
+              "tagging": {
+                "$ref": "#/components/schemas/TaggingOptions"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "options",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rename"
+                ]
+              },
+              "options": {
+                "$ref": "#/components/schemas/RenameOptions"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "archive",
+              "kind"
+            ],
+            "properties": {
+              "archive": {
+                "$ref": "#/components/schemas/ArchiveOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive_tracks"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "SourceConfig": {
+        "type": "object",
+        "required": [
+          "directory"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/SourceAction"
+          },
+          "directory": {
+            "type": "string",
+            "description": "Directory relative to the library root. Empty selects the root."
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DailySchedule"
+              }
+            ]
+          },
+          "watch": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "TagSelection": {
         "oneOf": [
           {
@@ -706,6 +1095,14 @@
             "default": false
           }
         }
+      },
+      "Trigger": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "watch",
+          "schedule"
+        ]
       }
     }
   }

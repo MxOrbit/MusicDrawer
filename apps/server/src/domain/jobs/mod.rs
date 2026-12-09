@@ -70,6 +70,8 @@ pub struct Job {
     pub tagging: TaggingOptions,
     #[serde(default)]
     pub archive: Option<ArchiveOptions>,
+    #[serde(default)]
+    pub origin: Option<crate::domain::sources::JobOrigin>,
     // The stored input can contain thousands of paths. Progress messages only
     // carry the job snapshot; the worker loads selection from durable storage.
     #[serde(skip)]

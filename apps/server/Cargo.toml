@@ -11,7 +11,9 @@ axum = "0.8"
 base64 = "0.22"
 blake3 = "1"
 httpdate = "1"
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 lofty = "0.24"
+notify = "8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "query", "json", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustix = { version = "1.1", features = ["fs"] }

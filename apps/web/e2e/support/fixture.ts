@@ -36,6 +36,9 @@ export const ARCHIVE_FIXTURE = {
   picksArtists: { one: 'Pick Artist 1', two: 'Pick Artist 2' },
 } as const;
 
+/** A folder only the sources spec uses. Its source runs a scan, so no file changes. */
+export const SOURCE_FIXTURE = { directory: 'Intake', files: 3 } as const;
+
 export const EXPECTED_RENAME = {
   updated: TITLED_FILES + COLLISION_PAIRS,
   skipped: UNTAGGED_FILES + COLLISION_PAIRS,
@@ -119,6 +122,11 @@ export function writeFixtureLibrary(musicRoot: string): void {
     writeFileSync(join(singles, single.file), wavFile({ artist: FIXTURE_ARTIST, title: single.title }, SINGLE_DURATION_MS));
   }
   writeArchiveFixture(musicRoot);
+  const intake = join(musicRoot, SOURCE_FIXTURE.directory);
+  mkdirSync(intake, { recursive: true });
+  for (let index = 0; index < SOURCE_FIXTURE.files; index += 1) {
+    writeFileSync(join(intake, `intake-${index}.wav`), wavFile({ artist: 'Intake Band', title: `Intake ${index}` }));
+  }
   for (let index = 0; index < BROKEN_FILES; index += 1) {
     writeFileSync(join(inbox, `broken-${index}.mp3`), 'not audio');
   }
