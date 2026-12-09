@@ -1,0 +1,242 @@
+use crate::{
+    application::Application,
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions},
+        media::Media,
+        organization::valid_template,
+    },
+    infrastructure::discovery,
+};
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::StatusCode,
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::get,
+};
+use serde::{Deserialize, Serialize};
+use std::{convert::Infallible, path::PathBuf, time::Duration};
+use tokio::task::spawn_blocking;
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+use utoipa::{IntoParams, OpenApi, ToSchema};
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateJob {
+    kind: JobKind,
+    #[serde(default)]
+    directory: String,
+    #[serde(default)]
+    options: RenameOptions,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct DirectoryQuery {
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Directories {
+    path: String,
+    directories: Vec<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ItemsQuery {
+    offset: Option<u32>,
+    limit: Option<u32>,
+    reason: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ErrorBody {
+    code: String,
+}
+
+struct ApiError(StatusCode, &'static str);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(ErrorBody {
+                code: self.1.to_owned(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+fn internal(err: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%err, "request failed");
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+}
+
+async fn lookup(app: &Application, id: &str) -> Result<Job, ApiError> {
+    app.store
+        .get(id)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
+}
+
+#[utoipa::path(get, path="/api/directories", params(DirectoryQuery), responses(
+    (status=200, body=Directories), (status=400, body=ErrorBody)))]
+async fn directories(
+    State(app): State<Application>,
+    query: Result<Query<DirectoryQuery>, QueryRejection>,
+) -> Result<Json<Directories>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
+    let root = app.root.clone();
+    let path = query.path.clone();
+    let directories = spawn_blocking(move || discovery::directories(&root, &path))
+        .await
+        .map_err(internal)?
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
+    Ok(Json(Directories {
+        path: query.path,
+        directories,
+    }))
+}
+
+#[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
+    (status=202, body=Job), (status=400, body=ErrorBody)))]
+async fn create_job(
+    State(app): State<Application>,
+    input: Result<Json<CreateJob>, JsonRejection>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let Json(input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    if input.kind == JobKind::Rename
+        && (!valid_template(&input.options.album_template)
+            || !valid_template(&input.options.loose_template))
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    }
+    let path = input.directory.clone();
+    let root = app.root.clone();
+    spawn_blocking(move || discovery::resolve_directory(&root, &path))
+        .await
+        .map_err(internal)?
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
+    let job = app
+        .submit(input.kind, input.directory, input.options)
+        .await
+        .map_err(internal)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[utoipa::path(get, path="/api/jobs", responses((status=200, body=Vec<Job>)))]
+async fn jobs(State(app): State<Application>) -> Result<Json<Vec<Job>>, ApiError> {
+    Ok(Json(app.store.list().await.map_err(internal)?))
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}", params(("id"=String, Path)), responses(
+    (status=200, body=Job), (status=404, body=ErrorBody)))]
+async fn job(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<Job>, ApiError> {
+    Ok(Json(lookup(&app, &id).await?))
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/items", params(("id"=String, Path), ItemsQuery), responses(
+    (status=200, body=Vec<JobItem>), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+async fn items(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    query: Result<Query<ItemsQuery>, QueryRejection>,
+) -> Result<Json<Vec<JobItem>>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_page_size"));
+    }
+    lookup(&app, &id).await?;
+    Ok(Json(
+        app.store
+            .items(
+                &id,
+                query.offset.unwrap_or_default(),
+                limit,
+                query.reason.as_deref(),
+            )
+            .await
+            .map_err(internal)?,
+    ))
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/events", params(("id"=String, Path)), responses(
+    (status=200, description="Named job events contain durable JSON job snapshots. The stream ends at a terminal state.", content_type="text/event-stream", body=String),
+    (status=404, body=ErrorBody)))]
+async fn events(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let first = lookup(&app, &id).await?;
+    let stream = async_stream::stream! {
+        let mut current = first;
+        let mut last = None;
+        loop {
+            if Some(&current) != last.as_ref() {
+                let Ok(event) = Event::default().event("job").json_data(&current) else { break };
+                yield Ok::<_, Infallible>(event);
+                if current.status.is_terminal() { break; }
+                last = Some(current);
+            }
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            match lookup(&app, &id).await {
+                Ok(job) => current = job,
+                Err(_) => break,
+            }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(directories, create_job, jobs, job, items, events),
+    components(schemas(
+        CreateJob,
+        Directories,
+        ErrorBody,
+        Job,
+        JobItem,
+        Media,
+        JobKind,
+        JobStatus,
+        ItemStatus,
+        RenameOptions
+    )),
+    info(title = "MusicDrawer", version = "0.1.0")
+)]
+pub struct ApiDoc;
+
+pub fn router(app: Application, assets: PathBuf) -> Router {
+    let api = Router::new()
+        .route("/directories", get(directories))
+        .route("/jobs", get(jobs).post(create_job))
+        .route("/jobs/{id}", get(job))
+        .route("/jobs/{id}/items", get(items))
+        .route("/jobs/{id}/events", get(events))
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found") });
+    Router::new()
+        .nest("/api", api)
+        .fallback_service(
+            ServeDir::new(&assets).fallback(ServeFile::new(assets.join("index.html"))),
+        )
+        .layer(TraceLayer::new_for_http())
+        .with_state(app)
+}

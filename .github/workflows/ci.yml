@@ -1,0 +1,97 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  code-and-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Verify generated API contracts
+        run: |
+          cargo run --locked --bin export-openapi > contracts/openapi.json
+          pnpm web:api-types
+          git ls-files --error-unmatch contracts/openapi.json apps/web/src/api/schema.d.ts
+          git diff --exit-code -- contracts/openapi.json apps/web/src/api/schema.d.ts
+      - run: pnpm web:test
+      - run: pnpm web:build
+      - run: pnpm --filter @musicdrawer/web exec playwright install --with-deps chromium
+      - run: pnpm web:e2e
+
+  storage:
+    name: Storage (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: SQLite
+          - backend: PostgreSQL
+            postgres: true
+            url: postgresql://musicdrawer:musicdrawer@127.0.0.1:5432/musicdrawer_test?sslmode=disable
+          - backend: PgBouncer tracking enabled
+            postgres: true
+            tracking: '100'
+            url: postgresql://musicdrawer:musicdrawer@127.0.0.1:6432/musicdrawer_test?sslmode=disable&statement-cache-capacity=100
+          - backend: PgBouncer tracking disabled
+            postgres: true
+            tracking: '0'
+            url: postgresql://musicdrawer:musicdrawer@127.0.0.1:6432/musicdrawer_test?sslmode=disable&statement-cache-capacity=0
+    services:
+      postgres:
+        image: ${{ matrix.postgres && 'postgres:18.4' || '' }}
+        env:
+          POSTGRES_USER: musicdrawer
+          POSTGRES_PASSWORD: musicdrawer
+          POSTGRES_DB: musicdrawer_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U musicdrawer -d musicdrawer_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Start PgBouncer in transaction mode
+        if: matrix.tracking != ''
+        env:
+          MAX_PREPARED_STATEMENTS: ${{ matrix.tracking }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libevent-dev libssl-dev pkg-config postgresql-client
+          bash scripts/ci-pgbouncer.sh "$MAX_PREPARED_STATEMENTS"
+      - name: Run storage contract
+        env:
+          MUSICDRAWER_TEST_POSTGRES_URL: ${{ matrix.url }}
+        run: |
+          if [[ -z "$MUSICDRAWER_TEST_POSTGRES_URL" ]]; then
+            unset MUSICDRAWER_TEST_POSTGRES_URL
+          fi
+          cargo test --locked --test storage
+
+  container:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build --tag musicdrawer:ci .
+      - name: Smoke test the image defaults
+        run: |
+          container=$(docker run -d --volume /data -p 127.0.0.1::3000 musicdrawer:ci)
+          trap 'docker logs "$container"; docker rm -fv "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 3000/tcp)
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
+            "http://$address/" -o "$RUNNER_TEMP/musicdrawer.html"
+          docker exec "$container" cat /app/web/index.html | cmp "$RUNNER_TEMP/musicdrawer.html" -
+          docker exec "$container" sh -ec 'test "$(id -u)" -eq 10001 && test -w /data && test -s /data/musicdrawer.db'

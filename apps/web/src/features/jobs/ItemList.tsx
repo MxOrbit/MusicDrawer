@@ -1,0 +1,218 @@
+import { Alert, Button, Checkbox, Group, Loader, Text } from '@mantine/core';
+import { IconArrowBackUp } from '@tabler/icons-react';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useMemo, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { currentPath, hasMetadata, type Job, type JobItem, type JobKind } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { splitFilePath } from '../library/paths';
+import classes from './ItemList.module.css';
+import { reasonLabel, tagFieldLabel } from './labels';
+import { useJobItems } from './queries';
+import { ItemStatusBadge } from './StatusBadge';
+import type { Selection } from './useSelection';
+
+const ESTIMATED_ROW_HEIGHT = 88;
+const PREFETCH_DISTANCE = 20;
+
+interface ItemListProps {
+  job: Job;
+  reason: string;
+  selection: Selection;
+  onToggle: (item: JobItem) => void;
+  onRangeSelect: (items: JobItem[]) => void;
+}
+
+export function ItemList({ job, reason, selection, onToggle, onRangeSelect }: ItemListProps) {
+  const { t } = useTranslation();
+  const query = useJobItems(job.id, reason);
+  const items = useMemo(() => (query.data?.pages ?? []).flat(), [query.data]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const lastToggledIndex = useRef<number | null>(null);
+
+  const virtualizer = useWindowVirtualizer({
+    count: items.length,
+    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    overscan: 8,
+    scrollMargin: listRef.current?.offsetTop ?? 0,
+    getItemKey: (index) => items[index]?.path ?? index,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const lastVisibleIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && lastVisibleIndex >= items.length - PREFETCH_DISTANCE) {
+      void fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, lastVisibleIndex, items.length]);
+
+  function handleToggle(index: number, shiftKey: boolean) {
+    const item = items[index];
+    if (item === undefined) {
+      return;
+    }
+    const anchor = lastToggledIndex.current;
+    lastToggledIndex.current = index;
+    if (shiftKey && anchor !== null) {
+      const [from, to] = anchor < index ? [anchor, index] : [index, anchor];
+      onRangeSelect(items.slice(from, to + 1));
+    } else {
+      onToggle(item);
+    }
+  }
+
+  if (query.isPending) {
+    return (
+      <Group justify="center" p="xl">
+        <Loader size="sm" />
+      </Group>
+    );
+  }
+  if (query.isError) {
+    return (
+      <Alert color="red" role="alert">
+        <Group justify="space-between">
+          <Text size="sm">{t('files.loadFailed')}</Text>
+          <Button size="compact-sm" variant="default" onClick={() => void query.refetch()}>
+            {t('files.retry')}
+          </Button>
+        </Group>
+      </Alert>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <Text c="dimmed" size="sm" py="lg">
+        {job.status === 'queued' || job.status === 'running' ? t('detail.waiting') : t('files.empty')}
+      </Text>
+    );
+  }
+
+  return (
+    <div>
+      <div
+        ref={listRef}
+        role="list"
+        aria-label={t('files.list')}
+        className={classes.list}
+        style={{ height: virtualizer.getTotalSize() }}
+      >
+        {virtualItems.map((virtualRow) => {
+          const item = items[virtualRow.index];
+          if (item === undefined) {
+            return null;
+          }
+          return (
+            <div
+              key={virtualRow.key}
+              ref={virtualizer.measureElement}
+              data-index={virtualRow.index}
+              role="listitem"
+              className={classes.row}
+              style={{ transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)` }}
+            >
+              <ItemRow
+                item={item}
+                kind={job.kind}
+                selected={selection.has(item.path)}
+                onToggle={(shiftKey) => handleToggle(virtualRow.index, shiftKey)}
+              />
+            </div>
+          );
+        })}
+      </div>
+      {hasNextPage ? (
+        <Group justify="center" mt="md">
+          <Button variant="default" loading={isFetchingNextPage} onClick={() => void fetchNextPage()}>
+            {isFetchingNextPage ? t('files.loadingMore') : t('files.loadMore')}
+          </Button>
+        </Group>
+      ) : null}
+    </div>
+  );
+}
+
+interface ItemRowProps {
+  item: JobItem;
+  kind: JobKind;
+  selected: boolean;
+  onToggle: (shiftKey: boolean) => void;
+}
+
+function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const original = splitFilePath(item.path);
+  const current = splitFilePath(currentPath(item));
+  const previousName = current.name === original.name ? null : original.name;
+  const media = item.media ?? null;
+  const artistAndTitle = [media?.artist, media?.title].filter((part): part is string => !!part).join(' — ');
+  const albumAndTrack = [
+    media?.album,
+    media?.track === null || media?.track === undefined ? null : t('files.track', { track: media.track }),
+  ]
+    .filter((part): part is string => !!part)
+    .join(' · ');
+
+  return (
+    <div className={classes.item} data-selected={selected || undefined}>
+      <Checkbox
+        className={classes.check}
+        checked={selected}
+        onChange={() => undefined}
+        onClick={(event) => onToggle(event.shiftKey)}
+        aria-label={t('files.selectFile', { name: current.name })}
+      />
+      <div className={classes.file}>
+        <span className={classes.name} title={currentPath(item)}>
+          {current.name}
+        </span>
+        {previousName === null ? null : (
+          <span className={classes.renamed} title={item.path}>
+            <IconArrowBackUp size={14} aria-hidden />
+            <span>{t('files.previousName', { name: previousName })}</span>
+          </span>
+        )}
+        {current.directory === '' ? null : (
+          <span className={classes.directory} title={current.directory}>
+            {current.directory}
+          </span>
+        )}
+      </div>
+      <div className={classes.outcome}>
+        <ItemStatusBadge status={item.status} kind={kind} />
+        {item.reason ? <span className={classes.reason}>{reasonLabel(t, item.reason)}</span> : null}
+        {item.missing.length > 0 ? (
+          <span className={classes.missing}>
+            {item.missing.map((field) => (
+              <span key={field} className={classes.missingField}>
+                {t('files.missingField', { field: tagFieldLabel(t, field) })}
+              </span>
+            ))}
+          </span>
+        ) : null}
+      </div>
+      <div className={classes.media}>
+        {!hasMetadata(media) || media === null ? (
+          <span className={classes.muted}>{t('files.noTags')}</span>
+        ) : (
+          <>
+            {artistAndTitle === '' ? null : <span className={classes.mediaTitle}>{artistAndTitle}</span>}
+            {albumAndTrack === '' ? null : <span className={classes.muted}>{albumAndTrack}</span>}
+            <span className={classes.muted}>
+              {[
+                media.has_cover ? t('files.cover') : null,
+                media.lyrics_bytes === null || media.lyrics_bytes === undefined
+                  ? null
+                  : t('files.lyrics', { size: format.bytes(media.lyrics_bytes) }),
+              ]
+                .filter((part) => part !== null)
+                .join(' · ')}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,53 @@
+.summary {
+  padding: var(--mantine-spacing-lg);
+  background: var(--md-surface);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  margin: var(--mantine-spacing-md) 0 0;
+}
+
+.facts dt {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--md-ink-muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.path {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  gap: 0;
+  margin: var(--mantine-spacing-lg) 0 0;
+  border-top: 1px solid var(--md-rule);
+}
+
+.tile {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0 0;
+}
+
+.tileLabel {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--md-ink-muted);
+}
+
+.tileValue {
+  margin: 0;
+  font-family: var(--mantine-font-family-headings);
+  font-size: var(--mantine-font-size-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

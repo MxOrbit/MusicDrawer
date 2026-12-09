@@ -1,0 +1,30 @@
+.listing {
+  min-height: 6rem;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-surface);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.list li + li {
+  border-top: 1px solid var(--md-rule);
+}
+
+.entry {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  width: 100%;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.entry:hover,
+.entry:focus-visible {
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+}

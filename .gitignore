@@ -1,0 +1,11 @@
+/.idea
+/.codex
+/.claude
+/.kiro
+/target/
+/node_modules/
+/apps/web/node_modules/
+/apps/web/dist/
+/apps/web/test-results/
+/apps/web/playwright-report/
+/musicdrawer.db*

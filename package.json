@@ -1,0 +1,16 @@
+{
+  "name": "musicdrawer",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "web:dev": "pnpm --filter @musicdrawer/web dev",
+    "web:build": "pnpm --filter @musicdrawer/web build",
+    "web:typecheck": "pnpm --filter @musicdrawer/web typecheck",
+    "web:test": "pnpm --filter @musicdrawer/web test",
+    "web:e2e": "pnpm --filter @musicdrawer/web e2e",
+    "web:api-types": "pnpm --filter @musicdrawer/web api:types"
+  }
+}

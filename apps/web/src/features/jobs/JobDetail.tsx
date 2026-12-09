@@ -1,0 +1,163 @@
+import { Alert, Button, Group, Loader, Progress, Stack, Text, Title } from '@mantine/core';
+import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ApiError } from '../../api/errors';
+import { isJobActive, processedCount, type Job } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { FilesPanel } from './FilesPanel';
+import classes from './JobDetail.module.css';
+import { errorLabel, reasonLabel } from './labels';
+import { useJob, useRefreshItemsOnProgress } from './queries';
+import { StatusBadge } from './StatusBadge';
+
+interface JobDetailProps {
+  jobId: string;
+  focusRequested: boolean;
+  onFocused: () => void;
+}
+
+export function JobDetail({ jobId, focusRequested, onFocused }: JobDetailProps) {
+  const { t } = useTranslation();
+  const job = useJob(jobId);
+
+  if (job.data !== undefined) {
+    return <JobWorkspace key={job.data.id} job={job.data} focusRequested={focusRequested} onFocused={onFocused} />;
+  }
+  if (job.isError) {
+    const notFound = job.error instanceof ApiError && job.error.status === 404;
+    return (
+      <Alert color="red" role="alert">
+        <Group justify="space-between">
+          <Text size="sm">
+            {notFound
+              ? t('detail.notFound')
+              : job.error instanceof ApiError
+                ? errorLabel(t, job.error)
+                : t('detail.loadFailed')}
+          </Text>
+          {notFound ? null : (
+            <Button size="compact-sm" variant="default" onClick={() => void job.refetch()}>
+              {t('detail.retry')}
+            </Button>
+          )}
+        </Group>
+      </Alert>
+    );
+  }
+  return (
+    <Group justify="center" p="xl" role="status" aria-label={t('detail.loading')}>
+      <Loader size="sm" />
+    </Group>
+  );
+}
+
+interface CountTileProps {
+  label: string;
+  value: number;
+}
+
+function CountTile({ label, value }: CountTileProps) {
+  const format = useFormatters();
+  return (
+    <div className={classes.tile}>
+      <dt className={classes.tileLabel}>{label}</dt>
+      <dd className={classes.tileValue}>{format.number(value)}</dd>
+    </div>
+  );
+}
+
+interface JobWorkspaceProps {
+  job: Job;
+  focusRequested: boolean;
+  onFocused: () => void;
+}
+
+function JobWorkspace({ job, focusRequested, onFocused }: JobWorkspaceProps) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (focusRequested) {
+      heading.current?.focus();
+      heading.current?.scrollIntoView({ block: 'start' });
+      onFocused();
+    }
+  }, [focusRequested, onFocused]);
+
+  useRefreshItemsOnProgress(job);
+  const active = isJobActive(job);
+
+  return (
+    <Stack gap="lg">
+      <section aria-labelledby="job-heading" className={classes.summary}>
+        <Group justify="space-between" align="flex-start" wrap="wrap">
+          <div>
+            <Title order={2} id="job-heading" tabIndex={-1} ref={heading}>
+              {t(`jobKind.${job.kind}`)}
+            </Title>
+            <Text size="sm" c="dimmed">
+              {t('detail.started', { when: format.dateTime(job.created_at) })}
+            </Text>
+          </div>
+          <StatusBadge status={job.status} />
+        </Group>
+
+        <dl className={classes.facts}>
+          <div>
+            <dt>{t('detail.folder')}</dt>
+            <dd className={classes.path}>{job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`}</dd>
+          </div>
+          {job.kind === 'rename' ? (
+            <>
+              <div>
+                <dt>{t('detail.withAlbum')}</dt>
+                <dd className={classes.path}>{job.options.album_template}</dd>
+              </div>
+              <div>
+                <dt>{t('detail.withoutAlbum')}</dt>
+                <dd className={classes.path}>{job.options.loose_template}</dd>
+              </div>
+            </>
+          ) : null}
+        </dl>
+
+        {job.status === 'failed' ? (
+          <Alert color="red" title={t('detail.failureReason')} role="alert" mt="md">
+            {job.reason ? reasonLabel(t, job.reason) : null}
+          </Alert>
+        ) : null}
+
+        {active ? (
+          <Stack gap={4} mt="md">
+            <Progress value={100} animated aria-label={t('detail.processing')} />
+            <Text size="sm" c="dimmed" role="status">
+              {processedCount(job) === 0
+                ? t('detail.waiting')
+                : t('detail.processedSoFar', { count: processedCount(job) })}
+            </Text>
+          </Stack>
+        ) : null}
+
+        <dl className={classes.tiles}>
+          {job.kind === 'scan' ? (
+            <>
+              <CountTile label={t('counts.filesRead')} value={job.unchanged} />
+              <CountTile label={t('counts.readFailed')} value={job.failed} />
+            </>
+          ) : (
+            <>
+              <CountTile label={t('counts.updated')} value={job.updated} />
+              <CountTile label={t('counts.unchanged')} value={job.unchanged} />
+              <CountTile label={t('counts.skipped')} value={job.skipped} />
+              <CountTile label={t('counts.failed')} value={job.failed} />
+              <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
+            </>
+          )}
+        </dl>
+      </section>
+
+      <FilesPanel job={job} />
+    </Stack>
+  );
+}

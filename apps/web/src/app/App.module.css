@@ -1,0 +1,63 @@
+.header {
+  border-bottom: 1px solid var(--md-rule);
+}
+
+.wordmark {
+  font-size: var(--mantine-font-size-xl);
+  letter-spacing: 0.01em;
+  margin: 0;
+}
+
+.main {
+  padding-top: var(--mantine-spacing-lg);
+  padding-bottom: var(--mantine-spacing-xl);
+}
+
+.main:focus {
+  outline: none;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr);
+  grid-template-areas:
+    'new detail'
+    'recent detail';
+  grid-template-rows: auto 1fr;
+  gap: var(--mantine-spacing-lg);
+  align-items: start;
+}
+
+.newJob {
+  grid-area: new;
+}
+
+.recent {
+  grid-area: recent;
+}
+
+.detail {
+  grid-area: detail;
+  min-width: 0;
+}
+
+.placeholder {
+  margin: 0;
+  padding: var(--mantine-spacing-xl);
+  border: 1px dashed var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  color: var(--md-ink-muted);
+  font-family: var(--mantine-font-family-headings);
+  font-size: var(--mantine-font-size-lg);
+}
+
+@media (max-width: 62em) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'new'
+      'detail'
+      'recent';
+    grid-template-rows: none;
+  }
+}

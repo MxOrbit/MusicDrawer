@@ -1,0 +1,224 @@
+import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
+import { IconClipboardCopy, IconListCheck, IconTagOff, IconX } from '@tabler/icons-react';
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useApi } from '../../api/ApiProvider';
+import { currentPath, isJobActive, processedCount, type Job, type JobItem } from '../../api/types';
+import { useQueryParam } from '../../app/useQueryParam';
+import { useFormatters } from '../../i18n/format';
+import { CopyPathsModal } from './CopyPathsModal';
+import classes from './FilesPanel.module.css';
+import { ItemList } from './ItemList';
+import { filterReasonsFor, reasonLabel } from './labels';
+import { useSelection } from './useSelection';
+
+const ALL_FILES = 'all';
+
+type BulkAction = 'select' | 'copy';
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function FilesPanel({ job }: { job: Job }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const api = useApi();
+  const [reasonParam, setReasonParam] = useQueryParam('reason');
+  const reason = reasonParam ?? '';
+  const { selection, toggle, addMany, replace, clear } = useSelection();
+  const [bulk, setBulk] = useState<{ action: BulkAction; loaded: number } | null>(null);
+  const [message, setMessage] = useState('');
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
+  const bulkController = useRef<AbortController | null>(null);
+
+  useEffect(() => () => bulkController.current?.abort(), []);
+
+  const matchingCount = reason === '' ? processedCount(job) : reason === 'missing_tags' ? job.missing_tags : null;
+  const knownReasons = filterReasonsFor(job.kind);
+  const reasonOptions = reason === '' || knownReasons.includes(reason) ? knownReasons : [...knownReasons, reason];
+
+  async function loadMatching(action: BulkAction, filterReason: string): Promise<JobItem[] | null> {
+    bulkController.current?.abort();
+    const controller = new AbortController();
+    bulkController.current = controller;
+    setBulk({ action, loaded: 0 });
+    setMessage('');
+    try {
+      return await api.fetchAllJobItems(job.id, filterReason === '' ? undefined : filterReason, {
+        signal: controller.signal,
+        onProgress: (loaded) => setBulk({ action, loaded }),
+      });
+    } catch {
+      if (!controller.signal.aborted) {
+        setMessage(t('selection.failed'));
+      }
+      return null;
+    } finally {
+      if (bulkController.current === controller) {
+        bulkController.current = null;
+        setBulk(null);
+      }
+    }
+  }
+
+  async function selectMatching(filterReason: string) {
+    const items = await loadMatching('select', filterReason);
+    if (items !== null) {
+      addMany(items);
+      setMessage(t('selection.selected', { count: items.length }));
+    }
+  }
+
+  async function selectMissingTags() {
+    const items = await loadMatching('select', 'missing_tags');
+    if (items !== null) {
+      replace(items);
+      setReasonParam('missing_tags', { replace: true });
+      setMessage(t('selection.selected', { count: items.length }));
+    }
+  }
+
+  async function copyPaths(paths: string[]) {
+    if (paths.length === 0) {
+      setMessage(t('selection.nothingToCopy'));
+      return;
+    }
+    const text = paths.join('\n');
+    if (await writeClipboard(text)) {
+      setMessage(t('selection.copied', { count: paths.length }));
+    } else {
+      setManualCopyText(text);
+    }
+  }
+
+  async function copyMatching() {
+    const items = await loadMatching('copy', reason);
+    if (items !== null) {
+      await copyPaths(items.map(currentPath));
+    }
+  }
+
+  function cancelBulk() {
+    bulkController.current?.abort();
+  }
+
+  const busy = bulk !== null;
+  const resultsStillChanging = isJobActive(job);
+  const bulkDisabled = busy || resultsStillChanging;
+
+  return (
+    <section aria-labelledby="files-heading" className={classes.panel}>
+      <Title order={3} size="h5" id="files-heading" mb="sm">
+        {t('files.heading')}
+      </Title>
+
+      <Stack gap="sm" className={classes.controls}>
+        <Select
+          label={t('files.filter')}
+          allowDeselect={false}
+          value={reason === '' ? ALL_FILES : reason}
+          onChange={(value) => setReasonParam(value === null || value === ALL_FILES ? null : value, { replace: true })}
+          data={[
+            { value: ALL_FILES, label: t('files.filterAll') },
+            ...reasonOptions.map((option) => ({
+              value: option,
+              label:
+                option === 'missing_tags'
+                  ? `${reasonLabel(t, option)} (${format.number(job.missing_tags)})`
+                  : reasonLabel(t, option),
+            })),
+          ]}
+          comboboxProps={{ withinPortal: true }}
+        />
+
+        <Group gap="xs">
+          {job.kind === 'rename' && job.missing_tags > 0 ? (
+            <Button
+              size="compact-md"
+              leftSection={<IconTagOff size={16} aria-hidden />}
+              disabled={bulkDisabled}
+              onClick={() => void selectMissingTags()}
+            >
+              {t('selection.selectMissingCount', { count: job.missing_tags })}
+            </Button>
+          ) : null}
+          <Button
+            size="compact-md"
+            variant="default"
+            leftSection={<IconListCheck size={16} aria-hidden />}
+            disabled={bulkDisabled}
+            onClick={() => void selectMatching(reason)}
+          >
+            {matchingCount === null
+              ? t('selection.selectMatching')
+              : t('selection.selectMatchingCount', { count: matchingCount })}
+          </Button>
+          <Button
+            size="compact-md"
+            variant="default"
+            leftSection={<IconClipboardCopy size={16} aria-hidden />}
+            disabled={bulkDisabled}
+            onClick={() => void copyMatching()}
+          >
+            {t('selection.copyMatching')}
+          </Button>
+        </Group>
+
+        <Group gap="xs" align="center">
+          <Text size="sm" fw={500}>
+            {selection.size === 0 ? t('selection.none') : t('selection.summary', { count: selection.size })}
+          </Text>
+          <Button
+            size="compact-sm"
+            variant="light"
+            leftSection={<IconClipboardCopy size={14} aria-hidden />}
+            disabled={busy || selection.size === 0}
+            onClick={() => void copyPaths([...selection.values()])}
+          >
+            {t('selection.copySelected')}
+          </Button>
+          <Button
+            size="compact-sm"
+            variant="subtle"
+            leftSection={<IconX size={14} aria-hidden />}
+            disabled={busy || selection.size === 0}
+            onClick={() => {
+              clear();
+              setMessage('');
+            }}
+          >
+            {t('selection.clear')}
+          </Button>
+          {bulk === null ? null : (
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">
+                {t('selection.loading', { loaded: bulk.loaded })}
+              </Text>
+              <Button size="compact-sm" variant="subtle" onClick={cancelBulk}>
+                {t('selection.cancel')}
+              </Button>
+            </Group>
+          )}
+        </Group>
+        <Text size="sm" role="status" aria-live="polite" c="dimmed" mih="1.25rem">
+          {resultsStillChanging && message === '' ? t('selection.waitForJob') : message}
+        </Text>
+      </Stack>
+
+      <ItemList
+        job={job}
+        reason={reason}
+        selection={selection}
+        onToggle={(item) => toggle(item)}
+        onRangeSelect={addMany}
+      />
+      <CopyPathsModal text={manualCopyText} onClose={() => setManualCopyText(null)} />
+    </section>
+  );
+}

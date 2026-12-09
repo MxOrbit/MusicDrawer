@@ -1,0 +1,34 @@
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { writeFixtureLibrary } from './fixture.ts';
+
+const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../..');
+const workDirectory = mkdtempSync(join(tmpdir(), 'musicdrawer-e2e-'));
+const musicRoot = join(workDirectory, 'music');
+writeFixtureLibrary(musicRoot);
+
+const server = spawn('cargo', ['run', '--locked', '--quiet', '--bin', 'musicdrawer'], {
+  cwd: repositoryRoot,
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    MUSIC_ROOT: musicRoot,
+    DATABASE_URL: `sqlite://${join(workDirectory, 'musicdrawer.db')}?mode=rwc`,
+    BIND_ADDR: process.env.E2E_BIND_ADDR ?? '127.0.0.1:3100',
+    STATIC_DIR: join(repositoryRoot, 'apps/web/dist'),
+  },
+});
+
+function shutdown(): void {
+  server.kill('SIGTERM');
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+server.on('exit', (code) => {
+  rmSync(workDirectory, { recursive: true, force: true });
+  process.exit(code ?? 0);
+});

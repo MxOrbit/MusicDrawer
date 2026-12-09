@@ -1,0 +1,22 @@
+.panel {
+  padding: var(--mantine-spacing-lg);
+  background: var(--md-surface);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.controls {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 calc(-1 * var(--mantine-spacing-lg)) var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  background: var(--md-surface);
+  border-bottom: 1px solid var(--md-rule);
+}
+
+@media (max-width: 48em) {
+  .controls {
+    position: static;
+  }
+}

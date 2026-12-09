@@ -1,0 +1,32 @@
+:root[data-mantine-color-scheme='light'] {
+  --mantine-color-body: #f6f3ec;
+  --md-surface: #fffdf9;
+  --md-rule: #d9d2c4;
+  --md-ink-muted: #5c564b;
+}
+
+:root[data-mantine-color-scheme='dark'] {
+  --mantine-color-body: #151417;
+  --md-surface: #1d1c20;
+  --md-rule: #34323a;
+  --md-ink-muted: #a9a3b3;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 1000;
+  padding: 0.5rem 0.75rem;
+  background: var(--md-surface);
+  border: 2px solid var(--mantine-primary-color-filled);
+}
+
+.skip-link:focus {
+  top: 1rem;
+}

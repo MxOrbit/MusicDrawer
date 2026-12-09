@@ -1,0 +1,125 @@
+import { Alert, Button, Group, SegmentedControl, Stack, Text, TextInput, Title } from '@mantine/core';
+import { useDisclosure, useLocalStorage } from '@mantine/hooks';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useApi } from '../../api/ApiProvider';
+import { ApiError } from '../../api/errors';
+import type { Job, JobKind } from '../../api/types';
+import { DirectoryPicker } from '../library/DirectoryPicker';
+import { TemplateFields, getTemplateErrors } from '../organization/TemplateFields';
+import { DEFAULT_RENAME_OPTIONS, parseStoredOptions } from '../organization/templates';
+import { errorLabel } from './labels';
+import { applyJobSnapshot } from './queries';
+import classes from './NewJobPanel.module.css';
+
+const TEMPLATE_STORAGE_KEY = 'musicdrawer.rename-templates';
+
+export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [pickerOpened, picker] = useDisclosure(false);
+  const [kind, setKind] = useState<JobKind>('scan');
+  const [directory, setDirectory] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const [templates, setTemplates] = useLocalStorage({
+    key: TEMPLATE_STORAGE_KEY,
+    defaultValue: DEFAULT_RENAME_OPTIONS,
+    serialize: JSON.stringify,
+    deserialize: parseStoredOptions,
+    getInitialValueInEffect: false,
+  });
+  const templateErrors = getTemplateErrors(templates);
+  const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
+
+  const createJob = useMutation({
+    mutationFn: () =>
+      api.createJob({ kind, directory, options: kind === 'rename' ? templates : undefined }),
+    onSuccess: (job) => {
+      applyJobSnapshot(queryClient, job);
+      void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] });
+      onCreated(job);
+    },
+  });
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setAttempted(true);
+    if (kind === 'rename' && !templatesValid) {
+      return;
+    }
+    createJob.mutate();
+  }
+
+  const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
+
+  return (
+    <section aria-labelledby="new-job-heading" className={classes.panel}>
+      <Title order={2} size="h4" id="new-job-heading" mb="md">
+        {t('newJob.heading')}
+      </Title>
+      <form onSubmit={submit} noValidate>
+        <Stack gap="md">
+          <Stack gap={6}>
+            <Text size="sm" fw={500} id="job-kind-label">
+              {t('newJob.kind')}
+            </Text>
+            <SegmentedControl
+              fullWidth
+              aria-labelledby="job-kind-label"
+              value={kind}
+              onChange={(value) => setKind(value as JobKind)}
+              data={[
+                { value: 'scan', label: t('jobKind.scan') },
+                { value: 'rename', label: t('jobKind.rename') },
+              ]}
+            />
+            <Text size="xs" c="dimmed">
+              {t(`newJob.kindDescription.${kind}`)}
+            </Text>
+          </Stack>
+
+          <Group gap="xs" align="flex-end" wrap="nowrap">
+            <TextInput
+              flex={1}
+              label={t('newJob.directory')}
+              value={directory === '' ? t('directoryPicker.root') : `/${directory}`}
+              readOnly
+              classNames={{ input: classes.pathInput }}
+            />
+            <Button variant="default" onClick={picker.open} aria-haspopup="dialog">
+              {t('newJob.browse')}
+            </Button>
+          </Group>
+
+          {kind === 'rename' ? (
+            <Stack gap="xs">
+              <TemplateFields value={templates} onChange={setTemplates} showErrors={attempted} />
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() => setTemplates(DEFAULT_RENAME_OPTIONS)}
+              >
+                {t('templates.reset')}
+              </Button>
+            </Stack>
+          ) : null}
+
+          {createJob.isError ? (
+            <Alert color="red" role="alert">
+              {failureDetail === null ? t('newJob.failed') : t('newJob.failedWithDetail', { detail: failureDetail })}
+            </Alert>
+          ) : null}
+
+          <Button type="submit" loading={createJob.isPending}>
+            {t(`newJob.submit.${kind}`)}
+          </Button>
+        </Stack>
+      </form>
+
+      <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />
+    </section>
+  );
+}

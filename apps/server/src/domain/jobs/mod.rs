@@ -1,0 +1,91 @@
+use crate::domain::media::Media;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Scan,
+    Rename,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl JobStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    Updated,
+    Unchanged,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameOptions {
+    pub album_template: String,
+    pub loose_template: String,
+}
+
+impl Default for RenameOptions {
+    fn default() -> Self {
+        Self {
+            album_template: "{track} - {title}".into(),
+            loose_template: "{artist} - {title}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Job {
+    pub id: String,
+    pub kind: JobKind,
+    pub directory: String,
+    pub options: RenameOptions,
+    /// Milliseconds since the Unix epoch (UTC).
+    pub created_at: i64,
+    pub status: JobStatus,
+    pub reason: Option<String>,
+    pub updated: i64,
+    pub unchanged: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub missing_tags: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct JobItem {
+    /// File path relative to the configured music root at discovery.
+    pub path: String,
+    pub actual_path: String,
+    pub status: ItemStatus,
+    pub reason: Option<String>,
+    pub missing: Vec<String>,
+    pub media: Option<Media>,
+}
+
+impl JobItem {
+    pub fn failed(path: String, reason: &str) -> Self {
+        Self {
+            actual_path: path.clone(),
+            path,
+            status: ItemStatus::Failed,
+            reason: Some(reason.into()),
+            missing: Vec::new(),
+            media: None,
+        }
+    }
+}

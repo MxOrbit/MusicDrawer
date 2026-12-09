@@ -1,0 +1,36 @@
+import { Badge } from '@mantine/core';
+import { useTranslation } from 'react-i18next';
+import type { ItemStatus, JobKind, JobStatus } from '../../api/types';
+
+const JOB_STATUS_COLORS: Record<JobStatus, string> = {
+  queued: 'gray',
+  running: 'blue',
+  completed: 'green',
+  failed: 'red',
+};
+
+const ITEM_STATUS_COLORS: Record<ItemStatus, string> = {
+  updated: 'green',
+  unchanged: 'gray',
+  skipped: 'yellow',
+  failed: 'red',
+};
+
+export function StatusBadge({ status }: { status: JobStatus }) {
+  const { t } = useTranslation();
+  return (
+    <Badge variant="light" color={JOB_STATUS_COLORS[status]} size="sm">
+      {t(`jobStatus.${status}`)}
+    </Badge>
+  );
+}
+
+export function ItemStatusBadge({ status, kind }: { status: ItemStatus; kind: JobKind }) {
+  const { t } = useTranslation();
+  const labelKey = kind === 'scan' && status === 'unchanged' ? 'read' : status;
+  return (
+    <Badge variant="light" color={ITEM_STATUS_COLORS[status]} size="sm">
+      {t(`itemStatus.${labelKey}`)}
+    </Badge>
+  );
+}

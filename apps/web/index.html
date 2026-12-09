@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        let scheme;
+        try {
+          scheme = localStorage.getItem('mantine-color-scheme-value');
+        } catch {
+          // Storage can be disabled in an embedded or private browser.
+        }
+        if (scheme !== 'light' && scheme !== 'dark') {
+          scheme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.mantineColorScheme = scheme;
+      })();
+    </script>
+    <style>
+      html[data-mantine-color-scheme="light"] { color-scheme: light; background: #f6f3ec; }
+      html[data-mantine-color-scheme="dark"] { color-scheme: dark; background: #151417; }
+    </style>
+    <title>MusicDrawer</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
