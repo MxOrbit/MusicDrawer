@@ -11,7 +11,9 @@ export function tagFieldLabel(t: TFunction, field: string): string {
 }
 
 export function errorLabel(t: TFunction, error: ApiError): string {
-  return error.code === null ? error.message : t(`errors.${error.code}`, { defaultValue: error.code });
+  return error.code === null
+    ? error.message
+    : t(`errors.${error.code}`, { defaultValue: t('errors.unknown', { code: error.code }) });
 }
 
 const SCAN_REASONS = ['read_failed', 'discovery_failed'];
@@ -32,6 +34,26 @@ const RENAME_REASONS = [
   ...SCAN_REASONS,
 ];
 
+const TAG_REASONS = [
+  'insufficient_evidence',
+  'no_match',
+  'ambiguous_match',
+  'provider_failed',
+  'tag_failed',
+  'tag_unverified',
+  'tag_conflict',
+  'tag_hard_link',
+  'tag_read_only',
+  'tag_fs_unsupported',
+  ...SCAN_REASONS,
+];
+
+const REASONS_BY_KIND: Record<JobKind, string[]> = {
+  scan: SCAN_REASONS,
+  rename: RENAME_REASONS,
+  tag: TAG_REASONS,
+};
+
 export function filterReasonsFor(kind: JobKind): string[] {
-  return kind === 'rename' ? RENAME_REASONS : SCAN_REASONS;
+  return REASONS_BY_KIND[kind];
 }

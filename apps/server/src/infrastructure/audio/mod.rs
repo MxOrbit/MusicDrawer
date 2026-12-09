@@ -1,10 +1,12 @@
+pub mod tagging;
+
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use lofty::config::ParseOptions;
-use lofty::file::{FileType, TaggedFileExt};
+use lofty::file::{FileType, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use rustix::fd::AsFd;
@@ -85,6 +87,11 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
         "music file changed while reading tags in {path:?}"
     );
 
+    let media = media_snapshot(&tagged, lrc_bytes(&parent, name)?);
+    Ok((media, identity))
+}
+
+fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
     let primary = tagged.primary_tag();
     let tags = primary.into_iter().chain(
         tagged
@@ -93,18 +100,26 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
             .filter(|tag| primary.is_none_or(|primary| !std::ptr::eq(*tag, primary))),
     );
 
-    let sidecar_bytes = lrc_bytes(&parent, name)?;
-    let lyrics_bytes = tags
-        .clone()
-        .flat_map(|tag| {
-            tag.get_strings(ItemKey::Lyrics)
-                .chain(tag.get_strings(ItemKey::UnsyncLyrics))
-        })
-        .fold(sidecar_bytes, |total, lyrics| {
-            Some(total.unwrap_or(0) + lyrics.len() as u64)
+    let lyrics_bytes = tags.clone().fold(sidecar_bytes, |total, tag| {
+        let text = tag
+            .get_strings(ItemKey::Lyrics)
+            .chain(tag.get_strings(ItemKey::UnsyncLyrics))
+            .map(|line| line.len() as u64)
+            .reduce(|a, b| a + b);
+        // Count timed lyrics once when the ID3 also carries a plain rendition.
+        let embedded = text.or_else(|| {
+            tagging::sync_lyrics(tag).map(|lines| {
+                lines.iter().map(|(_, line)| line.len() as u64).sum::<u64>()
+                    + lines.len().saturating_sub(1) as u64
+            })
         });
+        match (total, embedded) {
+            (Some(a), Some(b)) => Some(a + b),
+            (value, None) | (None, value) => value,
+        }
+    });
 
-    let media = Media {
+    Media {
         title: tags
             .clone()
             .find_map(|tag| tag.title().map(|value| value.into_owned())),
@@ -114,11 +129,20 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
         album: tags
             .clone()
             .find_map(|tag| tag.album().map(|value| value.into_owned())),
+        album_artist: tags
+            .clone()
+            .find_map(|tag| tag.get_string(ItemKey::AlbumArtist).map(str::to_owned)),
+        date: tags.clone().find_map(|tag| {
+            [ItemKey::RecordingDate, ItemKey::ReleaseDate, ItemKey::Year]
+                .into_iter()
+                .find_map(|key| tag.get_string(key))
+                .map(str::to_owned)
+        }),
+        disc: tags.clone().find_map(Accessor::disk),
         track: tags.clone().find_map(Accessor::track),
         has_cover: tags.clone().any(|tag| !tag.pictures().is_empty()),
         lyrics_bytes,
-    };
-    Ok((media, identity))
+    }
 }
 
 fn lrc_bytes(directory: impl AsFd, name: &str) -> Result<Option<u64>> {
@@ -146,7 +170,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::process::Command;
 
-    fn write_wav(path: &Path) -> Result<()> {
+    pub(super) fn write_wav(path: &Path) -> Result<()> {
         let audio = [0; 160];
         let mut wave = b"RIFF".to_vec();
         wave.extend((36_u32 + audio.len() as u32).to_le_bytes());
@@ -199,6 +223,7 @@ mod tests {
                 track: Some(7),
                 has_cover: true,
                 lyrics_bytes: Some((embedded_lyrics.len() + lrc.len()) as u64),
+                ..Media::default()
             }
         );
         Ok(())

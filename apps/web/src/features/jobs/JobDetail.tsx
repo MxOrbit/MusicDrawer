@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
 import classes from './JobDetail.module.css';
 import { errorLabel, reasonLabel } from './labels';
@@ -14,14 +15,23 @@ interface JobDetailProps {
   jobId: string;
   focusRequested: boolean;
   onFocused: () => void;
+  onTagJobCreated: (job: Job) => void;
 }
 
-export function JobDetail({ jobId, focusRequested, onFocused }: JobDetailProps) {
+export function JobDetail({ jobId, focusRequested, onFocused, onTagJobCreated }: JobDetailProps) {
   const { t } = useTranslation();
   const job = useJob(jobId);
 
   if (job.data !== undefined) {
-    return <JobWorkspace key={job.data.id} job={job.data} focusRequested={focusRequested} onFocused={onFocused} />;
+    return (
+      <JobWorkspace
+        key={job.data.id}
+        job={job.data}
+        focusRequested={focusRequested}
+        onFocused={onFocused}
+        onTagJobCreated={onTagJobCreated}
+      />
+    );
   }
   if (job.isError) {
     const notFound = job.error instanceof ApiError && job.error.status === 404;
@@ -70,9 +80,10 @@ interface JobWorkspaceProps {
   job: Job;
   focusRequested: boolean;
   onFocused: () => void;
+  onTagJobCreated: (job: Job) => void;
 }
 
-function JobWorkspace({ job, focusRequested, onFocused }: JobWorkspaceProps) {
+function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWorkspaceProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -87,6 +98,7 @@ function JobWorkspace({ job, focusRequested, onFocused }: JobWorkspaceProps) {
 
   useRefreshItemsOnProgress(job);
   const active = isJobActive(job);
+  const tagging = job.tagging ?? DEFAULT_TAGGING_OPTIONS;
 
   return (
     <Stack gap="lg">
@@ -117,6 +129,18 @@ function JobWorkspace({ job, focusRequested, onFocused }: JobWorkspaceProps) {
               <div>
                 <dt>{t('detail.withoutAlbum')}</dt>
                 <dd className={classes.path}>{job.options.loose_template}</dd>
+              </div>
+            </>
+          ) : null}
+          {job.kind === 'tag' ? (
+            <>
+              <div>
+                <dt>{t('detail.matchMode')}</dt>
+                <dd>{t(`tagging.matchModes.${tagging.match_mode}`)}</dd>
+              </div>
+              <div>
+                <dt>{t('detail.existingTags')}</dt>
+                <dd>{tagging.overwrite ? t('detail.overwritten') : t('detail.fillMissing')}</dd>
               </div>
             </>
           ) : null}
@@ -151,13 +175,13 @@ function JobWorkspace({ job, focusRequested, onFocused }: JobWorkspaceProps) {
               <CountTile label={t('counts.unchanged')} value={job.unchanged} />
               <CountTile label={t('counts.skipped')} value={job.skipped} />
               <CountTile label={t('counts.failed')} value={job.failed} />
-              <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
+              {job.kind === 'rename' ? <CountTile label={t('counts.missingTags')} value={job.missing_tags} /> : null}
             </>
           )}
         </dl>
       </section>
 
-      <FilesPanel job={job} />
+      <FilesPanel job={job} onTagJobCreated={onTagJobCreated} />
     </Stack>
   );
 }

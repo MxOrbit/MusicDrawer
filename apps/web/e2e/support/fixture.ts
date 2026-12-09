@@ -7,6 +7,19 @@ export const TITLED_FILES = 40;
 export const COLLISION_PAIRS = 3;
 export const BROKEN_FILES = 1;
 
+export const SINGLES_DIRECTORY = 'Singles';
+export const SINGLE_DURATION_MS = 3000;
+export const FIXTURE_ARTIST = 'Fixture Artist';
+export const FIXTURE_ALBUM = 'Fixture Album';
+
+/** Files with an artist and title only. A track number means the provider fixture knows the recording. */
+export const SINGLES = [
+  { file: 'single-a.wav', title: 'Alpha', track: 1 },
+  { file: 'single-b.wav', title: 'Beta', track: 2 },
+  { file: 'single-c.wav', title: 'Gamma', track: 3 },
+  { file: 'single-d.wav', title: 'Unlisted', track: null },
+] as const;
+
 export const EXPECTED_RENAME = {
   updated: TITLED_FILES + COLLISION_PAIRS,
   skipped: UNTAGGED_FILES + COLLISION_PAIRS,
@@ -41,7 +54,8 @@ function id3Chunk(artist: string, title: string): Buffer {
   return Buffer.concat([header, padded]);
 }
 
-export function wavFile(tags?: { artist: string; title: string }): Buffer {
+export function wavFile(tags?: { artist: string; title: string }, durationMs = 1): Buffer {
+  const pcmBytes = (durationMs * 16000) / 1000;
   const format = Buffer.alloc(24);
   format.write('fmt ', 0, 'latin1');
   format.writeUInt32LE(16, 4);
@@ -53,8 +67,8 @@ export function wavFile(tags?: { artist: string; title: string }): Buffer {
   format.writeUInt16LE(16, 22);
   const dataHeader = Buffer.alloc(8);
   dataHeader.write('data', 0, 'latin1');
-  dataHeader.writeUInt32LE(16, 4);
-  const chunks = [format, dataHeader, Buffer.alloc(16), ...(tags ? [id3Chunk(tags.artist, tags.title)] : [])];
+  dataHeader.writeUInt32LE(pcmBytes, 4);
+  const chunks = [format, dataHeader, Buffer.alloc(pcmBytes), ...(tags ? [id3Chunk(tags.artist, tags.title)] : [])];
   const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), ...chunks]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 'latin1');
@@ -78,6 +92,11 @@ export function writeFixtureLibrary(musicRoot: string): void {
     const tags = { artist: 'Twin Band', title: `Twin ${pair}` };
     writeFileSync(join(inbox, `twin-${pair}-a.wav`), wavFile(tags));
     writeFileSync(join(inbox, `twin-${pair}-b.wav`), wavFile(tags));
+  }
+  const singles = join(musicRoot, SINGLES_DIRECTORY);
+  mkdirSync(singles, { recursive: true });
+  for (const single of SINGLES) {
+    writeFileSync(join(singles, single.file), wavFile({ artist: FIXTURE_ARTIST, title: single.title }, SINGLE_DURATION_MS));
   }
   for (let index = 0; index < BROKEN_FILES; index += 1) {
     writeFileSync(join(inbox, `broken-${index}.mp3`), 'not audio');

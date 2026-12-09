@@ -14,8 +14,8 @@ use crate::domain::media::Media;
 use crate::domain::organization::{RenameName, rename_name};
 use crate::infrastructure::audio::is_music;
 
-use directory::{DirectoryId, PinnedDirectory, split_path, stat, valid_name};
-pub(crate) use directory::{open_directory, open_parent};
+pub(crate) use directory::{DirectoryId, PinnedDirectory, open_directory, open_parent};
+use directory::{split_path, stat, valid_name};
 pub(crate) use lyrics::LRC_EXTENSIONS;
 use lyrics::Sidecars;
 

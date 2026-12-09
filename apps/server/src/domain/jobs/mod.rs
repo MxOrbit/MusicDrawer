@@ -1,4 +1,5 @@
 use crate::domain::media::Media;
+use crate::domain::tagging::TaggingOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -7,6 +8,14 @@ use utoipa::ToSchema;
 pub enum JobKind {
     Scan,
     Rename,
+    Tag,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TagSelection {
+    Paths { paths: Vec<String> },
+    MissingTags { job_id: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -55,6 +64,13 @@ pub struct Job {
     pub kind: JobKind,
     pub directory: String,
     pub options: RenameOptions,
+    #[serde(default)]
+    pub tagging: TaggingOptions,
+    // The stored input can contain thousands of paths. Progress messages only
+    // carry the job snapshot; the worker loads selection from durable storage.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub selection: Option<TagSelection>,
     /// Milliseconds since the Unix epoch (UTC).
     pub created_at: i64,
     pub status: JobStatus,

@@ -148,8 +148,12 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
   const previousName = current.name === original.name ? null : original.name;
   const media = item.media ?? null;
   const artistAndTitle = [media?.artist, media?.title].filter((part): part is string => !!part).join(' — ');
-  const albumAndTrack = [
+  const albumArtist = media?.album_artist === media?.artist ? null : media?.album_artist;
+  const albumDetails = [
     media?.album,
+    albumArtist ? t('files.albumArtist', { name: albumArtist }) : null,
+    media?.date,
+    media?.disc === null || media?.disc === undefined ? null : t('files.disc', { disc: media.disc }),
     media?.track === null || media?.track === undefined ? null : t('files.track', { track: media.track }),
   ]
     .filter((part): part is string => !!part)
@@ -199,7 +203,7 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
         ) : (
           <>
             {artistAndTitle === '' ? null : <span className={classes.mediaTitle}>{artistAndTitle}</span>}
-            {albumAndTrack === '' ? null : <span className={classes.muted}>{albumAndTrack}</span>}
+            {albumDetails === '' ? null : <span className={classes.muted}>{albumDetails}</span>}
             <span className={classes.muted}>
               {[
                 media.has_cover ? t('files.cover') : null,

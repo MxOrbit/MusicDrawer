@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { chooseDirectory, expectCount } from './support/ui.ts';
 import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY } from './support/fixture.ts';
 
 interface ApiJobItem {
@@ -7,17 +8,7 @@ interface ApiJobItem {
 }
 
 async function chooseFixtureDirectory(page: Page) {
-  await page.getByRole('button', { name: 'Browse…' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
-  await dialog.getByRole('button', { name: `Open ${FIXTURE_DIRECTORY}` }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
-  await dialog.getByRole('button', { name: `Use ${FIXTURE_DIRECTORY}` }).click();
-  await expect(page.getByRole('textbox', { name: 'Folder' })).toHaveValue(`/${FIXTURE_DIRECTORY}`);
-}
-
-async function expectCount(page: Page, label: string, value: number) {
-  const tile = page.locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('xpath=..');
-  await expect(tile.locator('dd')).toHaveText(value.toLocaleString('en'));
+  await chooseDirectory(page, FIXTURE_DIRECTORY);
 }
 
 test.describe.configure({ mode: 'serial' });

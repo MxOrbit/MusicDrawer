@@ -276,6 +276,26 @@
           },
           "options": {
             "$ref": "#/components/schemas/RenameOptions"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TagSelection"
+              }
+            ]
+          },
+          "tagging": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaggingOptions"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -372,6 +392,9 @@
           "status": {
             "$ref": "#/components/schemas/JobStatus"
           },
+          "tagging": {
+            "$ref": "#/components/schemas/TaggingOptions"
+          },
           "unchanged": {
             "type": "integer",
             "format": "int64"
@@ -429,7 +452,8 @@
         "type": "string",
         "enum": [
           "scan",
-          "rename"
+          "rename",
+          "tag"
         ]
       },
       "JobStatus": {
@@ -439,6 +463,13 @@
           "running",
           "completed",
           "failed"
+        ]
+      },
+      "MatchMode": {
+        "type": "string",
+        "enum": [
+          "strict",
+          "relaxed"
         ]
       },
       "Media": {
@@ -453,11 +484,31 @@
               "null"
             ]
           },
+          "album_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "artist": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disc": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           },
           "has_cover": {
             "type": "boolean"
@@ -502,6 +553,66 @@
           }
         },
         "additionalProperties": false
+      },
+      "TagSelection": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "paths",
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "paths"
+                ]
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "mode"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "missing_tags"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "TaggingOptions": {
+        "type": "object",
+        "properties": {
+          "match_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MatchMode"
+              }
+            ],
+            "default": "strict"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        }
       }
     }
   }

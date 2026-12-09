@@ -1,5 +1,12 @@
 use anyhow::{Context, Result};
-use musicdrawer::{application::Application, http, infrastructure::storage::Store};
+use musicdrawer::{
+    application::Application,
+    http,
+    infrastructure::{
+        providers::{DEFAULT_COVER_ART, DEFAULT_LRCLIB, DEFAULT_MUSICBRAINZ, Providers},
+        storage::Store,
+    },
+};
 use std::{env, path::PathBuf};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -21,7 +28,12 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(&address).await?;
     let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://musicdrawer.db".into());
     let store = Store::connect(&url).await?;
-    let app = Application::start(root, store);
+    let providers = Providers::with_endpoints(
+        &env::var("MUSICBRAINZ_BASE_URL").unwrap_or_else(|_| DEFAULT_MUSICBRAINZ.into()),
+        &env::var("COVER_ART_BASE_URL").unwrap_or_else(|_| DEFAULT_COVER_ART.into()),
+        &env::var("LRCLIB_BASE_URL").unwrap_or_else(|_| DEFAULT_LRCLIB.into()),
+    )?;
+    let app = Application::start(root, store, providers);
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| "apps/web/dist".into());

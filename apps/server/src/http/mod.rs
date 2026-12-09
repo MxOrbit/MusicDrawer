@@ -1,11 +1,12 @@
 use crate::{
-    application::Application,
+    application::{Application, root_key},
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions},
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::valid_template,
+        tagging::{MatchMode, TaggingOptions},
     },
-    infrastructure::discovery,
+    infrastructure::{audio, discovery},
 };
 use axum::{
     Json, Router,
@@ -21,7 +22,7 @@ use axum::{
     routing::get,
 };
 use serde::{Deserialize, Serialize};
-use std::{convert::Infallible, path::PathBuf, time::Duration};
+use std::{collections::HashSet, convert::Infallible, path::PathBuf, time::Duration};
 use tokio::task::spawn_blocking;
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -37,6 +38,9 @@ struct CreateJob {
     directory: String,
     #[serde(default)]
     options: RenameOptions,
+    #[serde(default)]
+    tagging: Option<TaggingOptions>,
+    selection: Option<TagSelection>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -86,7 +90,7 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 
 async fn lookup(app: &Application, id: &str) -> Result<Job, ApiError> {
     app.store
-        .get(id)
+        .snapshot(id)
         .await
         .map_err(internal)?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
@@ -117,7 +121,13 @@ async fn create_job(
     State(app): State<Application>,
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
-    let Json(input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    if input.kind != JobKind::Tag && (input.tagging.is_some() || input.selection.is_some()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
+    }
+    if let Some(selection) = &mut input.selection {
+        validate_selection(&app, &mut input.directory, selection).await?;
+    }
     if input.kind == JobKind::Rename
         && (!valid_template(&input.options.album_template)
             || !valid_template(&input.options.loose_template))
@@ -131,10 +141,64 @@ async fn create_job(
         .map_err(internal)?
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
     let job = app
-        .submit(input.kind, input.directory, input.options)
+        .submit(
+            input.kind,
+            input.directory,
+            input.options,
+            input.tagging.unwrap_or_default(),
+            input.selection,
+        )
         .await
         .map_err(internal)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn validate_selection(
+    app: &Application,
+    directory: &mut String,
+    selection: &mut TagSelection,
+) -> Result<(), ApiError> {
+    let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid_selection");
+    match selection {
+        TagSelection::Paths { paths } => {
+            if paths.is_empty() {
+                return Err(invalid());
+            }
+            let scope = std::path::Path::new(directory);
+            let mut seen = HashSet::new();
+            for path in paths {
+                let relative = std::path::Path::new(path);
+                if path
+                    .split('/')
+                    .any(|name| matches!(name, "" | "." | "..") || name.contains(['\\', '\0']))
+                    || !relative.starts_with(scope)
+                    || !audio::is_music(relative)
+                    || !seen.insert(path.as_str())
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        TagSelection::MissingTags { job_id } => {
+            let source = app
+                .store
+                .snapshot(job_id)
+                .await
+                .map_err(internal)?
+                .ok_or_else(invalid)?;
+            let key = root_key(&app.root).map_err(internal)?;
+            if source.kind != JobKind::Rename
+                || source.status != JobStatus::Completed
+                || source.missing_tags == 0
+                || (!directory.is_empty() && *directory != source.directory)
+                || app.store.root_key(job_id).await.map_err(internal)?.as_ref() != Some(&key)
+            {
+                return Err(invalid());
+            }
+            *directory = source.directory;
+        }
+    }
+    Ok(())
 }
 
 #[utoipa::path(get, path="/api/jobs", responses((status=200, body=Vec<Job>)))]
@@ -218,7 +282,10 @@ async fn events(
         JobKind,
         JobStatus,
         ItemStatus,
-        RenameOptions
+        RenameOptions,
+        TagSelection,
+        TaggingOptions,
+        MatchMode
     )),
     info(title = "MusicDrawer", version = "0.1.0")
 )]

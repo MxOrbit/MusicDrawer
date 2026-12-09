@@ -13,6 +13,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         2,
         include_str!("../../../migrations/postgres/0002_file_intents.sql"),
     ),
+    (
+        3,
+        include_str!("../../../migrations/postgres/0003_tag_jobs.sql"),
+    ),
 ];
 
 pub(super) async fn connect(url: &str) -> Result<AnyPool> {
@@ -42,6 +46,7 @@ pub(super) async fn connect(url: &str) -> Result<AnyPool> {
         .bind(i64::from_be_bytes(*b"MusicDrw"))
         .execute(&mut *tx)
         .await?;
-    super::migrate::apply(tx, MIGRATIONS).await?;
+    super::migrate::apply(&mut tx, MIGRATIONS).await?;
+    tx.commit().await?;
     Ok(pool)
 }

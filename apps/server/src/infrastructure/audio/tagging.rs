@@ -1,0 +1,942 @@
+//! A plan is read-only. The caller durably records its intent before advancing it.
+use std::fs::File;
+use std::io::{BufReader, Seek};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, ensure};
+use lofty::TextEncoding;
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::id3::v2::{
+    BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
+    TimestampFormat,
+};
+use lofty::picture::{MimeType, Picture, PictureType};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
+use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+use super::{lrc_bytes, open_regular_file, read_with_identity, supported_types};
+use crate::domain::jobs::{ItemStatus, JobItem};
+use crate::domain::media::Media;
+use crate::domain::tagging::{SearchHints, TagValues};
+use crate::infrastructure::filesystem::{DirectoryId, FileIdentity, PinnedDirectory, open_parent};
+
+#[derive(Debug)]
+pub enum Plan {
+    Done(JobItem),
+    Write(TagIntent),
+}
+
+#[derive(Debug)]
+pub enum Step {
+    Checkpoint(TagIntent),
+    Done(JobItem),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum Phase {
+    Planned,
+    Reserved(Reservation),
+    Ready {
+        replacement: FileIdentity,
+        change_time: (i64, i64),
+        sidecar: Option<bool>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Reservation {
+    empty: FileIdentity,
+    device: u64,
+    inode: u64,
+    created: Option<SystemTime>,
+}
+
+impl Reservation {
+    // A device/inode pair can be recycled immediately after unlink on Linux.
+    // Use the creation timestamp for partial-copy recovery, or require the
+    // complete original empty identity when the filesystem cannot provide it.
+    fn owns(&self, file: &File) -> Result<bool> {
+        let meta = file.metadata()?;
+        Ok(meta.nlink() == 1
+            && meta.is_file()
+            && (meta.dev(), meta.ino()) == (self.device, self.inode)
+            && (FileIdentity::from_file(file)? == self.empty
+                || self.created.is_some() && self.created == meta.created().ok()))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TagIntent {
+    path: String,
+    ancestors: Vec<DirectoryId>,
+    source: FileIdentity,
+    change_time: (i64, i64),
+    token: String,
+    values: Box<TagValues>,
+    phase: Phase,
+    overwrite: bool,
+}
+
+fn parse(file: &File, path: &str) -> Result<TaggedFile> {
+    let mut reader = BufReader::new(file);
+    reader.rewind()?;
+    let probe = Probe::new(reader)
+        .options(ParseOptions::new().parsing_mode(ParsingMode::Strict))
+        .guess_file_type()?;
+    ensure!(
+        probe
+            .file_type()
+            .is_some_and(|kind| supported_types(Path::new(path)).contains(&kind)),
+        "unsupported music format"
+    );
+    Ok(probe.read()?)
+}
+
+fn tags(file: &TaggedFile) -> impl Iterator<Item = &Tag> + Clone {
+    file.primary_tag().into_iter().chain(
+        file.tags()
+            .iter()
+            .filter(|tag| tag.tag_type() != file.primary_tag_type()),
+    )
+}
+
+fn local(file: &TaggedFile, keys: &[ItemKey]) -> Option<String> {
+    tags(file)
+        .find_map(|tag| {
+            keys.iter()
+                .find_map(|key| tag.get_strings(*key).find(|s| !s.trim().is_empty()))
+        })
+        .map(str::to_owned)
+}
+
+pub fn inspect(root: &Path, path: &str) -> Result<(SearchHints, FileIdentity, Media)> {
+    let (directory, name) = open_parent(root, path)?;
+    let file = open_regular_file(&directory, name)?;
+    let identity = FileIdentity::from_file(&file)?;
+    let tagged = parse(&file, path)?;
+    let media = super::media_snapshot(&tagged, lrc_bytes(&directory, name)?);
+    let hints = SearchHints {
+        title: local(&tagged, &[ItemKey::TrackTitle]),
+        artist: local(&tagged, &[ItemKey::TrackArtist]),
+        album: local(&tagged, &[ItemKey::AlbumTitle]),
+        track: tags(&tagged).find_map(Accessor::track),
+        duration_ms: u64::try_from(tagged.properties().duration().as_millis())
+            .ok()
+            .filter(|&v| v > 0),
+        recording_id: local(&tagged, &[ItemKey::MusicBrainzRecordingId]),
+        release_id: local(&tagged, &[ItemKey::MusicBrainzReleaseId]),
+    };
+    ensure!(
+        identity == FileIdentity::from_file(&open_regular_file(&directory, name)?)?,
+        "music file changed"
+    );
+    Ok((hints, identity, media))
+}
+
+fn result(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    status: ItemStatus,
+    reason: Option<&str>,
+) -> Result<JobItem> {
+    let (media, id) = read_with_identity(root, path)?;
+    ensure!(&id == expected, "music file changed while reading result");
+    Ok(JobItem {
+        path: path.into(),
+        actual_path: path.into(),
+        status,
+        reason: reason.map(str::to_owned),
+        missing: Vec::new(),
+        media: Some(media),
+    })
+}
+
+// An LRC line can apply to more than one timestamp. Only convert complete timed
+// lyrics. Keep a provider's other text intact if it doesn't have that structure.
+fn timed_lyrics(lyrics: &str) -> Option<Vec<(u32, String)>> {
+    fn timestamp(value: &str) -> Option<u32> {
+        let (minutes, rest) = value.split_once(':')?;
+        let (seconds, fraction) = rest.split_once('.').unwrap_or((rest, ""));
+        if seconds.len() != 2 || fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let seconds = seconds.parse::<u32>().ok().filter(|&s| s < 60)?;
+        let millis = format!("{fraction:0<3}").parse::<u32>().ok()?;
+        minutes
+            .parse::<u32>()
+            .ok()?
+            .checked_mul(60000)?
+            .checked_add(seconds * 1000 + millis)
+    }
+    let mut entries = Vec::new();
+    for line in lyrics.lines().filter(|s| !s.trim().is_empty()) {
+        let mut text = line.trim_start();
+        let mut times = Vec::new();
+        while let Some((prefix, rest)) = text.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            let Some(ms) = timestamp(prefix) else { break };
+            times.push(ms);
+            text = rest;
+        }
+        if times.is_empty() {
+            return None;
+        }
+        entries.extend(
+            times
+                .into_iter()
+                .map(|ms| (ms, text.trim_start().to_owned())),
+        );
+    }
+    entries.sort_by_key(|(ms, _)| *ms);
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn sync_id() -> FrameId<'static> {
+    FrameId::Valid("SYLT".into())
+}
+
+pub(super) fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
+    if tag.tag_type() != TagType::Id3v2 || !tag.has_format_specific_items() {
+        return None;
+    }
+    let id3 = Id3v2Tag::from(tag.clone());
+    let Frame::Binary(frame) = id3.get(&sync_id())? else {
+        return None;
+    };
+    // Even an unfamiliar SYLT encoding counts as local lyrics in fill mode.
+    Some(
+        SynchronizedTextFrame::parse(&frame.data, frame.flags())
+            .ok()
+            .map(|f| f.content)
+            .unwrap_or_default(),
+    )
+}
+
+struct Edit {
+    tag: Tag,
+    changed: bool,
+    sync: Option<Vec<(u32, String)>>,
+    replace_sync: bool,
+}
+
+impl Edit {
+    fn build(file: &TaggedFile, values: &TagValues, overwrite: bool, sidecar: bool) -> Self {
+        let mut tag = file
+            .primary_tag()
+            .cloned()
+            .unwrap_or_else(|| Tag::new(file.primary_tag_type()));
+        let mut changed = false;
+        for (key, provider) in [
+            (ItemKey::TrackTitle, &values.title),
+            (ItemKey::TrackArtist, &values.artist),
+            (ItemKey::AlbumTitle, &values.album),
+            (ItemKey::AlbumArtist, &values.album_artist),
+            (ItemKey::RecordingDate, &values.date),
+            (ItemKey::MusicBrainzRecordingId, &values.recording_id),
+            (ItemKey::MusicBrainzReleaseId, &values.release_id),
+        ] {
+            let Some(value) = provider.as_deref().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let existing = if key == ItemKey::RecordingDate {
+                local(file, &[key, ItemKey::Year, ItemKey::ReleaseDate])
+            } else {
+                local(file, &[key])
+            };
+            if existing.as_deref() == Some(value) || (existing.is_some() && !overwrite) {
+                continue;
+            }
+            // Lofty's ID3 writer maps the recording ID to a MusicBrainz UFID.
+            if key == ItemKey::MusicBrainzRecordingId && tag.tag_type() == TagType::Id3v2 {
+                tag.insert_unchecked(TagItem::new(key, ItemValue::Text(value.into())));
+                changed = true;
+            } else {
+                changed |= tag.insert_text(key, value.into());
+            }
+        }
+        for (key, value) in [
+            (ItemKey::TrackNumber, values.track),
+            (ItemKey::DiscNumber, values.disc),
+        ] {
+            let Some(number) = value.filter(|&n| n > 0) else {
+                continue;
+            };
+            let old = local(file, &[key]);
+            if (overwrite || old.is_none())
+                && old.as_deref().and_then(|v| v.parse().ok()) != Some(number)
+            {
+                if key == ItemKey::TrackNumber {
+                    tag.set_track(number)
+                } else {
+                    tag.set_disk(number)
+                }
+                changed = true;
+            }
+        }
+        if let Some(art) = values.artwork.as_ref().filter(|art| !art.data.is_empty()) {
+            // MP4 covr does not distinguish front and back covers.
+            let front = tags(file).flat_map(Tag::pictures).find(|pic| {
+                pic.pic_type() == PictureType::CoverFront || tag.tag_type() == TagType::Mp4Ilst
+            });
+            if (front.is_none() || overwrite) && front.is_none_or(|pic| pic.data() != art.data) {
+                if tag.tag_type() == TagType::Mp4Ilst {
+                    tag.remove_picture_type(PictureType::Other);
+                }
+                tag.remove_picture_type(PictureType::CoverFront);
+                tag.push_picture(
+                    Picture::unchecked(art.data.clone())
+                        .mime_type(MimeType::from_str(&art.mime))
+                        .pic_type(PictureType::CoverFront)
+                        .build(),
+                );
+                changed = true;
+            }
+        }
+        let mut sync = None;
+        let mut replace_sync = false;
+        if let Some(lyrics) = values.lyrics.as_deref().filter(|s| !s.trim().is_empty()) {
+            let old = local(file, &[ItemKey::Lyrics, ItemKey::UnsyncLyrics]);
+            let old_sync = sync_lyrics(&tag);
+            if overwrite || (!sidecar && old.is_none() && old_sync.is_none()) {
+                let id3 = tag.tag_type() == TagType::Id3v2;
+                sync = if id3 { timed_lyrics(lyrics) } else { None };
+                let plain = sync.as_ref().map(|lines| {
+                    lines
+                        .iter()
+                        .map(|(_, s)| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                let value = plain.as_deref().unwrap_or(lyrics);
+                if old.as_deref() != Some(value) || old_sync != sync {
+                    tag.remove_key(ItemKey::Lyrics);
+                    tag.remove_key(ItemKey::UnsyncLyrics);
+                    let key = if id3 {
+                        ItemKey::UnsyncLyrics
+                    } else {
+                        ItemKey::Lyrics
+                    };
+                    changed |= tag.insert_text(key, value.into());
+                    replace_sync = id3;
+                }
+            }
+        }
+        Self {
+            tag,
+            changed,
+            sync,
+            replace_sync,
+        }
+    }
+
+    fn save(self, file: &mut File, original: &TaggedFile) -> Result<()> {
+        file.rewind()?;
+        let options = WriteOptions::default();
+        if self.tag.tag_type() == TagType::Id3v2 {
+            // Patch native frames so frames with no generic round-trip (including
+            // unrecognized TXXX keys) survive other edits.
+            let options_read = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+            let mut native = match original.file_type() {
+                FileType::Mpeg => {
+                    lofty::mpeg::MpegFile::read_from(file, options_read)?.remove_id3v2()
+                }
+                FileType::Wav => {
+                    lofty::iff::wav::WavFile::read_from(file, options_read)?.remove_id3v2()
+                }
+                _ => anyhow::bail!("unexpected ID3 container"),
+            }
+            .unwrap_or_default();
+            let old = original.primary_tag();
+            let changed = |key| {
+                old.into_iter()
+                    .flat_map(|t| t.get_strings(key))
+                    .ne(self.tag.get_strings(key))
+            };
+            let candidate = Id3v2Tag::from(self.tag.clone());
+            for (key, id) in [
+                (ItemKey::TrackTitle, "TIT2"),
+                (ItemKey::TrackArtist, "TPE1"),
+                (ItemKey::AlbumTitle, "TALB"),
+                (ItemKey::AlbumArtist, "TPE2"),
+                (ItemKey::TrackNumber, "TRCK"),
+                (ItemKey::DiscNumber, "TPOS"),
+                (ItemKey::RecordingDate, "TDRC"),
+                (ItemKey::UnsyncLyrics, "USLT"),
+            ] {
+                if changed(key) {
+                    let id = FrameId::Valid(id.into());
+                    native.remove(&id).count();
+                    if let Some(frame) = candidate.get(&id) {
+                        native.insert(frame.clone());
+                    }
+                }
+            }
+            if changed(ItemKey::MusicBrainzReleaseId)
+                && let Some(value) = self.tag.get_string(ItemKey::MusicBrainzReleaseId)
+            {
+                native.insert_user_text("MusicBrainz Album Id".into(), value.to_owned());
+            }
+            if changed(ItemKey::MusicBrainzRecordingId)
+                && let Some(value) = self.tag.get_string(ItemKey::MusicBrainzRecordingId)
+            {
+                native.insert(Frame::UniqueFileIdentifier(
+                    lofty::id3::v2::UniqueFileIdentifierFrame::new(
+                        "http://musicbrainz.org",
+                        value.as_bytes().to_vec(),
+                    ),
+                ));
+            }
+            if old.map_or(&[][..], Tag::pictures) != self.tag.pictures() {
+                native.remove_picture_type(PictureType::CoverFront);
+                if let Some(front) = self
+                    .tag
+                    .pictures()
+                    .iter()
+                    .find(|p| p.pic_type() == PictureType::CoverFront)
+                {
+                    native.insert_picture(front.clone());
+                }
+            }
+            if self.replace_sync {
+                native.remove(&sync_id()).count();
+                if let Some(entries) = self.sync {
+                    let frame = SynchronizedTextFrame::new(
+                        TextEncoding::UTF8,
+                        *b"und",
+                        TimestampFormat::MS,
+                        SyncTextContentType::Lyrics,
+                        None,
+                        entries,
+                    );
+                    native.insert(Frame::Binary(BinaryFrame::new(
+                        sync_id(),
+                        frame.as_bytes(options)?,
+                    )));
+                }
+            }
+            file.rewind()?;
+            native.save_to(file, options)?;
+        } else if self.tag.tag_type() == TagType::VorbisComments {
+            use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
+            use lofty::tag::{MergeTag, SplitTag};
+            let opts = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+            let comments = match original.file_type() {
+                FileType::Flac => lofty::flac::FlacFile::read_from(file, opts)?
+                    .remove_vorbis_comments()
+                    .unwrap_or_default(),
+                FileType::Vorbis => VorbisFile::read_from(file, opts)?.remove_vorbis_comments(),
+                FileType::Opus => OpusFile::read_from(file, opts)?.remove_vorbis_comments(),
+                FileType::Speex => SpeexFile::read_from(file, opts)?.remove_vorbis_comments(),
+                _ => anyhow::bail!("unexpected Vorbis comments container"),
+            };
+            let (remainder, _) = comments.split_tag();
+            file.rewind()?;
+            remainder.merge_tag(self.tag).save_to(file, options)?;
+        } else {
+            self.tag.save_to(file, options)?;
+        }
+        Ok(())
+    }
+}
+
+fn change_time(file: &File) -> Result<(i64, i64)> {
+    let meta = file.metadata()?;
+    Ok((meta.ctime(), meta.ctime_nsec()))
+}
+
+pub fn plan(
+    root: &Path,
+    path: &str,
+    expected_identity: &FileIdentity,
+    values: &TagValues,
+    overwrite: bool,
+) -> Result<Plan> {
+    let (directory, name) = open_parent(root, path)?;
+    let source = open_regular_file(&directory, name)?;
+    if FileIdentity::from_file(&source)? != *expected_identity {
+        return Ok(Plan::Done(JobItem::failed(path.into(), "tag_conflict")));
+    }
+    ensure!(
+        values
+            .artwork
+            .as_ref()
+            .is_none_or(|a| a.data.len() <= 5 * 1024 * 1024),
+        "cover exceeds 5 MiB"
+    );
+    let timestamp = change_time(&source)?;
+    let tagged = parse(&source, path)?;
+    let done =
+        |status, reason| result(root, path, expected_identity, status, reason).map(Plan::Done);
+    let edit = Edit::build(
+        &tagged,
+        values,
+        overwrite,
+        lrc_bytes(&directory, name)?.is_some(),
+    );
+    if !edit.changed {
+        return done(ItemStatus::Unchanged, None);
+    }
+    let metadata = source.metadata()?;
+    if metadata.nlink() != 1 {
+        return done(ItemStatus::Skipped, Some("tag_hard_link"));
+    }
+    if metadata.mode() & 0o222 == 0 {
+        return done(ItemStatus::Skipped, Some("tag_read_only"));
+    }
+    ensure!(
+        timestamp == change_time(&source)?
+            && FileIdentity::from_file(&open_regular_file(&directory, name)?)?
+                == *expected_identity,
+        "music file changed during planning"
+    );
+    let mut values = values.clone();
+    if tagged.primary_tag().map_or(&[][..], Tag::pictures) == edit.tag.pictures() {
+        values.artwork = None;
+    }
+    Ok(Plan::Write(TagIntent {
+        path: path.into(),
+        ancestors: directory.ancestors,
+        source: expected_identity.clone(),
+        change_time: timestamp,
+        token: uuid::Uuid::new_v4().to_string(),
+        values: Box::new(values),
+        phase: Phase::Planned,
+        overwrite,
+    }))
+}
+
+fn copy_permissions(source: &File, temp: &File) -> Result<()> {
+    let metadata = source.metadata()?;
+    let created = temp.metadata()?;
+    if created.uid() != metadata.uid() || created.gid() != metadata.gid() {
+        fs::fchown(
+            temp,
+            Some(fs::Uid::from_raw(metadata.uid())),
+            Some(fs::Gid::from_raw(metadata.gid())),
+        )?;
+    }
+    fs::fchmod(
+        temp,
+        Mode::from_raw_mode(fs::fstat(source)?.st_mode) & Mode::from_bits_retain(0o7777),
+    )?;
+    Ok(())
+}
+
+#[cfg(target_vendor = "apple")]
+fn copy_security(source: &File, temp: &File) -> Result<()> {
+    // COPYFILE_STAT would replace the reservation's birth time, which is
+    // needed to resume if the process exits before the ready checkpoint.
+    ensure!(
+        fs::fstat(source)?.st_flags == fs::fstat(temp)?.st_flags,
+        "cannot preserve BSD flags"
+    );
+    let state = fs::copyfile_state_alloc()?;
+    // SAFETY: this call owns the live state until fcopyfile returns.
+    let copied = unsafe {
+        fs::fcopyfile(
+            source,
+            temp,
+            state,
+            fs::CopyfileFlags::ACL | fs::CopyfileFlags::XATTR,
+        )
+    };
+    // SAFETY: state was allocated above and is released exactly once.
+    unsafe { fs::copyfile_state_free(state) }?;
+    copied?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_security(source: &File, temp: &File) -> Result<()> {
+    use std::ffi::CStr;
+    fn attributes(file: &File) -> Result<Vec<u8>> {
+        let len = match fs::flistxattr_query(file) {
+            Ok(n) => n,
+            Err(Errno::NOTSUP) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bytes = vec![0; len.max(1)];
+        let len = fs::flistxattr(file, bytes.as_mut_slice())?;
+        bytes.truncate(len);
+        Ok(bytes)
+    }
+    let existing = attributes(source)?;
+    for name in attributes(temp)?.split_inclusive(|b| *b == 0) {
+        if !existing
+            .split_inclusive(|b| *b == 0)
+            .any(|attr| attr == name)
+        {
+            fs::fremovexattr(temp, CStr::from_bytes_with_nul(name)?)?;
+        }
+    }
+    for raw in existing.split_inclusive(|b| *b == 0) {
+        let name = CStr::from_bytes_with_nul(raw)?;
+        // Signed executable and integrity attributes cannot be transferred to
+        // changed contents. Leave the original intact.
+        ensure!(
+            !matches!(
+                name.to_bytes(),
+                b"security.capability" | b"security.ima" | b"security.evm"
+            ),
+            "unsupported security attribute"
+        );
+        let mut bytes = vec![0; fs::fgetxattr_query(source, name)?.max(1)];
+        let len = fs::fgetxattr(source, name, bytes.as_mut_slice())?;
+        // SELinux labels can be inherited but not settable by the service.
+        let mut inherited = vec![0; bytes.len()];
+        if fs::fgetxattr(temp, name, inherited.as_mut_slice()).ok() != Some(len)
+            || inherited[..len] != bytes[..len]
+        {
+            fs::fsetxattr(temp, name, &bytes[..len], fs::XattrFlags::empty())?;
+        }
+    }
+    Ok(())
+}
+
+fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) -> Result<bool> {
+    let tagged = parse(source, &intent.path)?;
+    let edit = Edit::build(&tagged, &intent.values, intent.overwrite, sidecar);
+    if !edit.changed {
+        return Ok(false);
+    }
+    // Lofty may normalize a representation or drop an unrepresentable value.
+    // Compare provider fields on the reread primary tag *before* installation.
+    let expected = edit.tag.clone();
+    let sync = edit.sync.clone();
+    let check_sync = edit.replace_sync;
+    source.rewind()?;
+    std::io::copy(source, temp)?;
+    edit.save(temp, &tagged)?;
+    let written = parse(temp, &intent.path)?;
+    let actual = written
+        .primary_tag()
+        .context("missing staged primary tag")?;
+    for key in [
+        ItemKey::TrackTitle,
+        ItemKey::TrackArtist,
+        ItemKey::AlbumTitle,
+        ItemKey::AlbumArtist,
+        ItemKey::RecordingDate,
+        ItemKey::TrackNumber,
+        ItemKey::DiscNumber,
+        ItemKey::MusicBrainzRecordingId,
+        ItemKey::MusicBrainzReleaseId,
+    ] {
+        ensure!(
+            expected.get_strings(key).eq(actual.get_strings(key)),
+            "tag did not round-trip: {key:?}"
+        );
+    }
+    let lyrics = |tag: &Tag| {
+        [ItemKey::Lyrics, ItemKey::UnsyncLyrics]
+            .into_iter()
+            .flat_map(|k| tag.get_strings(k))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    ensure!(
+        lyrics(&expected) == lyrics(actual),
+        "lyrics did not round-trip"
+    );
+    ensure!(
+        !check_sync || sync == sync_lyrics(actual),
+        "synchronized lyrics did not round-trip"
+    );
+    ensure!(
+        expected.pictures().len() == actual.pictures().len()
+            && expected.pictures().iter().all(|p| actual
+                .pictures()
+                .iter()
+                .any(|q| p.data() == q.data()
+                    && (actual.tag_type() == TagType::Mp4Ilst || p.pic_type() == q.pic_type()))),
+        "pictures did not round-trip"
+    );
+    copy_permissions(source, temp)?;
+    copy_security(source, temp)?;
+    let a = source.metadata()?;
+    let b = temp.metadata()?;
+    ensure!(
+        (a.uid(), a.gid(), a.mode()) == (b.uid(), b.gid(), b.mode()),
+        "cannot preserve music file permissions"
+    );
+    temp.sync_all()?;
+    Ok(true)
+}
+
+fn unlink_checked(dir: &PinnedDirectory, name: &str, expected: &FileIdentity) -> Result<()> {
+    ensure!(
+        &FileIdentity::from_file(&open_regular_file(dir, name)?)? == expected,
+        "staging entry changed"
+    );
+    fs::unlinkat(dir, name, AtFlags::empty())?;
+    fs::fsync(dir)?;
+    Ok(())
+}
+
+fn existing(dir: &PinnedDirectory, name: &str) -> Result<Option<File>> {
+    match open_regular_file(dir, name) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Each checkpoint must be durable before the next call, including on restart.
+pub fn advance(root: &Path, intent: &TagIntent) -> Result<Step> {
+    advance_with(root, intent, |dir, temp, name| {
+        fs::renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE)
+    })
+}
+
+fn advance_with(
+    root: &Path,
+    intent: &TagIntent,
+    exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
+) -> Result<Step> {
+    let (dir, name) = open_parent(root, &intent.path)?;
+    if let Err(error) = fs::flock(&dir, FlockOperation::LockExclusive) {
+        if matches!(intent.phase, Phase::Planned) && dir.ancestors == intent.ancestors {
+            return result(
+                root,
+                &intent.path,
+                &intent.source,
+                ItemStatus::Failed,
+                Some(failure_reason(&error.into())),
+            )
+            .map(Step::Done);
+        }
+        return Err(error.into());
+    }
+    let current_parent = || -> Result<()> {
+        ensure!(
+            dir.ancestors == intent.ancestors
+                && open_parent(root, &intent.path)?.0.ancestors == intent.ancestors,
+            "tag directory changed"
+        );
+        Ok(())
+    };
+    current_parent()?;
+    let temp_name = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&intent.token)?);
+    let run = || -> Result<Step> {
+        let mut source = open_regular_file(&dir, name)?;
+        let source_id = FileIdentity::from_file(&source)?;
+        let conflict = || Step::Done(JobItem::failed(intent.path.clone(), "tag_conflict"));
+        let finished =
+            |id| result(root, &intent.path, id, ItemStatus::Updated, None).map(Step::Done);
+        if let Phase::Ready { replacement, .. } = &intent.phase
+            && source_id == *replacement
+        {
+            if let Some(old) = existing(&dir, &temp_name)? {
+                if FileIdentity::from_file(&old)? != intent.source {
+                    return Ok(conflict());
+                }
+                unlink_checked(&dir, &temp_name, &intent.source)?;
+            }
+            fs::fsync(&dir)?;
+            return finished(replacement);
+        }
+        if source_id != intent.source
+            || source.metadata()?.nlink() != 1
+            || change_time(&source)? != intent.change_time
+        {
+            // Only a fully verified, unpublished replacement can be removed here.
+            if let Phase::Ready { replacement, .. } = &intent.phase
+                && existing(&dir, &temp_name)?
+                    .is_some_and(|f| FileIdentity::from_file(&f).ok().as_ref() == Some(replacement))
+            {
+                unlink_checked(&dir, &temp_name, replacement)?;
+            }
+            return Ok(conflict());
+        }
+        let permission = fs::openat(
+            &dir,
+            name,
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        ensure!(
+            FileIdentity::from_file(&permission)? == source_id
+                && source.metadata()?.mode() & 0o222 != 0,
+            "music file is read-only or replaced"
+        );
+        let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        match &intent.phase {
+            Phase::Planned => {
+                // Until the reservation checkpoint commits this name can only contain
+                // an empty reservation of ours or a foreign entry. Preserve either
+                // and reserve a fresh name on the next iteration.
+                let mut next = intent.clone();
+                match fs::openat(
+                    &dir,
+                    temp_name.as_str(),
+                    flags | OFlags::CREATE | OFlags::EXCL,
+                    Mode::RUSR | Mode::WUSR,
+                ) {
+                    Err(Errno::EXIST) => next.token = uuid::Uuid::new_v4().to_string(),
+                    Err(error) => return Err(error.into()),
+                    Ok(fd) => {
+                        let temp = File::from(fd);
+                        let meta = temp.metadata()?;
+                        temp.sync_all()?;
+                        fs::fsync(&dir)?;
+                        next.phase = Phase::Reserved(Reservation {
+                            empty: FileIdentity::from_file(&temp)?,
+                            created: meta.created().ok(),
+                            device: meta.dev(),
+                            inode: meta.ino(),
+                        });
+                    }
+                }
+                Ok(Step::Checkpoint(next))
+            }
+            Phase::Reserved(reservation) => {
+                let mut temp =
+                    File::from(fs::openat(&dir, temp_name.as_str(), flags, Mode::empty())?);
+                if !reservation.owns(&temp)? {
+                    let meta = temp.metadata()?;
+                    if reservation.created.is_none()
+                        && (meta.dev(), meta.ino(), meta.nlink())
+                            == (reservation.device, reservation.inode, 1)
+                    {
+                        let mut next = intent.clone();
+                        next.token = uuid::Uuid::new_v4().to_string();
+                        next.phase = Phase::Planned;
+                        return Ok(Step::Checkpoint(next));
+                    }
+                    return Ok(conflict());
+                }
+                let sidecar = lrc_bytes(&dir, name)?.is_some();
+                temp.set_len(0)?;
+                match stage(&mut source, &mut temp, intent, sidecar) {
+                    Ok(true) => {}
+                    other => {
+                        unlink_checked(&dir, &temp_name, &FileIdentity::from_file(&temp)?)?;
+                        other?;
+                        return result(root, &intent.path, &source_id, ItemStatus::Unchanged, None)
+                            .map(Step::Done);
+                    }
+                }
+                current_parent()?;
+                let replacement = FileIdentity::from_file(&temp)?;
+                ensure!(
+                    FileIdentity::from_file(&open_regular_file(&dir, &temp_name)?)? == replacement,
+                    "staged file replaced"
+                );
+                let mut next = intent.clone();
+                next.phase = Phase::Ready {
+                    replacement,
+                    change_time: change_time(&temp)?,
+                    sidecar: (!intent.overwrite && intent.values.lyrics.is_some())
+                        .then_some(sidecar),
+                };
+                next.values = Box::default();
+                Ok(Step::Checkpoint(next))
+            }
+            Phase::Ready {
+                replacement,
+                change_time: staged_time,
+                sidecar,
+            } => {
+                let staged = open_regular_file(&dir, &temp_name)?;
+                if FileIdentity::from_file(&staged)? != *replacement
+                    || staged.metadata()?.nlink() != 1
+                    || change_time(&staged)? != *staged_time
+                {
+                    return Ok(conflict());
+                }
+                if sidecar
+                    .is_some_and(|was| Some(was) != lrc_bytes(&dir, name).ok().map(|s| s.is_some()))
+                {
+                    unlink_checked(&dir, &temp_name, replacement)?;
+                    return Ok(conflict());
+                }
+                current_parent()?;
+                ensure!(
+                    FileIdentity::from_file(&open_regular_file(&dir, name)?)? == source_id
+                        && change_time(&source)? == intent.change_time,
+                    "music file changed before exchange"
+                );
+                exchange(&dir, &temp_name, name)?;
+                fs::fsync(&dir)?;
+                let installed = FileIdentity::from_file(&open_regular_file(&dir, name)?)?;
+                let displaced = FileIdentity::from_file(&open_regular_file(&dir, &temp_name)?)?;
+                if installed != *replacement || displaced != source_id {
+                    // Exchange keeps even an unexpected occupant alive. Restore it
+                    // only while the visible file is still our replacement.
+                    if installed == *replacement {
+                        exchange(&dir, &temp_name, name)?;
+                        fs::fsync(&dir)?;
+                        unlink_checked(&dir, &temp_name, replacement)?;
+                    }
+                    return Ok(conflict());
+                }
+                current_parent()?;
+                unlink_checked(&dir, &temp_name, &source_id)?;
+                finished(replacement)
+            }
+        }
+    };
+    match run() {
+        Ok(step) => Ok(step),
+        Err(error) => {
+            // A codec, ACL, disk capacity, or unsupported-exchange error before
+            // installation is terminal once the unchanged source is verified.
+            current_parent()?;
+            let unchanged = open_regular_file(&dir, name)?;
+            if FileIdentity::from_file(&unchanged)? != intent.source
+                || change_time(&unchanged)? != intent.change_time
+            {
+                return Err(error);
+            }
+            if !matches!(intent.phase, Phase::Planned)
+                && let Some(staged) = existing(&dir, &temp_name)?
+            {
+                let id = FileIdentity::from_file(&staged)?;
+                let ours = match &intent.phase {
+                    Phase::Reserved(reservation) => reservation.owns(&staged)?,
+                    Phase::Ready {
+                        replacement,
+                        change_time: timestamp,
+                        ..
+                    } => id == *replacement && change_time(&staged)? == *timestamp,
+                    Phase::Planned => false,
+                };
+                if !ours {
+                    return Err(error);
+                }
+                unlink_checked(&dir, &temp_name, &id)?;
+            }
+            let reason = failure_reason(&error);
+            tracing::warn!(path=%intent.path,%error,reason,"tag preparation failed with original intact");
+            result(
+                root,
+                &intent.path,
+                &intent.source,
+                ItemStatus::Failed,
+                Some(reason),
+            )
+            .map(Step::Done)
+        }
+    }
+}
+
+fn failure_reason(error: &anyhow::Error) -> &'static str {
+    if error
+        .downcast_ref::<Errno>()
+        .is_some_and(|e| *e == Errno::NOTSUP || *e == Errno::OPNOTSUPP || *e == Errno::NOSYS)
+    {
+        "tag_fs_unsupported"
+    } else {
+        "tag_failed"
+    }
+}
+
+#[cfg(test)]
+mod tests;

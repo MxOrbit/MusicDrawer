@@ -92,6 +92,8 @@ export interface components {
             directory?: string;
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
+            selection?: null | components["schemas"]["TagSelection"];
+            tagging?: null | components["schemas"]["TaggingOptions"];
         };
         Directories: {
             directories: string[];
@@ -120,6 +122,7 @@ export interface components {
             /** Format: int64 */
             skipped: number;
             status: components["schemas"]["JobStatus"];
+            tagging?: components["schemas"]["TaggingOptions"];
             /** Format: int64 */
             unchanged: number;
             /** Format: int64 */
@@ -135,12 +138,18 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "rename";
+        JobKind: "scan" | "rename" | "tag";
         /** @enum {string} */
         JobStatus: "queued" | "running" | "completed" | "failed";
+        /** @enum {string} */
+        MatchMode: "strict" | "relaxed";
         Media: {
             album?: string | null;
+            album_artist?: string | null;
             artist?: string | null;
+            date?: string | null;
+            /** Format: int32 */
+            disc?: number | null;
             has_cover: boolean;
             /**
              * Format: int64
@@ -154,6 +163,21 @@ export interface components {
         RenameOptions: {
             album_template: string;
             loose_template: string;
+        };
+        TagSelection: {
+            /** @enum {string} */
+            mode: "paths";
+            paths: string[];
+        } | {
+            job_id: string;
+            /** @enum {string} */
+            mode: "missing_tags";
+        };
+        TaggingOptions: {
+            /** @default strict */
+            match_mode: components["schemas"]["MatchMode"];
+            /** @default false */
+            overwrite: boolean;
         };
     };
     responses: never;

@@ -1,24 +1,22 @@
 import { Alert, Button, Group, SegmentedControl, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useDisclosure, useLocalStorage } from '@mantine/hooks';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
 import type { Job, JobKind } from '../../api/types';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { TaggingFields } from '../tagging/TaggingFields';
+import { useTaggingOptions } from '../tagging/useTaggingOptions';
 import { TemplateFields, getTemplateErrors } from '../organization/TemplateFields';
 import { DEFAULT_RENAME_OPTIONS, parseStoredOptions } from '../organization/templates';
 import { errorLabel } from './labels';
-import { applyJobSnapshot } from './queries';
+import { useCreateJob } from './queries';
 import classes from './NewJobPanel.module.css';
 
 const TEMPLATE_STORAGE_KEY = 'musicdrawer.rename-templates';
 
 export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
   const { t } = useTranslation();
-  const api = useApi();
-  const queryClient = useQueryClient();
   const [pickerOpened, picker] = useDisclosure(false);
   const [kind, setKind] = useState<JobKind>('scan');
   const [directory, setDirectory] = useState('');
@@ -30,18 +28,11 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     deserialize: parseStoredOptions,
     getInitialValueInEffect: false,
   });
+  const [taggingOptions, setTaggingOptions] = useTaggingOptions();
   const templateErrors = getTemplateErrors(templates);
   const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
 
-  const createJob = useMutation({
-    mutationFn: () =>
-      api.createJob({ kind, directory, options: kind === 'rename' ? templates : undefined }),
-    onSuccess: (job) => {
-      applyJobSnapshot(queryClient, job);
-      void queryClient.invalidateQueries({ queryKey: ['jobs', 'list'] });
-      onCreated(job);
-    },
-  });
+  const createJob = useCreateJob(onCreated);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -49,7 +40,12 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     if (kind === 'rename' && !templatesValid) {
       return;
     }
-    createJob.mutate();
+    createJob.mutate({
+      kind,
+      directory,
+      options: kind === 'rename' ? templates : undefined,
+      tagging: kind === 'tag' ? taggingOptions : undefined,
+    });
   }
 
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
@@ -73,6 +69,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
               data={[
                 { value: 'scan', label: t('jobKind.scan') },
                 { value: 'rename', label: t('jobKind.rename') },
+                { value: 'tag', label: t('jobKind.tag') },
               ]}
             />
             <Text size="xs" c="dimmed">
@@ -106,6 +103,8 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
               </Button>
             </Stack>
           ) : null}
+
+          {kind === 'tag' ? <TaggingFields value={taggingOptions} onChange={setTaggingOptions} /> : null}
 
           {createJob.isError ? (
             <Alert color="red" role="alert">

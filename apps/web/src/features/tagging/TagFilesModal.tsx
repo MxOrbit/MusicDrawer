@@ -1,0 +1,90 @@
+import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
+import { useTranslation } from 'react-i18next';
+import { ApiError } from '../../api/errors';
+import type { Job, TagSelection } from '../../api/types';
+import { errorLabel } from '../jobs/labels';
+import { useCreateJob } from '../jobs/queries';
+import { TaggingFields } from './TaggingFields';
+import { useTaggingOptions } from './useTaggingOptions';
+
+export type TagTarget =
+  | { mode: 'paths'; paths: string[]; unlocatedCount: number }
+  | { mode: 'missing_tags'; count: number };
+
+interface TagFilesModalProps {
+  source: Job;
+  target: TagTarget | null;
+  onClose: () => void;
+  onCreated: (job: Job) => void;
+}
+
+function toSelection(target: TagTarget, sourceJobId: string): TagSelection {
+  return target.mode === 'paths'
+    ? { mode: 'paths', paths: target.paths }
+    : { mode: 'missing_tags', job_id: sourceJobId };
+}
+
+export function TagFilesModal({ source, target, onClose, onCreated }: TagFilesModalProps) {
+  const { t } = useTranslation();
+  const [options, setOptions] = useTaggingOptions();
+  const createJob = useCreateJob((job) => {
+    onClose();
+    onCreated(job);
+  });
+
+  const folder = source.directory === '' ? t('directoryPicker.root') : `/${source.directory}`;
+  const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
+
+  function close() {
+    createJob.reset();
+    onClose();
+  }
+
+  return (
+    <Modal opened={target !== null} onClose={close} title={t('tagging.modalTitle')} centered>
+      {target === null ? null : (
+        <Stack gap="md">
+          <Stack gap={4}>
+            <Text size="sm">
+              {target.mode === 'paths'
+                ? t('tagging.scopeSelected', { count: target.paths.length, folder })
+                : t('tagging.scopeMissing', { count: target.count, folder })}
+            </Text>
+            {target.mode === 'paths' && target.unlocatedCount > 0 ? (
+              <Text size="xs" c="dimmed">
+                {t('tagging.unlocated', { count: target.unlocatedCount })}
+              </Text>
+            ) : null}
+          </Stack>
+
+          <TaggingFields value={options} onChange={setOptions} />
+
+          {createJob.isError ? (
+            <Alert color="red" role="alert">
+              {failureDetail === null ? t('newJob.failed') : t('newJob.failedWithDetail', { detail: failureDetail })}
+            </Alert>
+          ) : null}
+
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={close}>
+              {t('tagging.cancel')}
+            </Button>
+            <Button
+              loading={createJob.isPending}
+              onClick={() =>
+                createJob.mutate({
+                  kind: 'tag',
+                  directory: source.directory,
+                  tagging: options,
+                  selection: toSelection(target, source.id),
+                })
+              }
+            >
+              {t('tagging.submit')}
+            </Button>
+          </Group>
+        </Stack>
+      )}
+    </Modal>
+  );
+}

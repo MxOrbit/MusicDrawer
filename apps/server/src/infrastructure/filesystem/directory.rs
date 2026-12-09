@@ -8,14 +8,14 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) struct DirectoryId {
+pub(crate) struct DirectoryId {
     device: u64,
     inode: u64,
 }
 
 pub(crate) struct PinnedDirectory {
     fd: OwnedFd,
-    pub(super) ancestors: Vec<DirectoryId>,
+    pub(crate) ancestors: Vec<DirectoryId>,
 }
 
 impl AsFd for PinnedDirectory {

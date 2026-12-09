@@ -6,6 +6,7 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     id: 'job-1',
     kind: 'scan',
     directory: '',
+    tagging: { match_mode: 'strict', overwrite: false },
     options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
     status: 'completed',
@@ -28,6 +29,7 @@ export interface FakeApiState {
   jobs: Job[];
   items: Record<string, JobItem[]>;
   directories?: Record<string, string[]>;
+  createFailure?: Error;
 }
 
 export function createFakeApi(state: FakeApiState) {
@@ -50,7 +52,16 @@ export function createFakeApi(state: FakeApiState) {
     },
     async createJob(body) {
       created.push(body);
-      const job = makeJob({ id: `job-${state.jobs.length + 1}`, kind: body.kind, directory: body.directory ?? '', status: 'queued' });
+      if (state.createFailure !== undefined) {
+        throw state.createFailure;
+      }
+      const job = makeJob({
+        id: `job-${state.jobs.length + 1}`,
+        kind: body.kind,
+        directory: body.directory ?? '',
+        tagging: body.tagging ?? makeJob().tagging,
+        status: 'queued',
+      });
       state.jobs = [job, ...state.jobs];
       return job;
     },

@@ -44,15 +44,22 @@ impl Store {
     }
 
     async fn insert_job(&self, job: &Job, root_key: Option<&str>) -> Result<()> {
+        let tagging = serde_json::to_string(&job.tagging)?;
+        let selection = job
+            .selection
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key, tagging, selection)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&job.id)
         .bind(match job.kind {
             JobKind::Scan => "scan",
             JobKind::Rename => "rename",
+            JobKind::Tag => "tag",
         })
         .bind(&job.directory)
         .bind(serde_json::to_string(&job.options)?)
@@ -60,6 +67,8 @@ impl Store {
         .bind(status_name(job.status))
         .bind(job.reason.as_deref())
         .bind(root_key)
+        .bind(tagging)
+        .bind(selection)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -67,8 +76,12 @@ impl Store {
     }
 
     pub async fn list(&self) -> Result<Vec<Job>> {
-        self.read_jobs("SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT 100")
-            .await
+        self.read_jobs(
+            "SELECT id, kind, directory, options, tagging, CAST(NULL AS TEXT) AS selection,
+                    created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
+             FROM jobs ORDER BY created_at DESC, id DESC LIMIT 100",
+        )
+        .await
     }
 
     pub async fn pending(&self) -> Result<Vec<Job>> {
@@ -86,11 +99,23 @@ impl Store {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Job>> {
+        self.read_job("SELECT * FROM jobs WHERE id = $1", id).await
+    }
+
+    /// Read the public job state without fetching the persisted selection.
+    pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
+        self.read_job(
+            "SELECT id, kind, directory, options, tagging, CAST(NULL AS TEXT) AS selection,
+                    created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
+             FROM jobs WHERE id = $1",
+            id,
+        )
+        .await
+    }
+
+    async fn read_job(&self, query: &'static str, id: &str) -> Result<Option<Job>> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query("SELECT * FROM jobs WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let row = sqlx::query(query).bind(id).fetch_optional(&mut *tx).await?;
         tx.commit().await?;
         row.as_ref().map(decode_job).transpose()
     }
@@ -175,16 +200,29 @@ impl Store {
         Ok(())
     }
 
-    pub async fn intents(&self, id: &str) -> Result<Vec<(String, String)>> {
+    /// Read at most one intent, starting strictly after the optional path cursor.
+    pub async fn next_intent(
+        &self,
+        id: &str,
+        after: Option<&str>,
+    ) -> Result<Option<(String, String)>> {
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query_as(
-            "SELECT path, payload FROM file_intents WHERE job_id = $1 ORDER BY path",
-        )
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
+        let query = if let Some(after) = after {
+            sqlx::query_as(
+                "SELECT path, payload FROM file_intents WHERE job_id = $1 AND path > $2
+                 ORDER BY path LIMIT 1",
+            )
+            .bind(id)
+            .bind(after)
+        } else {
+            sqlx::query_as(
+                "SELECT path, payload FROM file_intents WHERE job_id = $1 ORDER BY path LIMIT 1",
+            )
+            .bind(id)
+        };
+        let row = query.fetch_optional(&mut *tx).await?;
         tx.commit().await?;
-        Ok(rows)
+        Ok(row)
     }
 
     pub async fn complete_intent(&self, id: &str, item: &JobItem) -> Result<()> {
@@ -240,11 +278,18 @@ fn enum_value<T: DeserializeOwned>(row: &AnyRow, column: &str) -> Result<T> {
 }
 
 fn decode_job(row: &AnyRow) -> Result<Job> {
+    let tagging: Option<&str> = row.try_get("tagging")?;
+    let selection: Option<&str> = row.try_get("selection")?;
     Ok(Job {
         id: row.try_get("id")?,
         kind: enum_value(row, "kind")?,
         directory: row.try_get("directory")?,
         options: serde_json::from_str(row.try_get("options")?)?,
+        tagging: tagging
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default(),
+        selection: selection.map(serde_json::from_str).transpose()?,
         created_at: row.try_get("created_at")?,
         status: enum_value(row, "status")?,
         reason: row.try_get("reason")?,

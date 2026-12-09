@@ -1,6 +1,11 @@
+mod tagging;
+
 use crate::{
-    domain::jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions},
-    infrastructure::{audio, discovery, filesystem, storage::Store},
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
+        tagging::TaggingOptions,
+    },
+    infrastructure::{audio, discovery, filesystem, providers::Providers, storage::Store},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -20,14 +25,16 @@ pub struct Application {
     pub(crate) root: Arc<PathBuf>,
     pub(crate) store: Store,
     wake: Arc<Notify>,
+    providers: Arc<Providers>,
 }
 
 impl Application {
-    pub fn start(root: PathBuf, store: Store) -> Self {
+    pub fn start(root: PathBuf, store: Store, providers: Providers) -> Self {
         let app = Self {
             root: Arc::new(root),
             store,
             wake: Arc::new(Notify::new()),
+            providers: Arc::new(providers),
         };
         tokio::spawn(app.clone().work());
         app
@@ -38,12 +45,16 @@ impl Application {
         kind: JobKind,
         directory: String,
         options: RenameOptions,
+        tagging: TaggingOptions,
+        selection: Option<TagSelection>,
     ) -> Result<Job> {
         let job = Job {
             id: Uuid::new_v4().to_string(),
             kind,
             directory,
             options,
+            tagging,
+            selection,
             created_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)?
                 .as_millis()
@@ -102,9 +113,15 @@ impl Application {
         self.store
             .set_status(&job.id, JobStatus::Running, None)
             .await?;
-        for (path, payload) in self.store.intents(&job.id).await? {
-            let intent = match serde_json::from_str(&payload) {
-                Ok(intent) => intent,
+        let mut after = None;
+        while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
+            // The job kind also identifies intents saved before tagging was introduced.
+            let operation = match job.kind {
+                JobKind::Tag => serde_json::from_str(&payload).map(Operation::Tag),
+                _ => serde_json::from_str(&payload).map(Operation::Rename),
+            };
+            let operation = match operation {
+                Ok(operation) => operation,
                 Err(error) => {
                     tracing::error!(job = %job.id, %path, %error, "invalid recorded operation");
                     self.store
@@ -113,8 +130,20 @@ impl Application {
                     return Ok(());
                 }
             };
-            self.apply(job, path, intent).await?;
+            after = Some(path.clone());
+            self.apply(job, path, operation).await?;
         }
+        if let Some(selection) = &job.selection {
+            self.run_selection(job, selection).await?;
+        } else {
+            return self.run_directory(job).await;
+        }
+        self.store
+            .set_status(&job.id, JobStatus::Completed, None)
+            .await
+    }
+
+    async fn run_directory(&self, job: &Job) -> Result<()> {
         let (tx, mut rx) = mpsc::channel(48);
         let root = self.root.clone();
         let directory = job.directory.clone();
@@ -130,10 +159,7 @@ impl Application {
                     continue;
                 }
             };
-            if self.store.has_item(&job.id, &path).await? {
-                continue;
-            }
-            self.process(job, path).await?;
+            self.process_new(job, path).await?;
         }
         if let Err(error) = walker
             .await
@@ -151,7 +177,13 @@ impl Application {
             .await
     }
 
-    async fn process(&self, job: &Job, path: String) -> Result<()> {
+    async fn process_new(&self, job: &Job, path: String) -> Result<()> {
+        if self.store.has_item(&job.id, &path).await? {
+            return Ok(());
+        }
+        if job.kind == JobKind::Tag {
+            return self.tag(job, path).await;
+        }
         let root = self.root.clone();
         let kind = job.kind;
         let options = job.options.clone();
@@ -168,33 +200,55 @@ impl Application {
                 self.store
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
                     .await?;
-                self.apply(job, path, intent).await
+                self.apply(job, path, Operation::Rename(intent)).await
             }
         }
     }
 
-    async fn apply(&self, job: &Job, path: String, intent: filesystem::Intent) -> Result<()> {
-        let root = self.root.clone();
-        let outcome = spawn_blocking(move || filesystem::apply(&root, &intent))
+    async fn apply(&self, job: &Job, path: String, mut operation: Operation) -> Result<()> {
+        use audio::tagging::Step;
+        loop {
+            let root = self.root.clone();
+            let outcome = spawn_blocking(move || match operation {
+                Operation::Rename(intent) => filesystem::apply(&root, &intent).map(Step::Done),
+                Operation::Tag(intent) => audio::tagging::advance(&root, &intent),
+            })
             .await
             .context("joining filesystem operation")
             .and_then(|result| result);
-        let item = match outcome {
-            Ok(item) => item,
-            Err(error) => {
-                tracing::warn!(job = %job.id, %path, %error, "could not reconcile rename");
-                // Preserve the intent when the filesystem cannot be inspected.
-                // After a restart a running job reconciles it before rediscovery.
-                let mut item = JobItem::failed(path, "rename_unverified");
-                item.actual_path.clear();
-                return self.store.put_item(&job.id, &item).await;
+
+            match outcome {
+                Ok(Step::Done(item)) => return self.store.complete_intent(&job.id, &item).await,
+                Ok(Step::Checkpoint(intent)) => {
+                    // The next mutation is safe to start once the observed staging
+                    // inode and phase are committed in the same job's intent.
+                    self.store
+                        .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
+                        .await?;
+                    operation = Operation::Tag(intent);
+                }
+                Err(error) => {
+                    tracing::warn!(job = %job.id, %path, %error, "could not reconcile file operation");
+                    let reason = if job.kind == JobKind::Tag {
+                        "tag_unverified"
+                    } else {
+                        "rename_unverified"
+                    };
+                    let mut item = JobItem::failed(path, reason);
+                    item.actual_path.clear();
+                    return self.store.put_item(&job.id, &item).await;
+                }
             }
-        };
-        self.store.complete_intent(&job.id, &item).await
+        }
     }
 }
 
-fn root_key(root: &Path) -> Result<String> {
+enum Operation {
+    Rename(filesystem::Intent),
+    Tag(audio::tagging::TagIntent),
+}
+
+pub(crate) fn root_key(root: &Path) -> Result<String> {
     let metadata = std::fs::symlink_metadata(root)?;
     anyhow::ensure!(metadata.is_dir(), "music root unavailable");
     Ok(format!(

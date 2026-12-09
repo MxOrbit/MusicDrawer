@@ -1,6 +1,6 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use sqlx::{
-    AnyPool,
+    AnyPool, Connection,
     any::{AnyConnectOptions, AnyPoolOptions},
 };
 
@@ -9,6 +9,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         2,
         include_str!("../../../migrations/sqlite/0002_file_intents.sql"),
+    ),
+    (
+        3,
+        include_str!("../../../migrations/sqlite/0003_tag_jobs.sql"),
     ),
 ];
 
@@ -59,7 +63,25 @@ pub(super) async fn connect(url: &str) -> Result<AnyPool> {
         })
         .connect_with(options)
         .await?;
-    let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    super::migrate::apply(tx, MIGRATIONS).await?;
+    // SQLite only lets us change foreign_keys outside a transaction. Pin the
+    // migration to this connection and restore enforcement before sharing the pool.
+    let mut conn = pool.acquire().await?;
+    sqlx::raw_sql("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    if super::migrate::apply(&mut tx, MIGRATIONS).await? {
+        let violation = sqlx::raw_sql("PRAGMA foreign_key_check")
+            .fetch_optional(&mut *tx)
+            .await?;
+        ensure!(
+            violation.is_none(),
+            "SQLite migration violated foreign keys"
+        );
+    }
+    tx.commit().await?;
+    sqlx::raw_sql("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await?;
     Ok(pool)
 }

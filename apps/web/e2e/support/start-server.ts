@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFixtureLibrary } from './fixture.ts';
+import { startProviderFixture } from './provider.ts';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../..');
 const workDirectory = mkdtempSync(join(tmpdir(), 'musicdrawer-e2e-'));
 const musicRoot = join(workDirectory, 'music');
 writeFixtureLibrary(musicRoot);
+const provider = await startProviderFixture();
 
 const server = spawn('cargo', ['run', '--locked', '--quiet', '--bin', 'musicdrawer'], {
   cwd: repositoryRoot,
@@ -16,6 +18,9 @@ const server = spawn('cargo', ['run', '--locked', '--quiet', '--bin', 'musicdraw
   env: {
     ...process.env,
     MUSIC_ROOT: musicRoot,
+    MUSICBRAINZ_BASE_URL: provider.origin,
+    COVER_ART_BASE_URL: provider.origin,
+    LRCLIB_BASE_URL: provider.origin,
     DATABASE_URL: `sqlite://${join(workDirectory, 'musicdrawer.db')}?mode=rwc`,
     BIND_ADDR: process.env.E2E_BIND_ADDR ?? '127.0.0.1:3100',
     STATIC_DIR: join(repositoryRoot, 'apps/web/dist'),

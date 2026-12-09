@@ -15,7 +15,7 @@ tar -xzf "$fixture/source.tar.gz" -C "$fixture"
 (
     cd "$fixture/pgbouncer-$version"
     ./configure --without-cares
-    make -j"$(nproc)"
+    make -j"$(nproc)" pgbouncer
 )
 pgbouncer="$fixture/pgbouncer-$version/pgbouncer"
 "$pgbouncer" --version

@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/errors';
 import { createFakeApi, makeItem, makeJob } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
@@ -215,5 +216,135 @@ describe('batch workflow', () => {
 
     expect(await screen.findByRole('button', { name: 'Select all 2 files missing tags' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Copy paths of all matching files' })).toBeDisabled();
+  });
+
+  describe('tagging', () => {
+    it('starts a folder tag job with the chosen match mode and overwrite setting', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/', { jobs: [], items: {} });
+
+      await user.click(await screen.findByRole('radio', { name: 'Tag files' }));
+      expect(screen.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
+      await user.click(screen.getByRole('radio', { name: 'Relaxed' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
+      await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+      await waitFor(() =>
+        expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { match_mode: 'relaxed', overwrite: true } }]),
+      );
+      const summary = await screen.findByRole('region', { name: 'Tag files' });
+      expect(within(summary).getByText('Relaxed')).toBeInTheDocument();
+      expect(within(summary).getByText('Overwritten')).toBeInTheDocument();
+      expect(within(summary).queryByText('Missing tags')).not.toBeInTheDocument();
+    });
+
+    it('tags every missing-tag file through a server-side reference to the job', async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem('musicdrawer.tagging-options', JSON.stringify({ match_mode: 'relaxed', overwrite: false }));
+      const items = Array.from({ length: MISSING_COUNT }, (_, index) => makeItem(index));
+      const { created, itemRequests } = renderApp('/?job=job-1', {
+        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: MISSING_COUNT, missing_tags: MISSING_COUNT })],
+        items: { 'job-1': items },
+      });
+
+      await user.click(await screen.findByRole('button', { name: `Tag all ${MISSING_COUNT} files missing tags` }));
+      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+      expect(within(dialog).getByText(`Tag the ${MISSING_COUNT} files missing tags in /Inbox.`)).toBeInTheDocument();
+      expect(within(dialog).getByRole('radio', { name: 'Relaxed' })).toBeChecked();
+      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
+
+      await waitFor(() =>
+        expect(created).toEqual([
+          {
+            kind: 'tag',
+            directory: 'Inbox',
+            tagging: { match_mode: 'relaxed', overwrite: false },
+            selection: { mode: 'missing_tags', job_id: 'job-1' },
+          },
+        ]),
+      );
+      expect(itemRequests.some((request) => request.limit === 500)).toBe(false);
+      expect(await screen.findByRole('heading', { level: 2, name: 'Tag files' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Tag files' })).not.toBeInTheDocument();
+    });
+
+    it('tags the selected subset by actual path and leaves out files at an unknown location', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/?job=job-1', {
+        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', updated: 1, failed: 2 })],
+        items: {
+          'job-1': [
+            makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Inbox/A - Song.flac' }),
+            makeItem(2, { status: 'failed', reason: 'rename_unverified', missing: [], path: 'Inbox/b.flac', actual_path: '' }),
+            makeItem(3, { status: 'failed', reason: 'rename_failed', missing: [], path: 'Inbox/c.flac', actual_path: 'Inbox/c.flac' }),
+          ],
+        },
+      });
+
+      expect(await screen.findByRole('button', { name: 'Tag 0 selected files' })).toBeDisabled();
+      await user.click(await screen.findByRole('checkbox', { name: 'Select A - Song.flac' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Select c.flac' }));
+      await user.click(screen.getByRole('button', { name: 'Tag 3 selected files' }));
+
+      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+      expect(within(dialog).getByText('Tag 2 selected files in /Inbox.')).toBeInTheDocument();
+      expect(within(dialog).getByText('1 selected file is left out because its current location is unknown.')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
+
+      await waitFor(() =>
+        expect(created).toEqual([
+          {
+            kind: 'tag',
+            directory: 'Inbox',
+            tagging: { match_mode: 'strict', overwrite: false },
+            selection: { mode: 'paths', paths: ['Inbox/A - Song.flac', 'Inbox/c.flac'] },
+          },
+        ]),
+      );
+    });
+
+    it('shows a translated message when the server rejects the selection', async () => {
+      const user = userEvent.setup();
+      renderApp('/?job=job-1', {
+        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: 1, missing_tags: 1 })],
+        items: { 'job-1': [makeItem(1)] },
+        createFailure: new ApiError(400, 'invalid_selection', 'invalid_selection'),
+      });
+
+      await user.click(await screen.findByRole('button', { name: 'Tag all 1 files missing tags' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+        'The selected files cannot be tagged. Select files from a finished job and try again.',
+      );
+      expect(within(dialog).getByRole('button', { name: 'Start tagging' })).toBeEnabled();
+    });
+
+    it('offers tagging only after the job has finished', async () => {
+      renderApp('/?job=job-1', {
+        jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 2, missing_tags: 2 })],
+        items: { 'job-1': [makeItem(1), makeItem(2)] },
+      });
+
+      expect(await screen.findByRole('button', { name: 'Tag all 2 files missing tags' })).toBeDisabled();
+    });
+
+    it('labels tag results and offers matching outcome filters', async () => {
+      const user = userEvent.setup();
+      renderApp('/?job=job-1', {
+        jobs: [makeJob({ kind: 'tag', tagging: { match_mode: 'strict', overwrite: false }, skipped: 1 })],
+        items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] })] },
+      });
+
+      expect(await screen.findByText('No match found')).toBeInTheDocument();
+      expect(screen.getByText('Strict', { selector: 'dd' })).toBeInTheDocument();
+      expect(screen.getByText('Kept, missing tags filled in')).toBeInTheDocument();
+      await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
+      expect(await screen.findByRole('option', { name: 'Several matches found', hidden: true })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Filesystem cannot safely replace files', hidden: true })).toBeInTheDocument();
+      expect(screen.queryByRole('option', { name: 'Destination exists', hidden: true })).not.toBeInTheDocument();
+    });
   });
 });

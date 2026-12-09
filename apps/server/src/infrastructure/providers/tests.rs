@@ -1,0 +1,402 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::Request,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, task::JoinHandle, time::Instant};
+
+use super::*;
+
+const RECORDING: &str = "12345678-1234-4abc-8abc-123456789012";
+const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
+const OTHER_RELEASE: &str = "87654321-1234-4abc-8abc-123456789013";
+const COVER: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+
+struct Fixture {
+    providers: Providers,
+    server: JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn start(handler: impl Fn(Url) -> Response + Clone + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let providers = Providers::with_endpoints(&origin, &origin, &origin).unwrap();
+        let app = Router::new().fallback(move |request: Request| async move {
+            assert!(
+                request.headers()[header::USER_AGENT]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("MusicDrawer/")
+            );
+            let url = Url::parse(&format!("http://fixture{}", request.uri())).unwrap();
+            handler(url)
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { providers, server }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn hints() -> SearchHints {
+    SearchHints {
+        title: Some("La \"Lune\"".into()),
+        artist: Some("Artist & Guest".into()),
+        album: Some("Album".into()),
+        track: Some(2),
+        duration_ms: Some(180_100),
+        ..Default::default()
+    }
+}
+
+fn recording(release_ids: &[&str]) -> Value {
+    let releases: Vec<_> = release_ids
+        .iter()
+        .map(|id| json!({"id": id, "title": "Album"}))
+        .collect();
+    json!({
+        "id": RECORDING,
+        "title": "La \"Lune\"",
+        "length": 180_000,
+        "artist-credit": [{"name": "Artist", "joinphrase": " & "}, {"name": "Guest"}],
+        "releases": releases
+    })
+}
+
+fn search(release_ids: &[&str]) -> Response {
+    Json(json!({"count": 1, "recordings": [recording(release_ids)]})).into_response()
+}
+
+fn browse(url: &Url, release_ids: &[&str]) -> Response {
+    assert!(
+        url.query_pairs()
+            .any(|(key, value)| key == "recording" && value == RECORDING)
+    );
+    let releases: Vec<_> = release_ids
+        .iter()
+        .map(|id| json!({"id": id, "title": "Album"}))
+        .collect();
+    Json(json!({
+        "release-count": releases.len(),
+        "release-offset": 0,
+        "releases": releases,
+    }))
+    .into_response()
+}
+
+fn release(id: &str, duplicate: bool, length: u64) -> Response {
+    let track = json!({
+        "title": "La \"Lune\"",
+        "position": 2,
+        "length": length,
+        "recording": recording(&[])
+    });
+    let mut media = vec![json!({"position": 2, "tracks": [track]})];
+    if duplicate {
+        media.push(json!({"position": 3, "tracks": [track]}));
+    }
+    Json(json!({
+        "id": id,
+        "title": "Album",
+        "date": "2020-01-01",
+        "artist-credit": [{"name": "Various Artists"}],
+        "media": media
+    }))
+    .into_response()
+}
+
+#[tokio::test]
+async fn verifies_release_and_enriches_after_a_rate_limited_search() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => {
+            let query = url.query_pairs().find(|(key, _)| key == "query").unwrap().1;
+            assert_eq!(
+                query,
+                r#"recording:"La \"Lune\"" AND artist:"Artist & Guest" AND release:"Album""#
+            );
+            search(&[RELEASE])
+        }
+        "/ws/2/release" => browse(&url, &[RELEASE]),
+        path if path == format!("/ws/2/release/{RELEASE}") => {
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "inc" && value == "recordings+artist-credits")
+            );
+            release(RELEASE, false, 180_000)
+        }
+        path if path == format!("/release/{RELEASE}/front-500") => {
+            (StatusCode::FOUND, [(header::LOCATION, "/cover")]).into_response()
+        }
+        "/cover" => COVER.into_response(),
+        "/api/get" => {
+            let pairs: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
+            assert_eq!(pairs["track_name"], "La \"Lune\"");
+            assert_eq!(pairs["artist_name"], "Artist & Guest");
+            assert_eq!(pairs["album_name"], "Album");
+            assert_eq!(pairs["duration"], "180");
+            Json(json!({"syncedLyrics": "[00:01.00]Test", "plainLyrics": "Test"})).into_response()
+        }
+        path => panic!("unexpected fixture request {path}"),
+    })
+    .await;
+
+    let before = Instant::now();
+    let tags = fixture
+        .providers
+        .lookup(&hints(), MatchMode::Strict)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(before.elapsed() >= Duration::from_secs(2));
+    assert_eq!(tags.album_artist.as_deref(), Some("Various Artists"));
+    assert_eq!(tags.artist.as_deref(), Some("Artist & Guest"));
+    assert_eq!(tags.recording_id.as_deref(), Some(RECORDING));
+    assert_eq!(tags.release_id.as_deref(), Some(RELEASE));
+    assert_eq!(tags.date.as_deref(), Some("2020-01-01"));
+    assert_eq!((tags.disc, tags.track), (Some(2), Some(2)));
+    assert_eq!(tags.lyrics.as_deref(), Some("[00:01.00]Test"));
+    assert_eq!(
+        tags.artwork.unwrap(),
+        Artwork {
+            mime: "image/png".into(),
+            data: COVER.into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn identical_releases_are_ambiguous_in_relaxed_mode() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => search(&[RELEASE]),
+        "/ws/2/release" => browse(&url, &[RELEASE, OTHER_RELEASE]),
+        path if path == format!("/ws/2/release/{RELEASE}") => release(RELEASE, false, 180_000),
+        path if path == format!("/ws/2/release/{OTHER_RELEASE}") => {
+            release(OTHER_RELEASE, false, 180_000)
+        }
+        _ => panic!("optional lookup before a unique match"),
+    })
+    .await;
+    assert_eq!(
+        fixture
+            .providers
+            .lookup(&hints(), MatchMode::Relaxed)
+            .await
+            .unwrap(),
+        Err("ambiguous_match"),
+    );
+}
+
+#[tokio::test]
+async fn release_duration_disambiguates_even_when_search_lengths_agree() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => search(&[RELEASE, OTHER_RELEASE]),
+        "/ws/2/release" => browse(&url, &[RELEASE, OTHER_RELEASE]),
+        path if path == format!("/ws/2/release/{RELEASE}") => release(RELEASE, false, 180_000),
+        path if path == format!("/ws/2/release/{OTHER_RELEASE}") => {
+            release(OTHER_RELEASE, false, 195_000)
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+    let tags = fixture
+        .providers
+        .lookup(&hints(), MatchMode::Strict)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tags.release_id.as_deref(), Some(RELEASE));
+}
+
+#[tokio::test]
+async fn known_ids_skip_search_but_still_require_a_unique_position() {
+    let fixture = Fixture::start(|url| match url.path() {
+        path if path == format!("/ws/2/release/{RELEASE}") => release(RELEASE, true, 180_000),
+        _ => panic!("unexpected search or optional lookup"),
+    })
+    .await;
+    let known = SearchHints {
+        recording_id: Some(RECORDING.into()),
+        release_id: Some(RELEASE.into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        fixture
+            .providers
+            .lookup(&known, MatchMode::Strict)
+            .await
+            .unwrap(),
+        Err("ambiguous_match")
+    );
+}
+
+#[tokio::test]
+async fn optional_failure_and_oversized_chunked_image_leave_core_tags() {
+    let fixture = Fixture::start(|url| match url.path() {
+        path if path == format!("/ws/2/release/{RELEASE}") => release(RELEASE, false, 180_000),
+        path if path == format!("/release/{RELEASE}/front-500") => {
+            let chunks = async_stream::stream! {
+                for _ in 0..6 {
+                    yield Ok::<_, std::io::Error>(vec![0; 1024 * 1024]);
+                }
+            };
+            Body::from_stream(chunks).into_response()
+        }
+        "/api/get" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        path => panic!("unexpected fixture request {path}"),
+    })
+    .await;
+    let known = SearchHints {
+        recording_id: Some(RECORDING.into()),
+        release_id: Some(RELEASE.into()),
+        ..Default::default()
+    };
+    let tags = fixture
+        .providers
+        .lookup(&known, MatchMode::Strict)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tags.track, Some(2));
+    assert!(tags.artwork.is_none());
+    assert!(tags.lyrics.is_none());
+}
+
+#[tokio::test]
+async fn mandatory_http_failure_and_empty_search_are_distinct() {
+    let fixture = Fixture::start(|url| {
+        if url
+            .query_pairs()
+            .any(|(key, value)| key == "query" && value.contains("Missing"))
+        {
+            Json(json!({"count": 0, "recordings": []})).into_response()
+        } else {
+            StatusCode::BAD_GATEWAY.into_response()
+        }
+    })
+    .await;
+    assert_eq!(
+        fixture
+            .providers
+            .lookup(&SearchHints::default(), MatchMode::Strict)
+            .await
+            .unwrap(),
+        Err("insufficient_evidence"),
+    );
+    assert!(
+        fixture
+            .providers
+            .lookup(&hints(), MatchMode::Strict)
+            .await
+            .is_err()
+    );
+    let missing = SearchHints {
+        title: Some("Missing".into()),
+        ..hints()
+    };
+    assert_eq!(
+        fixture
+            .providers
+            .lookup(&missing, MatchMode::Strict)
+            .await
+            .unwrap(),
+        Err("no_match")
+    );
+}
+
+#[tokio::test]
+async fn incomplete_release_browse_cannot_confirm_a_unique_match() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => search(&[RELEASE]),
+        "/ws/2/release" => Json(json!({
+            "release-count": 2,
+            "release-offset": 0,
+            "releases": [{"id": RELEASE, "title": "Album"}],
+        }))
+        .into_response(),
+        _ => panic!("lookup with incomplete release browse"),
+    })
+    .await;
+    assert_eq!(
+        fixture
+            .providers
+            .lookup(&hints(), MatchMode::Strict)
+            .await
+            .unwrap(),
+        Err("ambiguous_match"),
+    );
+}
+
+#[tokio::test]
+async fn retries_musicbrainz_once_after_a_short_retry_after() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let fixture = Fixture::start({
+        let attempts = attempts.clone();
+        move |url| {
+            assert_eq!(url.path(), "/ws/2/recording");
+            match attempts.fetch_add(1, Ordering::Relaxed) {
+                0 => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "2")],
+                )
+                    .into_response(),
+                _ => (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")]).into_response(),
+            }
+        }
+    })
+    .await;
+    let before = Instant::now();
+    assert!(
+        fixture
+            .providers
+            .lookup(&hints(), MatchMode::Strict)
+            .await
+            .is_err()
+    );
+    assert!(before.elapsed() >= Duration::from_secs(2));
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn long_retry_after_defers_immediate_musicbrainz_requests() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let fixture = Fixture::start({
+        let attempts = attempts.clone();
+        move |_| {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            let retry_after =
+                httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(60));
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after)],
+            )
+                .into_response()
+        }
+    })
+    .await;
+    for _ in 0..2 {
+        assert!(
+            fixture
+                .providers
+                .lookup(&hints(), MatchMode::Strict)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}

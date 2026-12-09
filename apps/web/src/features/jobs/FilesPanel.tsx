@@ -1,16 +1,17 @@
 import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconClipboardCopy, IconListCheck, IconTagOff, IconX } from '@tabler/icons-react';
+import { IconClipboardCopy, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { currentPath, isJobActive, processedCount, type Job, type JobItem } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
 import { useFormatters } from '../../i18n/format';
+import { TagFilesModal, type TagTarget } from '../tagging/TagFilesModal';
 import { CopyPathsModal } from './CopyPathsModal';
 import classes from './FilesPanel.module.css';
 import { ItemList } from './ItemList';
 import { filterReasonsFor, reasonLabel } from './labels';
-import { useSelection } from './useSelection';
+import { selectedCurrentPaths, selectedKnownPaths, useSelection } from './useSelection';
 
 const ALL_FILES = 'all';
 
@@ -25,7 +26,12 @@ async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function FilesPanel({ job }: { job: Job }) {
+interface FilesPanelProps {
+  job: Job;
+  onTagJobCreated: (job: Job) => void;
+}
+
+export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const api = useApi();
@@ -35,6 +41,7 @@ export function FilesPanel({ job }: { job: Job }) {
   const [bulk, setBulk] = useState<{ action: BulkAction; loaded: number } | null>(null);
   const [message, setMessage] = useState('');
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
+  const [tagTarget, setTagTarget] = useState<TagTarget | null>(null);
   const bulkController = useRef<AbortController | null>(null);
 
   useEffect(() => () => bulkController.current?.abort(), []);
@@ -104,6 +111,11 @@ export function FilesPanel({ job }: { job: Job }) {
     }
   }
 
+  function tagSelected() {
+    const paths = selectedKnownPaths(selection);
+    setTagTarget({ mode: 'paths', paths, unlocatedCount: selection.size - paths.length });
+  }
+
   function cancelBulk() {
     bulkController.current?.abort();
   }
@@ -111,6 +123,7 @@ export function FilesPanel({ job }: { job: Job }) {
   const busy = bulk !== null;
   const resultsStillChanging = isJobActive(job);
   const bulkDisabled = busy || resultsStillChanging;
+  const taggableSelectionCount = selectedKnownPaths(selection).length;
 
   return (
     <section aria-labelledby="files-heading" className={classes.panel}>
@@ -148,6 +161,17 @@ export function FilesPanel({ job }: { job: Job }) {
               {t('selection.selectMissingCount', { count: job.missing_tags })}
             </Button>
           ) : null}
+          {job.kind === 'rename' && job.missing_tags > 0 ? (
+            <Button
+              size="compact-md"
+              variant="light"
+              leftSection={<IconTag size={16} aria-hidden />}
+              disabled={bulkDisabled}
+              onClick={() => setTagTarget({ mode: 'missing_tags', count: job.missing_tags })}
+            >
+              {t('tagging.tagMissingCount', { count: job.missing_tags })}
+            </Button>
+          ) : null}
           <Button
             size="compact-md"
             variant="default"
@@ -179,9 +203,18 @@ export function FilesPanel({ job }: { job: Job }) {
             variant="light"
             leftSection={<IconClipboardCopy size={14} aria-hidden />}
             disabled={busy || selection.size === 0}
-            onClick={() => void copyPaths([...selection.values()])}
+            onClick={() => void copyPaths(selectedCurrentPaths(selection))}
           >
             {t('selection.copySelected')}
+          </Button>
+          <Button
+            size="compact-sm"
+            variant="light"
+            leftSection={<IconTag size={14} aria-hidden />}
+            disabled={bulkDisabled || taggableSelectionCount === 0}
+            onClick={tagSelected}
+          >
+            {t('tagging.tagSelected', { count: selection.size })}
           </Button>
           <Button
             size="compact-sm"
@@ -217,6 +250,12 @@ export function FilesPanel({ job }: { job: Job }) {
         selection={selection}
         onToggle={(item) => toggle(item)}
         onRangeSelect={addMany}
+      />
+      <TagFilesModal
+        source={job}
+        target={tagTarget}
+        onClose={() => setTagTarget(null)}
+        onCreated={onTagJobCreated}
       />
       <CopyPathsModal text={manualCopyText} onClose={() => setManualCopyText(null)} />
     </section>

@@ -1,0 +1,374 @@
+use super::super::tests::write_wav;
+use super::*;
+use crate::domain::tagging::Artwork;
+use std::fs as disk;
+use std::os::unix::fs::PermissionsExt;
+
+fn planned(root: &Path, path: &str, values: &TagValues, overwrite: bool) -> Result<TagIntent> {
+    let (_, id, _) = inspect(root, path)?;
+    let Plan::Write(intent) = plan(root, path, &id, values, overwrite)? else {
+        anyhow::bail!("expected write")
+    };
+    Ok(intent)
+}
+
+fn checkpoint(root: &Path, intent: &TagIntent) -> Result<TagIntent> {
+    let Step::Checkpoint(next) = advance(root, intent)? else {
+        anyhow::bail!("expected checkpoint")
+    };
+    Ok(serde_json::from_slice(&serde_json::to_vec(&next)?)?)
+}
+
+fn done(root: &Path, intent: &TagIntent) -> Result<JobItem> {
+    let Step::Done(item) = advance(root, intent)? else {
+        anyhow::bail!("expected completion")
+    };
+    Ok(item)
+}
+
+fn ready(root: &Path, name: &str, values: &TagValues, overwrite: bool) -> Result<TagIntent> {
+    let plan = planned(root, name, values, overwrite)?;
+    checkpoint(root, &checkpoint(root, &plan)?)
+}
+
+#[test]
+fn wav_fill_sidecar_and_restart_after_exchange() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("record.wav");
+    write_wav(&path)?;
+    let mut id3 = Id3v2Tag::default();
+    id3.set_title("My title".into());
+    id3.insert_user_text("Custom credit".into(), "Saved".into());
+    id3.save_to_path(&path, WriteOptions::default())?;
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o640))?;
+    disk::write(root.join("record.LrC"), "local lyrics")?;
+    let values = TagValues {
+        title: Some("Online".into()),
+        artist: Some("Artist".into()),
+        track: Some(3),
+        lyrics: Some("provider lyrics".into()),
+        ..Default::default()
+    };
+    let intent = ready(&root, "record.wav", &values, false)?;
+    let (parent, name) = open_parent(&root, "record.wav")?;
+    let temp_name = format!(".musicdrawer-{}.tmp", intent.token);
+    fs::renameat_with(
+        &parent,
+        temp_name.as_str(),
+        &parent,
+        name,
+        RenameFlags::EXCHANGE,
+    )?;
+    let item = done(&root, &intent)?;
+    assert_eq!(item.status, ItemStatus::Updated);
+    let media = item.media.unwrap();
+    assert_eq!(media.title.as_deref(), Some("My title"));
+    assert_eq!(media.artist.as_deref(), Some("Artist"));
+    assert_eq!(media.lyrics_bytes, Some(12));
+    assert_eq!(media.track, Some(3));
+    assert_eq!(disk::metadata(&path)?.mode() & 0o777, 0o640);
+    assert!(!root.join(temp_name).exists());
+    assert_eq!(done(&root, &intent)?.status, ItemStatus::Updated);
+    let tagged = parse(&File::open(&path)?, "record.wav")?;
+    assert_eq!(
+        Id3v2Tag::from(tagged.primary_tag().unwrap().clone()).get_user_text("Custom credit"),
+        Some("Saved")
+    );
+    let overwrite = ready(
+        &root,
+        "record.wav",
+        &TagValues {
+            title: Some("Online".into()),
+            ..Default::default()
+        },
+        true,
+    )?;
+    let item = done(&root, &overwrite)?;
+    assert_eq!(item.media.unwrap().artist.as_deref(), Some("Artist"));
+    Ok(())
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+// FFmpeg-generated mono 8 kHz silence. Keep actual encoded frames in the
+// tests so cargo test needs neither a decoder executable nor a network fetch.
+fn fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
+    if name == "audio.flac" {
+        let mut file = bytes(
+            "664c6143000000220280028000000000051501f400f000000000000000000000000000000000000000008400000e0600000066666d70656700000000",
+        );
+        let frames = bytes("fff8740800027fc5000000cbf2");
+        file.extend(&frames);
+        return (file, frames);
+    }
+    let mut frames = Vec::new();
+    for reservoir in [0, 59, 118, 177] {
+        let mut frame = [0x55; 72];
+        frame[..13]
+            .copy_from_slice(&[0xff, 0xe3, 0x18, 0xc4, reservoir, 0, 0, 3, 0x48, 0, 0, 0, 0]);
+        if reservoir == 0 {
+            frame[13..20].copy_from_slice(b"LAME4.0");
+        }
+        frames.extend(frame);
+    }
+    (frames.clone(), frames)
+}
+
+#[test]
+fn encoded_frames_survive_tagging_and_all_fields_roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let png = bytes(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415408d763f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082",
+    );
+    let values = TagValues {
+        title: Some("曲".into()),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        album_artist: Some("Various".into()),
+        date: Some("2025-10-31".into()),
+        disc: Some(2),
+        track: Some(4),
+        recording_id: Some("b25d133c-c925-44af-9b91-2f29816bdcc6".into()),
+        release_id: Some("d184e526-6621-43c0-87db-c5fd8df18c40".into()),
+        artwork: Some(Artwork {
+            mime: "image/png".into(),
+            data: png,
+        }),
+        lyrics: Some("[00:01.25]First\n[00:04.00]Second".into()),
+    };
+    for name in ["audio.mp3", "audio.flac"] {
+        let (file, frames) = fixture(name);
+        let path = root.join(name);
+        disk::write(&path, file)?;
+        let intent =
+            ready(&root, name, &values, false).with_context(|| format!("staging {name}"))?;
+        assert_eq!(done(&root, &intent)?.status, ItemStatus::Updated);
+        assert!(
+            disk::read(&path)?
+                .windows(frames.len())
+                .any(|w| w == frames)
+        );
+        let (hints, id, media) = inspect(&root, name)?;
+        assert_eq!(hints.recording_id, values.recording_id);
+        assert_eq!(hints.release_id, values.release_id);
+        assert!(media.has_cover && media.lyrics_bytes.is_some_and(|n| n > 0));
+        let Plan::Done(item) = plan(&root, name, &id, &values, true)? else {
+            panic!("non-idempotent {name}")
+        };
+        assert_eq!(item.status, ItemStatus::Unchanged);
+    }
+    Ok(())
+}
+
+#[test]
+fn sync_only_media_counts_utf8_without_counting_a_plain_copy_twice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("timed.wav");
+    write_wav(&path)?;
+    let mut id3 = Id3v2Tag::default();
+    let timed = SynchronizedTextFrame::new(
+        TextEncoding::UTF8,
+        *b"und",
+        TimestampFormat::MS,
+        SyncTextContentType::Lyrics,
+        None,
+        vec![(10, "歌词".into()), (500, "line".into())],
+    );
+    id3.insert(Frame::Binary(BinaryFrame::new(
+        sync_id(),
+        timed.as_bytes(WriteOptions::default())?,
+    )));
+    id3.save_to_path(&path, WriteOptions::default())?;
+    assert_eq!(inspect(&root, "timed.wav")?.2.lyrics_bytes, Some(11));
+    let intent = ready(
+        &root,
+        "timed.wav",
+        &TagValues {
+            lyrics: Some("[00:01.00]歌词\n[00:02.00]line".into()),
+            ..Default::default()
+        },
+        true,
+    )?;
+    assert_eq!(done(&root, &intent)?.media.unwrap().lyrics_bytes, Some(11));
+    Ok(())
+}
+
+#[test]
+fn interrupted_reservation_restarts_and_preserves_unregistered_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    write_wav(&root.join("song.wav"))?;
+    let initial = planned(
+        &root,
+        "song.wav",
+        &TagValues {
+            artist: Some("new".into()),
+            ..Default::default()
+        },
+        false,
+    )?;
+    let orphan = root.join(format!(".musicdrawer-{}.tmp", initial.token));
+    let _uncommitted = checkpoint(&root, &initial)?;
+    disk::write(&orphan, b"foreign data")?;
+    let next = checkpoint(&root, &initial)?;
+    assert_ne!(next.token, initial.token);
+    let reserved = checkpoint(&root, &next)?;
+    // A crash halfway through copying leaves a registered but partial inode.
+    disk::write(
+        root.join(format!(".musicdrawer-{}.tmp", next.token)),
+        b"partial",
+    )?;
+    assert_eq!(
+        done(&root, &checkpoint(&root, &reserved)?)?.status,
+        ItemStatus::Updated
+    );
+    assert_eq!(disk::read(orphan)?, b"foreign data");
+    Ok(())
+}
+
+#[test]
+fn conflicting_source_staging_entry_and_hardlinks_are_preserved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let values = TagValues {
+        album: Some("Album".into()),
+        ..Default::default()
+    };
+    let intent = ready(&root, "song.wav", &values, false)?;
+    disk::rename(&path, root.join("original"))?;
+    disk::write(&path, b"unrelated")?;
+    assert_eq!(
+        done(&root, &intent)?.reason.as_deref(),
+        Some("tag_conflict")
+    );
+    assert_eq!(disk::read(&path)?, b"unrelated");
+    disk::rename(root.join("original"), &path)?;
+    let reserved = checkpoint(&root, &planned(&root, "song.wav", &values, false)?)?;
+    let temp = root.join(format!(".musicdrawer-{}.tmp", reserved.token));
+    disk::rename(&temp, root.join("reserved"))?;
+    disk::write(&temp, b"another file")?;
+    assert_eq!(
+        done(&root, &reserved)?.reason.as_deref(),
+        Some("tag_conflict")
+    );
+    assert_eq!(disk::read(&temp)?, b"another file");
+    disk::hard_link(&path, root.join("link"))?;
+    let (_, id, _) = inspect(&root, "song.wav")?;
+    let Plan::Done(item) = plan(&root, "song.wav", &id, &values, false)? else {
+        panic!("hard linked")
+    };
+    assert_eq!(item.reason.as_deref(), Some("tag_hard_link"));
+    Ok(())
+}
+
+#[test]
+fn unsupported_exchange_and_stage_errors_return_original_and_release_intent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let original = disk::read(&path)?;
+    let values = TagValues {
+        artist: Some("artist".into()),
+        ..Default::default()
+    };
+    let intent = ready(&root, "song.wav", &values, false)?;
+    let Step::Done(item) = advance_with(&root, &intent, |_, _, _| Err(Errno::OPNOTSUPP))? else {
+        panic!("terminal item")
+    };
+    assert_eq!(item.reason.as_deref(), Some("tag_fs_unsupported"));
+    assert_eq!(item.actual_path, "song.wav");
+    assert_eq!(item.media, Some(Media::default()));
+    assert_eq!(disk::read_dir(&root)?.count(), 1);
+    let fail = TagValues {
+        date: Some("bad date!".into()),
+        ..Default::default()
+    };
+    let reserved = checkpoint(&root, &planned(&root, "song.wav", &fail, false)?)?;
+    let item = done(&root, &reserved)?;
+    assert_eq!(item.reason.as_deref(), Some("tag_failed"));
+    assert_eq!(disk::read(&path)?, original);
+    assert_eq!(disk::read_dir(&root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn readonly_and_extended_attributes_survive_replacement_policy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o444))?;
+    let values = TagValues {
+        title: Some("New".into()),
+        ..Default::default()
+    };
+    let (_, id, _) = inspect(&root, "song.wav")?;
+    let Plan::Done(item) = plan(&root, "song.wav", &id, &values, false)? else {
+        panic!("read-only")
+    };
+    assert_eq!(item.reason.as_deref(), Some("tag_read_only"));
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o640))?;
+    let custom = b"private annotation";
+    let attr = "user.musicdrawer-test";
+    let supported = match fs::fsetxattr(File::open(&path)?, attr, custom, fs::XattrFlags::empty()) {
+        Ok(()) => true,
+        Err(Errno::NOTSUP) => false,
+        Err(e) => return Err(e.into()),
+    };
+    let intent = ready(&root, "song.wav", &values, false)?;
+    assert_eq!(done(&root, &intent)?.status, ItemStatus::Updated);
+    if supported {
+        let mut actual = [0; 18];
+        assert_eq!(
+            fs::fgetxattr(File::open(&path)?, attr, &mut actual[..])?,
+            custom.len()
+        );
+        assert_eq!(&actual, custom);
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_stage_retries_if_ready_checkpoint_was_lost() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    write_wav(&root.join("song.wav"))?;
+    let reserved = checkpoint(
+        &root,
+        &planned(
+            &root,
+            "song.wav",
+            &TagValues {
+                artist: Some("Artist".into()),
+                ..Default::default()
+            },
+            false,
+        )?,
+    )?;
+    let _not_committed = checkpoint(&root, &reserved)?;
+    let mut next = checkpoint(&root, &reserved)?;
+    loop {
+        match advance(&root, &next)? {
+            Step::Done(item) => {
+                assert_eq!(item.status, ItemStatus::Updated);
+                break;
+            }
+            Step::Checkpoint(intent) => next = intent,
+        }
+    }
+    assert_eq!(disk::read_dir(&root)?.count(), 1);
+    Ok(())
+}

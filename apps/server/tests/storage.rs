@@ -5,8 +5,9 @@ use std::{env, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions},
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
+        tagging::{MatchMode, TaggingOptions},
     },
     infrastructure::storage::Store,
 };
@@ -20,6 +21,8 @@ fn job(id: &str, created_at: i64) -> Job {
         kind: JobKind::Rename,
         directory: "live/现场".into(),
         options: RenameOptions::default(),
+        tagging: TaggingOptions::default(),
+        selection: None,
         status: JobStatus::Queued,
         reason: None,
         updated: 0,
@@ -63,7 +66,7 @@ async fn competing_starters(url: &str) -> Result<Store> {
     Ok(first)
 }
 
-async fn migration_contract(url: &str, fixture: &mut AnyConnection) -> Result<Store> {
+async fn migration_contract(url: &str, fixture: &mut AnyConnection, pg: bool) -> Result<Store> {
     // A collision in v2 must roll back all of v1 and migration history too.
     sqlx::raw_sql("CREATE TABLE file_intents (obstruction TEXT)")
         .execute(&mut *fixture)
@@ -83,31 +86,203 @@ async fn migration_contract(url: &str, fixture: &mut AnyConnection) -> Result<St
     .execute(&mut *fixture)
     .await?;
     let store = competing_starters(url).await?;
-
-    // Rebuild the pre-upgrade shape, preserving a real job and item from v1.
-    let legacy = job("legacy", -1);
-    store.create(&legacy).await?;
-    store.put_item(&legacy.id, &item("legacy.flac")).await?;
+    assert!(store.list().await?.is_empty());
     drop(store);
+
+    let (v1, v2, obstruct_v3, unblock_v3) = if pg {
+        (
+            include_str!("../migrations/postgres/0001_jobs.sql"),
+            include_str!("../migrations/postgres/0002_file_intents.sql"),
+            "ALTER TABLE jobs ADD COLUMN selection TEXT",
+            "ALTER TABLE jobs DROP COLUMN selection",
+        )
+    } else {
+        (
+            include_str!("../migrations/sqlite/0001_jobs.sql"),
+            include_str!("../migrations/sqlite/0002_file_intents.sql"),
+            "DROP INDEX jobs_pending; CREATE INDEX jobs_pending ON job_items (path)",
+            "DROP INDEX jobs_pending;
+             CREATE INDEX jobs_pending ON jobs (created_at, id) WHERE status IN ('queued', 'running')",
+        )
+    };
+
+    // Install the original scripts and checksums to build a genuine v2 database.
+    let mut tx = fixture.begin().await?;
     sqlx::raw_sql(
         "DROP TABLE file_intents;
-         ALTER TABLE jobs DROP COLUMN root_key;
-         DELETE FROM musicdrawer_migrations WHERE version = 2",
+         DROP TABLE job_items;
+         DROP TABLE jobs;
+         DELETE FROM musicdrawer_migrations",
     )
-    .execute(&mut *fixture)
+    .execute(&mut *tx)
     .await?;
+    if pg {
+        sqlx::raw_sql("DROP FUNCTION update_job_counts()")
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (version, script) in [(1_i64, v1), (2, v2)] {
+        sqlx::raw_sql(script).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO musicdrawer_migrations (version, checksum) VALUES ($1, $2)")
+            .bind(version)
+            .bind(blake3::hash(script.as_bytes()).to_hex().to_string())
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let mut legacy = job("legacy", -1);
+    legacy.status = JobStatus::Running;
+    legacy.reason = Some("resuming".into());
+    let legacy_item = item("legacy.flac");
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key)
+         VALUES ($1, 'rename', $2, $3, $4, 'running', $5, 'legacy-root')",
+    )
+    .bind(&legacy.id)
+    .bind(&legacy.directory)
+    .bind(serde_json::to_string(&legacy.options)?)
+    .bind(legacy.created_at)
+    .bind(legacy.reason.as_deref())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO job_items (job_id, path, actual_path, status, reason, missing, media)
+         VALUES ($1, $2, $3, 'skipped', $4, $5, $6)",
+    )
+    .bind(&legacy.id)
+    .bind(&legacy_item.path)
+    .bind(&legacy_item.actual_path)
+    .bind(legacy_item.reason.as_deref())
+    .bind(serde_json::to_string(&legacy_item.missing)?)
+    .bind(serde_json::to_string(legacy_item.media.as_ref().unwrap())?)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::raw_sql(
+        "INSERT INTO file_intents (job_id, path, payload) VALUES ('legacy', 'legacy.flac', 'active')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    // Fail late enough to roll back a change to the jobs kind constraint.
+    sqlx::raw_sql(obstruct_v3).execute(&mut *fixture).await?;
+    let err = Store::connect(url).await.err().context("v3 should fail")?;
+    assert!(
+        format!("{err:#}").contains("applying migration 3"),
+        "{err:#}"
+    );
+    let mut tx = fixture.begin().await?;
+    let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM musicdrawer_migrations")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    assert_eq!(version, 2);
+    assert!(
+        sqlx::raw_sql("UPDATE jobs SET kind = 'tag' WHERE id = 'legacy'")
+            .execute(&mut *fixture)
+            .await
+            .is_err()
+    );
+    sqlx::raw_sql(unblock_v3).execute(&mut *fixture).await?;
+
     let store = competing_starters(url).await?;
-    assert_eq!(store.root_key("legacy").await?, None);
-    let upgraded = store.get("legacy").await?.unwrap();
-    assert_eq!((upgraded.skipped, upgraded.missing_tags), (1, 1));
     assert_eq!(
-        store.items("legacy", 0, 1, None).await?,
-        vec![item("legacy.flac")]
+        store.root_key("legacy").await?.as_deref(),
+        Some("legacy-root")
+    );
+    legacy.skipped = 1;
+    legacy.missing_tags = 1;
+    assert_eq!(store.get("legacy").await?, Some(legacy));
+    assert_eq!(
+        store.items("legacy", 0, 1, Some("missing_tags")).await?,
+        vec![legacy_item.clone()]
+    );
+    assert_eq!(
+        store.next_intent("legacy", None).await?,
+        Some((legacy_item.path.clone(), "active".into()))
+    );
+
+    let mut recovered = legacy_item;
+    recovered.status = ItemStatus::Updated;
+    recovered.reason = None;
+    recovered.missing.clear();
+    store.complete_intent("legacy", &recovered).await?;
+    assert_eq!(store.next_intent("legacy", None).await?, None);
+    let after_recovery = store.get("legacy").await?.unwrap();
+    assert_eq!(
+        (
+            after_recovery.updated,
+            after_recovery.skipped,
+            after_recovery.missing_tags
+        ),
+        (1, 0, 0)
     );
     store
         .set_status("legacy", JobStatus::Completed, None)
         .await?;
     Ok(store)
+}
+
+async fn tag_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> Result<()> {
+    let id = "tag-paths";
+    let mut by_path = job(id, 50);
+    by_path.kind = JobKind::Tag;
+    by_path.tagging = TaggingOptions {
+        match_mode: MatchMode::Relaxed,
+        overwrite: true,
+    };
+    by_path.selection = Some(TagSelection::Paths {
+        paths: vec!["现场'录音.flac".into(), "b.flac".into()],
+    });
+    store.create_scoped(&by_path, "tag-root").await?;
+    let mut by_missing = job("tag-missing", 49);
+    by_missing.kind = JobKind::Tag;
+    by_missing.selection = Some(TagSelection::MissingTags {
+        job_id: "legacy".into(),
+    });
+    store.create(&by_missing).await?;
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(id).await?, Some(by_path.clone()));
+    assert_eq!(
+        reopened.pending().await?,
+        vec![by_missing.clone(), by_path.clone()]
+    );
+    by_path.selection = None;
+    by_missing.selection = None;
+    assert_eq!(reopened.snapshot(id).await?, Some(by_path.clone()));
+    assert_eq!(reopened.snapshot("absent").await?, None);
+    let recent = reopened.list().await?;
+    assert_eq!(recent[..2], [by_path, by_missing]);
+
+    assert_eq!(reopened.root_key(id).await?.as_deref(), Some("tag-root"));
+    store.put_item(id, &item("early.flac")).await?;
+    store.save_intent(id, "é.flac", "later payload").await?;
+    store
+        .save_intent(id, "early.flac", "retained payload")
+        .await?;
+    assert_eq!(
+        reopened.next_intent(id, None).await?,
+        Some(("early.flac".into(), "retained payload".into()))
+    );
+    assert_eq!(
+        reopened.next_intent(id, Some("early.flac")).await?,
+        Some(("é.flac".into(), "later payload".into()))
+    );
+    assert_eq!(reopened.next_intent(id, Some("é.flac")).await?, None);
+
+    sqlx::raw_sql("DELETE FROM jobs WHERE kind = 'tag'")
+        .execute(&mut *fixture)
+        .await?;
+    assert_eq!(reopened.next_intent(id, None).await?, None);
+    assert!(reopened.items(id, 0, 1, None).await?.is_empty());
+    assert!(
+        reopened
+            .save_intent(id, "orphan.flac", "orphan")
+            .await
+            .is_err()
+    );
+    Ok(())
 }
 
 async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> Result<()> {
@@ -162,8 +337,8 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) ->
     store.save_intent(id, &first.path, "old").await?;
     store.save_intent(id, &first.path, "new'payload").await?;
     let reopened = Store::connect(url).await?;
-    let expected_intents = vec![(first.path.clone(), "new'payload".into())];
-    assert_eq!(reopened.intents(id).await?, expected_intents);
+    let expected_intent = Some((first.path.clone(), "new'payload".into()));
+    assert_eq!(reopened.next_intent(id, None).await?, expected_intent);
 
     // Force the second half of completion to fail. The previous item, counts
     // and the intent must all survive the transaction rollback.
@@ -176,7 +351,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) ->
     .await?;
     assert!(reopened.complete_intent(id, &moved).await.is_err());
     assert_eq!(reopened.items(id, 0, 1, None).await?, vec![first]);
-    assert_eq!(reopened.intents(id).await?, expected_intents);
+    assert_eq!(reopened.next_intent(id, None).await?, expected_intent);
     assert_eq!(reopened.get(id).await?.unwrap().updated, 0);
     sqlx::raw_sql("DROP TABLE hold_intent")
         .execute(&mut *fixture)
@@ -184,7 +359,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) ->
     for _ in 0..2 {
         reopened.complete_intent(id, &moved).await?;
     }
-    assert!(store.intents(id).await?.is_empty());
+    assert_eq!(store.next_intent(id, None).await?, None);
     assert!(store.has_item(id, &moved.path).await?);
     assert!(store.has_item(id, &moved.actual_path).await?);
     assert!(!store.has_item("legacy", &moved.actual_path).await?);
@@ -263,13 +438,14 @@ async fn storage_contract() -> Result<()> {
     let url = pg_url.as_deref().unwrap_or(&sqlite_url);
     sqlx::any::install_default_drivers();
     let mut fixture = AnyConnection::connect(url).await?;
-    let store = migration_contract(url, &mut fixture).await?;
+    let store = migration_contract(url, &mut fixture, pg_url.is_some()).await?;
     if pg_url.is_none() {
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&mut fixture)
             .await?;
         assert_eq!(mode, "wal");
     }
+    tag_contract(url, &store, &mut fixture).await?;
     item_contract(url, &store, &mut fixture).await?;
     concurrency_contract(&store).await?;
     sqlx::raw_sql("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")

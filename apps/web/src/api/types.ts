@@ -6,6 +6,10 @@ export type JobKind = Job['kind'];
 export type JobStatus = Job['status'];
 export type ItemStatus = JobItem['status'];
 export type RenameOptions = NonNullable<Job['options']>;
+export type TaggingOptions = NonNullable<Job['tagging']>;
+export type MatchMode = TaggingOptions['match_mode'];
+export type CreateJobRequest = components['schemas']['CreateJob'];
+export type TagSelection = NonNullable<CreateJobRequest['selection']>;
 export type MediaSummary = NonNullable<JobItem['media']>;
 
 export function currentPath(item: Pick<JobItem, 'path' | 'actual_path'>): string {
@@ -16,8 +20,8 @@ export function hasMetadata(media: MediaSummary | null | undefined): boolean {
   if (media === null || media === undefined) {
     return false;
   }
-  const hasText = [media.title, media.artist, media.album].some((value) => value !== null && value !== undefined && value !== '');
-  const hasTrack = media.track !== null && media.track !== undefined;
+  const hasText = [media.title, media.artist, media.album, media.album_artist, media.date].some((value) => value !== null && value !== undefined && value !== '');
+  const hasTrack = [media.track, media.disc].some((value) => value !== null && value !== undefined);
   const hasLyrics = media.lyrics_bytes !== null && media.lyrics_bytes !== undefined;
   return hasText || hasTrack || hasLyrics || media.has_cover;
 }

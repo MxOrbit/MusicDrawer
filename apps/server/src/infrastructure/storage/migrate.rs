@@ -2,20 +2,20 @@ use anyhow::{Context, Result, ensure};
 use sqlx::{Any, Transaction};
 
 pub(super) async fn apply(
-    mut tx: Transaction<'_, Any>,
+    tx: &mut Transaction<'_, Any>,
     migrations: &[(i64, &'static str)],
-) -> Result<()> {
+) -> Result<bool> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS musicdrawer_migrations (
             version BIGINT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL
         )",
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     let applied: Vec<(i64, String)> =
         sqlx::query_as("SELECT version, checksum FROM musicdrawer_migrations ORDER BY version")
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?;
     ensure!(
         applied.len() <= migrations.len(),
@@ -32,15 +32,14 @@ pub(super) async fn apply(
             continue;
         }
         sqlx::raw_sql(script)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .with_context(|| format!("applying migration {version}"))?;
         sqlx::query("INSERT INTO musicdrawer_migrations (version, checksum) VALUES ($1, $2)")
             .bind(version)
             .bind(checksum)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(applied.len() < migrations.len())
 }

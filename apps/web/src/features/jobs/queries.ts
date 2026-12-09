@@ -1,7 +1,7 @@
-import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive, processedCount, type Job } from '../../api/types';
+import { isJobActive, processedCount, type CreateJobRequest, type Job } from '../../api/types';
 
 export const ITEMS_PAGE_SIZE = 200;
 const ACTIVE_POLL_MS = 3_000;
@@ -57,6 +57,19 @@ export function applyJobSnapshot(queryClient: QueryClient, job: Job) {
     return jobs.some((existing) => existing.id === job.id)
       ? jobs.map((existing) => (existing.id === job.id ? job : existing))
       : [job, ...jobs];
+  });
+}
+
+export function useCreateJob(onCreated: (job: Job) => void) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: CreateJobRequest) => api.createJob(request),
+    onSuccess: (job) => {
+      applyJobSnapshot(queryClient, job);
+      void queryClient.invalidateQueries({ queryKey: jobKeys.list });
+      onCreated(job);
+    },
   });
 }
 

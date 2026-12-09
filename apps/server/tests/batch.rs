@@ -15,7 +15,7 @@ use musicdrawer::{
     application::Application,
     domain::jobs::{Job, JobItem, JobKind, JobStatus},
     http::router,
-    infrastructure::{audio, filesystem, storage::Store},
+    infrastructure::{audio, filesystem, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -112,7 +112,10 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     std::os::unix::fs::symlink("01.wav", inbox.join("linked.wav"))?;
 
     let store = Store::connect("sqlite::memory:").await?;
-    let app = router(Application::start(root.clone(), store), root.join("web"));
+    let app = router(
+        Application::start(root.clone(), store, Providers::new()?),
+        root.join("web"),
+    );
     let (status, _) = request(
         &app,
         "POST",
@@ -184,6 +187,8 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
         kind: JobKind::Rename,
         directory: String::new(),
         options: Default::default(),
+        tagging: Default::default(),
+        selection: None,
         created_at: 1,
         status: JobStatus::Running,
         updated: 0,
@@ -214,7 +219,10 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
     store.create_scoped(&wrong_mount, "former-root").await?;
     drop(store);
     let store = Store::connect(&url).await?;
-    let app = router(Application::start(root.clone(), store), root.join("web"));
+    let app = router(
+        Application::start(root.clone(), store, Providers::new()?),
+        root.join("web"),
+    );
     let finished = finish(&app, &job.id).await?;
     assert_eq!(finished.status, JobStatus::Completed);
     assert_eq!(
@@ -230,5 +238,70 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
     assert_eq!(refused.status, JobStatus::Failed);
     assert_eq!(refused.reason.as_deref(), Some("music_root_changed"));
     assert_eq!(refused.updated, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let inbox = root.join("Inbox");
+    fs::create_dir(&inbox)?;
+    write_wav(&inbox.join("unknown.wav"), None)?;
+    fs::write(inbox.join("broken.mp3"), b"corrupt media")?;
+    write_wav(&root.join("outside.wav"), None)?;
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::new()?,
+        ),
+        root.join("web"),
+    );
+    let source = submit(&app, "rename").await?;
+    assert_eq!((source.missing_tags, source.failed), (1, 1));
+    let from_results = json!({"mode":"missing_tags", "job_id":source.id});
+    for body in [
+        json!({"kind":"scan", "selection":from_results}),
+        json!({"kind":"tag", "selection":{"mode":"missing_tags", "job_id":"nonexistent"}}),
+        json!({"kind":"tag", "directory":"Inbox", "selection":{"mode":"paths", "paths":["outside.wav"]}}),
+        json!({"kind":"tag", "selection":{"mode":"paths","paths":["Inbox/../outside.wav"]}}),
+    ] {
+        let (status, _) = request(&app, "POST", "/api/jobs", body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, accepted) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"tag", "selection":from_results}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        accepted["tagging"],
+        json!({"match_mode":"strict","overwrite":false})
+    );
+    let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
+    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
+    let (_, rows) = request(
+        &app,
+        "GET",
+        &format!("/api/jobs/{}/items", job.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["path"], "Inbox/unknown.wav");
+    assert_eq!(rows[0]["reason"], "insufficient_evidence");
+
+    let (status, accepted) = request(&app, "POST", "/api/jobs", json!({
+        "kind":"tag", "directory":"Inbox", "selection":{"mode":"paths","paths":["Inbox/broken.mp3","Inbox/unknown.wav"]}
+    })).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
+    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 1));
     Ok(())
 }

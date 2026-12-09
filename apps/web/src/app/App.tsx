@@ -53,7 +53,12 @@ export function App() {
             ) : (
               <>
                 <SelectedJobStream jobId={jobId} />
-                <JobDetail jobId={jobId} focusRequested={focusJobId === jobId} onFocused={clearFocusRequest} />
+                <JobDetail
+                  jobId={jobId}
+                  focusRequested={focusJobId === jobId}
+                  onFocused={clearFocusRequest}
+                  onTagJobCreated={(job) => openJob(job.id)}
+                />
               </>
             )}
           </div>
