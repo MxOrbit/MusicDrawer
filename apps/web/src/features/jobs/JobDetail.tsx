@@ -4,21 +4,22 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
 import classes from './JobDetail.module.css';
 import { errorLabel, reasonLabel } from './labels';
-import { useJob, useRefreshItemsOnProgress } from './queries';
+import { useJob, useReasonCounts, useRefreshItemsOnProgress } from './queries';
 import { StatusBadge } from './StatusBadge';
 
 interface JobDetailProps {
   jobId: string;
   focusRequested: boolean;
   onFocused: () => void;
-  onTagJobCreated: (job: Job) => void;
+  onJobCreated: (job: Job) => void;
 }
 
-export function JobDetail({ jobId, focusRequested, onFocused, onTagJobCreated }: JobDetailProps) {
+export function JobDetail({ jobId, focusRequested, onFocused, onJobCreated }: JobDetailProps) {
   const { t } = useTranslation();
   const job = useJob(jobId);
 
@@ -29,7 +30,7 @@ export function JobDetail({ jobId, focusRequested, onFocused, onTagJobCreated }:
         job={job.data}
         focusRequested={focusRequested}
         onFocused={onFocused}
-        onTagJobCreated={onTagJobCreated}
+        onJobCreated={onJobCreated}
       />
     );
   }
@@ -63,15 +64,17 @@ export function JobDetail({ jobId, focusRequested, onFocused, onTagJobCreated }:
 
 interface CountTileProps {
   label: string;
-  value: number;
+  /** Undefined while the count is still being loaded. */
+  value: number | undefined;
 }
 
 function CountTile({ label, value }: CountTileProps) {
+  const { t } = useTranslation();
   const format = useFormatters();
   return (
     <div className={classes.tile}>
       <dt className={classes.tileLabel}>{label}</dt>
-      <dd className={classes.tileValue}>{format.number(value)}</dd>
+      <dd className={classes.tileValue}>{value === undefined ? t('counts.pending') : format.number(value)}</dd>
     </div>
   );
 }
@@ -80,10 +83,10 @@ interface JobWorkspaceProps {
   job: Job;
   focusRequested: boolean;
   onFocused: () => void;
-  onTagJobCreated: (job: Job) => void;
+  onJobCreated: (job: Job) => void;
 }
 
-function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWorkspaceProps) {
+function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorkspaceProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -97,6 +100,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWo
   }, [focusRequested, onFocused]);
 
   useRefreshItemsOnProgress(job);
+  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks').data;
   const active = isJobActive(job);
   const tagging = job.tagging ?? DEFAULT_TAGGING_OPTIONS;
 
@@ -129,6 +133,32 @@ function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWo
               <div>
                 <dt>{t('detail.withoutAlbum')}</dt>
                 <dd className={classes.path}>{job.options.loose_template}</dd>
+              </div>
+            </>
+          ) : null}
+          {job.kind === 'archive_tracks' && job.archive ? (
+            <>
+              <div>
+                <dt>{t('detail.destination')}</dt>
+                <dd className={classes.path}>
+                  {job.archive.destination === '' ? t('directoryPicker.root') : `/${job.archive.destination}`}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('detail.archiveFolders')}</dt>
+                <dd className={classes.path}>
+                  {job.archive.directory_template === ''
+                    ? t('detail.archiveFoldersNone')
+                    : (job.archive.directory_template ?? DEFAULT_ARCHIVE_FOLDER_TEMPLATE)}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('detail.archiveNames')}</dt>
+                <dd className={classes.path}>{job.archive.filename_template ?? t('detail.archiveNamesKept')}</dd>
+              </div>
+              <div>
+                <dt>{t('detail.albumTracks')}</dt>
+                <dd>{job.archive.include_album_tracks ? t('detail.albumTracksIncluded') : t('detail.albumTracksLeftOut')}</dd>
               </div>
             </>
           ) : null}
@@ -169,6 +199,15 @@ function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWo
               <CountTile label={t('counts.filesRead')} value={job.unchanged} />
               <CountTile label={t('counts.readFailed')} value={job.failed} />
             </>
+          ) : job.kind === 'archive_tracks' ? (
+            <>
+              <CountTile label={t('counts.moved')} value={job.updated} />
+              <CountTile label={t('counts.unchanged')} value={job.unchanged} />
+              <CountTile label={t('counts.albumTracksLeftOut')} value={reasonCounts && (reasonCounts.album_track_excluded ?? 0)} />
+              <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
+              <CountTile label={t('counts.collisions')} value={reasonCounts && (reasonCounts.destination_exists ?? 0)} />
+              <CountTile label={t('counts.errors')} value={job.failed} />
+            </>
           ) : (
             <>
               <CountTile label={t('counts.updated')} value={job.updated} />
@@ -181,7 +220,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onTagJobCreated }: JobWo
         </dl>
       </section>
 
-      <FilesPanel job={job} onTagJobCreated={onTagJobCreated} />
+      <FilesPanel job={job} onJobCreated={onJobCreated} />
     </Stack>
   );
 }

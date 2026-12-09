@@ -1,10 +1,17 @@
 use anyhow::{Context, Result, ensure};
-use sqlx::{Any, Transaction};
+use sqlx::{ColumnIndex, Database, Decode, Encode, Executor, IntoArguments, Transaction, Type};
 
-pub(super) async fn apply(
-    tx: &mut Transaction<'_, Any>,
+pub(super) async fn apply<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
     migrations: &[(i64, &'static str)],
-) -> Result<bool> {
+) -> Result<bool>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'r> i64: Encode<'r, DB> + Decode<'r, DB> + Type<DB>,
+    for<'r> String: Encode<'r, DB> + Decode<'r, DB> + Type<DB>,
+    usize: ColumnIndex<DB::Row>,
+{
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS musicdrawer_migrations (
             version BIGINT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL

@@ -65,6 +65,22 @@
   overflow-wrap: anywhere;
 }
 
+.folderChange {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--mantine-spacing-xs);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.folderLabel {
+  color: var(--md-ink-muted);
+}
+
+.folderPath {
+  font-family: var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
 .reason {
   font-size: var(--mantine-font-size-xs);
 }

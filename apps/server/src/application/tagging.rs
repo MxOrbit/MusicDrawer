@@ -1,41 +1,12 @@
 use super::{Application, Operation};
 use crate::{
-    domain::jobs::{ItemStatus, Job, JobItem, TagSelection},
+    domain::jobs::{ItemStatus, Job, JobItem},
     infrastructure::audio::tagging::{self, Plan},
 };
 use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
 
 impl Application {
-    pub(super) async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
-        match selection {
-            TagSelection::Paths { paths } => {
-                for path in paths {
-                    self.process_new(job, path.clone()).await?;
-                }
-            }
-            TagSelection::MissingTags { job_id } => {
-                // The source job is terminal. Its paged results form a stable selection
-                // even when the browser closes before this job gets to the queue head.
-                let mut offset = 0;
-                loop {
-                    let page = self
-                        .store
-                        .items(job_id, offset, 256, Some("missing_tags"))
-                        .await?;
-                    if page.is_empty() {
-                        break;
-                    }
-                    offset += u32::try_from(page.len())?;
-                    for item in page {
-                        self.process_new(job, item.actual_path).await?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(super) async fn tag(&self, job: &Job, path: String) -> Result<()> {
         let root = self.root.clone();
         let source = path.clone();

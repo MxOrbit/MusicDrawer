@@ -84,11 +84,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/reason-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["reason_counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ArchiveOptions: {
+            /** @description An existing directory relative to the music root. Empty selects the root. */
+            destination: string;
+            /** @description Slash-separated template components. Empty places files directly in destination. */
+            directory_template?: string;
+            /** @description A single filename stem template. Omit to retain the original filename. */
+            filename_template?: string | null;
+            include_album_tracks?: boolean;
+        };
         CreateJob: {
+            archive?: null | components["schemas"]["ArchiveOptions"];
             directory?: string;
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
@@ -105,6 +131,7 @@ export interface components {
         /** @enum {string} */
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
         Job: {
+            archive?: null | components["schemas"]["ArchiveOptions"];
             /**
              * Format: int64
              * @description Milliseconds since the Unix epoch (UTC).
@@ -138,7 +165,7 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "rename" | "tag";
+        JobKind: "scan" | "rename" | "tag" | "archive_tracks";
         /** @enum {string} */
         JobStatus: "queued" | "running" | "completed" | "failed";
         /** @enum {string} */
@@ -355,6 +382,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reason_counts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
                 };
             };
             404: {

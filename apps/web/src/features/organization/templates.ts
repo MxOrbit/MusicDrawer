@@ -43,7 +43,7 @@ export function validateTemplate(template: string): TemplateError | null {
 
 export function insertField(
   template: string,
-  field: TemplateField,
+  field: string,
   selectionStart: number,
   selectionEnd: number,
 ): { value: string; caret: number } {

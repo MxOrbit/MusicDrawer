@@ -1,15 +1,27 @@
+mod archive;
+
 use std::path::Path;
 
 use crate::domain::media::Media;
 
 pub use crate::domain::jobs::RenameOptions;
+pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
+
+const MAX_COMPONENT_BYTES: usize = 255;
+
+// Discovery uses absolute paths, including the root prefix, and the OS limit
+// includes the terminating NUL. Templates and final paths share this budget.
+#[cfg(target_vendor = "apple")]
+pub(crate) const MAX_PATH_BYTES: usize = 1023;
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) const MAX_PATH_BYTES: usize = 4095;
 
 enum Part<'a> {
     Literal(&'a str),
     Field(&'a str),
 }
 
-fn parse(template: &str) -> Option<Vec<Part<'_>>> {
+fn parse(template: &str, valid_field: fn(&str) -> bool) -> Option<Vec<Part<'_>>> {
     if template
         .trim_matches(|c: char| c.is_whitespace() || c == '.')
         .is_empty()
@@ -21,7 +33,7 @@ fn parse(template: &str) -> Option<Vec<Part<'_>>> {
     let mut rest = template;
     while let Some((literal, field_and_rest)) = rest.split_once('{') {
         let (field, after) = field_and_rest.split_once('}')?;
-        if literal.contains('}') || !matches!(field, "title" | "artist" | "album" | "track") {
+        if literal.contains('}') || !valid_field(field) {
             return None;
         }
         parts.push(Part::Literal(literal));
@@ -35,8 +47,14 @@ fn parse(template: &str) -> Option<Vec<Part<'_>>> {
     Some(parts)
 }
 
+fn parse_rename(template: &str) -> Option<Vec<Part<'_>>> {
+    parse(template, |field| {
+        matches!(field, "title" | "artist" | "album" | "track")
+    })
+}
+
 pub fn valid_template(template: &str) -> bool {
-    parse(template).is_some()
+    parse_rename(template).is_some()
 }
 
 pub(crate) enum RenameName {
@@ -59,7 +77,7 @@ pub(crate) fn rename_name(name: &str, media: &Media, options: &RenameOptions) ->
     } else {
         &options.loose_template
     };
-    let Some(parts) = parse(template) else {
+    let Some(parts) = parse_rename(template) else {
         return RenameName::InvalidTemplate;
     };
     let track = media
@@ -93,29 +111,38 @@ pub(crate) fn rename_name(name: &str, media: &Media, options: &RenameOptions) ->
         return RenameName::Missing(missing);
     }
 
-    let sanitized: String = rendered
+    let sanitized = sanitize(&rendered);
+    filename_with_extension(name, &sanitized)
+        .map_or(RenameName::InvalidFilename, RenameName::Filename)
+}
+
+fn sanitize(value: &str) -> String {
+    value
         .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = sanitized.trim_matches(|c: char| c.is_whitespace() || c == '.');
-    let Some(extension) = Path::new(name).extension().and_then(|ext| ext.to_str()) else {
-        return RenameName::InvalidFilename;
-    };
+        .map(|c| if unsafe_component_char(c) { '_' } else { c })
+        .collect()
+}
+
+fn unsafe_component_char(c: char) -> bool {
+    c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+}
+
+fn trim_component(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || c == '.')
+}
+
+fn filename_with_extension(name: &str, stem: &str) -> Option<String> {
+    let stem = trim_component(stem);
+    let extension = Path::new(name).extension()?.to_str()?;
     if stem.is_empty() || extension.is_empty() {
-        return RenameName::InvalidFilename;
+        return None;
     }
     // Leave room for both the original extension and a possible .lrc sidecar.
-    let max_stem_bytes = 255usize.saturating_sub(1 + extension.len().max(3));
+    let max_stem_bytes = MAX_COMPONENT_BYTES.saturating_sub(1 + extension.len().max(3));
     let stem = stem[..stem.floor_char_boundary(max_stem_bytes)]
         .trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     if stem.is_empty() {
-        return RenameName::InvalidFilename;
+        return None;
     }
-    RenameName::Filename(format!("{stem}.{extension}"))
+    Some(format!("{stem}.{extension}"))
 }

@@ -146,6 +146,8 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
   const original = splitFilePath(item.path);
   const current = splitFilePath(currentPath(item));
   const previousName = current.name === original.name ? null : original.name;
+  const folderChanged = item.actual_path !== '' && current.directory !== original.directory;
+  const folderText = (directory: string) => (directory === '' ? t('directoryPicker.root') : `/${directory}`);
   const media = item.media ?? null;
   const artistAndTitle = [media?.artist, media?.title].filter((part): part is string => !!part).join(' — ');
   const albumArtist = media?.album_artist === media?.artist ? null : media?.album_artist;
@@ -178,7 +180,18 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
             <span>{t('files.previousName', { name: previousName })}</span>
           </span>
         )}
-        {current.directory === '' ? null : (
+        {folderChanged ? (
+          <>
+            <span className={classes.folderChange} title={original.directory}>
+              <span className={classes.folderLabel}>{t('files.oldFolder')}</span>
+              <span className={classes.folderPath}>{folderText(original.directory)}</span>
+            </span>
+            <span className={classes.folderChange} title={current.directory}>
+              <span className={classes.folderLabel}>{t('files.newFolder')}</span>
+              <span className={classes.folderPath}>{folderText(current.directory)}</span>
+            </span>
+          </>
+        ) : current.directory === '' ? null : (
           <span className={classes.directory} title={current.directory}>
             {current.directory}
           </span>

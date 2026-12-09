@@ -312,7 +312,7 @@ describe('batch workflow', () => {
         createFailure: new ApiError(400, 'invalid_selection', 'invalid_selection'),
       });
 
-      await user.click(await screen.findByRole('button', { name: 'Tag all 1 files missing tags' }));
+      await user.click(await screen.findByRole('button', { name: 'Tag the file missing tags' }));
       const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
       await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
 
@@ -345,6 +345,213 @@ describe('batch workflow', () => {
       expect(await screen.findByRole('option', { name: 'Several matches found', hidden: true })).toBeInTheDocument();
       expect(screen.getByRole('option', { name: 'Filesystem cannot safely replace files', hidden: true })).toBeInTheDocument();
       expect(screen.queryByRole('option', { name: 'Destination exists', hidden: true })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('archiving', () => {
+    const movedItems = [
+      makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' }),
+      makeItem(2, { status: 'updated', reason: null, missing: [], path: 'Inbox/b.flac', actual_path: 'Archive/Artist A/b.flac' }),
+      makeItem(3, { status: 'updated', reason: null, missing: [], path: 'Inbox/c.flac', actual_path: 'Archive/Artist B/c.flac' }),
+      makeItem(4, { status: 'unchanged', reason: null, missing: [], path: 'Inbox/d.flac', actual_path: 'Inbox/d.flac' }),
+    ];
+    const archiveJob = () =>
+      makeJob({
+        kind: 'archive_tracks',
+        directory: 'Inbox',
+        updated: 3,
+        unchanged: 1,
+        archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+      });
+
+    it('starts an archive job with an explicitly chosen music root destination', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
+
+      await user.click(await screen.findByRole('radio', { name: 'Archive loose tracks' }));
+      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+      expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
+      expect(created).toEqual([]);
+
+      await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
+      await user.click(await within(dialog).findByRole('button', { name: 'Use this folder' }));
+      expect(screen.getByRole('textbox', { name: /Destination folder/ })).toHaveValue('Music root');
+      expect(screen.getByText('Example: track01.flac is moved to /Example Artist/track01.flac.')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+      await waitFor(() =>
+        expect(created).toEqual([
+          {
+            kind: 'archive_tracks',
+            directory: '',
+            archive: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+          },
+        ]),
+      );
+      expect(await screen.findByRole('heading', { level: 2, name: 'Archive loose tracks' })).toBeInTheDocument();
+    });
+
+    it('offers every template field for folder and file names and accepts a literal file name', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
+
+      await user.click(await screen.findByRole('radio', { name: 'Archive loose tracks' }));
+      await user.click(screen.getByRole('radio', { name: /Custom folders/ }));
+      await user.click(screen.getByRole('checkbox', { name: 'Rename files while archiving' }));
+      for (const label of ['Folder template', 'File name template']) {
+        for (const field of ['artist', 'album_artist', 'album', 'date', 'disc', 'track', 'title']) {
+          expect(screen.getByRole('button', { name: `${label}: Insert ${field}` })).toBeInTheDocument();
+        }
+      }
+      const filename = screen.getByRole('textbox', { name: 'File name template' });
+      await user.clear(filename);
+      await user.type(filename, 'Archived');
+      await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
+      await user.click(await within(dialog).findByRole('button', { name: 'Open Archive' }));
+      await user.click(await within(dialog).findByRole('button', { name: 'Use Archive' }));
+      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+
+      await waitFor(() =>
+        expect(created).toEqual([
+          {
+            kind: 'archive_tracks',
+            directory: '',
+            archive: {
+              destination: 'Archive',
+              directory_template: '{artist}/Singles',
+              filename_template: 'Archived',
+              include_album_tracks: false,
+            },
+          },
+        ]),
+      );
+    });
+
+    it('shows old and new folders and the archive counts of a finished job', async () => {
+      const { itemRequests, reasonCountRequests } = renderApp('/?job=job-1', {
+        jobs: [{ ...archiveJob(), skipped: 14, missing_tags: 7, failed: 1 }],
+        items: {
+          'job-1': [
+            ...movedItems,
+            ...Array.from({ length: 5 }, (_, index) => makeItem(10 + index, { reason: 'album_track_excluded', missing: [] })),
+            ...Array.from({ length: 2 }, (_, index) => makeItem(20 + index, { reason: 'destination_exists', missing: [] })),
+          ],
+        },
+      });
+
+      const first = (await screen.findByRole('checkbox', { name: 'Select a.flac' })).closest('[role="listitem"]') as HTMLElement;
+      expect(within(first).getByText('Old folder')).toBeInTheDocument();
+      expect(within(first).getByText('/Inbox')).toBeInTheDocument();
+      expect(within(first).getByText('New folder')).toBeInTheDocument();
+      expect(within(first).getByText('/Archive/Artist A')).toBeInTheDocument();
+      expect(within(first).getByText('Moved')).toBeInTheDocument();
+      for (const [label, value] of [
+        ['Moved', '3'],
+        ['Unchanged', '1'],
+        ['Album tracks left out', '5'],
+        ['Missing tags', '7'],
+        ['Name collisions', '2'],
+        ['Errors', '1'],
+      ] as const) {
+        const tile = screen.getByText(label, { selector: 'dt' }).parentElement;
+        await waitFor(() => expect(tile?.querySelector('dd')).toHaveTextContent(new RegExp(`^${value}$`)));
+      }
+      expect(reasonCountRequests).toEqual(['job-1']);
+      expect(itemRequests.every((request) => request.reason === undefined)).toBe(true);
+    });
+
+    it('tags and archives files moved out of the source folder with a scope that contains them', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
+
+      await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
+      await user.click(screen.getByRole('button', { name: 'Tag 2 selected files' }));
+      let dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+      expect(within(dialog).getByText('Tag 2 selected files in /Archive/Artist A.')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
+      await waitFor(() =>
+        expect(created.at(-1)).toMatchObject({
+          kind: 'tag',
+          directory: 'Archive/Artist A',
+          selection: { mode: 'paths', paths: ['Archive/Artist A/a.flac', 'Archive/Artist A/b.flac'] },
+        }),
+      );
+    });
+
+    it('widens the scope to the music root for a mixed selection and keeps the archive options', async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem(
+        'musicdrawer.archive-options',
+        JSON.stringify({ destination: 'Archive', layout: 'artist' }),
+      );
+      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
+
+      await user.click(await screen.findByRole('checkbox', { name: 'Select c.flac' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Select d.flac' }));
+      await user.click(screen.getByRole('button', { name: 'Archive selected files' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Archive files' });
+      expect(within(dialog).getByText('Archive 2 selected files from Music root.')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Start archiving' }));
+
+      await waitFor(() =>
+        expect(created).toEqual([
+          {
+            kind: 'archive_tracks',
+            directory: '',
+            archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+            selection: { mode: 'paths', paths: ['Archive/Artist B/c.flac', 'Inbox/d.flac'] },
+          },
+        ]),
+      );
+    });
+
+    it('keeps the source folder when every selected file is still inside it', async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive' }));
+      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
+
+      await user.click(await screen.findByRole('checkbox', { name: 'Select d.flac' }));
+      await user.click(screen.getByRole('button', { name: 'Archive selected files' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Archive files' });
+      expect(within(dialog).getByText('Archive 1 selected file from /Inbox.')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Start archiving' }));
+
+      await waitFor(() => expect(created.at(-1)).toMatchObject({ directory: 'Inbox', selection: { paths: ['Inbox/d.flac'] } }));
+    });
+
+    it('labels the cross-device outcome, offers it as a filter and counts it without listing files', async () => {
+      const user = userEvent.setup();
+      const items = Array.from({ length: 3 }, (_, index) => makeItem(index, { reason: 'cross_device', missing: [] }));
+      const { itemRequests } = renderApp('/?job=job-1&reason=cross_device', {
+        jobs: [{ ...archiveJob(), skipped: 3 }],
+        items: { 'job-1': items },
+      });
+
+      expect(await screen.findAllByText('Destination is on another filesystem')).not.toHaveLength(0);
+      expect(await screen.findByRole('button', { name: 'Select all 3 matching files' })).toBeInTheDocument();
+      await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
+      expect(await screen.findByRole('option', { name: 'Destination is on another filesystem', hidden: true })).toBeInTheDocument();
+      expect(itemRequests.every((request) => request.reason === 'cross_device')).toBe(true);
+    });
+
+    it('tags the missing-tag files of an archive job with the job folder, not a path scope', async () => {
+      const user = userEvent.setup();
+      const { created } = renderApp('/?job=job-1', {
+        jobs: [{ ...archiveJob(), skipped: 4, missing_tags: 4 }],
+        items: { 'job-1': movedItems },
+      });
+
+      await user.click(await screen.findByRole('button', { name: 'Tag all 4 files missing tags' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+      expect(within(dialog).getByText('Tag the 4 files missing tags in /Inbox.')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
+
+      await waitFor(() =>
+        expect(created.at(-1)).toMatchObject({ kind: 'tag', directory: 'Inbox', selection: { mode: 'missing_tags', job_id: 'job-1' } }),
+      );
     });
   });
 });

@@ -3,7 +3,7 @@ use crate::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
-        organization::valid_template,
+        organization::{ArchiveOptions, valid_archive_options, valid_template},
         tagging::{MatchMode, TaggingOptions},
     },
     infrastructure::{audio, discovery},
@@ -22,7 +22,12 @@ use axum::{
     routing::get,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, convert::Infallible, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    convert::Infallible,
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::task::spawn_blocking;
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -40,6 +45,7 @@ struct CreateJob {
     options: RenameOptions,
     #[serde(default)]
     tagging: Option<TaggingOptions>,
+    archive: Option<ArchiveOptions>,
     selection: Option<TagSelection>,
 }
 
@@ -122,11 +128,14 @@ async fn create_job(
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
-    if input.kind != JobKind::Tag && (input.tagging.is_some() || input.selection.is_some()) {
+    if input.kind != JobKind::Tag && input.tagging.is_some()
+        || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
+        || !matches!(input.kind, JobKind::ArchiveTracks | JobKind::Tag) && input.selection.is_some()
+    {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
     }
     if let Some(selection) = &mut input.selection {
-        validate_selection(&app, &mut input.directory, selection).await?;
+        validate_selection(&app, input.kind, &mut input.directory, selection).await?;
     }
     if input.kind == JobKind::Rename
         && (!valid_template(&input.options.album_template)
@@ -134,18 +143,20 @@ async fn create_job(
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
     }
-    let path = input.directory.clone();
-    let root = app.root.clone();
-    spawn_blocking(move || discovery::resolve_directory(&root, &path))
-        .await
-        .map_err(internal)?
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
+    if let Some(archive) = &input.archive {
+        if !valid_archive_options(archive) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+        }
+        require_directory(&app, &archive.destination).await?;
+    }
+    require_directory(&app, &input.directory).await?;
     let job = app
         .submit(
             input.kind,
             input.directory,
             input.options,
             input.tagging.unwrap_or_default(),
+            input.archive,
             input.selection,
         )
         .await
@@ -153,8 +164,19 @@ async fn create_job(
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
+async fn require_directory(app: &Application, path: &str) -> Result<(), ApiError> {
+    let path = path.to_owned();
+    let root = app.root.clone();
+    spawn_blocking(move || discovery::resolve_directory(&root, &path))
+        .await
+        .map_err(internal)?
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
+    Ok(())
+}
+
 async fn validate_selection(
     app: &Application,
+    kind: JobKind,
     directory: &mut String,
     selection: &mut TagSelection,
 ) -> Result<(), ApiError> {
@@ -180,6 +202,9 @@ async fn validate_selection(
             }
         }
         TagSelection::MissingTags { job_id } => {
+            if kind != JobKind::Tag {
+                return Err(invalid());
+            }
             let source = app
                 .store
                 .snapshot(job_id)
@@ -187,7 +212,7 @@ async fn validate_selection(
                 .map_err(internal)?
                 .ok_or_else(invalid)?;
             let key = root_key(&app.root).map_err(internal)?;
-            if source.kind != JobKind::Rename
+            if !matches!(source.kind, JobKind::Rename | JobKind::ArchiveTracks)
                 || source.status != JobStatus::Completed
                 || source.missing_tags == 0
                 || (!directory.is_empty() && *directory != source.directory)
@@ -241,6 +266,16 @@ async fn items(
     ))
 }
 
+#[utoipa::path(get, path="/api/jobs/{id}/reason-counts", params(("id"=String, Path)), responses(
+    (status=200, body=BTreeMap<String, i64>), (status=404, body=ErrorBody)))]
+async fn reason_counts(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
+    lookup(&app, &id).await?;
+    Ok(Json(app.store.reason_counts(&id).await.map_err(internal)?))
+}
+
 #[utoipa::path(get, path="/api/jobs/{id}/events", params(("id"=String, Path)), responses(
     (status=200, description="Named job events contain durable JSON job snapshots. The stream ends at a terminal state.", content_type="text/event-stream", body=String),
     (status=404, body=ErrorBody)))]
@@ -271,7 +306,7 @@ async fn events(
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(directories, create_job, jobs, job, items, events),
+    paths(directories, create_job, jobs, job, items, reason_counts, events),
     components(schemas(
         CreateJob,
         Directories,
@@ -283,6 +318,7 @@ async fn events(
         JobStatus,
         ItemStatus,
         RenameOptions,
+        ArchiveOptions,
         TagSelection,
         TaggingOptions,
         MatchMode
@@ -297,6 +333,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
+        .route("/jobs/{id}/reason-counts", get(reason_counts))
         .route("/jobs/{id}/events", get(events))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found") });
     Router::new()

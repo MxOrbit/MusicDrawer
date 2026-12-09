@@ -1,8 +1,9 @@
 use anyhow::{Result, ensure};
 use sqlx::{
-    AnyPool, Connection,
-    any::{AnyConnectOptions, AnyPoolOptions},
+    ConnectOptions, Connection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
+use url::Url;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../../migrations/sqlite/0001_jobs.sql")),
@@ -14,27 +15,28 @@ const MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../../../migrations/sqlite/0003_tag_jobs.sql"),
     ),
+    (
+        4,
+        include_str!("../../../migrations/sqlite/0004_archive_tracks.sql"),
+    ),
 ];
 
-pub(super) async fn connect(url: &str) -> Result<AnyPool> {
+pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     let url = url
         .strip_prefix("sqlite://:memory:")
         .map(|tail| format!("sqlite::memory:{tail}"))
         .unwrap_or_else(|| url.to_owned());
-    let mut options: AnyConnectOptions = url.parse()?;
-    let mode = options
-        .database_url
+    let mut url = Url::parse(&url)?;
+    let mode = url
         .query_pairs()
         .find(|(key, _)| key == "mode")
         .map(|(_, value)| value.into_owned());
-    let memory = options.database_url.path() == ":memory:" || mode.as_deref() == Some("memory");
+    let memory = url.path() == ":memory:" || mode.as_deref() == Some("memory");
     if !memory && mode.is_none() {
-        options
-            .database_url
-            .query_pairs_mut()
-            .append_pair("mode", "rwc");
+        url.query_pairs_mut().append_pair("mode", "rwc");
     }
-    let mut pool = AnyPoolOptions::new().max_connections(8);
+    let options = SqliteConnectOptions::from_url(&url)?;
+    let mut pool = SqlitePoolOptions::new().max_connections(8);
     if memory {
         pool = pool
             .min_connections(1)

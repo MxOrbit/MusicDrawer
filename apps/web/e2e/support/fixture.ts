@@ -20,6 +20,22 @@ export const SINGLES = [
   { file: 'single-d.wav', title: 'Unlisted', track: null },
 ] as const;
 
+/** Folders used by the archive specs. Their files are not read by any other spec. */
+export const ARCHIVE_FIXTURE = {
+  source: 'Drops',
+  picks: 'Picks',
+  destination: 'Shelf',
+  /** Loose tracks that move: drop-a and drop-b, plus drop-c. */
+  moved: 3,
+  albumTracks: 1,
+  missingTags: 1,
+  collisions: 1,
+  /** Files with a paired .lrc file in the source folder. */
+  withLyrics: ['drop-a', 'drop-c'],
+  artists: { a: 'Drop Artist A', b: 'Drop Artist B' },
+  picksArtists: { one: 'Pick Artist 1', two: 'Pick Artist 2' },
+} as const;
+
 export const EXPECTED_RENAME = {
   updated: TITLED_FILES + COLLISION_PAIRS,
   skipped: UNTAGGED_FILES + COLLISION_PAIRS,
@@ -44,8 +60,12 @@ function syncsafe(value: number): Buffer {
   return Buffer.from([(value >> 21) & 0x7f, (value >> 14) & 0x7f, (value >> 7) & 0x7f, value & 0x7f]);
 }
 
-function id3Chunk(artist: string, title: string): Buffer {
-  const frames = Buffer.concat([id3TextFrame('TPE1', artist), id3TextFrame('TIT2', title)]);
+function id3Chunk(artist: string, title: string, album?: string): Buffer {
+  const frames = Buffer.concat([
+    id3TextFrame('TPE1', artist),
+    id3TextFrame('TIT2', title),
+    ...(album === undefined ? [] : [id3TextFrame('TALB', album)]),
+  ]);
   const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0]), syncsafe(frames.length), frames]);
   const padded = tag.length % 2 === 0 ? tag : Buffer.concat([tag, Buffer.from([0])]);
   const header = Buffer.alloc(8);
@@ -54,7 +74,7 @@ function id3Chunk(artist: string, title: string): Buffer {
   return Buffer.concat([header, padded]);
 }
 
-export function wavFile(tags?: { artist: string; title: string }, durationMs = 1): Buffer {
+export function wavFile(tags?: { artist: string; title: string; album?: string }, durationMs = 1): Buffer {
   const pcmBytes = (durationMs * 16000) / 1000;
   const format = Buffer.alloc(24);
   format.write('fmt ', 0, 'latin1');
@@ -68,7 +88,7 @@ export function wavFile(tags?: { artist: string; title: string }, durationMs = 1
   const dataHeader = Buffer.alloc(8);
   dataHeader.write('data', 0, 'latin1');
   dataHeader.writeUInt32LE(pcmBytes, 4);
-  const chunks = [format, dataHeader, Buffer.alloc(pcmBytes), ...(tags ? [id3Chunk(tags.artist, tags.title)] : [])];
+  const chunks = [format, dataHeader, Buffer.alloc(pcmBytes), ...(tags ? [id3Chunk(tags.artist, tags.title, tags.album)] : [])];
   const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), ...chunks]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 'latin1');
@@ -98,7 +118,38 @@ export function writeFixtureLibrary(musicRoot: string): void {
   for (const single of SINGLES) {
     writeFileSync(join(singles, single.file), wavFile({ artist: FIXTURE_ARTIST, title: single.title }, SINGLE_DURATION_MS));
   }
+  writeArchiveFixture(musicRoot);
   for (let index = 0; index < BROKEN_FILES; index += 1) {
     writeFileSync(join(inbox, `broken-${index}.mp3`), 'not audio');
   }
+}
+
+function writeLyrics(directory: string, name: string): void {
+  writeFileSync(join(directory, `${name}.lrc`), `[00:00.00]${name}\n`);
+}
+
+function writeArchiveFixture(musicRoot: string): void {
+  const { source, picks, destination, artists, picksArtists } = ARCHIVE_FIXTURE;
+  const drops = join(musicRoot, source);
+  mkdirSync(drops, { recursive: true });
+  writeFileSync(join(drops, 'drop-a.wav'), wavFile({ artist: artists.a, title: 'Drop A' }));
+  writeFileSync(join(drops, 'drop-b.wav'), wavFile({ artist: artists.b, title: 'Drop B' }));
+  writeFileSync(join(drops, 'drop-c.wav'), wavFile({ artist: artists.a, title: 'Drop C' }));
+  writeFileSync(join(drops, 'drop-d.wav'), wavFile({ artist: artists.b, title: 'Drop D' }));
+  writeFileSync(join(drops, 'album-track.wav'), wavFile({ artist: artists.a, title: 'Album Song', album: 'Drop Album' }));
+  writeFileSync(join(drops, 'untagged.wav'), wavFile());
+  for (const name of ARCHIVE_FIXTURE.withLyrics) {
+    writeLyrics(drops, name);
+  }
+
+  const existing = join(musicRoot, destination, artists.b);
+  mkdirSync(existing, { recursive: true });
+  writeFileSync(join(existing, 'drop-d.wav'), wavFile({ artist: artists.b, title: 'Already Here' }, 2));
+
+  const pickDirectory = join(musicRoot, picks);
+  mkdirSync(pickDirectory, { recursive: true });
+  writeFileSync(join(pickDirectory, 'pick-a.wav'), wavFile({ artist: picksArtists.one, title: 'Pick A' }));
+  writeFileSync(join(pickDirectory, 'pick-b.wav'), wavFile({ artist: picksArtists.two, title: 'Pick B' }));
+  writeFileSync(join(pickDirectory, 'pick-c.wav'), wavFile({ artist: picksArtists.one, title: 'Pick C' }));
+  writeLyrics(pickDirectory, 'pick-b');
 }

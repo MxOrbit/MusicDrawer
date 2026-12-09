@@ -13,6 +13,7 @@ export const jobKeys = {
   detail: (id: string) => ['jobs', 'detail', id] as const,
   items: (id: string, reason: string) => ['jobs', 'items', id, reason] as const,
   allItems: (id: string) => ['jobs', 'items', id] as const,
+  reasonCounts: (id: string) => ['jobs', 'items', id, 'reason-counts'] as const,
 };
 
 export function useJobs() {
@@ -45,6 +46,16 @@ export function useJobItems(jobId: string, reason: string) {
     queryFn: ({ pageParam, signal }) =>
       api.listJobItems(jobId, { offset: pageParam, limit: ITEMS_PAGE_SIZE, reason: reason === '' ? undefined : reason }, signal),
     getNextPageParam: (lastPage, pages) => (lastPage.length < ITEMS_PAGE_SIZE ? undefined : pages.length * ITEMS_PAGE_SIZE),
+  });
+}
+
+/** Loads the per-reason file counts of a finished job with a single request. */
+export function useReasonCounts(job: Job, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: jobKeys.reasonCounts(job.id),
+    queryFn: ({ signal }) => api.getReasonCounts(job.id, signal),
+    enabled: enabled && !isJobActive(job),
   });
 }
 

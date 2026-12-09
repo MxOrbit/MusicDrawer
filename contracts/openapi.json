@@ -258,16 +258,98 @@
           }
         }
       }
+    },
+    "/api/jobs/{id}/reason-counts": {
+      "get": {
+        "tags": [],
+        "operationId": "reason_counts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ArchiveOptions": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "An existing directory relative to the music root. Empty selects the root."
+          },
+          "directory_template": {
+            "type": "string",
+            "description": "Slash-separated template components. Empty places files directly in destination."
+          },
+          "filename_template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A single filename stem template. Omit to retain the original filename."
+          },
+          "include_album_tracks": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateJob": {
         "type": "object",
         "required": [
           "kind"
         ],
         "properties": {
+          "archive": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveOptions"
+              }
+            ]
+          },
           "directory": {
             "type": "string"
           },
@@ -354,6 +436,16 @@
           "missing_tags"
         ],
         "properties": {
+          "archive": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveOptions"
+              }
+            ]
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -453,7 +545,8 @@
         "enum": [
           "scan",
           "rename",
-          "tag"
+          "tag",
+          "archive_tracks"
         ]
       },
       "JobStatus": {

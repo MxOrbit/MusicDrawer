@@ -4,6 +4,9 @@ import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, JobKind } from '../../api/types';
+import { ArchiveFields } from '../archive/ArchiveFields';
+import { isArchiveFormValid, toArchiveOptions } from '../archive/options';
+import { useArchiveForm } from '../archive/useArchiveForm';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { TaggingFields } from '../tagging/TaggingFields';
 import { useTaggingOptions } from '../tagging/useTaggingOptions';
@@ -29,6 +32,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     getInitialValueInEffect: false,
   });
   const [taggingOptions, setTaggingOptions] = useTaggingOptions();
+  const [archiveForm, setArchiveForm] = useArchiveForm();
   const templateErrors = getTemplateErrors(templates);
   const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
 
@@ -40,11 +44,18 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     if (kind === 'rename' && !templatesValid) {
       return;
     }
+    if (kind === 'archive_tracks' && (archiveForm.destination === null || !isArchiveFormValid(archiveForm))) {
+      return;
+    }
     createJob.mutate({
       kind,
       directory,
       options: kind === 'rename' ? templates : undefined,
       tagging: kind === 'tag' ? taggingOptions : undefined,
+      archive:
+        kind === 'archive_tracks' && archiveForm.destination !== null
+          ? toArchiveOptions({ ...archiveForm, destination: archiveForm.destination })
+          : undefined,
     });
   }
 
@@ -63,6 +74,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
             </Text>
             <SegmentedControl
               fullWidth
+              orientation="vertical"
               aria-labelledby="job-kind-label"
               value={kind}
               onChange={(value) => setKind(value as JobKind)}
@@ -70,6 +82,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
                 { value: 'scan', label: t('jobKind.scan') },
                 { value: 'rename', label: t('jobKind.rename') },
                 { value: 'tag', label: t('jobKind.tag') },
+                { value: 'archive_tracks', label: t('jobKind.archive_tracks') },
               ]}
             />
             <Text size="xs" c="dimmed">
@@ -80,7 +93,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
           <Group gap="xs" align="flex-end" wrap="nowrap">
             <TextInput
               flex={1}
-              label={t('newJob.directory')}
+              label={kind === 'archive_tracks' ? t('newJob.sourceDirectory') : t('newJob.directory')}
               value={directory === '' ? t('directoryPicker.root') : `/${directory}`}
               readOnly
               classNames={{ input: classes.pathInput }}
@@ -105,6 +118,10 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
           ) : null}
 
           {kind === 'tag' ? <TaggingFields value={taggingOptions} onChange={setTaggingOptions} /> : null}
+
+          {kind === 'archive_tracks' ? (
+            <ArchiveFields value={archiveForm} onChange={setArchiveForm} showErrors={attempted} />
+          ) : null}
 
           {createJob.isError ? (
             <Alert color="red" role="alert">

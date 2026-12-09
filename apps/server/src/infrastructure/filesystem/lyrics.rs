@@ -22,16 +22,24 @@ impl Sidecars {
     pub(super) fn inspect(
         directory: &PinnedDirectory,
         source: &str,
+        target: Option<&PinnedDirectory>,
         destination: &str,
     ) -> Result<Self> {
         let source_lyrics = lyric_names(directory, source)?;
-        let destination_lyrics = lyric_names(directory, destination)?;
+        let destination_lyrics = target
+            .map(|dir| lyric_names(dir, destination))
+            .transpose()?
+            .unwrap_or_default();
         let check_sharing = source_lyrics.len() == 1 && destination_lyrics.is_empty();
         Ok(Self {
             source_lyrics,
             destination_lyrics,
             source_shared: check_sharing && has_other_audio(directory, source)?,
-            destination_shared: check_sharing && has_other_audio(directory, destination)?,
+            destination_shared: check_sharing
+                && target
+                    .map(|dir| has_other_audio(dir, destination))
+                    .transpose()?
+                    .unwrap_or(false),
         })
     }
 }
@@ -45,7 +53,7 @@ fn lyric_names(directory: &PinnedDirectory, audio: &str) -> Result<Vec<String>> 
         if let Some(entry) = stat(directory, &candidate)? {
             // Case-insensitive filesystems can resolve several spellings to one entry.
             let identity = (entry.st_dev, entry.st_ino);
-            if !found.contains(&identity) {
+            if entry.st_nlink != 1 || !found.contains(&identity) {
                 found.push(identity);
                 names.push(candidate);
             }
@@ -54,7 +62,7 @@ fn lyric_names(directory: &PinnedDirectory, audio: &str) -> Result<Vec<String>> 
     Ok(names)
 }
 
-fn has_other_audio(directory: &PinnedDirectory, audio: &str) -> Result<bool> {
+pub(super) fn has_other_audio(directory: &PinnedDirectory, audio: &str) -> Result<bool> {
     let original = stat(directory, audio)?;
     let stem = stem(audio);
     for extension in MUSIC_EXTENSIONS {

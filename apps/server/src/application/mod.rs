@@ -3,11 +3,13 @@ mod tagging;
 use crate::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
+        organization::ArchiveOptions,
         tagging::TaggingOptions,
     },
     infrastructure::{audio, discovery, filesystem, providers::Providers, storage::Store},
 };
 use anyhow::{Context, Result};
+use filesystem::{Decision, archive};
 use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -46,6 +48,7 @@ impl Application {
         directory: String,
         options: RenameOptions,
         tagging: TaggingOptions,
+        archive: Option<ArchiveOptions>,
         selection: Option<TagSelection>,
     ) -> Result<Job> {
         let job = Job {
@@ -54,6 +57,7 @@ impl Application {
             directory,
             options,
             tagging,
+            archive,
             selection,
             created_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)?
@@ -118,6 +122,7 @@ impl Application {
             // The job kind also identifies intents saved before tagging was introduced.
             let operation = match job.kind {
                 JobKind::Tag => serde_json::from_str(&payload).map(Operation::Tag),
+                JobKind::ArchiveTracks => serde_json::from_str(&payload).map(Operation::Archive),
                 _ => serde_json::from_str(&payload).map(Operation::Rename),
             };
             let operation = match operation {
@@ -143,6 +148,35 @@ impl Application {
             .await
     }
 
+    async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
+        match selection {
+            TagSelection::Paths { paths } => {
+                for path in paths {
+                    self.process_new(job, path.clone()).await?;
+                }
+            }
+            TagSelection::MissingTags { job_id } => {
+                // The source job is terminal. Its paged results form a stable selection
+                // even when the browser closes before this job gets to the queue head.
+                let mut offset = 0;
+                loop {
+                    let page = self
+                        .store
+                        .items(job_id, offset, 256, Some("missing_tags"))
+                        .await?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    offset += u32::try_from(page.len())?;
+                    for item in page {
+                        self.process_new(job, item.actual_path).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn run_directory(&self, job: &Job) -> Result<()> {
         let (tx, mut rx) = mpsc::channel(48);
         let root = self.root.clone();
@@ -154,8 +188,10 @@ impl Application {
             let path = match entry {
                 Ok(path) => path,
                 Err(path) => {
-                    let item = JobItem::failed(path, "discovery_failed");
-                    self.store.put_item(&job.id, &item).await?;
+                    if !self.store.has_item(&job.id, &path).await? {
+                        let item = JobItem::failed(path, "discovery_failed");
+                        self.store.put_item(&job.id, &item).await?;
+                    }
                     continue;
                 }
             };
@@ -181,14 +217,17 @@ impl Application {
         if self.store.has_item(&job.id, &path).await? {
             return Ok(());
         }
-        if job.kind == JobKind::Tag {
-            return self.tag(job, path).await;
-        }
+        let task = match job.kind {
+            JobKind::Tag => return self.tag(job, path).await,
+            JobKind::Scan => Inspect::Scan,
+            JobKind::Rename => Inspect::Rename(job.options.clone()),
+            JobKind::ArchiveTracks => {
+                Inspect::Archive(job.archive.clone().context("archive options missing")?)
+            }
+        };
         let root = self.root.clone();
-        let kind = job.kind;
-        let options = job.options.clone();
         let source = path.clone();
-        let result = spawn_blocking(move || inspect(&root, source, kind, &options))
+        let result = spawn_blocking(move || inspect(&root, source, task))
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(job = %job.id, %path, %error, "inspection worker failed");
@@ -200,7 +239,7 @@ impl Application {
                 self.store
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
                     .await?;
-                self.apply(job, path, Operation::Rename(intent)).await
+                self.apply(job, path, intent).await
             }
         }
     }
@@ -211,6 +250,7 @@ impl Application {
             let root = self.root.clone();
             let outcome = spawn_blocking(move || match operation {
                 Operation::Rename(intent) => filesystem::apply(&root, &intent).map(Step::Done),
+                Operation::Archive(intent) => archive::apply(&root, &intent).map(Step::Done),
                 Operation::Tag(intent) => audio::tagging::advance(&root, &intent),
             })
             .await
@@ -229,10 +269,10 @@ impl Application {
                 }
                 Err(error) => {
                     tracing::warn!(job = %job.id, %path, %error, "could not reconcile file operation");
-                    let reason = if job.kind == JobKind::Tag {
-                        "tag_unverified"
-                    } else {
-                        "rename_unverified"
+                    let reason = match job.kind {
+                        JobKind::Tag => "tag_unverified",
+                        JobKind::ArchiveTracks => "archive_unverified",
+                        _ => "rename_unverified",
                     };
                     let mut item = JobItem::failed(path, reason);
                     item.actual_path.clear();
@@ -243,9 +283,19 @@ impl Application {
     }
 }
 
+// Each kind already has its own durable payload format.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
 enum Operation {
     Rename(filesystem::Intent),
     Tag(audio::tagging::TagIntent),
+    Archive(archive::Intent),
+}
+
+enum Inspect {
+    Scan,
+    Rename(RenameOptions),
+    Archive(ArchiveOptions),
 }
 
 pub(crate) fn root_key(root: &Path) -> Result<String> {
@@ -259,12 +309,7 @@ pub(crate) fn root_key(root: &Path) -> Result<String> {
     ))
 }
 
-fn inspect(
-    root: &Path,
-    path: String,
-    kind: JobKind,
-    options: &RenameOptions,
-) -> filesystem::Decision {
+fn inspect(root: &Path, path: String, task: Inspect) -> Decision<Operation> {
     let (media, identity) = match audio::read_with_identity(root, &path) {
         Ok(media) => media,
         Err(error) => {
@@ -272,18 +317,30 @@ fn inspect(
             return filesystem::Decision::Done(JobItem::failed(path, "read_failed"));
         }
     };
-    if kind == JobKind::Scan {
-        return filesystem::Decision::Done(JobItem {
-            actual_path: path.clone(),
-            path,
-            status: ItemStatus::Unchanged,
-            reason: None,
-            missing: Vec::new(),
-            media: Some(media),
-        });
-    }
-    filesystem::prepare_checked(root, &path, &media, options, &identity).unwrap_or_else(|error| {
-        tracing::warn!(%path, %error, "could not prepare rename");
-        filesystem::Decision::Done(JobItem::failed(path, "rename_failed"))
+    let (planned, failure) = match task {
+        Inspect::Scan => {
+            return Decision::Done(JobItem {
+                actual_path: path.clone(),
+                path,
+                status: ItemStatus::Unchanged,
+                reason: None,
+                missing: Vec::new(),
+                media: Some(media),
+            });
+        }
+        Inspect::Rename(options) => (
+            filesystem::prepare_checked(root, &path, &media, &options, &identity)
+                .map(|plan| plan.map_move(Operation::Rename)),
+            "rename_failed",
+        ),
+        Inspect::Archive(options) => (
+            archive::prepare(root, &path, &media, &options, &identity)
+                .map(|plan| plan.map_move(Operation::Archive)),
+            "archive_failed",
+        ),
+    };
+    planned.unwrap_or_else(|error| {
+        tracing::warn!(%path, %failure, %error, "could not prepare file operation");
+        Decision::Done(JobItem::failed(path, failure))
     })
 }

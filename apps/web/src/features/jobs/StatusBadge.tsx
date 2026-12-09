@@ -27,7 +27,8 @@ export function StatusBadge({ status }: { status: JobStatus }) {
 
 export function ItemStatusBadge({ status, kind }: { status: ItemStatus; kind: JobKind }) {
   const { t } = useTranslation();
-  const labelKey = kind === 'scan' && status === 'unchanged' ? 'read' : status;
+  const labelKey =
+    kind === 'scan' && status === 'unchanged' ? 'read' : kind === 'archive_tracks' && status === 'updated' ? 'moved' : status;
   return (
     <Badge variant="light" color={ITEM_STATUS_COLORS[status]} size="sm">
       {t(`itemStatus.${labelKey}`)}

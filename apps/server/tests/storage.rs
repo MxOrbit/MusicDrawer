@@ -7,12 +7,39 @@ use musicdrawer::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
+        organization::ArchiveOptions,
         tagging::{MatchMode, TaggingOptions},
     },
     infrastructure::storage::Store,
 };
-use sqlx::{AnyConnection, Connection};
+use sqlx::{
+    Connection, Database, Encode, Executor, IntoArguments, PgConnection, SqliteConnection,
+    Transaction, Type, postgres::PgConnectOptions,
+};
 use tokio::{sync::Barrier, task::JoinSet};
+
+enum Fixture {
+    Sqlite(SqliteConnection),
+    Postgres(PgConnection),
+}
+
+macro_rules! with_fixture {
+    ($fixture:expr, $conn:ident, $body:block) => {
+        match $fixture {
+            Fixture::Sqlite($conn) => $body,
+            Fixture::Postgres($conn) => $body,
+        }
+    };
+}
+
+impl Fixture {
+    async fn execute(&mut self, script: &'static str) -> Result<()> {
+        with_fixture!(self, conn, {
+            sqlx::raw_sql(script).execute(conn).await?;
+        });
+        Ok(())
+    }
+}
 
 fn job(id: &str, created_at: i64) -> Job {
     Job {
@@ -23,6 +50,7 @@ fn job(id: &str, created_at: i64) -> Job {
         options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         selection: None,
+        archive: None,
         status: JobStatus::Queued,
         reason: None,
         updated: 0,
@@ -66,126 +94,207 @@ async fn competing_starters(url: &str) -> Result<Store> {
     Ok(first)
 }
 
-async fn migration_contract(url: &str, fixture: &mut AnyConnection, pg: bool) -> Result<Store> {
+async fn install_migration<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
+    version: i64,
+    script: &'static str,
+) -> Result<()>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+{
+    sqlx::raw_sql(script).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO musicdrawer_migrations (version, checksum) VALUES ($1, $2)")
+        .bind(version)
+        .bind(blake3::hash(script.as_bytes()).to_hex().to_string())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn assert_migration_rollback(
+    url: &str,
+    fixture: &mut Fixture,
+    version: i64,
+    rejected_kind: &str,
+) -> Result<()> {
+    let err = Store::connect(url)
+        .await
+        .err()
+        .context("obstructed migration should fail")?;
+    assert!(
+        format!("{err:#}").contains(&format!("applying migration {version}")),
+        "{err:#}"
+    );
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM musicdrawer_migrations")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(applied, version - 1);
+        assert!(
+            sqlx::query("UPDATE jobs SET kind = $1 WHERE id = 'legacy'")
+                .bind(rejected_kind)
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    Ok(())
+}
+
+async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Result<Store> {
     // A collision in v2 must roll back all of v1 and migration history too.
-    sqlx::raw_sql("CREATE TABLE file_intents (obstruction TEXT)")
-        .execute(&mut *fixture)
+    fixture
+        .execute("CREATE TABLE file_intents (obstruction TEXT)")
         .await?;
     let err = Store::connect(url).await.err().context("v2 should fail")?;
     assert!(
         format!("{err:#}").contains("applying migration 2"),
         "{err:#}"
     );
-    sqlx::raw_sql(
-        "CREATE TABLE musicdrawer_migrations (probe TEXT);
+    fixture
+        .execute(
+            "CREATE TABLE musicdrawer_migrations (probe TEXT);
          CREATE TABLE jobs (probe TEXT);
          DROP TABLE jobs;
          DROP TABLE musicdrawer_migrations;
          DROP TABLE file_intents",
-    )
-    .execute(&mut *fixture)
-    .await?;
+        )
+        .await?;
     let store = competing_starters(url).await?;
     assert!(store.list().await?.is_empty());
     drop(store);
 
-    let (v1, v2, obstruct_v3, unblock_v3) = if pg {
+    let obstruction = "DROP INDEX jobs_pending; CREATE INDEX jobs_pending ON job_items (path)";
+    let unblock = "DROP INDEX jobs_pending;
+                   CREATE INDEX jobs_pending ON jobs (created_at, id) WHERE status IN ('queued', 'running')";
+    let (v1, v2, v3, obstruct_v3, unblock_v3, obstruct_v4, unblock_v4) = if pg {
         (
             include_str!("../migrations/postgres/0001_jobs.sql"),
             include_str!("../migrations/postgres/0002_file_intents.sql"),
+            include_str!("../migrations/postgres/0003_tag_jobs.sql"),
             "ALTER TABLE jobs ADD COLUMN selection TEXT",
             "ALTER TABLE jobs DROP COLUMN selection",
+            "ALTER TABLE jobs ADD COLUMN archive TEXT",
+            "ALTER TABLE jobs DROP COLUMN archive",
         )
     } else {
         (
             include_str!("../migrations/sqlite/0001_jobs.sql"),
             include_str!("../migrations/sqlite/0002_file_intents.sql"),
-            "DROP INDEX jobs_pending; CREATE INDEX jobs_pending ON job_items (path)",
-            "DROP INDEX jobs_pending;
-             CREATE INDEX jobs_pending ON jobs (created_at, id) WHERE status IN ('queued', 'running')",
+            include_str!("../migrations/sqlite/0003_tag_jobs.sql"),
+            obstruction,
+            unblock,
+            obstruction,
+            unblock,
         )
     };
 
     // Install the original scripts and checksums to build a genuine v2 database.
-    let mut tx = fixture.begin().await?;
-    sqlx::raw_sql(
-        "DROP TABLE file_intents;
-         DROP TABLE job_items;
-         DROP TABLE jobs;
-         DELETE FROM musicdrawer_migrations",
-    )
-    .execute(&mut *tx)
-    .await?;
-    if pg {
-        sqlx::raw_sql("DROP FUNCTION update_job_counts()")
-            .execute(&mut *tx)
-            .await?;
-    }
-    for (version, script) in [(1_i64, v1), (2, v2)] {
-        sqlx::raw_sql(script).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO musicdrawer_migrations (version, checksum) VALUES ($1, $2)")
-            .bind(version)
-            .bind(blake3::hash(script.as_bytes()).to_hex().to_string())
-            .execute(&mut *tx)
-            .await?;
-    }
-
     let mut legacy = job("legacy", -1);
     legacy.status = JobStatus::Running;
     legacy.reason = Some("resuming".into());
     let legacy_item = item("legacy.flac");
-    sqlx::query(
-        "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key)
-         VALUES ($1, 'rename', $2, $3, $4, 'running', $5, 'legacy-root')",
-    )
-    .bind(&legacy.id)
-    .bind(&legacy.directory)
-    .bind(serde_json::to_string(&legacy.options)?)
-    .bind(legacy.created_at)
-    .bind(legacy.reason.as_deref())
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO job_items (job_id, path, actual_path, status, reason, missing, media)
-         VALUES ($1, $2, $3, 'skipped', $4, $5, $6)",
-    )
-    .bind(&legacy.id)
-    .bind(&legacy_item.path)
-    .bind(&legacy_item.actual_path)
-    .bind(legacy_item.reason.as_deref())
-    .bind(serde_json::to_string(&legacy_item.missing)?)
-    .bind(serde_json::to_string(legacy_item.media.as_ref().unwrap())?)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::raw_sql(
-        "INSERT INTO file_intents (job_id, path, payload) VALUES ('legacy', 'legacy.flac', 'active')",
-    )
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(
+            "DROP TABLE file_intents;
+             DROP TABLE job_items;
+             DROP TABLE jobs;
+             DELETE FROM musicdrawer_migrations",
+        )
+        .execute(&mut *tx)
+        .await?;
+        if pg {
+            sqlx::raw_sql("DROP FUNCTION update_job_counts()")
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (version, script) in [(1_i64, v1), (2, v2)] {
+            install_migration(&mut tx, version, script).await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, reason, root_key)
+             VALUES ($1, 'rename', $2, $3, $4, 'running', $5, 'legacy-root')",
+        )
+        .bind(&legacy.id)
+        .bind(&legacy.directory)
+        .bind(serde_json::to_string(&legacy.options)?)
+        .bind(legacy.created_at)
+        .bind(legacy.reason.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO job_items (job_id, path, actual_path, status, reason, missing, media)
+             VALUES ($1, $2, $3, 'skipped', $4, $5, $6)",
+        )
+        .bind(&legacy.id)
+        .bind(&legacy_item.path)
+        .bind(&legacy_item.actual_path)
+        .bind(legacy_item.reason.as_deref())
+        .bind(serde_json::to_string(&legacy_item.missing)?)
+        .bind(serde_json::to_string(legacy_item.media.as_ref().unwrap())?)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO file_intents (job_id, path, payload) VALUES ('legacy', 'legacy.flac', 'active')",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
 
     // Fail late enough to roll back a change to the jobs kind constraint.
-    sqlx::raw_sql(obstruct_v3).execute(&mut *fixture).await?;
-    let err = Store::connect(url).await.err().context("v3 should fail")?;
-    assert!(
-        format!("{err:#}").contains("applying migration 3"),
-        "{err:#}"
-    );
-    let mut tx = fixture.begin().await?;
-    let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM musicdrawer_migrations")
-        .fetch_one(&mut *tx)
+    fixture.execute(obstruct_v3).await?;
+    assert_migration_rollback(url, fixture, 3, "tag").await?;
+    fixture.execute(unblock_v3).await?;
+
+    // Build a populated v3 fixture with both pre-v3 data and tag job inputs.
+    let mut tagged = job("legacy-tag", -2);
+    tagged.kind = JobKind::Tag;
+    tagged.status = JobStatus::Completed;
+    tagged.tagging = TaggingOptions {
+        match_mode: MatchMode::Relaxed,
+        overwrite: true,
+    };
+    tagged.selection = Some(TagSelection::Paths {
+        paths: vec!["现场'录音.flac".into()],
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 3, v3).await?;
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, tagging, selection)
+             VALUES ($1, 'tag', $2, $3, $4, 'completed', $5, $6)",
+        )
+        .bind(&tagged.id)
+        .bind(&tagged.directory)
+        .bind(serde_json::to_string(&tagged.options)?)
+        .bind(tagged.created_at)
+        .bind(serde_json::to_string(&tagged.tagging)?)
+        .bind(serde_json::to_string(&tagged.selection)?)
+        .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    assert_eq!(version, 2);
-    assert!(
-        sqlx::raw_sql("UPDATE jobs SET kind = 'tag' WHERE id = 'legacy'")
-            .execute(&mut *fixture)
-            .await
-            .is_err()
-    );
-    sqlx::raw_sql(unblock_v3).execute(&mut *fixture).await?;
+        tx.commit().await?;
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = ON").await?;
+    }
+
+    fixture.execute(obstruct_v4).await?;
+    assert_migration_rollback(url, fixture, 4, "archive_tracks").await?;
+    fixture.execute(unblock_v4).await?;
 
     let store = competing_starters(url).await?;
+    assert_eq!(store.get(&tagged.id).await?, Some(tagged));
     assert_eq!(
         store.root_key("legacy").await?.as_deref(),
         Some("legacy-root")
@@ -223,7 +332,7 @@ async fn migration_contract(url: &str, fixture: &mut AnyConnection, pg: bool) ->
     Ok(store)
 }
 
-async fn tag_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> Result<()> {
+async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let id = "tag-paths";
     let mut by_path = job(id, 50);
     by_path.kind = JobKind::Tag;
@@ -271,8 +380,8 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> 
     );
     assert_eq!(reopened.next_intent(id, Some("é.flac")).await?, None);
 
-    sqlx::raw_sql("DELETE FROM jobs WHERE kind = 'tag'")
-        .execute(&mut *fixture)
+    fixture
+        .execute("DELETE FROM jobs WHERE kind = 'tag'")
         .await?;
     assert_eq!(reopened.next_intent(id, None).await?, None);
     assert!(reopened.items(id, 0, 1, None).await?.is_empty());
@@ -285,7 +394,37 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> 
     Ok(())
 }
 
-async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) -> Result<()> {
+async fn archive_contract(url: &str, store: &Store) -> Result<()> {
+    let mut archive = job("archive'一", 75);
+    archive.kind = JobKind::ArchiveTracks;
+    archive.archive = Some(ArchiveOptions {
+        destination: "Archive/现场's Records".into(),
+        directory_template: "{album_artist}/{album}".into(),
+        filename_template: Some("{track} - {title}".into()),
+        include_album_tracks: true,
+    });
+    archive.selection = Some(TagSelection::Paths {
+        paths: vec!["现场'录音.flac".into(), "b.flac".into()],
+    });
+    store.create_scoped(&archive, "archive-root").await?;
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(&archive.id).await?, Some(archive.clone()));
+    assert_eq!(reopened.pending().await?, vec![archive.clone()]);
+    assert_eq!(
+        reopened.root_key(&archive.id).await?.as_deref(),
+        Some("archive-root")
+    );
+    archive.selection = None;
+    assert_eq!(reopened.snapshot(&archive.id).await?, Some(archive.clone()));
+    assert_eq!(reopened.list().await?.first(), Some(&archive));
+    reopened
+        .set_status(&archive.id, JobStatus::Completed, None)
+        .await?;
+    Ok(())
+}
+
+async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let j = job("job'一", 100);
     let id = &j.id;
     store.create_scoped(&j, "device:inode:现场").await?;
@@ -342,20 +481,18 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut AnyConnection) ->
 
     // Force the second half of completion to fail. The previous item, counts
     // and the intent must all survive the transaction rollback.
-    sqlx::raw_sql(
-        "CREATE TABLE hold_intent (job_id TEXT, path TEXT,
+    fixture
+        .execute(
+            "CREATE TABLE hold_intent (job_id TEXT, path TEXT,
              FOREIGN KEY (job_id, path) REFERENCES file_intents (job_id, path));
          INSERT INTO hold_intent SELECT job_id, path FROM file_intents",
-    )
-    .execute(&mut *fixture)
-    .await?;
+        )
+        .await?;
     assert!(reopened.complete_intent(id, &moved).await.is_err());
     assert_eq!(reopened.items(id, 0, 1, None).await?, vec![first]);
     assert_eq!(reopened.next_intent(id, None).await?, expected_intent);
     assert_eq!(reopened.get(id).await?.unwrap().updated, 0);
-    sqlx::raw_sql("DROP TABLE hold_intent")
-        .execute(&mut *fixture)
-        .await?;
+    fixture.execute("DROP TABLE hold_intent").await?;
     for _ in 0..2 {
         reopened.complete_intent(id, &moved).await?;
     }
@@ -436,20 +573,27 @@ async fn storage_contract() -> Result<()> {
     let pg_url = env::var("MUSICDRAWER_TEST_POSTGRES_URL").ok();
     let sqlite_url = format!("sqlite://{}?mode=rwc", tmp.path().join("jobs.db").display());
     let url = pg_url.as_deref().unwrap_or(&sqlite_url);
-    sqlx::any::install_default_drivers();
-    let mut fixture = AnyConnection::connect(url).await?;
+    let mut fixture = match pg_url {
+        Some(_) => {
+            // Keep fixture DDL on the same URL as the app, including for PgBouncer.
+            let options = url.parse::<PgConnectOptions>()?.extra_float_digits(None);
+            Fixture::Postgres(PgConnection::connect_with(&options).await?)
+        }
+        None => Fixture::Sqlite(SqliteConnection::connect(url).await?),
+    };
     let store = migration_contract(url, &mut fixture, pg_url.is_some()).await?;
-    if pg_url.is_none() {
+    if let Fixture::Sqlite(conn) = &mut fixture {
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-            .fetch_one(&mut fixture)
+            .fetch_one(conn)
             .await?;
         assert_eq!(mode, "wal");
     }
     tag_contract(url, &store, &mut fixture).await?;
+    archive_contract(url, &store).await?;
     item_contract(url, &store, &mut fixture).await?;
     concurrency_contract(&store).await?;
-    sqlx::raw_sql("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")
-        .execute(&mut fixture)
+    fixture
+        .execute("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")
         .await?;
     let err = Store::connect(url)
         .await
@@ -471,5 +615,51 @@ async fn sqlite_default_creation_and_memory() -> Result<()> {
         store.create(&job("job", 1)).await?;
         assert_eq!(store.get("job").await?.unwrap().id, "job");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_startup_omits_extra_float_digits() -> Result<()> {
+    use std::time::Duration;
+
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!(
+        "postgres://fixture@{}/musicdrawer?sslmode=disable&application_name=storage-test",
+        listener.local_addr()?
+    );
+    let client = tokio::spawn(async move { Store::connect(&url).await });
+    let packet = timeout(Duration::from_secs(5), async {
+        let (mut stream, _) = listener.accept().await?;
+        let length = stream.read_u32().await?;
+        assert!((9..4096).contains(&length));
+        let protocol = stream.read_u32().await?;
+        assert_eq!(protocol, 0x0003_0000);
+        let mut params = vec![0; (length - 8) as usize];
+        stream.read_exact(&mut params).await?;
+        std::io::Result::Ok(params)
+    })
+    .await;
+    client.abort();
+    assert!(matches!(client.await, Err(err) if err.is_cancelled()));
+
+    let packet = packet??;
+    let params = std::str::from_utf8(&packet)?
+        .strip_suffix("\0\0")
+        .context("expected a terminated startup parameter list")?
+        .split('\0')
+        .collect::<Vec<_>>();
+    assert_eq!(params.len() % 2, 0);
+    let params = params
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[key, value]| (key, value))
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(params.get("user"), Some(&"fixture"));
+    assert_eq!(params.get("database"), Some(&"musicdrawer"));
+    assert_eq!(params.get("application_name"), Some(&"storage-test"));
+    assert!(!params.contains_key("extra_float_digits"), "{params:?}");
     Ok(())
 }

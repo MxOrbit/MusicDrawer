@@ -2,6 +2,7 @@ import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, TagSelection } from '../../api/types';
+import { scopeDirectoryFor } from '../library/paths';
 import { errorLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { TaggingFields } from './TaggingFields';
@@ -18,6 +19,11 @@ interface TagFilesModalProps {
   onCreated: (job: Job) => void;
 }
 
+/** Explicit paths may have been moved out of the source folder, so the scope follows the files. Missing-tag selections keep the source job's folder. */
+function scopeDirectory(target: TagTarget, source: Job): string {
+  return target.mode === 'paths' ? scopeDirectoryFor(source.directory, target.paths) : source.directory;
+}
+
 function toSelection(target: TagTarget, sourceJobId: string): TagSelection {
   return target.mode === 'paths'
     ? { mode: 'paths', paths: target.paths }
@@ -32,7 +38,8 @@ export function TagFilesModal({ source, target, onClose, onCreated }: TagFilesMo
     onCreated(job);
   });
 
-  const folder = source.directory === '' ? t('directoryPicker.root') : `/${source.directory}`;
+  const directory = target === null ? source.directory : scopeDirectory(target, source);
+  const folder = directory === '' ? t('directoryPicker.root') : `/${directory}`;
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
 
   function close() {
@@ -74,7 +81,7 @@ export function TagFilesModal({ source, target, onClose, onCreated }: TagFilesMo
               onClick={() =>
                 createJob.mutate({
                   kind: 'tag',
-                  directory: source.directory,
+                  directory,
                   tagging: options,
                   selection: toSelection(target, source.id),
                 })

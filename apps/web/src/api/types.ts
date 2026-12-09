@@ -6,10 +6,13 @@ export type JobKind = Job['kind'];
 export type JobStatus = Job['status'];
 export type ItemStatus = JobItem['status'];
 export type RenameOptions = NonNullable<Job['options']>;
+export type ArchiveOptions = NonNullable<Job['archive']>;
 export type TaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = TaggingOptions['match_mode'];
 export type CreateJobRequest = components['schemas']['CreateJob'];
 export type TagSelection = NonNullable<CreateJobRequest['selection']>;
+/** Files of a job per stable reason code. A reason that is absent from the map has no files. */
+export type ReasonCounts = Record<string, number>;
 export type MediaSummary = NonNullable<JobItem['media']>;
 
 export function currentPath(item: Pick<JobItem, 'path' | 'actual_path'>): string {

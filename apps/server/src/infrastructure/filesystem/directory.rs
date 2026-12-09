@@ -7,15 +7,37 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct DirectoryId {
-    device: u64,
+    pub(super) device: u64,
     inode: u64,
 }
 
 pub(crate) struct PinnedDirectory {
     fd: OwnedFd,
     pub(crate) ancestors: Vec<DirectoryId>,
+}
+
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+impl PinnedDirectory {
+    pub(super) fn id(&self) -> DirectoryId {
+        *self
+            .ancestors
+            .last()
+            .expect("opened directory has an identity")
+    }
+
+    pub(super) fn descend(&mut self, name: &OsStr) -> Result<()> {
+        let fd = fs::openat(&self.fd, name, DIR_FLAGS, Mode::empty())
+            .with_context(|| format!("open music directory component {name:?}"))?;
+        self.ancestors.push(directory_id(&fd)?);
+        self.fd = fd;
+        Ok(())
+    }
 }
 
 impl AsFd for PinnedDirectory {
@@ -57,20 +79,18 @@ pub(crate) fn open_directory(root: &Path, parent: &str) -> Result<PinnedDirector
         "music root must be a canonical absolute directory"
     );
 
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut fd = fs::open("/", flags, Mode::empty())?;
-    let mut ancestors = vec![directory_id(&fd)?];
+    let fd = fs::open("/", DIR_FLAGS, Mode::empty())?;
+    let ancestors = vec![directory_id(&fd)?];
+    let mut directory = PinnedDirectory { fd, ancestors };
     for component in root.iter().skip(1).chain(
         parent
             .split('/')
             .filter(|part| !part.is_empty())
             .map(OsStr::new),
     ) {
-        fd = fs::openat(&fd, component, flags, Mode::empty())
-            .with_context(|| format!("open music directory component {component:?}"))?;
-        ancestors.push(directory_id(&fd)?);
+        directory.descend(component)?;
     }
-    Ok(PinnedDirectory { fd, ancestors })
+    Ok(directory)
 }
 
 #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.

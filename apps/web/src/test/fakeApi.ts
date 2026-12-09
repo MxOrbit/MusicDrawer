@@ -7,6 +7,7 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     kind: 'scan',
     directory: '',
     tagging: { match_mode: 'strict', overwrite: false },
+    archive: null,
     options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
     status: 'completed',
@@ -35,6 +36,7 @@ export interface FakeApiState {
 export function createFakeApi(state: FakeApiState) {
   const itemRequests: { offset: number; limit: number; reason?: string }[] = [];
   const created: unknown[] = [];
+  const reasonCountRequests: string[] = [];
 
   const api: Api = {
     async listDirectories(path) {
@@ -60,6 +62,7 @@ export function createFakeApi(state: FakeApiState) {
         kind: body.kind,
         directory: body.directory ?? '',
         tagging: body.tagging ?? makeJob().tagging,
+        archive: body.archive ?? null,
         status: 'queued',
       });
       state.jobs = [job, ...state.jobs];
@@ -69,6 +72,16 @@ export function createFakeApi(state: FakeApiState) {
       itemRequests.push(query);
       const all = (state.items[id] ?? []).filter((item) => query.reason === undefined || item.reason === query.reason);
       return all.slice(query.offset, query.offset + query.limit);
+    },
+    async getReasonCounts(id) {
+      reasonCountRequests.push(id);
+      const counts: Record<string, number> = {};
+      for (const item of state.items[id] ?? []) {
+        if (item.reason !== null && item.reason !== undefined) {
+          counts[item.reason] = (counts[item.reason] ?? 0) + 1;
+        }
+      }
+      return counts;
     },
     async fetchAllJobItems(id, reason, options = {}) {
       const items: JobItem[] = [];
@@ -83,5 +96,5 @@ export function createFakeApi(state: FakeApiState) {
     },
   };
 
-  return { api, itemRequests, created };
+  return { api, itemRequests, created, reasonCountRequests };
 }

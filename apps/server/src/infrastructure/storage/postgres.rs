@@ -1,8 +1,9 @@
 use anyhow::Result;
 use sqlx::{
-    AnyPool,
-    any::{AnyConnectOptions, AnyPoolOptions},
+    ConnectOptions, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
 };
+use url::Url;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -17,26 +18,32 @@ const MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../../../migrations/postgres/0003_tag_jobs.sql"),
     ),
+    (
+        4,
+        include_str!("../../../migrations/postgres/0004_archive_tracks.sql"),
+    ),
 ];
 
-pub(super) async fn connect(url: &str) -> Result<AnyPool> {
-    let mut options: AnyConnectOptions = url.parse()?;
+fn connect_options(url: &str) -> Result<PgConnectOptions> {
+    let url = Url::parse(url)?;
+    // SQLx 0.9.1 exposes this startup setting only on typed options.
+    let mut options = PgConnectOptions::from_url(&url)?.extra_float_digits(None);
     // SQLx 0.9.1 selects the unnamed statement when the cache is disabled.
     // All parameterized operations use a transaction to pin Parse/Describe/Bind
     // to one server connection. Tracking-enabled deployments can opt into caching.
-    if !options
-        .database_url
+    if !url
         .query_pairs()
         .any(|(key, _)| key == "statement-cache-capacity")
     {
-        options
-            .database_url
-            .query_pairs_mut()
-            .append_pair("statement-cache-capacity", "0");
+        options = options.statement_cache_capacity(0);
     }
-    let pool = AnyPoolOptions::new()
+    Ok(options)
+}
+
+pub(super) async fn connect(url: &str) -> Result<PgPool> {
+    let pool = PgPoolOptions::new()
         .max_connections(8)
-        .connect_with(options)
+        .connect_with(connect_options(url)?)
         .await?;
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")

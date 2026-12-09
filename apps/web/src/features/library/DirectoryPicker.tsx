@@ -9,21 +9,22 @@ import { baseName, parentPath, pathSegments } from './paths';
 
 interface DirectoryPickerProps {
   opened: boolean;
+  title?: string;
   initialPath: string;
   onClose: () => void;
   onSelect: (path: string) => void;
 }
 
-export function DirectoryPicker({ opened, initialPath, onClose, onSelect }: DirectoryPickerProps) {
+export function DirectoryPicker({ opened, title, initialPath, onClose, onSelect }: DirectoryPickerProps) {
   const { t } = useTranslation();
   return (
-    <Modal opened={opened} onClose={onClose} title={t('directoryPicker.title')} size="lg" centered>
+    <Modal opened={opened} onClose={onClose} title={title ?? t('directoryPicker.title')} size="lg" centered>
       {opened ? <PickerBody initialPath={initialPath} onClose={onClose} onSelect={onSelect} /> : null}
     </Modal>
   );
 }
 
-function PickerBody({ initialPath, onClose, onSelect }: Omit<DirectoryPickerProps, 'opened'>) {
+function PickerBody({ initialPath, onClose, onSelect }: Omit<DirectoryPickerProps, 'opened' | 'title'>) {
   const { t } = useTranslation();
   const api = useApi();
   const [path, setPath] = useState(initialPath);

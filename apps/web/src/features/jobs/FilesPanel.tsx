@@ -1,16 +1,18 @@
 import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconClipboardCopy, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
+import { IconArchive, IconClipboardCopy, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
-import { currentPath, isJobActive, processedCount, type Job, type JobItem } from '../../api/types';
+import { currentPath, isJobActive, processedCount, type Job, type JobItem, type ReasonCounts } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
 import { useFormatters } from '../../i18n/format';
+import { ArchiveFilesModal, type ArchiveTarget } from '../archive/ArchiveFilesModal';
 import { TagFilesModal, type TagTarget } from '../tagging/TagFilesModal';
 import { CopyPathsModal } from './CopyPathsModal';
 import classes from './FilesPanel.module.css';
 import { ItemList } from './ItemList';
 import { filterReasonsFor, reasonLabel } from './labels';
+import { useReasonCounts } from './queries';
 import { selectedCurrentPaths, selectedKnownPaths, useSelection } from './useSelection';
 
 const ALL_FILES = 'all';
@@ -26,12 +28,23 @@ async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-interface FilesPanelProps {
-  job: Job;
-  onTagJobCreated: (job: Job) => void;
+/** Counts the files an outcome filter matches, or null while the count is unknown. */
+function matchingCountFor(job: Job, reason: string, reasonCounts: ReasonCounts | undefined): number | null {
+  if (reason === '') {
+    return processedCount(job);
+  }
+  if (reason === 'missing_tags') {
+    return job.missing_tags;
+  }
+  return reasonCounts === undefined ? null : (reasonCounts[reason] ?? 0);
 }
 
-export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
+interface FilesPanelProps {
+  job: Job;
+  onJobCreated: (job: Job) => void;
+}
+
+export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const api = useApi();
@@ -42,11 +55,14 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
   const [message, setMessage] = useState('');
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [tagTarget, setTagTarget] = useState<TagTarget | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
   const bulkController = useRef<AbortController | null>(null);
 
   useEffect(() => () => bulkController.current?.abort(), []);
 
-  const matchingCount = reason === '' ? processedCount(job) : reason === 'missing_tags' ? job.missing_tags : null;
+  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks').data;
+  const matchingCount = matchingCountFor(job, reason, reasonCounts);
+  const reportsMissingTags = job.kind === 'rename' || job.kind === 'archive_tracks';
   const knownReasons = filterReasonsFor(job.kind);
   const reasonOptions = reason === '' || knownReasons.includes(reason) ? knownReasons : [...knownReasons, reason];
 
@@ -116,6 +132,11 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
     setTagTarget({ mode: 'paths', paths, unlocatedCount: selection.size - paths.length });
   }
 
+  function archiveSelected() {
+    const paths = selectedKnownPaths(selection);
+    setArchiveTarget({ paths, unlocatedCount: selection.size - paths.length });
+  }
+
   function cancelBulk() {
     bulkController.current?.abort();
   }
@@ -151,7 +172,7 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
         />
 
         <Group gap="xs">
-          {job.kind === 'rename' && job.missing_tags > 0 ? (
+          {reportsMissingTags && job.missing_tags > 0 ? (
             <Button
               size="compact-md"
               leftSection={<IconTagOff size={16} aria-hidden />}
@@ -161,7 +182,7 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
               {t('selection.selectMissingCount', { count: job.missing_tags })}
             </Button>
           ) : null}
-          {job.kind === 'rename' && job.missing_tags > 0 ? (
+          {reportsMissingTags && job.missing_tags > 0 ? (
             <Button
               size="compact-md"
               variant="light"
@@ -218,6 +239,15 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
           </Button>
           <Button
             size="compact-sm"
+            variant="light"
+            leftSection={<IconArchive size={14} aria-hidden />}
+            disabled={bulkDisabled || taggableSelectionCount === 0}
+            onClick={archiveSelected}
+          >
+            {t('archive.action')}
+          </Button>
+          <Button
+            size="compact-sm"
             variant="subtle"
             leftSection={<IconX size={14} aria-hidden />}
             disabled={busy || selection.size === 0}
@@ -255,7 +285,13 @@ export function FilesPanel({ job, onTagJobCreated }: FilesPanelProps) {
         source={job}
         target={tagTarget}
         onClose={() => setTagTarget(null)}
-        onCreated={onTagJobCreated}
+        onCreated={onJobCreated}
+      />
+      <ArchiveFilesModal
+        source={job}
+        target={archiveTarget}
+        onClose={() => setArchiveTarget(null)}
+        onCreated={onJobCreated}
       />
       <CopyPathsModal text={manualCopyText} onClose={() => setManualCopyText(null)} />
     </section>

@@ -57,7 +57,7 @@ export function App() {
                   jobId={jobId}
                   focusRequested={focusJobId === jobId}
                   onFocused={clearFocusRequest}
-                  onTagJobCreated={(job) => openJob(job.id)}
+                  onJobCreated={(job) => openJob(job.id)}
                 />
               </>
             )}

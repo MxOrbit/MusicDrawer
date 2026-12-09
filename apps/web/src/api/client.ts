@@ -1,7 +1,7 @@
 import createClient from 'openapi-fetch';
 import { apiErrorFrom } from './errors';
 import type { paths } from './schema';
-import type { Job, JobItem } from './types';
+import type { Job, JobItem, ReasonCounts } from './types';
 
 export const MAX_ITEMS_PER_REQUEST = 500;
 
@@ -46,6 +46,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
           signal,
         }),
       );
+    },
+
+    async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
+      return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
     },
 
     async fetchAllJobItems(

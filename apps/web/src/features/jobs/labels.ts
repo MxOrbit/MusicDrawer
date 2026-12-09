@@ -21,10 +21,29 @@ const SCAN_REASONS = ['read_failed', 'discovery_failed'];
 const RENAME_REASONS = [
   'missing_tags',
   'destination_exists',
+  'cross_device',
   'rename_failed',
   'rename_unverified',
   'rename_conflict',
   'rename_incomplete',
+  'lyrics_conflict',
+  'source_changed',
+  'source_missing',
+  'invalid_filename',
+  'invalid_path',
+  'not_regular_file',
+  ...SCAN_REASONS,
+];
+
+const ARCHIVE_REASONS = [
+  'album_track_excluded',
+  'missing_tags',
+  'destination_exists',
+  'cross_device',
+  'archive_conflict',
+  'archive_incomplete',
+  'archive_failed',
+  'archive_unverified',
   'lyrics_conflict',
   'source_changed',
   'source_missing',
@@ -52,6 +71,7 @@ const REASONS_BY_KIND: Record<JobKind, string[]> = {
   scan: SCAN_REASONS,
   rename: RENAME_REASONS,
   tag: TAG_REASONS,
+  archive_tracks: ARCHIVE_REASONS,
 };
 
 export function filterReasonsFor(kind: JobKind): string[] {

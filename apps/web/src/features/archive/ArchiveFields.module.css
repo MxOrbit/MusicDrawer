@@ -1,0 +1,14 @@
+.pathInput,
+.templateInput {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.example {
+  margin: 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-left: 3px solid var(--md-rule);
+  font-size: var(--mantine-font-size-sm);
+  color: var(--md-ink-muted);
+  overflow-wrap: anywhere;
+}
