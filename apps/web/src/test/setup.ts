@@ -21,4 +21,5 @@ class TestResizeObserver {
 }
 
 globalThis.ResizeObserver = TestResizeObserver;
+window.scrollTo = () => undefined;
 window.HTMLElement.prototype.scrollIntoView = () => undefined;

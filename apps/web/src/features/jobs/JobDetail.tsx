@@ -6,6 +6,7 @@ import { isJobActive, processedCount, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
+import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { OriginLabel } from '../sources/OriginLabel';
 import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
@@ -210,6 +211,12 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
               </div>
             </>
           ) : null}
+          {job.kind === 'find_duplicates' ? (
+            <div>
+              <dt>{t('detail.matching')}</dt>
+              <dd>{job.duplicates?.include_weak ? t('detail.matchingWeak') : t('detail.matchingStrict')}</dd>
+            </div>
+          ) : null}
           {job.kind === 'tag' ? (
             <>
               <div>
@@ -242,7 +249,14 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
         ) : null}
 
         <dl className={classes.tiles}>
-          {job.kind === 'scan' ? (
+          {job.kind === 'find_duplicates' ? (
+            <>
+              <CountTile label={t('counts.filesScanned')} value={job.unchanged + job.updated} />
+              <CountTile label={t('counts.deleted')} value={job.updated} />
+              <CountTile label={t('counts.skipped')} value={job.skipped} />
+              <CountTile label={t('counts.readFailed')} value={job.failed} />
+            </>
+          ) : job.kind === 'scan' ? (
             <>
               <CountTile label={t('counts.filesRead')} value={job.unchanged} />
               <CountTile label={t('counts.readFailed')} value={job.failed} />
@@ -290,6 +304,8 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
           )}
         </dl>
       </section>
+
+      {job.kind === 'find_duplicates' ? <DuplicatesPanel job={job} /> : null}
 
       <FilesPanel job={job} onJobCreated={onJobCreated} />
     </Stack>

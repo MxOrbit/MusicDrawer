@@ -317,7 +317,7 @@ describe('batch workflow', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
 
       expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-        'The selected files cannot be tagged. Select files from a finished job and try again.',
+        'The selection is not valid. Select files from a finished job and try again.',
       );
       expect(within(dialog).getByRole('button', { name: 'Start tagging' })).toBeEnabled();
     });

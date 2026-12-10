@@ -1,5 +1,6 @@
 pub mod archive;
 mod directory;
+pub mod duplicate_delete;
 pub mod links;
 mod lyrics;
 pub mod release_archive;
@@ -84,6 +85,10 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    pub(crate) fn inode_key(&self) -> (u64, u64) {
+        (self.device, self.inode)
+    }
+
     /// Capture the identity of the open audio file that supplied the tags.
     pub fn from_file(file: &impl AsFd) -> Result<Self> {
         Self::of(&fs::fstat(file)?).context("expected a regular music file")
@@ -175,6 +180,16 @@ fn denied_path(error: &anyhow::Error) -> bool {
 pub(crate) fn entry_exists(root: &Path, path: &str) -> Result<bool> {
     let (parent, name) = open_parent(root, path)?;
     Ok(stat(&parent, name)?.is_some())
+}
+
+pub(crate) fn is_symlink_entry(root: &Path, path: &str) -> bool {
+    let Ok((parent, name)) = open_parent(root, path) else {
+        return false;
+    };
+    stat(&parent, name)
+        .ok()
+        .flatten()
+        .is_some_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Symlink)
 }
 
 pub fn identity(root: &Path, path: &str) -> Result<FileIdentity> {

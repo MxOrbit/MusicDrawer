@@ -52,6 +52,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_duplicates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/duplicates/{group_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["delete_duplicates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/duplicates/{group_id}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["keep_duplicates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/duplicates/{group_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["preview_duplicates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/events": {
         parameters: {
             query?: never;
@@ -174,6 +238,7 @@ export interface components {
             archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             directory?: string;
+            duplicates?: null | components["schemas"]["DuplicateOptions"];
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
@@ -187,10 +252,64 @@ export interface components {
             /** @description IANA time zone. Defaults to UTC. */
             timezone?: string;
         };
+        DeleteSelection: {
+            paths: string[];
+            token: string;
+        };
         Directories: {
             directories: string[];
             path: string;
         };
+        /** @enum {string} */
+        DuplicateEvidence: "identical_file" | "identical_pcm" | "similar_audio";
+        DuplicateFile: {
+            /** Format: int32 */
+            bit_depth?: number | null;
+            /** Format: int32 */
+            bitrate_kbps?: number | null;
+            /** Format: int32 */
+            channels?: number | null;
+            codec?: string | null;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            lossless?: boolean | null;
+            media: components["schemas"]["Media"];
+            /** Format: int64 */
+            modified_ms: number;
+            path: string;
+            /** Format: int32 */
+            sample_rate?: number | null;
+            /** Format: int64 */
+            size: number;
+        };
+        DuplicateGroup: {
+            /** @description Original paths of audio copies confirmed removed by this action. */
+            deleted: string[];
+            files: components["schemas"]["DuplicateFile"][];
+            id: string;
+            /** @description Only pairs with direct audio evidence are listed. */
+            pairs: components["schemas"]["DuplicatePair"][];
+            recommended: string;
+            state: components["schemas"]["DuplicateState"];
+        };
+        DuplicateOptions: {
+            /** @default false */
+            include_weak: boolean;
+        };
+        DuplicatePair: {
+            evidence: components["schemas"]["DuplicateEvidence"];
+            left: string;
+            right: string;
+        };
+        DuplicatePreview: {
+            /** @description Managed symlinks that will still reference a removed audio path. */
+            affected_links: string[];
+            audio: string[];
+            lyrics: string[];
+            token: string;
+        };
+        /** @enum {string} */
+        DuplicateState: "open" | "kept" | "deleting" | "resolved" | "conflict";
         ErrorBody: {
             code: string;
         };
@@ -212,6 +331,7 @@ export interface components {
              */
             created_at: number;
             directory: string;
+            duplicates?: null | components["schemas"]["DuplicateOptions"];
             /** Format: int64 */
             failed: number;
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
@@ -243,13 +363,15 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "rename" | "tag" | "archive_tracks" | "archive_albums" | "group_albums";
+        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "archive_tracks" | "archive_albums" | "group_albums";
         JobOrigin: {
             source_id: string;
             trigger: components["schemas"]["Trigger"];
         };
         /** @enum {string} */
         JobStatus: "queued" | "running" | "completed" | "failed";
+        /** @enum {string} */
+        MatchLevel: "all" | "strict" | "weak";
         /** @enum {string} */
         MatchMode: "strict" | "relaxed";
         Media: {
@@ -268,6 +390,9 @@ export interface components {
             title?: string | null;
             /** Format: int32 */
             track?: number | null;
+        };
+        PreviewSelection: {
+            paths: string[];
         };
         RenameOptions: {
             album_template: string;
@@ -435,6 +560,202 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_duplicates: {
+        parameters: {
+            query?: {
+                /** @description Select groups that contain evidence at this level. Defaults to `all`. */
+                match_level?: components["schemas"]["MatchLevel"];
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicateGroup"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_duplicates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteSelection"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicateGroup"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    keep_duplicates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicateGroup"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview_duplicates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewSelection"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicatePreview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

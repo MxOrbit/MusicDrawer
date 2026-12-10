@@ -16,10 +16,11 @@ lofty = "0.24"
 notify = "8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "query", "json", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "flac", "id3v2", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }
 tracing = "0.1"

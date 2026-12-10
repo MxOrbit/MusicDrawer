@@ -1,0 +1,74 @@
+pub mod matching;
+
+use super::media::Media;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateOptions {
+    #[serde(default)]
+    #[schema(default = false)]
+    pub include_weak: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DuplicateFile {
+    pub path: String,
+    pub media: Media,
+    pub codec: Option<String>,
+    pub lossless: Option<bool>,
+    pub duration_ms: Option<u64>,
+    pub bitrate_kbps: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u16>,
+    pub channels: Option<u16>,
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateEvidence {
+    IdenticalFile,
+    IdenticalPcm,
+    SimilarAudio,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DuplicatePair {
+    pub left: String,
+    pub right: String,
+    pub evidence: DuplicateEvidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateState {
+    Open,
+    Kept,
+    Deleting,
+    Resolved,
+    Conflict,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DuplicateGroup {
+    pub id: String,
+    pub files: Vec<DuplicateFile>,
+    /// Only pairs with direct audio evidence are listed.
+    pub pairs: Vec<DuplicatePair>,
+    pub recommended: String,
+    pub state: DuplicateState,
+    /// Original paths of audio copies confirmed removed by this action.
+    pub deleted: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DuplicatePreview {
+    pub audio: Vec<String>,
+    pub lyrics: Vec<String>,
+    /// Managed symlinks that will still reference a removed audio path.
+    pub affected_links: Vec<String>,
+    pub token: String,
+}

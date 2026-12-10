@@ -8,6 +8,8 @@ const DAY = 24 * HOUR;
 export interface Formatters {
   number: (value: number) => string;
   bytes: (value: number) => string;
+  fileSize: (value: number) => string;
+  duration: (millis: number) => string;
   dateTime: (millis: number) => string;
   relativeTime: (millis: number, nowMillis?: number) => string;
 }
@@ -16,12 +18,32 @@ export function createFormatters(locale: string): Formatters {
   const numberFormat = new Intl.NumberFormat(locale);
   const kilobyteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 1 });
   const byteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'byte' });
+  const megabyteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 });
+  const gigabyteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'gigabyte', maximumFractionDigits: 2 });
+  const clockFormat = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2, useGrouping: false });
   const dateTimeFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const relativeFormat = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
 
   return {
     number: (value) => numberFormat.format(value),
     bytes: (value) => (value < 1024 ? byteFormat.format(value) : kilobyteFormat.format(value / 1024)),
+    fileSize: (value) => {
+      if (value < 1024) {
+        return byteFormat.format(value);
+      }
+      if (value < 1024 ** 2) {
+        return kilobyteFormat.format(value / 1024);
+      }
+      return value < 1024 ** 3 ? megabyteFormat.format(value / 1024 ** 2) : gigabyteFormat.format(value / 1024 ** 3);
+    },
+    duration: (millis) => {
+      const totalSeconds = Math.round(millis / 1000);
+      const hours = Math.floor(totalSeconds / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const seconds = totalSeconds % 60;
+      const minutesAndSeconds = `${clockFormat.format(minutes)}:${clockFormat.format(seconds)}`;
+      return hours === 0 ? minutesAndSeconds : `${numberFormat.format(hours)}:${minutesAndSeconds}`;
+    },
     dateTime: (millis) => dateTimeFormat.format(millis),
     relativeTime: (millis, nowMillis = Date.now()) => {
       const elapsed = nowMillis - millis;

@@ -1,0 +1,658 @@
+use std::{
+    fs::{self, File, FileTimes},
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use lofty::{
+    config::WriteOptions,
+    tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+};
+use musicdrawer::{
+    application::Application,
+    domain::{
+        duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+    },
+    http::router,
+    infrastructure::{audio::duplicates::weak_available, providers::Providers, storage::Store},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    app: Router,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let root = base.join("Music");
+        for dir in ["Inbox/Nested", "Outside", "Grouped", "Links"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        let url = format!("sqlite://{}", base.join("jobs.db").display());
+        let application =
+            Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?);
+        Ok(Self {
+            _temp: temp,
+            root,
+            app: router(application, base.join("web")),
+        })
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value)> {
+        let mut request = Request::builder().method(method).uri(path);
+        let body = if let Some(body) = body {
+            request = request.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&body)?)
+        } else {
+            Body::empty()
+        };
+        let response = self.app.clone().oneshot(request.body(body)?).await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
+    async fn submit(&self, input: Value) -> Result<Job> {
+        let (status, body) = self.request("POST", "/api/jobs", Some(input)).await?;
+        ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
+        let queued: Job = serde_json::from_value(body)?;
+        let url = format!("/api/jobs/{}", queued.id);
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let (status, body) = self.request("GET", &url, None).await?;
+                ensure!(status == StatusCode::OK, "get job: {status} {body}");
+                let job: Job = serde_json::from_value(body)?;
+                if job.status.is_terminal() {
+                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                    return Ok(job);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    }
+
+    async fn groups(&self, job: &Job, suffix: &str) -> Result<Vec<DuplicateGroup>> {
+        let url = format!("/api/jobs/{}/duplicates{suffix}", job.id);
+        let (status, body) = self.request("GET", &url, None).await?;
+        ensure!(
+            status == StatusCode::OK,
+            "get duplicate groups: {status} {body}"
+        );
+        Ok(serde_json::from_value(body)?)
+    }
+
+    async fn only_group(&self, job: &Job) -> Result<DuplicateGroup> {
+        let mut groups = self.groups(job, "").await?;
+        ensure!(groups.len() == 1, "expected one group, got {groups:?}");
+        Ok(groups.remove(0))
+    }
+
+    async fn preview(&self, url: &str, paths: &[&str]) -> Result<DuplicatePreview> {
+        let (status, body) = self
+            .request(
+                "POST",
+                &format!("{url}/preview"),
+                Some(json!({ "paths": paths })),
+            )
+            .await?;
+        ensure!(status == StatusCode::OK, "preview: {status} {body}");
+        Ok(serde_json::from_value(body)?)
+    }
+
+    fn wav(&self, path: &str, period: u16) -> Result<()> {
+        write_wav(&self.root.join(path), period)
+    }
+
+    fn copy(&self, source: &str, destination: &str) -> Result<()> {
+        fs::copy(self.root.join(source), self.root.join(destination))?;
+        Ok(())
+    }
+}
+
+fn write_wav(path: &Path, period: u16) -> Result<()> {
+    const RATE: u32 = 8_000;
+    const DATA_LEN: u32 = RATE * 2;
+    // One second of deterministic, non-silent mono 16-bit PCM.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + DATA_LEN).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&[1, 0, 1, 0]); // PCM, mono
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&[2, 0, 16, 0]); // Block alignment, bit depth
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&DATA_LEN.to_le_bytes());
+    for frame in 0..RATE {
+        let phase = (frame as u16 % period) as i16;
+        let sample = phase * 120 - (period as i16 * 60);
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn write_tags(path: &Path, title: &str) -> Result<()> {
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title(title.into());
+    tag.set_artist("Test Artist".into());
+    tag.set_album("Test Album".into());
+    tag.insert_text(ItemKey::AlbumArtist, "Test Artist".into());
+    tag.set_track(1);
+    tag.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+fn group_url(job: &Job, group: &DuplicateGroup) -> String {
+    format!("/api/jobs/{}/duplicates/{}", job.id, group.id)
+}
+
+fn error(status: StatusCode, code: &str) -> (StatusCode, Value) {
+    (status, json!({ "code":code }))
+}
+
+fn evidence(group: &DuplicateGroup, left: &str, right: &str) -> Option<DuplicateEvidence> {
+    group
+        .pairs
+        .iter()
+        .find(|pair| {
+            (pair.left == left && pair.right == right) || (pair.left == right && pair.right == left)
+        })
+        .map(|pair| pair.evidence)
+}
+
+#[tokio::test]
+async fn compares_real_wav_files_and_pages_filtered_groups() -> Result<()> {
+    const A: &str = "Inbox/First.wav";
+    const B: &str = "Inbox/Nested/First.wav";
+    const C: &str = "Inbox/Tagged.wav";
+    const LYRICS: &[u8] = b"[00:00.50]Selection";
+    let f = Fixture::new().await?;
+    f.wav(A, 17)?;
+    f.copy(A, B)?;
+    f.copy(A, C)?;
+    write_tags(&f.root.join(C), "Tagged copy")?;
+    fs::write(f.root.join("Inbox/Tagged.lrc"), LYRICS)?;
+    assert_ne!(fs::read(f.root.join(A))?, fs::read(f.root.join(C))?);
+    for path in [A, B, C] {
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        File::options()
+            .write(true)
+            .open(f.root.join(path))?
+            .set_times(FileTimes::new().set_modified(modified))?;
+    }
+
+    f.wav("Inbox/Other.wav", 23)?;
+    f.copy("Inbox/Other.wav", "Inbox/Nested/Other.wav")?;
+    f.wav("Inbox/Nested/Tagged.wav", 29)?; // Same filename, different PCM.
+    f.copy(A, "Outside/First.wav")?;
+    symlink("First.wav", f.root.join("Inbox/Alias.wav"))?;
+
+    let job = f
+        .submit(json!({ "kind":"find_duplicates", "directory":"Inbox" }))
+        .await?;
+    assert_eq!(job.kind, JobKind::FindDuplicates);
+    assert!(
+        !job.duplicates
+            .as_ref()
+            .context("strict defaults in job")?
+            .include_weak
+    );
+    let all = f.groups(&job, "?match_level=all").await?;
+    assert_eq!(all.len(), 2);
+    assert_eq!(f.groups(&job, "").await?, all);
+    assert_eq!(f.groups(&job, "?match_level=strict").await?, all);
+    assert!(f.groups(&job, "?match_level=weak").await?.is_empty());
+    for (offset, group) in all.iter().enumerate() {
+        let page = f
+            .groups(
+                &job,
+                &format!("?match_level=strict&limit=1&offset={offset}"),
+            )
+            .await?;
+        assert_eq!(page.as_slice(), std::slice::from_ref(group));
+    }
+    assert!(f.groups(&job, "?limit=1&offset=2").await?.is_empty());
+
+    let group = all
+        .iter()
+        .find(|group| group.files.iter().any(|file| file.path == A))
+        .context("group containing first WAV")?;
+    let mut paths: Vec<_> = group.files.iter().map(|file| file.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, [A, B, C]);
+    assert_eq!(group.state, DuplicateState::Open);
+    assert!(group.deleted.is_empty());
+    assert_eq!(group.recommended, C);
+    assert_eq!(
+        evidence(group, A, B),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    assert_eq!(evidence(group, A, C), Some(DuplicateEvidence::IdenticalPcm));
+    assert_eq!(evidence(group, B, C), Some(DuplicateEvidence::IdenticalPcm));
+    for file in &group.files {
+        assert!(file.codec.as_ref().is_some_and(|codec| !codec.is_empty()));
+        assert_eq!(file.lossless, Some(true));
+        assert_eq!(file.duration_ms, Some(1_000));
+        assert_eq!(file.bitrate_kbps, Some(128));
+        assert_eq!(file.sample_rate, Some(8_000));
+        assert_eq!(file.bit_depth, Some(16));
+        assert_eq!(file.channels, Some(1));
+        assert_eq!(file.size, fs::metadata(f.root.join(&file.path))?.len());
+        assert_eq!(file.modified_ms, 1_700_000_000_000);
+        if file.path == C {
+            assert_eq!(file.media.title.as_deref(), Some("Tagged copy"));
+            assert_eq!(file.media.artist.as_deref(), Some("Test Artist"));
+            assert_eq!(file.media.lyrics_bytes, Some(LYRICS.len() as u64));
+        } else {
+            assert!(file.media.title.is_none());
+            assert!(file.media.lyrics_bytes.is_none());
+        }
+    }
+    assert!(f.root.join("Inbox/Alias.wav").is_symlink());
+    assert!(f.root.join("Outside/First.wav").is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> {
+    const A: &str = "Inbox/one.wav";
+    const B: &str = "Inbox/two.wav";
+    const SYMLINK: &str = "Inbox/explicit-symlink.wav";
+    const HARD_LINK: &str = "Inbox/explicit-hard-link.wav";
+    let f = Fixture::new().await?;
+    f.wav(A, 17)?;
+    f.copy(A, B)?;
+    f.copy(A, "Inbox/unselected.wav")?;
+    symlink("one.wav", f.root.join(SYMLINK))?;
+    fs::hard_link(f.root.join(A), f.root.join(HARD_LINK))?;
+    let job = f
+        .submit(json!({
+            "kind":"find_duplicates",
+            "directory":"Inbox",
+            "duplicates": {},
+            "selection": {"mode":"paths", "paths":[A,B,SYMLINK,HARD_LINK]}
+        }))
+        .await?;
+    let group = f.only_group(&job).await?;
+    assert_eq!(group.files.len(), 2);
+    assert!(
+        group
+            .files
+            .iter()
+            .all(|file| [A, B].contains(&file.path.as_str()))
+    );
+    let (status, body) = f
+        .request("GET", &format!("/api/jobs/{}/items", job.id), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<JobItem> = serde_json::from_value(body)?;
+    for alias in [SYMLINK, HARD_LINK] {
+        let row = rows.iter().find(|row| row.path == alias).context(alias)?;
+        assert_eq!(row.status, ItemStatus::Skipped);
+        assert_eq!(row.reason.as_deref(), Some("duplicate_link_skipped"));
+    }
+    let url = group_url(&job, &group);
+
+    for paths in [
+        json!([]),
+        json!([A, B]),
+        json!([A, A]),
+        json!([SYMLINK]),
+        json!([HARD_LINK]),
+        json!(["Inbox/unselected.wav"]),
+        json!(["../Outside/bad.wav"]),
+    ] {
+        assert_eq!(
+            f.request(
+                "POST",
+                &format!("{url}/preview"),
+                Some(json!({"paths":paths}))
+            )
+            .await?,
+            error(StatusCode::BAD_REQUEST, "invalid_selection")
+        );
+    }
+    assert_eq!(
+        f.request("POST", &format!("{url}/delete"), Some(json!({"paths":[A]})))
+            .await?,
+        error(StatusCode::BAD_REQUEST, "invalid_selection")
+    );
+    let preview = f.preview(&url, &[B]).await?;
+    for alias in [SYMLINK, HARD_LINK] {
+        assert_eq!(
+            f.request(
+                "POST",
+                &format!("{url}/delete"),
+                Some(json!({"paths":[alias],"token":preview.token}))
+            )
+            .await?,
+            error(StatusCode::BAD_REQUEST, "invalid_selection")
+        );
+    }
+
+    for (query, code) in [
+        ("?match_level=other", "invalid_query"),
+        ("?offset=-1", "invalid_query"),
+        ("?limit=0", "invalid_page_size"),
+        ("?limit=501", "invalid_page_size"),
+    ] {
+        assert_eq!(
+            f.request(
+                "GET",
+                &format!("/api/jobs/{}/duplicates{query}", job.id),
+                None
+            )
+            .await?,
+            error(StatusCode::BAD_REQUEST, code)
+        );
+    }
+    assert_eq!(
+        f.request("GET", "/api/jobs/missing/duplicates", None)
+            .await?,
+        error(StatusCode::NOT_FOUND, "job_not_found")
+    );
+    let unknown_group = format!("/api/jobs/{}/duplicates/no-such-group/keep", job.id);
+    assert_eq!(
+        f.request("POST", &unknown_group, None).await?,
+        error(StatusCode::NOT_FOUND, "duplicate_group_not_found")
+    );
+    let other_duplicate_job = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Outside"}))
+        .await?;
+    assert_eq!(
+        f.request(
+            "POST",
+            &format!("{}/keep", group_url(&other_duplicate_job, &group)),
+            None
+        )
+        .await?,
+        error(StatusCode::NOT_FOUND, "duplicate_group_not_found")
+    );
+    let scan = f
+        .submit(json!({"kind":"scan", "directory":"Outside"}))
+        .await?;
+    assert_eq!(
+        f.request("GET", &format!("/api/jobs/{}/duplicates", scan.id), None)
+            .await?,
+        error(StatusCode::BAD_REQUEST, "invalid_job")
+    );
+
+    for (body, code) in [
+        (json!({"kind":"scan", "duplicates": {}}), "invalid_job"),
+        (
+            json!({"kind":"find_duplicates", "selection":{"mode":"missing_tags","job_id":scan.id}}),
+            "invalid_selection",
+        ),
+        (
+            json!({"kind":"find_duplicates", "directory":"Inbox", "selection":{"mode":"paths","paths":["Outside/file.wav"]}}),
+            "invalid_selection",
+        ),
+        (
+            json!({"kind":"find_duplicates", "directory":"Absent"}),
+            "directory_unavailable",
+        ),
+    ] {
+        assert_eq!(
+            f.request("POST", "/api/jobs", Some(body)).await?,
+            error(StatusCode::BAD_REQUEST, code)
+        );
+    }
+    assert_eq!(
+        f.request(
+            "POST",
+            "/api/sources",
+            Some(json!({"directory":"Inbox", "action":{"kind":"find_duplicates"}}))
+        )
+        .await?,
+        error(StatusCode::BAD_REQUEST, "invalid_source")
+    );
+    let weak_scan = json!({
+        "kind":"find_duplicates",
+        "directory":"Outside",
+        "duplicates":{"include_weak":true}
+    });
+    if tokio::task::spawn_blocking(weak_available).await? {
+        let weak_job = f.submit(weak_scan).await?;
+        assert!(weak_job.duplicates.context("weak options")?.include_weak);
+    } else {
+        assert_eq!(
+            f.request("POST", "/api/jobs", Some(weak_scan)).await?,
+            error(StatusCode::BAD_REQUEST, "fingerprint_unavailable")
+        );
+    }
+
+    let (status, kept) = f.request("POST", &format!("{url}/keep"), None).await?;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    let kept: DuplicateGroup = serde_json::from_value(kept)?;
+    assert_eq!(kept.state, DuplicateState::Kept);
+    assert!(kept.deleted.is_empty());
+    assert_eq!(f.only_group(&job).await?, kept);
+    assert_eq!(
+        f.request("POST", &format!("{url}/keep"), None).await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    for path in [A, B, "Inbox/unselected.wav"] {
+        assert!(f.root.join(path).is_file(), "{path}");
+    }
+    assert!(f.root.join(SYMLINK).is_symlink());
+    assert_eq!(fs::read(f.root.join(HARD_LINK))?, fs::read(f.root.join(A))?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_delete_when_audio_is_replaced_after_preview() -> Result<()> {
+    const A: &str = "Inbox/retained.wav";
+    const B: &str = "Inbox/selected.wav";
+    let f = Fixture::new().await?;
+    f.wav(A, 17)?;
+    f.copy(A, B)?;
+    fs::write(f.root.join("Inbox/selected.lrc"), b"original lyrics")?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let preview = f.preview(&url, &[B]).await?;
+    assert_eq!(preview.audio, [B]);
+    assert_eq!(preview.lyrics, ["Inbox/selected.lrc"]);
+    assert!(preview.affected_links.is_empty());
+
+    f.wav("Outside/replacement.wav", 29)?;
+    let replacement = fs::read(f.root.join("Outside/replacement.wav"))?;
+    fs::rename(f.root.join("Outside/replacement.wav"), f.root.join(B))?;
+    assert_eq!(
+        f.request(
+            "POST",
+            &format!("{url}/delete"),
+            Some(json!({"paths":[B],"token":preview.token}))
+        )
+        .await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert_eq!(fs::read(f.root.join(B))?, replacement);
+    assert_eq!(
+        fs::read(f.root.join("Inbox/selected.lrc"))?,
+        b"original lyrics"
+    );
+    assert!(f.root.join(A).is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Result<()> {
+    const A: &str = "Inbox/retained.wav";
+    const B: &str = "Inbox/selected.wav";
+    const C: &str = "Inbox/shared.wav";
+    // A valid, 80-frame mono FLAC. It owns the shared LRC but is outside the
+    // exact path selection of this scan.
+    const OTHER_AUDIO: &[u8] = b"fLaC\x00\x00\x00\x22\x00\x50\x00\x50\x00\x00\x00\x00\x00\xb5\x01\xf4\x00\xf0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x84\x00\x00\x0e\x06\x00\x00\x00ffmpeg\x00\x00\x00\x00\xff\xf8\x64\x08\x00\x4f\x09\x00\x00\x00\x7c\xa7";
+    let f = Fixture::new().await?;
+    f.wav(A, 17)?;
+    f.copy(A, B)?;
+    f.copy(A, C)?;
+    let shared_audio = f.root.join("Inbox/shared.flac");
+    fs::write(f.root.join("Inbox/selected.lrc"), b"private lyrics")?;
+    fs::write(f.root.join("Inbox/shared.lrc"), b"shared lyrics")?;
+
+    let job = f
+        .submit(json!({
+            "kind":"find_duplicates", "selection":{"mode":"paths","paths":[A,B,C]}
+        }))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let delete_url = format!("{url}/delete");
+    let before_owner_arrived = f.preview(&url, &[C, B]).await?;
+    assert_eq!(
+        before_owner_arrived.lyrics,
+        ["Inbox/selected.lrc", "Inbox/shared.lrc"]
+    );
+    fs::write(&shared_audio, OTHER_AUDIO)?;
+    assert!(lofty::read_from_path(&shared_audio).is_ok());
+    assert_eq!(
+        f.request(
+            "POST",
+            &delete_url,
+            Some(json!({"paths":[C,B],"token":before_owner_arrived.token}))
+        )
+        .await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+
+    let preview = f.preview(&url, &[C, B]).await?;
+    let mut audio = preview.audio.clone();
+    audio.sort_unstable();
+    assert_eq!(audio, [B, C]);
+    assert_eq!(preview.lyrics, ["Inbox/selected.lrc"]);
+    assert!(preview.affected_links.is_empty());
+    assert!(!preview.token.is_empty());
+
+    // The token is bound to the exact previewed set of files.
+    assert_eq!(
+        f.request(
+            "POST",
+            &delete_url,
+            Some(json!({"paths":[B],"token":preview.token}))
+        )
+        .await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert!(f.root.join(B).is_file());
+    assert!(f.root.join(C).is_file());
+    let payload = json!({"paths":[C,B],"token":preview.token});
+    let (first, second) = tokio::join!(
+        f.request("POST", &delete_url, Some(payload.clone())),
+        f.request("POST", &delete_url, Some(payload.clone())),
+    );
+    let first = first?;
+    let second = second?;
+    assert_ne!(first.0, second.0, "{first:?}, {second:?}");
+    let resolved = f.only_group(&job).await?;
+    assert_eq!(resolved.state, DuplicateState::Resolved);
+    let mut deleted = resolved.deleted.clone();
+    deleted.sort_unstable();
+    assert_eq!(deleted, [B, C]);
+    for (status, body) in [first, second] {
+        if status == StatusCode::OK {
+            assert_eq!(serde_json::from_value::<DuplicateGroup>(body)?, resolved);
+        } else {
+            assert_eq!(
+                (status, body),
+                error(StatusCode::CONFLICT, "duplicate_conflict")
+            );
+        }
+    }
+
+    // A replacement at a formerly deleted path survives the replay.
+    f.wav(B, 31)?;
+    let replacement = fs::read(f.root.join(B))?;
+    assert_eq!(
+        f.request("POST", &delete_url, Some(payload)).await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert_eq!(f.only_group(&job).await?, resolved);
+    assert_eq!(fs::read(f.root.join(B))?, replacement);
+    assert!(f.root.join(A).is_file());
+    assert!(!f.root.join(C).exists());
+    assert!(!f.root.join("Inbox/selected.lrc").exists());
+    assert_eq!(fs::read(shared_audio)?, OTHER_AUDIO);
+    assert_eq!(fs::read(f.root.join("Inbox/shared.lrc"))?, b"shared lyrics");
+    Ok(())
+}
+
+#[tokio::test]
+async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Result<()> {
+    const ORIGINAL: &str = "Inbox/source.wav";
+    const COPY: &str = "Outside/copy.wav";
+    let f = Fixture::new().await?;
+    f.wav(ORIGINAL, 17)?;
+    write_tags(&f.root.join(ORIGINAL), "With alias")?;
+    let grouped = f.submit(json!({
+        "kind":"group_albums",
+        "directory":"Inbox",
+        "group_albums":{"destination":"Grouped","link_other_releases":true,"additional_directory":"Links"}
+    })).await?;
+    let (status, body) = f
+        .request("GET", &format!("/api/jobs/{}/items", grouped.id), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items: Vec<JobItem> = serde_json::from_value(body)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].links.len(), 1, "{items:?}");
+    let selected = items[0].actual_path.as_str();
+    let alias = &items[0].links[0];
+    let alias_path = f.root.join(alias);
+    let target = fs::read_link(&alias_path)?;
+    assert_eq!(alias_path.canonicalize()?, f.root.join(selected));
+    f.copy(selected, COPY)?;
+
+    let job = f.submit(json!({"kind":"find_duplicates"})).await?;
+    let group = f.only_group(&job).await?;
+    assert_eq!(group.files.len(), 2);
+    assert!(group.files.iter().all(|file| file.path != *alias));
+    let url = group_url(&job, &group);
+    let preview = f.preview(&url, &[selected]).await?;
+    assert_eq!(preview.audio, [selected]);
+    assert_eq!(
+        preview.affected_links.as_slice(),
+        std::slice::from_ref(alias)
+    );
+    let (status, body) = f
+        .request(
+            "POST",
+            &format!("{url}/delete"),
+            Some(json!({
+                "paths":[selected],
+                "token":preview.token
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let resolved: DuplicateGroup = serde_json::from_value(body)?;
+    assert_eq!(resolved.state, DuplicateState::Resolved);
+    assert_eq!(resolved.deleted, [selected]);
+    assert!(!f.root.join(selected).exists());
+    assert!(f.root.join(COPY).is_file());
+    assert_eq!(fs::read_link(&alias_path)?, target);
+    assert!(!alias_path.exists());
+    Ok(())
+}

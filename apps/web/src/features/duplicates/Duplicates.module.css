@@ -1,0 +1,125 @@
+.panel {
+  padding: var(--mantine-spacing-lg);
+  background: var(--md-surface);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-md);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.scroller {
+  overflow-x: auto;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--mantine-font-size-sm);
+  text-align: start;
+}
+
+.table th,
+.table td {
+  min-width: 13rem;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--md-rule);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.table tbody tr:last-child th,
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.table .rowHead {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  min-width: 7rem;
+  width: 7rem;
+  background: var(--md-surface);
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+}
+
+.table thead td {
+  position: sticky;
+  inset-inline-start: 0;
+  min-width: 7rem;
+  width: 7rem;
+  background: var(--md-surface);
+}
+
+.fileHead {
+  background: var(--md-surface);
+  font-weight: 400;
+}
+
+.fileHead[data-deleted],
+.table td[data-deleted] {
+  color: var(--md-ink-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--md-rule);
+}
+
+.fileName,
+.path,
+.pathList {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.fileName {
+  font-weight: 600;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.muted {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.matches,
+.pathList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.matches {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.pathList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 14rem;
+  padding: var(--mantine-spacing-xs);
+  overflow-y: auto;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.groupTitle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}

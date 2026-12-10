@@ -1,5 +1,6 @@
 import { MAX_ITEMS_PER_REQUEST, type Api } from '../api/client';
-import type { Job, JobItem, Source, SourceConfig } from '../api/types';
+import { pairQualifies } from '../features/duplicates/groups';
+import type { DuplicateGroup, Job, JobItem, Source, SourceConfig } from '../api/types';
 import { resolveSourceConfig } from '../features/sources/form';
 
 export function makeJob(overrides: Partial<Job> = {}): Job {
@@ -9,6 +10,7 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     directory: '',
     tagging: { match_mode: 'strict', overwrite: false },
     archive: null,
+    duplicates: null,
     group_albums: null,
     archive_albums: null,
     options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
@@ -41,6 +43,15 @@ export interface FakeApiState {
   sources?: Source[];
   sourceSaveFailure?: Error;
   scanFailure?: Error;
+  /** Duplicate groups per job id. */
+  duplicates?: Record<string, DuplicateGroup[]>;
+  /** Lyrics files the preview lists for an audio file. */
+  lyricsOf?: Record<string, string[]>;
+  affectedLinks?: string[];
+  /** Fails the next deletion once with this error. */
+  deleteFailure?: Error;
+  /** Closes the group as conflicting when the failing deletion happens. */
+  conflictOnDeleteFailure?: boolean;
 }
 
 export function createFakeApi(state: FakeApiState) {
@@ -48,7 +59,23 @@ export function createFakeApi(state: FakeApiState) {
   const created: unknown[] = [];
   const reasonCountRequests: string[] = [];
   const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan'; id?: string; config?: SourceConfig }[] = [];
+  const duplicateRequests: { jobId: string; match_level: string; offset: number; limit: number }[] = [];
+  const previews: { groupId: string; paths: string[] }[] = [];
+  const deletions: { groupId: string; paths: string[]; token: string }[] = [];
+  const kept: string[] = [];
+  let previewCount = 0;
   let sources = state.sources ?? [];
+
+  function replaceGroup(jobId: string, groupId: string, change: Partial<DuplicateGroup>): DuplicateGroup {
+    const groups = state.duplicates?.[jobId] ?? [];
+    const current = groups.find((group) => group.id === groupId);
+    if (current === undefined) {
+      throw new Error('missing group');
+    }
+    const updated = { ...current, ...change };
+    state.duplicates = { ...state.duplicates, [jobId]: groups.map((group) => (group.id === groupId ? updated : group)) };
+    return updated;
+  }
 
   function startSourceJob(source: Source): Job {
     const { action, directory } = resolveSourceConfig(source.config);
@@ -93,6 +120,7 @@ export function createFakeApi(state: FakeApiState) {
         directory: body.directory ?? '',
         tagging: body.tagging ?? makeJob().tagging,
         archive: body.archive ?? null,
+        duplicates: body.duplicates ?? null,
         group_albums: body.group_albums ?? null,
         archive_albums: body.archive_albums ?? null,
         status: 'queued',
@@ -114,6 +142,48 @@ export function createFakeApi(state: FakeApiState) {
         }
       }
       return counts;
+    },
+    async listDuplicateGroups(id, query) {
+      duplicateRequests.push({ jobId: id, ...query });
+      const matching = (state.duplicates?.[id] ?? []).filter((group) =>
+        group.pairs.some((pair) => pairQualifies(pair, query.match_level)),
+      );
+      return matching.slice(query.offset, query.offset + query.limit);
+    },
+    async previewDuplicateDeletion(_id, groupId, paths) {
+      previews.push({ groupId, paths });
+      previewCount += 1;
+      return {
+        audio: paths,
+        lyrics: paths.flatMap((path) => state.lyricsOf?.[path] ?? []),
+        affected_links: state.affectedLinks ?? [],
+        token: `token-${previewCount}`,
+      };
+    },
+    async deleteDuplicates(id, groupId, body) {
+      deletions.push({ groupId, ...body });
+      if (state.deleteFailure !== undefined) {
+        const failure = state.deleteFailure;
+        state.deleteFailure = undefined;
+        if (state.conflictOnDeleteFailure) {
+          replaceGroup(id, groupId, { state: 'conflict' });
+        }
+        throw failure;
+      }
+      const current = (state.duplicates?.[id] ?? []).find((group) => group.id === groupId);
+      state.jobs = state.jobs.map((job) =>
+        job.id === id ? { ...job, unchanged: job.unchanged - body.paths.length, updated: job.updated + body.paths.length } : job,
+      );
+      state.items[id] = (state.items[id] ?? []).map((item) =>
+        body.paths.includes(item.path)
+          ? { ...item, status: 'updated', actual_path: '', reason: 'duplicate_deleted' }
+          : item,
+      );
+      return replaceGroup(id, groupId, { state: 'resolved', deleted: [...(current?.deleted ?? []), ...body.paths] });
+    },
+    async keepDuplicates(id, groupId) {
+      kept.push(groupId);
+      return replaceGroup(id, groupId, { state: 'kept' });
     },
     async listSources() {
       return sources;
@@ -168,5 +238,5 @@ export function createFakeApi(state: FakeApiState) {
     },
   };
 
-  return { api, itemRequests, created, reasonCountRequests, sourceRequests };
+  return { api, itemRequests, created, reasonCountRequests, sourceRequests, duplicateRequests, previews, deletions, kept };
 }

@@ -142,6 +142,330 @@
         }
       }
     },
+    "/api/jobs/{id}/duplicates": {
+      "get": {
+        "tags": [
+          "duplicates"
+        ],
+        "operationId": "list_duplicates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "match_level",
+            "in": "query",
+            "description": "Select groups that contain evidence at this level. Defaults to `all`.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MatchLevel"
+                }
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DuplicateGroup"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/duplicates/{group_id}/delete": {
+      "post": {
+        "tags": [
+          "duplicates"
+        ],
+        "operationId": "delete_duplicates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/duplicates/{group_id}/keep": {
+      "post": {
+        "tags": [
+          "duplicates"
+        ],
+        "operationId": "keep_duplicates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/duplicates/{group_id}/preview": {
+      "post": {
+        "tags": [
+          "duplicates"
+        ],
+        "operationId": "preview_duplicates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicatePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/events": {
       "get": {
         "tags": [],
@@ -604,6 +928,17 @@
           "directory": {
             "type": "string"
           },
+          "duplicates": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DuplicateOptions",
+                "description": "Optional for `find_duplicates` jobs. Defaults to strict matching."
+              }
+            ]
+          },
           "group_albums": {
             "oneOf": [
               {
@@ -665,6 +1000,25 @@
         },
         "additionalProperties": false
       },
+      "DeleteSelection": {
+        "type": "object",
+        "required": [
+          "paths",
+          "token"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Directories": {
         "type": "object",
         "required": [
@@ -682,6 +1036,206 @@
             "type": "string"
           }
         }
+      },
+      "DuplicateEvidence": {
+        "type": "string",
+        "enum": [
+          "identical_file",
+          "identical_pcm",
+          "similar_audio"
+        ]
+      },
+      "DuplicateFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "media",
+          "size",
+          "modified_ms"
+        ],
+        "properties": {
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "bitrate_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "lossless": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "media": {
+            "$ref": "#/components/schemas/Media"
+          },
+          "modified_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DuplicateGroup": {
+        "type": "object",
+        "required": [
+          "id",
+          "files",
+          "pairs",
+          "recommended",
+          "state",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Original paths of audio copies confirmed removed by this action."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateFile"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuplicatePair"
+            },
+            "description": "Only pairs with direct audio evidence are listed."
+          },
+          "recommended": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DuplicateState"
+          }
+        }
+      },
+      "DuplicateOptions": {
+        "type": "object",
+        "properties": {
+          "include_weak": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "DuplicatePair": {
+        "type": "object",
+        "required": [
+          "left",
+          "right",
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "$ref": "#/components/schemas/DuplicateEvidence"
+          },
+          "left": {
+            "type": "string"
+          },
+          "right": {
+            "type": "string"
+          }
+        }
+      },
+      "DuplicatePreview": {
+        "type": "object",
+        "required": [
+          "audio",
+          "lyrics",
+          "affected_links",
+          "token"
+        ],
+        "properties": {
+          "affected_links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Managed symlinks that will still reference a removed audio path."
+          },
+          "audio": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lyrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "DuplicateState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "kept",
+          "deleting",
+          "resolved",
+          "conflict"
+        ]
       },
       "ErrorBody": {
         "type": "object",
@@ -769,6 +1323,16 @@
           },
           "directory": {
             "type": "string"
+          },
+          "duplicates": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DuplicateOptions"
+              }
+            ]
           },
           "failed": {
             "type": "integer",
@@ -887,6 +1451,7 @@
         "type": "string",
         "enum": [
           "scan",
+          "find_duplicates",
           "rename",
           "tag",
           "archive_tracks",
@@ -916,6 +1481,14 @@
           "running",
           "completed",
           "failed"
+        ]
+      },
+      "MatchLevel": {
+        "type": "string",
+        "enum": [
+          "all",
+          "strict",
+          "weak"
         ]
       },
       "MatchMode": {
@@ -990,6 +1563,21 @@
             "minimum": 0
           }
         }
+      },
+      "PreviewSelection": {
+        "type": "object",
+        "required": [
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "RenameOptions": {
         "type": "object",

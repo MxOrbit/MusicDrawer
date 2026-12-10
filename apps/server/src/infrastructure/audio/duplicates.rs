@@ -1,0 +1,501 @@
+use std::{
+    fs::File,
+    io::{self, BufReader, Read, Seek},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use lofty::{
+    config::ParseOptions,
+    file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
+    probe::Probe,
+};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use serde::Deserialize;
+use symphonia::{
+    core::{
+        audio::{AudioSpec, Channels, GenericAudioBufferRef, Position},
+        codecs::{
+            CodecParameters,
+            audio::{AudioCodecId, AudioDecoderOptions, well_known::*},
+        },
+        formats::{FormatOptions, FormatReader, Track, probe::Hint},
+        io::{MediaSourceStream, MediaSourceStreamOptions},
+        meta::MetadataOptions,
+        packet::Packet,
+        units::TimeBase,
+    },
+    default::{get_codecs, get_probe},
+};
+
+use crate::{
+    domain::{duplicates::DuplicateFile, media::Media},
+    infrastructure::filesystem::{self, FileIdentity, open_parent},
+};
+
+use super::{lrc_bytes, media_snapshot, open_regular_file, supported_types};
+
+pub struct Inspected {
+    pub file: DuplicateFile,
+    pub identity: FileIdentity,
+    pub modified_nanos: i128,
+    pub bytes: String,
+    pub pcm: Option<String>,
+    pub fingerprint: Option<Vec<u32>>,
+}
+
+/// Called from a blocking worker. All evidence is derived from the same open regular file.
+pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected> {
+    let supported = supported_types(Path::new(path));
+    ensure!(
+        !supported.is_empty(),
+        "unsupported music extension in {path:?}"
+    );
+    let (parent, name) = open_parent(root, path)?;
+    let mut file = open_regular_file(&parent, name)?;
+    let identity = FileIdentity::from_file(&file)?;
+    let meta = file.metadata()?;
+    let size = meta.len();
+    let modified_nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+    let modified_ms = i64::try_from(modified_nanos.div_euclid(1_000_000))?;
+
+    let mut hash = blake3::Hasher::new();
+    let count = io::copy(&mut (&file).take(size.saturating_add(1)), &mut hash)?;
+    ensure!(count == size, "music file changed while hashing {path:?}");
+    let bytes = hash.finalize().to_hex().to_string();
+
+    file.rewind()?;
+    let tagged = read_tags(&file, supported).unwrap_or_else(|error| {
+        tracing::debug!(%path, %error, "duplicate scan could not read tags");
+        None
+    });
+    let lyrics_bytes = lrc_bytes(&parent, name).unwrap_or_else(|error| {
+        tracing::debug!(%path, %error, "duplicate scan could not inspect paired lyrics");
+        None
+    });
+    let media = tagged.as_ref().map_or_else(
+        || Media {
+            lyrics_bytes,
+            ..Media::default()
+        },
+        |tags| media_snapshot(tags, lyrics_bytes),
+    );
+    let mut display = display_file(path, media, tagged.as_ref(), size, modified_ms);
+
+    file.rewind()?;
+    let pcm = match get_probe().probe(
+        &Hint::new(),
+        MediaSourceStream::new(
+            Box::new(file.try_clone()?),
+            MediaSourceStreamOptions::default(),
+        ),
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    ) {
+        Ok(mut format) => inspect_pcm(format.as_mut(), &mut display).unwrap_or_else(|error| {
+            tracing::debug!(%path, %error, "duplicate scan could not verify complete PCM");
+            None
+        }),
+        Err(error) => {
+            tracing::debug!(%path, %error, "duplicate scan could not open audio decoder input");
+            None
+        }
+    };
+
+    let fingerprint = if include_weak {
+        file.rewind()?;
+        match fingerprint(&file, path, display.duration_ms) {
+            Ok(fingerprint) => Some(fingerprint),
+            Err(error) => {
+                tracing::debug!(%path, %error, "duplicate scan could not obtain fingerprint");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let after = file.metadata()?;
+    ensure!(
+        (meta.ctime(), meta.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
+            && identity == FileIdentity::from_file(&file)?
+            && identity == filesystem::identity(root, path)?,
+        "music file changed while inspecting {path:?}"
+    );
+
+    Ok(Inspected {
+        file: display,
+        identity,
+        modified_nanos,
+        bytes,
+        pcm,
+        fingerprint,
+    })
+}
+
+fn read_tags(file: &File, supported: &[FileType]) -> Result<Option<TaggedFile>> {
+    let probe = Probe::new(BufReader::new(file))
+        .options(ParseOptions::new().read_cover_art(true))
+        .guess_file_type()?;
+    match probe.file_type() {
+        Some(kind) if supported.contains(&kind) => Ok(Some(probe.read()?)),
+        _ => Ok(None),
+    }
+}
+
+fn display_file(
+    path: &str,
+    media: Media,
+    tagged: Option<&TaggedFile>,
+    size: u64,
+    modified_ms: i64,
+) -> DuplicateFile {
+    let properties = tagged.map(AudioFile::properties);
+    let codec = tagged.and_then(|tag| match tag.file_type() {
+        FileType::Flac => Some(("flac", true)),
+        FileType::Mpeg => Some(("mp3", false)),
+        FileType::Vorbis => Some(("vorbis", false)),
+        FileType::Opus => Some(("opus", false)),
+        FileType::Speex => Some(("speex", false)),
+        _ => None,
+    });
+    DuplicateFile {
+        path: path.into(),
+        media,
+        codec: codec.map(|(name, _)| name.into()),
+        lossless: codec.map(|(_, lossless)| lossless),
+        duration_ms: properties
+            .and_then(|p| u64::try_from(p.duration().as_millis()).ok())
+            .filter(|ms| *ms > 0),
+        bitrate_kbps: properties
+            .and_then(|p| p.audio_bitrate())
+            .filter(|v| *v > 0),
+        sample_rate: properties.and_then(|p| p.sample_rate()).filter(|v| *v > 0),
+        bit_depth: properties
+            .and_then(|p| p.bit_depth())
+            .filter(|v| *v > 0)
+            .map(u16::from),
+        channels: properties
+            .and_then(|p| p.channels())
+            .filter(|v| *v > 0)
+            .map(u16::from),
+        size,
+        modified_ms,
+    }
+}
+
+fn inspect_pcm(format: &mut dyn FormatReader, file: &mut DuplicateFile) -> Result<Option<String>> {
+    let mut tracks = format.tracks().iter().filter_map(|track| {
+        track
+            .codec_params
+            .as_ref()
+            .and_then(CodecParameters::audio)
+            .map(|params| (track, params))
+    });
+    let Some((track, params)) = tracks.next() else {
+        return Ok(None);
+    };
+    let single_track = tracks.next().is_none();
+    let spec = params.sample_rate.zip(params.channels.clone());
+    file.sample_rate = params.sample_rate.filter(|v| *v > 0).or(file.sample_rate);
+    file.bit_depth = params
+        .bits_per_sample
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .or(file.bit_depth);
+    file.channels = params
+        .channels
+        .as_ref()
+        .and_then(|v| u16::try_from(v.count()).ok())
+        .filter(|v| *v > 0)
+        .or(file.channels);
+    if params.codec == CODEC_ID_OPUS {
+        file.codec = Some("opus".into());
+        file.lossless = Some(false);
+    }
+    if let Some(duration) = track
+        .time_base
+        .zip(track.duration)
+        .and_then(|(base, dur)| base.calc_duration(dur))
+        .and_then(|time| u64::try_from(time.as_nanos() / 1_000_000).ok())
+        .filter(|ms| *ms > 0)
+    {
+        file.duration_ms = Some(duration);
+    }
+    let mut decoder =
+        get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default().verify(true))?;
+    let codec = decoder.codec_info().short_name;
+    file.codec = Some(codec.into());
+    file.lossless = lossless(params.codec, codec);
+
+    let Some((rate, Channels::Positioned(positions))) = spec else {
+        return Ok(None);
+    };
+    let Some(frames) = track.num_frames.filter(|frames| *frames > 0) else {
+        return Ok(None);
+    };
+    // MPEG streams without gapless metadata may have only an estimated frame count.
+    if !single_track
+        || track.time_base != TimeBase::try_from_recip(rate)
+        || positions.is_empty()
+        || (params.codec == CODEC_ID_MP3 && track.delay.is_none() && track.padding.is_none())
+    {
+        return Ok(None);
+    }
+    let track = track.clone();
+    let mut pcm = Pcm::new(rate, positions);
+    while let Some(packet) = format.next_packet()? {
+        if packet.track_id != track.id {
+            continue;
+        }
+        let audio = decoder.decode(&packet)?;
+        pcm.push(&track, &packet, audio)?;
+    }
+    ensure!(
+        pcm.frames == frames && decoder.finalize().verify_ok != Some(false),
+        "decoded frame count or codec verification disagrees with the container"
+    );
+    file.duration_ms = u64::try_from(u128::from(frames) * 1_000 / u128::from(rate))
+        .ok()
+        .filter(|v| *v > 0)
+        .or(file.duration_ms);
+    Ok(Some(pcm.finish()))
+}
+
+fn lossless(codec: AudioCodecId, name: &str) -> Option<bool> {
+    match codec {
+        CODEC_ID_FLAC | CODEC_ID_ALAC => Some(true),
+        CODEC_ID_AAC | CODEC_ID_MP3 | CODEC_ID_OPUS | CODEC_ID_VORBIS | CODEC_ID_PCM_ALAW
+        | CODEC_ID_PCM_MULAW => Some(false),
+        _ if name.starts_with("pcm_") => Some(true),
+        _ => None,
+    }
+}
+
+struct Pcm {
+    hash: blake3::Hasher,
+    spec: AudioSpec,
+    frames: u64,
+    float: Option<bool>,
+    integers: Vec<i32>,
+    floats: Vec<f64>,
+    canonical: Vec<u8>,
+}
+
+impl Pcm {
+    fn new(rate: u32, positions: Position) -> Self {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"musicdrawer-pcm-v1\0");
+        hash.update(&rate.to_le_bytes());
+        hash.update(&positions.bits().to_le_bytes());
+        Self {
+            hash,
+            spec: AudioSpec::new(rate, Channels::Positioned(positions)),
+            frames: 0,
+            float: None,
+            integers: Vec::new(),
+            floats: Vec::new(),
+            canonical: Vec::new(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        track: &Track,
+        packet: &Packet,
+        audio: GenericAudioBufferRef<'_>,
+    ) -> Result<()> {
+        let frames = packet.dur.get();
+        ensure!(
+            u64::try_from(audio.frames())? == frames,
+            "packet duration disagrees with decoded audio"
+        );
+        if frames == 0 {
+            return Ok(());
+        }
+        let time = packet.pts.checked_add(packet.trim_start);
+        let expected = track.start_ts.checked_add(self.frames.into());
+        ensure!(
+            time.is_some() && time == expected,
+            "non-contiguous PCM timestamps"
+        );
+        ensure!(
+            *audio.spec() == self.spec,
+            "PCM sample rate or layout changed"
+        );
+        let float = matches!(
+            audio,
+            GenericAudioBufferRef::F32(_) | GenericAudioBufferRef::F64(_)
+        );
+        match self.float {
+            None => {
+                self.float = Some(float);
+                self.hash.update(&[u8::from(float)]);
+            }
+            Some(previous) => ensure!(previous == float, "PCM sample representation changed"),
+        }
+
+        self.canonical.clear();
+        if float {
+            // Extending f32 to f64 is exact. Keep all f64 mantissa bits as well.
+            audio.copy_to_vec_interleaved(&mut self.floats);
+            for &sample in &self.floats {
+                ensure!(sample.is_finite(), "non-finite PCM sample");
+                self.canonical.extend(sample.to_le_bytes());
+            }
+        } else {
+            // View integer samples as signed, left-aligned i32 values without quantizing.
+            audio.copy_to_vec_interleaved(&mut self.integers);
+            for &sample in &self.integers {
+                self.canonical.extend(sample.to_le_bytes());
+            }
+        }
+        self.hash.update(&self.canonical);
+        self.frames = self
+            .frames
+            .checked_add(frames)
+            .context("PCM frame count overflow")?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> String {
+        self.hash.update(&self.frames.to_le_bytes());
+        self.hash.finalize().to_hex().to_string()
+    }
+}
+
+const MAX_FPCALC_OUTPUT: usize = 8 * 1024 * 1024;
+
+/// Checks that fpcalc is executable and its libraries are available on this host.
+pub fn weak_available() -> bool {
+    fpcalc(
+        Command::new("fpcalc").arg("-version"),
+        Duration::from_secs(2),
+    )
+    .is_ok_and(|output| output.starts_with(b"fpcalc version "))
+}
+
+#[derive(Deserialize)]
+struct Fingerprint {
+    duration: f64,
+    fingerprint: Vec<u32>,
+}
+
+impl Fingerprint {
+    fn complete(self, duration_ms: u64) -> Result<Vec<u32>> {
+        // Algorithm 2 consumes 11,025 samples/sec with one 1,365-sample step
+        // per word after its 28,666-sample analysis window and startup delay.
+        // The reported duration is container metadata, so check the number
+        // of words too. Allow for codec delay, EOF flushing and rounding.
+        const TOLERANCE_MS: u64 = 500;
+        let reported = self.duration * 1_000.0;
+        let samples = self.fingerprint.len() as u64 * 1_365 + 28_666;
+        let measured = samples * 1_000 / 11_025;
+        ensure!(
+            reported.is_finite()
+                && reported > 0.0
+                && (reported.round() as u64).abs_diff(duration_ms) <= TOLERANCE_MS
+                && measured.abs_diff(duration_ms) <= TOLERANCE_MS
+                && !self.fingerprint.is_empty(),
+            "fingerprint does not cover the known track duration"
+        );
+        Ok(self.fingerprint)
+    }
+}
+
+fn fingerprint(file: &File, path: &str, duration_ms: Option<u64>) -> Result<Vec<u32>> {
+    let duration_ms =
+        duration_ms.context("track duration unavailable for fingerprint verification")?;
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    // Force an audio demuxer so untrusted inputs cannot select a playlist parser.
+    let demuxer = match extension.to_ascii_lowercase().as_str() {
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "wav" => "wav",
+        "m4a" => "mov",
+        "ogg" | "oga" | "opus" => "ogg",
+        _ => bail!("no fingerprint demuxer for this extension"),
+    };
+    // A seekable inherited descriptor also supports M4A with a trailing moov atom.
+    let input = if cfg!(target_os = "linux") {
+        "/proc/self/fd/0"
+    } else {
+        "/dev/fd/0"
+    };
+    let timeout = Duration::from_secs((10 + duration_ms / 10_000).min(180));
+    let output = fpcalc(
+        Command::new("fpcalc")
+            .args([
+                "-raw",
+                "-json",
+                "-algorithm",
+                "2",
+                "-length",
+                "0",
+                "-format",
+                demuxer,
+                input,
+            ])
+            .stdin(Stdio::from(file.try_clone()?)),
+        timeout,
+    )?;
+    let fingerprint: Fingerprint = serde_json::from_slice(&output)?;
+    fingerprint.complete(duration_ms)
+}
+
+fn fpcalc(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start fpcalc")?;
+    let result = read_child(&mut child, timeout);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn read_child(child: &mut Child, timeout: Duration) -> Result<Vec<u8>> {
+    let mut stdout = child.stdout.take().context("open fpcalc stdout")?;
+    fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
+    let start = Instant::now();
+    let mut output = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut eof = false;
+    loop {
+        ensure!(start.elapsed() < timeout, "fpcalc timed out");
+        if !eof {
+            match stdout.read(&mut buffer) {
+                Ok(0) => eof = true,
+                Ok(n) => {
+                    ensure!(
+                        n <= MAX_FPCALC_OUTPUT - output.len(),
+                        "fpcalc output exceeds limit"
+                    );
+                    output.extend_from_slice(&buffer[..n]);
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if eof && let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "fpcalc exited with {status}");
+            return Ok(output);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests;

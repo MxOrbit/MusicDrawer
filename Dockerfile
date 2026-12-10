@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libchromaprint-tools \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 musicdrawer \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin musicdrawer \

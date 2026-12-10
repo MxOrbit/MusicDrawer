@@ -34,6 +34,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         7,
         include_str!("../../../migrations/postgres/0007_archive_albums.sql"),
     ),
+    (
+        8,
+        include_str!("../../../migrations/postgres/0008_find_duplicates.sql"),
+    ),
 ];
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";

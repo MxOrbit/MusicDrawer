@@ -1,7 +1,16 @@
 import createClient from 'openapi-fetch';
 import { apiErrorFrom } from './errors';
 import type { paths } from './schema';
-import type { Job, JobItem, ReasonCounts, Source, SourceConfig } from './types';
+import type {
+  DuplicateGroup,
+  DuplicateMatchLevel,
+  DuplicatePreview,
+  Job,
+  JobItem,
+  ReasonCounts,
+  Source,
+  SourceConfig,
+} from './types';
 
 export const MAX_ITEMS_PER_REQUEST = 500;
 
@@ -50,6 +59,40 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
       return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
+    },
+
+    async listDuplicateGroups(
+      id: string,
+      query: { match_level: DuplicateMatchLevel; offset: number; limit: number },
+      signal?: AbortSignal,
+    ): Promise<DuplicateGroup[]> {
+      return unwrap(await client.GET('/api/jobs/{id}/duplicates', { params: { path: { id }, query }, signal }));
+    },
+
+    async previewDuplicateDeletion(id: string, groupId: string, paths: string[]): Promise<DuplicatePreview> {
+      return unwrap(
+        await client.POST('/api/jobs/{id}/duplicates/{group_id}/preview', {
+          params: { path: { id, group_id: groupId } },
+          body: { paths },
+        }),
+      );
+    },
+
+    async deleteDuplicates(id: string, groupId: string, body: { paths: string[]; token: string }): Promise<DuplicateGroup> {
+      return unwrap(
+        await client.POST('/api/jobs/{id}/duplicates/{group_id}/delete', {
+          params: { path: { id, group_id: groupId } },
+          body,
+        }),
+      );
+    },
+
+    async keepDuplicates(id: string, groupId: string): Promise<DuplicateGroup> {
+      return unwrap(
+        await client.POST('/api/jobs/{id}/duplicates/{group_id}/keep', {
+          params: { path: { id, group_id: groupId } },
+        }),
+      );
     },
 
     async listSources(signal?: AbortSignal): Promise<Source[]> {

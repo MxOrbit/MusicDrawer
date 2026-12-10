@@ -86,12 +86,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: docker build --tag musicdrawer:ci .
+      - name: Generate duplicate scan audio
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3 scripts/ci-duplicates.py fixtures "$RUNNER_TEMP/musicdrawer-music"
       - name: Smoke test the image defaults
         run: |
-          container=$(docker run -d --volume /data -p 127.0.0.1::3000 musicdrawer:ci)
+          container=$(docker run -d --volume /data \
+            --mount "type=bind,source=$RUNNER_TEMP/musicdrawer-music,target=/music,readonly" \
+            -p 127.0.0.1::3000 musicdrawer:ci)
           trap 'docker logs "$container"; docker rm -fv "$container" >/dev/null' EXIT
           address=$(docker port "$container" 3000/tcp)
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
             "http://$address/" -o "$RUNNER_TEMP/musicdrawer.html"
           docker exec "$container" cat /app/web/index.html | cmp "$RUNNER_TEMP/musicdrawer.html" -
           docker exec "$container" sh -ec 'test "$(id -u)" -eq 10001 && test -w /data && test -s /data/musicdrawer.db'
+          docker exec "$container" fpcalc -version
+          python3 scripts/ci-duplicates.py verify "http://$address"

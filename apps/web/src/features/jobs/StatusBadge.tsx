@@ -26,11 +26,14 @@ export function StatusBadge({ status }: { status: JobStatus }) {
 }
 
 function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
-  if (kind === 'scan' && status === 'unchanged') {
+  if ((kind === 'scan' || kind === 'find_duplicates') && status === 'unchanged') {
     return 'read';
   }
   if ((kind === 'archive_tracks' || kind === 'archive_albums') && status === 'updated') {
     return 'moved';
+  }
+  if (kind === 'find_duplicates' && status === 'updated') {
+    return 'deleted';
   }
   if (kind === 'group_albums' && status === 'updated') {
     return 'grouped';

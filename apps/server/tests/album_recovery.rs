@@ -223,6 +223,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             options: Default::default(),
             tagging: Default::default(),
             archive: None,
+            duplicates: None,
             archive_albums: None,
             group_albums: None,
             origin: None,

@@ -13,6 +13,7 @@ import { useArchiveAlbumsForm } from '../albumArchive/useArchiveAlbumsForm';
 import { ArchiveFields } from '../archive/ArchiveFields';
 import { isArchiveFormValid, toArchiveOptions } from '../archive/options';
 import { useArchiveForm } from '../archive/useArchiveForm';
+import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { TaggingFields } from '../tagging/TaggingFields';
 import { useTaggingOptions } from '../tagging/useTaggingOptions';
@@ -30,6 +31,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
   const [kind, setKind] = useState<JobKind>('scan');
   const [directory, setDirectory] = useState('');
   const [attempted, setAttempted] = useState(false);
+  const [includeWeak, setIncludeWeak] = useState(false);
   const [templates, setTemplates] = useLocalStorage({
     key: TEMPLATE_STORAGE_KEY,
     defaultValue: DEFAULT_RENAME_OPTIONS,
@@ -69,6 +71,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
       directory,
       options: kind === 'rename' ? templates : undefined,
       tagging: kind === 'tag' ? taggingOptions : undefined,
+      duplicates: kind === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       archive:
         kind === 'archive_tracks' && archiveForm.destination !== null
           ? toArchiveOptions({ ...archiveForm, destination: archiveForm.destination })
@@ -105,6 +108,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
               onChange={(value) => setKind(value as JobKind)}
               data={[
                 { value: 'scan', label: t('jobKind.scan') },
+                { value: 'find_duplicates', label: t('jobKind.find_duplicates') },
                 { value: 'rename', label: t('jobKind.rename') },
                 { value: 'tag', label: t('jobKind.tag') },
                 { value: 'archive_tracks', label: t('jobKind.archive_tracks') },
@@ -145,6 +149,8 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
           ) : null}
 
           {kind === 'tag' ? <TaggingFields value={taggingOptions} onChange={setTaggingOptions} /> : null}
+
+          {kind === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
 
           {kind === 'archive_tracks' ? (
             <ArchiveFields value={archiveForm} onChange={setArchiveForm} showErrors={attempted} />

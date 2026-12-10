@@ -1,5 +1,5 @@
 import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconArchive, IconBox, IconClipboardCopy, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
+import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
@@ -9,6 +9,7 @@ import { useFormatters } from '../../i18n/format';
 import { ArchiveAlbumsModal, type ArchiveAlbumsTarget } from '../albumArchive/ArchiveAlbumsModal';
 import { GroupAlbumsModal, type GroupAlbumsTarget } from '../albums/GroupAlbumsModal';
 import { ArchiveFilesModal, type ArchiveTarget } from '../archive/ArchiveFilesModal';
+import { FindDuplicatesModal, type FindDuplicatesTarget } from '../duplicates/FindDuplicatesModal';
 import { TagFilesModal, type TagTarget } from '../tagging/TagFilesModal';
 import { CopyPathsModal } from './CopyPathsModal';
 import classes from './FilesPanel.module.css';
@@ -63,9 +64,23 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
   const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
   const [groupAlbumsTarget, setGroupAlbumsTarget] = useState<GroupAlbumsTarget | null>(null);
   const [archiveAlbumsTarget, setArchiveAlbumsTarget] = useState<ArchiveAlbumsTarget | null>(null);
+  const [duplicatesTarget, setDuplicatesTarget] = useState<FindDuplicatesTarget | null>(null);
   const bulkController = useRef<AbortController | null>(null);
 
   useEffect(() => () => bulkController.current?.abort(), []);
+
+  const deletedByDuplicates = job.kind === 'find_duplicates' ? job.updated : 0;
+  useEffect(() => {
+    bulkController.current?.abort();
+    clear();
+    setMessage('');
+    setManualCopyText(null);
+    setTagTarget(null);
+    setArchiveTarget(null);
+    setGroupAlbumsTarget(null);
+    setArchiveAlbumsTarget(null);
+    setDuplicatesTarget(null);
+  }, [deletedByDuplicates, clear]);
 
   const reasonCounts = useReasonCounts(job, REASON_COUNT_KINDS.includes(job.kind)).data;
   const matchingCount = matchingCountFor(job, reason, reasonCounts);
@@ -152,6 +167,11 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
   function archiveAlbumsSelected() {
     const paths = selectedKnownPaths(selection);
     setArchiveAlbumsTarget({ paths, unlocatedCount: selection.size - paths.length });
+  }
+
+  function findDuplicatesInSelected() {
+    const paths = selectedKnownPaths(selection);
+    setDuplicatesTarget({ paths, unlocatedCount: selection.size - paths.length });
   }
 
   function cancelBulk() {
@@ -283,6 +303,15 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
           </Button>
           <Button
             size="compact-sm"
+            variant="light"
+            leftSection={<IconCopy size={14} aria-hidden />}
+            disabled={bulkDisabled || taggableSelectionCount === 0}
+            onClick={findDuplicatesInSelected}
+          >
+            {t('duplicates.action')}
+          </Button>
+          <Button
+            size="compact-sm"
             variant="subtle"
             leftSection={<IconX size={14} aria-hidden />}
             disabled={busy || selection.size === 0}
@@ -338,6 +367,12 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
         source={job}
         target={archiveAlbumsTarget}
         onClose={() => setArchiveAlbumsTarget(null)}
+        onCreated={onJobCreated}
+      />
+      <FindDuplicatesModal
+        source={job}
+        target={duplicatesTarget}
+        onClose={() => setDuplicatesTarget(null)}
         onCreated={onJobCreated}
       />
       <CopyPathsModal text={manualCopyText} onClose={() => setManualCopyText(null)} />

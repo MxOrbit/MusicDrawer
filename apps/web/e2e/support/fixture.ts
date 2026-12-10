@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const FIXTURE_DIRECTORY = 'Inbox';
@@ -65,6 +65,23 @@ export const ALBUM_ARCHIVE_FIXTURE = {
   partial: { album: 'Half Album', artist: 'Half Artist', files: ['half-1.wav', 'half-2.wav'] },
   /** Non-audio files that must travel with their album. */
   companions: ['cover.jpg', 'booklet.pdf'],
+} as const;
+
+/** A folder only the duplicates spec uses. It holds three copies of one recording and an unrelated track. */
+export const DUPLICATE_FIXTURE = {
+  directory: 'Echoes',
+  artist: 'Echo Artist',
+  /** Byte-identical to the second file. */
+  first: 'echo-a.wav',
+  /** Has a paired lyrics file. */
+  second: 'echo-b.wav',
+  secondLyrics: 'echo-b.lrc',
+  /** The same audio under different tags, and the newest file, so it is the recommended copy. */
+  third: 'echo-c.wav',
+  thirdTitle: 'Echo (retag)',
+  /** A different recording that must not join the group. */
+  unrelated: 'echo-other.wav',
+  files: 4,
 } as const;
 
 /** A folder only the sources spec uses. Its source runs a scan, so no file changes. */
@@ -167,6 +184,7 @@ export function writeFixtureLibrary(musicRoot: string): void {
   writeArchiveFixture(musicRoot);
   writeGroupAlbumsFixture(musicRoot);
   writeAlbumArchiveFixture(musicRoot);
+  writeDuplicateFixture(musicRoot);
   const intake = join(musicRoot, SOURCE_FIXTURE.directory);
   mkdirSync(intake, { recursive: true });
   for (let index = 0; index < SOURCE_FIXTURE.files; index += 1) {
@@ -175,6 +193,22 @@ export function writeFixtureLibrary(musicRoot: string): void {
   for (let index = 0; index < BROKEN_FILES; index += 1) {
     writeFileSync(join(inbox, `broken-${index}.mp3`), 'not audio');
   }
+}
+
+function writeDuplicateFixture(musicRoot: string): void {
+  const { directory, artist, first, second, secondLyrics, third, thirdTitle, unrelated } = DUPLICATE_FIXTURE;
+  const folder = join(musicRoot, directory);
+  mkdirSync(folder, { recursive: true });
+  const durationMs = 3000;
+  writeFileSync(join(folder, first), wavFile({ artist, title: 'Echo' }, durationMs));
+  copyFileSync(join(folder, first), join(folder, second));
+  writeFileSync(join(folder, third), wavFile({ artist, title: thirdTitle }, durationMs));
+  writeFileSync(join(folder, unrelated), wavFile({ artist, title: 'Unrelated' }, durationMs * 2));
+  writeFileSync(join(folder, secondLyrics), '[00:00.00]Echo\n');
+  [first, second, third].forEach((file, index) => {
+    const modified = new Date(Date.UTC(2020 + index, 0, 1));
+    utimesSync(join(folder, file), modified, modified);
+  });
 }
 
 function writeLyrics(directory: string, name: string): void {

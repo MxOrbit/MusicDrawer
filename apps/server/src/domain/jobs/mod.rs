@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
     Scan,
+    FindDuplicates,
     Rename,
     Tag,
     ArchiveTracks,
@@ -70,6 +71,8 @@ pub struct Job {
     pub options: RenameOptions,
     #[serde(default)]
     pub tagging: TaggingOptions,
+    #[serde(default)]
+    pub duplicates: Option<crate::domain::duplicates::DuplicateOptions>,
     #[serde(default)]
     pub archive: Option<ArchiveOptions>,
     #[serde(default)]

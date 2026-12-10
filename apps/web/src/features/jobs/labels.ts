@@ -18,6 +18,8 @@ export function errorLabel(t: TFunction, error: ApiError): string {
 
 const SCAN_REASONS = ['read_failed', 'discovery_failed', 'source_file_changed'];
 
+const DUPLICATE_REASONS = ['duplicate_deleted', 'fingerprint_unavailable_for_file', 'duplicate_link_skipped', ...SCAN_REASONS];
+
 const RENAME_REASONS = [
   'missing_tags',
   'destination_exists',
@@ -115,6 +117,7 @@ const TAG_REASONS = [
 
 const REASONS_BY_KIND: Record<JobKind, string[]> = {
   scan: SCAN_REASONS,
+  find_duplicates: DUPLICATE_REASONS,
   rename: RENAME_REASONS,
   tag: TAG_REASONS,
   archive_tracks: ARCHIVE_REASONS,

@@ -1,8 +1,13 @@
+mod duplicates;
 mod sources;
 
 use crate::{
     application::{Application, queued, root_key},
     domain::{
+        duplicates::{
+            DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
+            DuplicatePreview, DuplicateState,
+        },
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::{
@@ -56,6 +61,8 @@ struct CreateJob {
     group_albums: Option<GroupAlbumsOptions>,
     /// Required for `archive_albums` jobs.
     archive_albums: Option<ArchiveAlbumsOptions>,
+    /// Optional for `find_duplicates` jobs. Defaults to strict matching.
+    duplicates: Option<DuplicateOptions>,
     selection: Option<TagSelection>,
 }
 
@@ -142,9 +149,14 @@ async fn create_job(
         || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
         || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
+        || input.kind != JobKind::FindDuplicates && input.duplicates.is_some()
         || !matches!(
             input.kind,
-            JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums | JobKind::Tag
+            JobKind::ArchiveTracks
+                | JobKind::GroupAlbums
+                | JobKind::ArchiveAlbums
+                | JobKind::Tag
+                | JobKind::FindDuplicates
         ) && input.selection.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
@@ -165,6 +177,19 @@ async fn create_job(
         validate_archive_albums(&app, archive_albums).await?;
     }
     require_directory(&app, &input.directory).await?;
+    let duplicates =
+        (input.kind == JobKind::FindDuplicates).then(|| input.duplicates.unwrap_or_default());
+    if duplicates
+        .as_ref()
+        .is_some_and(|options| options.include_weak)
+        && !spawn_blocking(audio::duplicates::weak_available)
+            .await
+            .map_err(internal)?
+    {
+        return Err(duplicates::error(
+            crate::application::DuplicateError::WeakUnavailable.into(),
+        ));
+    }
     let job = app
         .submit(Job {
             options: input.options,
@@ -172,11 +197,12 @@ async fn create_job(
             archive: input.archive,
             group_albums: input.group_albums,
             archive_albums: input.archive_albums,
+            duplicates,
             selection: input.selection,
             ..queued(input.kind, input.directory).map_err(internal)?
         })
         .await
-        .map_err(internal)?;
+        .map_err(duplicates::error)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -373,6 +399,10 @@ async fn events(
         items,
         reason_counts,
         events,
+        duplicates::list,
+        duplicates::preview,
+        duplicates::delete,
+        duplicates::keep,
         sources::list,
         sources::create,
         sources::update,
@@ -393,6 +423,16 @@ async fn events(
         ArchiveOptions,
         GroupAlbumsOptions,
         ArchiveAlbumsOptions,
+        DuplicateOptions,
+        DuplicateFile,
+        DuplicateEvidence,
+        DuplicatePair,
+        DuplicateGroup,
+        DuplicateState,
+        DuplicatePreview,
+        duplicates::MatchLevel,
+        duplicates::PreviewSelection,
+        duplicates::DeleteSelection,
         TagSelection,
         TaggingOptions,
         MatchMode,
@@ -409,6 +449,7 @@ pub struct ApiDoc;
 
 pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
+        .merge(duplicates::routes())
         .merge(sources::routes())
         .route("/directories", get(directories))
         .route("/jobs", get(jobs).post(create_job))

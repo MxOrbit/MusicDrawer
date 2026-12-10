@@ -1,5 +1,7 @@
 mod albums;
 mod archive_albums;
+mod duplicates;
+pub(crate) use duplicates::DuplicateError;
 mod sources;
 mod tagging;
 
@@ -81,6 +83,13 @@ impl Application {
             if let Err(error) = self.repair_archived_albums().await {
                 tracing::warn!(%error, "could not reconcile pending album archive");
             }
+            let retry_deletions = self
+                .repair_duplicate_actions()
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not resume duplicate deletion");
+                    true
+                });
             match self.store.pending().await {
                 Ok(jobs) if !jobs.is_empty() => {
                     for job in jobs {
@@ -93,6 +102,12 @@ impl Application {
                             break;
                         }
                     }
+                }
+                Ok(_) if retry_deletions => {
+                    // A transient filesystem or checkpoint error can clear even
+                    // when nobody submits another job.
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(30), self.wake.notified()).await;
                 }
                 Ok(_) => self.wake.notified().await,
                 Err(error) => {
@@ -116,6 +131,9 @@ impl Application {
         self.store
             .set_status(&job.id, JobStatus::Running, None)
             .await?;
+        if job.kind == JobKind::FindDuplicates {
+            return self.find_duplicates(job).await;
+        }
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
             let operation = Operation::restore(job.kind, &payload);
@@ -230,6 +248,7 @@ impl Application {
             None
         };
         let task = match job.kind {
+            JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
             JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
             JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
             JobKind::GroupAlbums => return self.group_albums(job, path, expected).await,
@@ -297,6 +316,9 @@ impl Operation {
             })
         }
         match kind {
+            JobKind::FindDuplicates => Err(serde::de::Error::custom(
+                "duplicate scans have no file move intents",
+            )),
             JobKind::ArchiveAlbums => {
                 #[derive(serde::Deserialize)]
                 struct SavedLinks {
@@ -336,6 +358,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         archive: None,
+        duplicates: None,
         archive_albums: None,
         group_albums: None,
         selection: None,

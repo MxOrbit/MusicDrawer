@@ -5,6 +5,10 @@ use std::{env, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
+        duplicates::{
+            DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
+            DuplicateState,
+        },
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
@@ -54,6 +58,7 @@ fn job(id: &str, created_at: i64) -> Job {
         archive: None,
         group_albums: None,
         archive_albums: None,
+        duplicates: None,
         origin: None,
         status: JobStatus::Queued,
         reason: None,
@@ -207,7 +212,8 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(
-            "DROP TABLE archive_album_inputs;
+            "DROP TABLE duplicate_groups;
+             DROP TABLE archive_album_inputs;
              DROP TABLE archive_album_groups;
              DROP TABLE file_intents;
              DROP TABLE managed_links;
@@ -485,7 +491,80 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     });
     fixture.execute("DROP TABLE archive_album_inputs").await?;
 
+    let v7 = if pg {
+        include_str!("../migrations/postgres/0007_archive_albums.sql")
+    } else {
+        include_str!("../migrations/sqlite/0007_archive_albums.sql")
+    };
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 7, v7).await?;
+        sqlx::raw_sql(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, root_key,
+                archive_albums, archive_inputs_sealed)
+             SELECT 'legacy-archive', 'archive_albums', 'Inbox', options, -4, 'running', root_key,
+                '{\"destination\":\"Library\",\"directory_template\":\"{album}\"}', 1
+             FROM jobs WHERE id = 'legacy';
+             INSERT INTO archive_album_groups VALUES ('legacy-archive', 'Inbox/Record', 'planned');
+             INSERT INTO archive_album_inputs VALUES
+                ('legacy-archive', 'Inbox/Record', 'Inbox/Record/song.flac');",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = ON").await?;
+    }
+    fixture
+        .execute("CREATE INDEX duplicate_groups_actions ON job_items (job_id)")
+        .await?;
+    assert_migration_rollback(url, fixture, 8, "find_duplicates").await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(
+            "ALTER TABLE jobs ADD COLUMN duplicates TEXT;
+             CREATE TABLE duplicate_groups (probe TEXT)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+    });
+    fixture
+        .execute("DROP INDEX duplicate_groups_actions")
+        .await?;
+
     let store = competing_starters(url).await?;
+    assert_eq!(
+        store.get("legacy-archive").await?.unwrap().archive_albums,
+        Some(ArchiveAlbumsOptions {
+            destination: "Library".into(),
+            directory_template: "{album}".into(),
+        })
+    );
+    assert!(store.archive_inputs_sealed("legacy-archive").await?);
+    assert_eq!(
+        store
+            .archive_group_paths("legacy-archive", "Inbox/Record")
+            .await?,
+        ["Inbox/Record/song.flac"]
+    );
+    assert_eq!(
+        store
+            .archive_group_intent("legacy-archive", "Inbox/Record")
+            .await?
+            .as_deref(),
+        Some("planned")
+    );
+    store
+        .finish_archive_group("legacy-archive", "Inbox/Record")
+        .await?;
+    store
+        .set_status("legacy-archive", JobStatus::Completed, None)
+        .await?;
     assert_eq!(store.get(&tagged.id).await?, Some(tagged));
     assert_eq!(store.get(&grouped.id).await?, Some(grouped.clone()));
     assert_eq!(store.items(&grouped.id, 0, 1, None).await?, [grouped_item]);
@@ -868,6 +947,432 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
             .is_some(),
         added.is_ok()
     );
+    Ok(())
+}
+
+fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup, String) {
+    let files = (0..=evidence.len())
+        .map(|index| DuplicateFile {
+            path: format!("音楽/{id}-{index}.flac"),
+            media: Media::default(),
+            codec: Some("FLAC".into()),
+            lossless: Some(true),
+            duration_ms: Some(1_500),
+            bitrate_kbps: Some(1_000),
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            channels: Some(2),
+            size: 200_000,
+            modified_ms: 1_700_000_000_000,
+        })
+        .collect::<Vec<_>>();
+    let pairs = evidence
+        .iter()
+        .enumerate()
+        .map(|(index, &evidence)| DuplicatePair {
+            left: files[0].path.clone(),
+            right: files[index + 1].path.clone(),
+            evidence,
+        })
+        .collect();
+    (
+        DuplicateGroup {
+            id: id.into(),
+            recommended: files[0].path.clone(),
+            files,
+            pairs,
+            state: DuplicateState::Open,
+            deleted: Vec::new(),
+        },
+        serde_json::json!({ "hash": format!("scan evidence for {id}") }).to_string(),
+    )
+}
+
+async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use DuplicateEvidence::{IdenticalFile, IdenticalPcm, SimilarAudio};
+
+    let root = "duplicate-root";
+    let mut scan = job("duplicates-'一", 90);
+    scan.kind = JobKind::FindDuplicates;
+    scan.duplicates = Some(DuplicateOptions { include_weak: true });
+    scan.selection = Some(TagSelection::Paths {
+        paths: vec!["音楽/some.flac".into()],
+    });
+    let id = scan.id.as_str();
+    store.create_scoped(&scan, root).await?;
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(id).await?, Some(scan.clone()));
+    assert!(reopened.pending().await?.contains(&scan));
+    let mut snapshot = scan.clone();
+    snapshot.selection = None;
+    assert_eq!(reopened.snapshot(id).await?, Some(snapshot.clone()));
+    assert!(reopened.list().await?.contains(&snapshot));
+    assert!(store.reset_duplicate_scan(id).await.is_err());
+    assert!(store.reset_duplicate_scan("legacy").await.is_err());
+    assert!(store.publish_duplicate_groups(id, &[]).await.is_err());
+    store
+        .set_status(id, JobStatus::Running, Some("interrupted"))
+        .await?;
+    store.put_item(id, &item("partial.flac")).await?;
+    assert_eq!(reopened.snapshot(id).await?.unwrap().missing_tags, 1);
+    store.reset_duplicate_scan(id).await?;
+    assert!(reopened.items(id, 0, 10, None).await?.is_empty());
+    snapshot.status = JobStatus::Running;
+    assert_eq!(reopened.snapshot(id).await?, Some(snapshot.clone()));
+
+    let strict = duplicate_group("a'strict", &[IdenticalFile, IdenticalPcm]);
+    let weak = duplicate_group("b-weak", &[SimilarAudio]);
+    let mixed = duplicate_group("現場", &[IdenticalPcm, SimilarAudio]);
+    store.put_item(id, &item(&strict.0.files[0].path)).await?;
+    let mut first_removed = item(&strict.0.files[1].path);
+    first_removed.status = ItemStatus::Unchanged;
+    first_removed.reason = None;
+    first_removed.missing.clear();
+    let mut last_removed = item(&strict.0.files[2].path);
+    last_removed.status = ItemStatus::Failed;
+    last_removed.reason = Some("audio_metadata_unavailable".into());
+    last_removed.missing.clear();
+    for candidate in [&first_removed, &last_removed] {
+        store.put_item(id, candidate).await?;
+    }
+    assert!(
+        store
+            .publish_duplicate_groups(id, &[strict.clone(), strict.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reopened.snapshot(id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    assert!(reopened.duplicate_groups(id, None, 0, 10).await?.is_empty());
+    store
+        .publish_duplicate_groups(id, &[mixed.clone(), weak.clone(), strict.clone()])
+        .await?;
+    let done = reopened.snapshot(id).await?.unwrap();
+    assert_eq!(done.status, JobStatus::Completed);
+    assert_eq!(done.skipped, 1);
+    assert!(store.reset_duplicate_scan(id).await.is_err());
+    assert!(store.publish_duplicate_groups(id, &[]).await.is_err());
+    assert_eq!(
+        reopened.duplicate_group(id, &strict.0.id).await?,
+        Some(strict.clone())
+    );
+    assert_eq!(
+        reopened.duplicate_groups(id, None, 1, 1).await?,
+        std::slice::from_ref(&weak.0)
+    );
+    assert_eq!(
+        reopened.duplicate_groups(id, Some(true), 0, 1).await?,
+        std::slice::from_ref(&weak.0)
+    );
+    assert_eq!(
+        reopened.duplicate_groups(id, Some(false), 0, 1).await?,
+        std::slice::from_ref(&strict.0)
+    );
+    for filter in [false, true] {
+        assert_eq!(
+            reopened.duplicate_groups(id, Some(filter), 1, 1).await?,
+            std::slice::from_ref(&mixed.0)
+        );
+    }
+    assert!(reopened.duplicate_groups(id, None, 3, 1).await?.is_empty());
+    assert_eq!(
+        reopened.duplicate_group("legacy", &strict.0.id).await?,
+        None
+    );
+
+    let mut kept = weak.0.clone();
+    kept.state = DuplicateState::Kept;
+    assert!(
+        store
+            .begin_duplicate_action(id, &kept.id, &kept, None)
+            .await?
+    );
+    assert!(
+        !store
+            .begin_duplicate_action(id, &kept.id, &kept, None)
+            .await?
+    );
+    assert!(
+        store
+            .save_duplicate_action(id, &kept.id, "late", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reopened.duplicate_group(id, &kept.id).await?,
+        Some((kept, weak.1))
+    );
+    assert_eq!(reopened.next_duplicate_action(root, None).await?, None);
+
+    let mut deleting = strict.0;
+    deleting.state = DuplicateState::Deleting;
+    let (left, right) = tokio::join!(
+        store.begin_duplicate_action(id, &deleting.id, &deleting, Some("left")),
+        reopened.begin_duplicate_action(id, &deleting.id, &deleting, Some("right")),
+    );
+    let (left, right) = (left?, right?);
+    assert_ne!(left, right);
+    let winning_payload = if left { "left" } else { "right" };
+    assert_eq!(
+        reopened.next_duplicate_action(root, None).await?,
+        Some((id.into(), deleting.id.clone(), winning_payload.into()))
+    );
+    let mut progress = deleting.clone();
+    progress.deleted.push(first_removed.path.clone());
+    let (block_items, unblock_items) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER block_duplicate_item BEFORE UPDATE OF actual_path ON job_items
+             WHEN NEW.reason = 'duplicate_deleted' BEGIN
+                SELECT RAISE(ABORT, 'duplicate item update blocked');
+             END;",
+            "DROP TRIGGER block_duplicate_item",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION block_duplicate_item() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                RAISE EXCEPTION 'duplicate item update blocked';
+             END;
+             $$;
+             CREATE TRIGGER block_duplicate_item BEFORE UPDATE OF actual_path ON job_items
+             FOR EACH ROW WHEN (NEW.reason = 'duplicate_deleted') EXECUTE FUNCTION block_duplicate_item();",
+            "DROP TRIGGER block_duplicate_item ON job_items; DROP FUNCTION block_duplicate_item()",
+        ),
+    };
+    fixture.execute(block_items).await?;
+    assert!(
+        store
+            .save_duplicate_action(id, &deleting.id, "checkpoint", Some(&progress))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reopened.next_duplicate_action(root, None).await?,
+        Some((id.into(), deleting.id.clone(), winning_payload.into()))
+    );
+    assert_eq!(
+        reopened.duplicate_group(id, &deleting.id).await?,
+        Some((deleting.clone(), strict.1.clone()))
+    );
+    assert_eq!(reopened.snapshot(id).await?, Some(done));
+    assert_eq!(
+        reopened.items(id, 1, 1, None).await?,
+        std::slice::from_ref(&first_removed)
+    );
+    fixture.execute(unblock_items).await?;
+    store
+        .save_duplicate_action(id, &deleting.id, "checkpoint", Some(&progress))
+        .await?;
+    store
+        .save_duplicate_action(id, &deleting.id, "checkpoint", None)
+        .await?;
+    assert_eq!(
+        reopened.duplicate_group(id, &deleting.id).await?,
+        Some((progress.clone(), strict.1.clone()))
+    );
+    let first_deleted_item = JobItem {
+        status: ItemStatus::Updated,
+        actual_path: String::new(),
+        reason: Some("duplicate_deleted".into()),
+        ..first_removed
+    };
+    assert_eq!(
+        reopened.items(id, 0, 10, Some("duplicate_deleted")).await?,
+        std::slice::from_ref(&first_deleted_item)
+    );
+    let checkpoint_snapshot = reopened.snapshot(id).await?.unwrap();
+    assert_eq!(
+        (
+            checkpoint_snapshot.updated,
+            checkpoint_snapshot.unchanged,
+            checkpoint_snapshot.skipped,
+            checkpoint_snapshot.failed,
+            checkpoint_snapshot.missing_tags,
+        ),
+        (1, 0, 1, 1, 1)
+    );
+    let mut deleting_mixed = mixed.0;
+    deleting_mixed.state = DuplicateState::Deleting;
+    assert!(
+        store
+            .begin_duplicate_action(id, &deleting_mixed.id, &deleting_mixed, Some("mixed"))
+            .await?
+    );
+
+    let mut another_scan = scan.clone();
+    another_scan.id = "duplicates-z".into();
+    another_scan.status = JobStatus::Running;
+    store.create_scoped(&another_scan, root).await?;
+    let repeated_group = duplicate_group(&deleting.id, &[IdenticalFile, IdenticalPcm]);
+    store.put_item(&another_scan.id, &last_removed).await?;
+    store
+        .publish_duplicate_groups(&another_scan.id, &[repeated_group])
+        .await?;
+    assert!(
+        store
+            .begin_duplicate_action(&another_scan.id, &deleting.id, &deleting, Some("other job"))
+            .await?
+    );
+    let restarted = Store::connect(url).await?;
+    assert_eq!(
+        restarted.next_duplicate_action("other-root", None).await?,
+        None
+    );
+    assert_eq!(
+        restarted.next_duplicate_action(root, None).await?,
+        Some((id.into(), deleting.id.clone(), "checkpoint".into()))
+    );
+    assert_eq!(
+        restarted
+            .next_duplicate_action(root, Some((id, &deleting.id)))
+            .await?,
+        Some((id.into(), deleting_mixed.id.clone(), "mixed".into()))
+    );
+    assert_eq!(
+        restarted
+            .next_duplicate_action(root, Some((id, &deleting_mixed.id)))
+            .await?,
+        Some((
+            another_scan.id.clone(),
+            deleting.id.clone(),
+            "other job".into()
+        ))
+    );
+    assert_eq!(
+        restarted
+            .next_duplicate_action(root, Some((&another_scan.id, &deleting.id)))
+            .await?,
+        None
+    );
+
+    let removed = &deleting.files[1].path;
+    for (link_root, alias, target) in [
+        (root, "alias.flac", removed.as_str()),
+        (root, "retained.flac", deleting.recommended.as_str()),
+        ("other-root", "alias.flac", removed.as_str()),
+    ] {
+        assert!(
+            store
+                .save_managed_link(
+                    link_root,
+                    &ManagedLink {
+                        link_path: alias.into(),
+                        target_path: target.into(),
+                        receipt: "receipt".into()
+                    },
+                    None,
+                )
+                .await?
+        );
+    }
+    let mut final_group = progress.clone();
+    final_group.deleted.push(last_removed.path.clone());
+    final_group.state = DuplicateState::Conflict;
+    // A late registry failure rolls back both the group and newly updated items.
+    fixture
+        .execute(
+            "CREATE TABLE duplicate_link_obstruction (
+            root_key TEXT NOT NULL, link_path TEXT NOT NULL,
+            FOREIGN KEY (root_key, link_path) REFERENCES managed_links (root_key, link_path)
+         );
+         INSERT INTO duplicate_link_obstruction VALUES ('duplicate-root', 'alias.flac');",
+        )
+        .await?;
+    assert!(
+        store
+            .finish_duplicate_action(id, &final_group)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        restarted.duplicate_group(id, &deleting.id).await?,
+        Some((progress, strict.1.clone()))
+    );
+    assert_eq!(
+        restarted.next_duplicate_action(root, None).await?,
+        Some((id.into(), deleting.id.clone(), "checkpoint".into()))
+    );
+    assert_eq!(restarted.snapshot(id).await?, Some(checkpoint_snapshot));
+    assert_eq!(
+        restarted.items(id, 2, 1, None).await?,
+        std::slice::from_ref(&last_removed)
+    );
+    fixture
+        .execute("DROP TABLE duplicate_link_obstruction")
+        .await?;
+    restarted.finish_duplicate_action(id, &final_group).await?;
+    restarted.finish_duplicate_action(id, &final_group).await?;
+    assert_eq!(
+        restarted.items(&another_scan.id, 0, 10, None).await?,
+        std::slice::from_ref(&last_removed)
+    );
+    assert_eq!(
+        restarted
+            .items(id, 0, 10, Some("duplicate_deleted"))
+            .await?,
+        [
+            first_deleted_item,
+            JobItem {
+                status: ItemStatus::Updated,
+                actual_path: String::new(),
+                reason: Some("duplicate_deleted".into()),
+                ..last_removed
+            }
+        ]
+    );
+    let completed = restarted.snapshot(id).await?.unwrap();
+    assert_eq!(
+        (
+            completed.updated,
+            completed.unchanged,
+            completed.skipped,
+            completed.failed,
+            completed.missing_tags,
+        ),
+        (2, 0, 1, 0, 1)
+    );
+    assert!(store.managed_link(root, "alias.flac").await?.is_none());
+    assert!(store.managed_link(root, "retained.flac").await?.is_some());
+    assert!(
+        store
+            .managed_link("other-root", "alias.flac")
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        store.duplicate_group(id, &deleting.id).await?,
+        Some((final_group, strict.1))
+    );
+    assert!(
+        store
+            .save_duplicate_action(id, &deleting.id, "late", None)
+            .await
+            .is_err()
+    );
+    deleting_mixed.state = DuplicateState::Resolved;
+    restarted
+        .finish_duplicate_action(id, &deleting_mixed)
+        .await?;
+    assert_eq!(
+        store.next_duplicate_action(root, None).await?,
+        Some((
+            another_scan.id.clone(),
+            deleting.id.clone(),
+            "other job".into()
+        ))
+    );
+    // The group and pending deletion cascade with their job.
+    fixture
+        .execute("DELETE FROM jobs WHERE id = 'duplicates-z'")
+        .await?;
+    assert_eq!(
+        store
+            .duplicate_group(&another_scan.id, &deleting.id)
+            .await?,
+        None
+    );
+    assert_eq!(store.next_duplicate_action(root, None).await?, None);
     Ok(())
 }
 
@@ -1892,6 +2397,7 @@ async fn storage_contract() -> Result<()> {
     archive_contract(url, &store).await?;
     group_albums_contract(url, &store).await?;
     archive_albums_contract(url, &store).await?;
+    duplicate_contract(url, &store, &mut fixture).await?;
     managed_links_contract(url, &store).await?;
     album_directory_contract(url, &store).await?;
     album_directory_relocation_contract(&store).await?;

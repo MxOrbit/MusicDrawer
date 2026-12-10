@@ -1,4 +1,5 @@
 mod albums;
+pub mod duplicates;
 pub mod tagging;
 
 use std::fs::File;

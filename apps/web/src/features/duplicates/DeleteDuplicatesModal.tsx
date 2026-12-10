@@ -1,0 +1,148 @@
+import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { ApiError } from '../../api/errors';
+import { errorLabel } from '../jobs/labels';
+import classes from './Duplicates.module.css';
+import { reloadGroups, useDeleteDuplicates, useDeletionPreview } from './queries';
+
+interface DeleteDuplicatesModalProps {
+  jobId: string;
+  groupId: string;
+  /** The audio files chosen for deletion, or null while the dialog is closed. */
+  paths: string[] | null;
+  onClose: () => void;
+}
+
+function PathList({ label, paths }: { label: string; paths: string[] }) {
+  return (
+    <Stack gap={4}>
+      <Text size="sm" fw={600}>
+        {label}
+      </Text>
+      <ul className={classes.pathList} aria-label={label}>
+        {paths.map((path) => (
+          <li key={path} dir="auto">
+            {path}
+          </li>
+        ))}
+      </ul>
+    </Stack>
+  );
+}
+
+export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: DeleteDuplicatesModalProps) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const preview = useDeletionPreview(jobId, groupId, paths);
+  const deletion = useDeleteDuplicates(jobId, groupId);
+
+  const conflict = deletion.error instanceof ApiError && deletion.error.code === 'duplicate_conflict';
+  const failure = deletion.error ?? preview.error;
+  const failureDetail = failure instanceof ApiError ? errorLabel(t, failure) : null;
+
+  function close() {
+    deletion.reset();
+    onClose();
+  }
+
+  function reviewAgain() {
+    deletion.reset();
+    void reloadGroups(queryClient, jobId);
+    void preview.refetch();
+  }
+
+  function confirm() {
+    if (paths === null || preview.data === undefined) {
+      return;
+    }
+    deletion.mutate(
+      { paths, token: preview.data.token },
+      {
+        onSuccess: close,
+        onError: (error) => {
+          // A stale token leaves the group open. A changed file closes the group, and the card then shows it as closed.
+          if (error instanceof ApiError && error.code === 'duplicate_conflict') {
+            void reloadGroups(queryClient, jobId);
+          }
+        },
+      },
+    );
+  }
+
+  return (
+    <Modal opened={paths !== null} onClose={close} title={t('duplicates.delete.title')} size="xl" centered>
+      {paths === null ? null : (
+        <Stack gap="md">
+          {preview.isPending ? (
+            <Group justify="center" p="md" role="status" aria-label={t('duplicates.delete.loading')}>
+              <Loader size="sm" />
+            </Group>
+          ) : null}
+
+          {preview.data === undefined ? null : (
+            <>
+              <Text size="sm">
+                {t('duplicates.delete.summary', { audio: preview.data.audio.length, lyrics: preview.data.lyrics.length })}
+              </Text>
+              <PathList label={t('duplicates.delete.audioFiles')} paths={preview.data.audio} />
+              {preview.data.lyrics.length === 0 ? null : (
+                <PathList label={t('duplicates.delete.lyricsFiles')} paths={preview.data.lyrics} />
+              )}
+              {preview.data.affected_links.length === 0 ? null : (
+                <Alert color="yellow" title={t('duplicates.delete.linksTitle')}>
+                  <Stack gap={4}>
+                    <Text size="sm">{t('duplicates.delete.linksDescription')}</Text>
+                    <ul className={classes.pathList} aria-label={t('duplicates.delete.linksTitle')}>
+                      {preview.data.affected_links.map((link) => (
+                        <li key={link} dir="auto">
+                          {link}
+                        </li>
+                      ))}
+                    </ul>
+                  </Stack>
+                </Alert>
+              )}
+              <Text size="sm" c="dimmed">
+                {t('duplicates.delete.permanent')}
+              </Text>
+            </>
+          )}
+
+          {failure === null ? null : (
+            <Alert color="red" role="alert">
+              <Group justify="space-between" wrap="nowrap" align="flex-start">
+                <Text size="sm">
+                  {conflict
+                    ? t('duplicates.delete.conflict')
+                    : failureDetail === null
+                      ? t('duplicates.delete.failed')
+                      : t('duplicates.delete.failedWithDetail', { detail: failureDetail })}
+                </Text>
+                {conflict || preview.isError ? (
+                  <Button size="compact-sm" variant="default" onClick={reviewAgain}>
+                    {t('duplicates.delete.reviewAgain')}
+                  </Button>
+                ) : null}
+              </Group>
+            </Alert>
+          )}
+
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={close}>
+              {t('duplicates.delete.cancel')}
+            </Button>
+            <Button
+              color="red"
+              loading={deletion.isPending}
+              disabled={preview.data === undefined || conflict}
+              onClick={confirm}
+            >
+              {t('duplicates.delete.confirm', { count: paths.length })}
+            </Button>
+          </Group>
+        </Stack>
+      )}
+    </Modal>
+  );
+}

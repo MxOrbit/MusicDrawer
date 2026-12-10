@@ -1,0 +1,227 @@
+use super::*;
+use lofty::{
+    config::WriteOptions,
+    tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+};
+use std::{fs, os::unix::fs::symlink, time::UNIX_EPOCH};
+
+fn write_wave(
+    path: &Path,
+    rate: u32,
+    channels: u16,
+    depth: u16,
+    format: u16,
+    samples: &[u8],
+) -> Result<()> {
+    let block = channels * (depth / 8);
+    let size = u32::try_from(samples.len())?;
+    let mut data = b"RIFF".to_vec();
+    data.extend((36 + size).to_le_bytes());
+    data.extend(b"WAVEfmt ");
+    data.extend(16_u32.to_le_bytes());
+    data.extend(format.to_le_bytes());
+    data.extend(channels.to_le_bytes());
+    data.extend(rate.to_le_bytes());
+    data.extend((u32::from(block) * rate).to_le_bytes());
+    data.extend(block.to_le_bytes());
+    data.extend(depth.to_le_bytes());
+    data.extend(b"data");
+    data.extend(size.to_le_bytes());
+    data.extend(samples);
+    fs::write(path, data)?;
+    Ok(())
+}
+
+#[test]
+fn complete_digest_survives_invalid_audio_and_uses_precise_mtime() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let bytes = b"unrecognized music";
+    fs::write(root.join("unknown.opus"), bytes)?;
+    let file = File::open(root.join("unknown.opus"))?;
+    let modified = UNIX_EPOCH + Duration::new(10, 123_456_789);
+    file.set_modified(modified)?;
+    fs::write(root.join("unknown.LRC"), b"lyrics")?;
+    let result = inspect(&root, "unknown.opus", false)?;
+    assert_eq!(result.bytes, blake3::hash(bytes).to_hex().as_str());
+    assert!(result.pcm.is_none() && result.fingerprint.is_none());
+    assert_eq!(result.file.size, bytes.len() as u64);
+    assert_eq!(result.file.media.lyrics_bytes, Some(6));
+    let stat = file.metadata()?;
+    assert_eq!(
+        result.modified_nanos,
+        i128::from(stat.mtime()) * 1_000_000_000 + i128::from(stat.mtime_nsec())
+    );
+    assert_eq!(result.file.modified_ms, 10_123);
+
+    symlink("unknown.opus", root.join("link.opus"))?;
+    fs::create_dir(root.join("actual"))?;
+    fs::copy(root.join("unknown.opus"), root.join("actual/unknown.opus"))?;
+    symlink("actual", root.join("outside"))?;
+    assert!(inspect(&root, "link.opus", false).is_err());
+    assert!(inspect(&root, "outside/unknown.opus", false).is_err());
+    Ok(())
+}
+
+#[test]
+fn canonical_integer_pcm_hash_keeps_low_bits_and_ignores_tags() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let samples = (0..32_000)
+        .map(|i| (i % 1009) as i16 - 300)
+        .collect::<Vec<_>>();
+    let pcm16 = samples
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    let pcm24 = samples
+        .iter()
+        .flat_map(|v| {
+            let [lo, hi] = v.to_le_bytes();
+            [0, lo, hi]
+        })
+        .collect::<Vec<_>>();
+    write_wave(&root.join("same.wav"), 16_000, 2, 16, 1, &pcm16)?;
+    fs::copy(root.join("same.wav"), root.join("tagged.wav"))?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title("Retagged".into());
+    tag.insert_text(ItemKey::UnsyncLyrics, "Words".into());
+    tag.save_to_path(root.join("tagged.wav"), WriteOptions::default())?;
+    fs::write(root.join("tagged.lrc"), b"lyrics")?;
+    write_wave(&root.join("wider.wav"), 16_000, 2, 24, 1, &pcm24)?;
+    let mut finer = pcm24;
+    let last_sample = finer.len() - 3;
+    finer[last_sample] = 1;
+    write_wave(&root.join("low-bit.wav"), 16_000, 2, 24, 1, &finer)?;
+    write_wave(&root.join("faster.wav"), 32_000, 2, 16, 1, &pcm16)?;
+    write_wave(&root.join("mono.wav"), 16_000, 1, 16, 1, &pcm16)?;
+
+    let same = inspect(&root, "same.wav", false)?;
+    let tagged = inspect(&root, "tagged.wav", false)?;
+    assert!(same.pcm.is_some());
+    assert_ne!(same.bytes, tagged.bytes);
+    assert_eq!(same.pcm, tagged.pcm);
+    assert_eq!(same.pcm, inspect(&root, "wider.wav", false)?.pcm);
+    for path in ["low-bit.wav", "faster.wav", "mono.wav"] {
+        let pcm = inspect(&root, path, false)?.pcm;
+        assert!(pcm.is_some(), "{path}");
+        assert_ne!(same.pcm, pcm, "{path}");
+    }
+    assert_eq!(tagged.file.media.title.as_deref(), Some("Retagged"));
+    assert_eq!(tagged.file.media.lyrics_bytes, Some(11));
+    assert_eq!(same.file.lossless, Some(true));
+    assert_eq!(same.file.duration_ms, Some(1_000));
+    assert_eq!(same.file.sample_rate, Some(16_000));
+    assert_eq!(same.file.channels, Some(2));
+    assert_eq!(same.file.bit_depth, Some(16));
+    assert_eq!(same.file.bitrate_kbps, Some(512));
+    Ok(())
+}
+
+#[test]
+fn float_precision_and_truncated_pcm_are_not_treated_as_equal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let float = 0.5_f64;
+    write_wave(
+        &root.join("f32.wav"),
+        8_000,
+        1,
+        32,
+        3,
+        &0.5_f32.to_le_bytes(),
+    )?;
+    write_wave(&root.join("f64.wav"), 8_000, 1, 64, 3, &float.to_le_bytes())?;
+    let changed = f64::from_bits(float.to_bits() + 1);
+    write_wave(
+        &root.join("finer.wav"),
+        8_000,
+        1,
+        64,
+        3,
+        &changed.to_le_bytes(),
+    )?;
+    let pcm = inspect(&root, "f64.wav", false)?.pcm;
+    assert!(pcm.is_some());
+    assert_eq!(pcm, inspect(&root, "f32.wav", false)?.pcm);
+    assert_ne!(pcm, inspect(&root, "finer.wav", false)?.pcm);
+    write_wave(&root.join("truncated.wav"), 8_000, 1, 16, 1, &[1, 2, 3, 4])?;
+    File::options()
+        .write(true)
+        .open(root.join("truncated.wav"))?
+        .set_len(46)?;
+    let truncated = inspect(&root, "truncated.wav", false)?;
+    assert!(truncated.pcm.is_none());
+    assert_eq!(
+        truncated.bytes,
+        blake3::hash(&fs::read(root.join("truncated.wav"))?)
+            .to_hex()
+            .as_str()
+    );
+    Ok(())
+}
+
+#[test]
+fn validates_full_track_fingerprint_coverage() -> Result<()> {
+    let duration_ms = 150_000;
+    let words = (duration_ms * 11_025 / 1_000 - 28_666) / 1_365;
+    let output = |duration, count| Fingerprint {
+        duration,
+        fingerprint: vec![u32::MAX; count],
+    };
+    assert_eq!(
+        output(150.0, words as usize).complete(duration_ms)?.len(),
+        words as usize
+    );
+    assert!(output(150.0, 900).complete(duration_ms).is_err());
+    assert!(output(140.0, words as usize).complete(duration_ms).is_err());
+    assert!(output(0.0, words as usize).complete(duration_ms).is_err());
+    Ok(())
+}
+
+#[test]
+fn bounds_fpcalc_process_and_rejects_nonzero_exit() -> Result<()> {
+    let error = fpcalc(Command::new("sleep").arg("60"), Duration::from_millis(30)).unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+    let error = fpcalc(&mut Command::new("yes"), Duration::from_secs(3)).unwrap_err();
+    assert!(error.to_string().contains("output exceeds"));
+    let error = fpcalc(&mut Command::new("false"), Duration::from_secs(3)).unwrap_err();
+    assert!(error.to_string().contains("exited with"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires ffmpeg with FLAC encoding"]
+fn verified_pcm_matches_lossless_transcode() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let samples = (0..64_000)
+        .flat_map(|i| ((i % 12_947) as i16 - 783).to_le_bytes())
+        .collect::<Vec<_>>();
+    write_wave(&root.join("source.wav"), 32_000, 2, 16, 1, &samples)?;
+    let status = Command::new("ffmpeg")
+        .current_dir(&root)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            "source.wav",
+            "copy.flac",
+        ])
+        .status()?;
+    assert!(status.success());
+    let wave = inspect(&root, "source.wav", false)?;
+    let flac = inspect(&root, "copy.flac", false)?;
+    assert!(wave.pcm.is_some());
+    assert_eq!(wave.pcm, flac.pcm);
+    assert_ne!(wave.bytes, flac.bytes);
+
+    let mut unknown = fs::read(root.join("copy.flac"))?;
+    // Clear the STREAMINFO total sample count while preserving rate/layout/depth.
+    unknown[21] &= 0xf0;
+    unknown[22..26].fill(0);
+    fs::write(root.join("unknown.flac"), unknown)?;
+    assert!(inspect(&root, "unknown.flac", false)?.pcm.is_none());
+    Ok(())
+}
