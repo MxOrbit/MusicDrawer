@@ -51,6 +51,22 @@ export const GROUP_FIXTURE = {
   withLyrics: ['Group A', 'Choice B'],
 } as const;
 
+/** Folders used by the archive-albums specs. Their files are not read by any other spec. */
+export const ALBUM_ARCHIVE_FIXTURE = {
+  /** A folder with one complete two-disc album and a folder that mixes two releases. */
+  source: 'Cellar',
+  /** A folder with two albums of which only one is selected completely. */
+  picks: 'Stack',
+  destination: 'Vault',
+  picksDestination: 'Annex',
+  whole: { artist: 'Cellar Artist', album: 'Cellar Album', files: ['CD1/01 One.wav', 'CD1/02 Two.wav', 'CD2/01 Three.wav'] },
+  mixedFiles: 2,
+  complete: { album: 'Pair Album', artist: 'Pair Artist', files: ['pair-1.wav', 'pair-2.wav'] },
+  partial: { album: 'Half Album', artist: 'Half Artist', files: ['half-1.wav', 'half-2.wav'] },
+  /** Non-audio files that must travel with their album. */
+  companions: ['cover.jpg', 'booklet.pdf'],
+} as const;
+
 /** A folder only the sources spec uses. Its source runs a scan, so no file changes. */
 export const SOURCE_FIXTURE = { directory: 'Intake', files: 3 } as const;
 
@@ -78,11 +94,23 @@ function syncsafe(value: number): Buffer {
   return Buffer.from([(value >> 21) & 0x7f, (value >> 14) & 0x7f, (value >> 7) & 0x7f, value & 0x7f]);
 }
 
-function id3Chunk(artist: string, title: string, album?: string): Buffer {
+export interface WavTags {
+  artist: string;
+  title: string;
+  album?: string;
+  albumArtist?: string;
+  track?: number;
+  disc?: number;
+}
+
+function id3Chunk(tags: WavTags): Buffer {
   const frames = Buffer.concat([
-    id3TextFrame('TPE1', artist),
-    id3TextFrame('TIT2', title),
-    ...(album === undefined ? [] : [id3TextFrame('TALB', album)]),
+    id3TextFrame('TPE1', tags.artist),
+    id3TextFrame('TIT2', tags.title),
+    ...(tags.album === undefined ? [] : [id3TextFrame('TALB', tags.album)]),
+    ...(tags.albumArtist === undefined ? [] : [id3TextFrame('TPE2', tags.albumArtist)]),
+    ...(tags.track === undefined ? [] : [id3TextFrame('TRCK', String(tags.track))]),
+    ...(tags.disc === undefined ? [] : [id3TextFrame('TPOS', String(tags.disc))]),
   ]);
   const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0]), syncsafe(frames.length), frames]);
   const padded = tag.length % 2 === 0 ? tag : Buffer.concat([tag, Buffer.from([0])]);
@@ -92,7 +120,7 @@ function id3Chunk(artist: string, title: string, album?: string): Buffer {
   return Buffer.concat([header, padded]);
 }
 
-export function wavFile(tags?: { artist: string; title: string; album?: string }, durationMs = 1): Buffer {
+export function wavFile(tags?: WavTags, durationMs = 1): Buffer {
   const pcmBytes = (durationMs * 16000) / 1000;
   const format = Buffer.alloc(24);
   format.write('fmt ', 0, 'latin1');
@@ -106,7 +134,7 @@ export function wavFile(tags?: { artist: string; title: string; album?: string }
   const dataHeader = Buffer.alloc(8);
   dataHeader.write('data', 0, 'latin1');
   dataHeader.writeUInt32LE(pcmBytes, 4);
-  const chunks = [format, dataHeader, Buffer.alloc(pcmBytes), ...(tags ? [id3Chunk(tags.artist, tags.title, tags.album)] : [])];
+  const chunks = [format, dataHeader, Buffer.alloc(pcmBytes), ...(tags ? [id3Chunk(tags)] : [])];
   const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), ...chunks]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 'latin1');
@@ -138,6 +166,7 @@ export function writeFixtureLibrary(musicRoot: string): void {
   }
   writeArchiveFixture(musicRoot);
   writeGroupAlbumsFixture(musicRoot);
+  writeAlbumArchiveFixture(musicRoot);
   const intake = join(musicRoot, SOURCE_FIXTURE.directory);
   mkdirSync(intake, { recursive: true });
   for (let index = 0; index < SOURCE_FIXTURE.files; index += 1) {
@@ -150,6 +179,43 @@ export function writeFixtureLibrary(musicRoot: string): void {
 
 function writeLyrics(directory: string, name: string): void {
   writeFileSync(join(directory, `${name}.lrc`), `[00:00.00]${name}\n`);
+}
+
+function writeAlbumArchiveFixture(musicRoot: string): void {
+  const { source, picks, destination, picksDestination, whole, complete, partial, companions } = ALBUM_ARCHIVE_FIXTURE;
+  mkdirSync(join(musicRoot, destination), { recursive: true });
+  mkdirSync(join(musicRoot, picksDestination), { recursive: true });
+
+  const wholeFolder = join(musicRoot, source, whole.album);
+  const discTags = { artist: whole.artist, albumArtist: whole.artist, album: whole.album };
+  whole.files.forEach((file, index) => {
+    const disc = file.startsWith('CD2') ? 2 : 1;
+    const path = join(wholeFolder, file);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, wavFile({ ...discTags, title: file.replace(/^.*\/\d+ /, '').replace(/\.wav$/, ''), track: index + 1, disc }));
+  });
+  writeLyrics(join(wholeFolder, 'CD1'), '01 One');
+  for (const companion of companions) {
+    writeFileSync(join(wholeFolder, companion), `${companion} of ${whole.album}`);
+  }
+
+  const mixed = join(musicRoot, source, 'Mixed Bag');
+  mkdirSync(mixed, { recursive: true });
+  writeFileSync(join(mixed, 'mixed-a.wav'), wavFile({ artist: 'Mixed A', albumArtist: 'Mixed A', album: 'Mixed Album A', title: 'Mixed A' }));
+  writeFileSync(join(mixed, 'mixed-b.wav'), wavFile({ artist: 'Mixed B', albumArtist: 'Mixed B', album: 'Mixed Album B', title: 'Mixed B' }));
+
+  for (const album of [complete, partial]) {
+    const folder = join(musicRoot, picks, album.album);
+    mkdirSync(folder, { recursive: true });
+    album.files.forEach((file, index) => {
+      writeFileSync(
+        join(folder, file),
+        wavFile({ artist: album.artist, albumArtist: album.artist, album: album.album, title: file.slice(0, -4), track: index + 1 }),
+      );
+    });
+    writeFileSync(join(folder, companions[0]), `cover of ${album.album}`);
+  }
+  writeLyrics(join(musicRoot, picks, complete.album), 'pair-1');
 }
 
 function writeGroupAlbumsFixture(musicRoot: string): void {

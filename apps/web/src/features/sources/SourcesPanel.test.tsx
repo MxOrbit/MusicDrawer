@@ -110,6 +110,51 @@ describe('source folders', () => {
     expect(sourceRequests).toEqual([]);
   });
 
+  it('saves an archive-albums rule with a destination and an album folder preset', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources({ jobs: [], items: {}, directories: { '': ['Inbox', 'Shelf'] } });
+
+    await user.click(await screen.findByRole('button', { name: 'Add source' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add source' });
+    await chooseFolder(user, 'Inbox');
+    await user.click(within(dialog).getByRole('radio', { name: 'Archive albums' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+    expect(await within(dialog).findByText('Choose a destination folder.')).toBeInTheDocument();
+    expect(sourceRequests).toEqual([]);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Choose destination…' }));
+    const picker = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
+    await user.click(await within(picker).findByRole('button', { name: 'Open Shelf' }));
+    await user.click(await within(picker).findByRole('button', { name: 'Use Shelf' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'Album only' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+
+    await waitFor(() =>
+      expect(sourceRequests).toEqual([
+        {
+          method: 'create',
+          config: {
+            directory: 'Inbox',
+            watch: false,
+            schedule: null,
+            action: { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album}' } },
+          },
+        },
+      ]),
+    );
+  });
+
+  it('runs a saved archive-albums source now', async () => {
+    const user = userEvent.setup();
+    const source = makeSource({
+      action: { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' } },
+    });
+    const { sourceRequests } = renderSources({ jobs: [], items: {}, sources: [source] });
+
+    await user.click(await screen.findByRole('button', { name: 'Archive albums now: /Inbox' }));
+    await waitFor(() => expect(sourceRequests).toEqual([{ method: 'scan', id: 'source-1' }]));
+  });
+
   it('saves a group-into-albums rule with an optional link folder', async () => {
     const user = userEvent.setup();
     const { sourceRequests } = renderSources({ jobs: [], items: {}, directories: { '': ['Inbox', 'Albums'] } });

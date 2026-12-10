@@ -53,6 +53,32 @@ const ARCHIVE_REASONS = [
   ...SCAN_REASONS,
 ];
 
+const ALBUM_LINK_REASONS = [
+  'album_link_conflict',
+  'album_link_failed',
+  'album_link_pending',
+  'album_link_unsupported',
+];
+
+const ARCHIVE_ALBUMS_REASONS = [
+  ...ALBUM_LINK_REASONS,
+  'album_partial_selection',
+  'album_incomplete_metadata',
+  'missing_tags',
+  'album_mixed_releases',
+  'album_metadata_ambiguous',
+  'album_archive_unsafe',
+  'destination_exists',
+  'cross_device',
+  'album_archive_conflict',
+  'album_archive_unsupported',
+  'album_archive_pending',
+  'album_archive_failed',
+  'source_changed',
+  'invalid_filename',
+  ...SCAN_REASONS,
+];
+
 const GROUP_ALBUMS_REASONS = [
   'missing_tags',
   'album_metadata_ambiguous',
@@ -60,10 +86,7 @@ const GROUP_ALBUMS_REASONS = [
   'cross_device',
   'group_failed',
   'group_unverified',
-  'album_link_conflict',
-  'album_link_failed',
-  'album_link_pending',
-  'album_link_unsupported',
+  ...ALBUM_LINK_REASONS,
   'archive_conflict',
   'archive_incomplete',
   'archive_failed',
@@ -96,6 +119,7 @@ const REASONS_BY_KIND: Record<JobKind, string[]> = {
   tag: TAG_REASONS,
   archive_tracks: ARCHIVE_REASONS,
   group_albums: GROUP_ALBUMS_REASONS,
+  archive_albums: ARCHIVE_ALBUMS_REASONS,
 };
 
 export function filterReasonsFor(kind: JobKind): string[] {

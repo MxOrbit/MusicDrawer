@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::domain::media::Media;
 
 use super::{
-    MAX_COMPONENT_BYTES, MAX_PATH_BYTES, filename_with_extension, sanitize, tag, trim_component,
+    MAX_COMPONENT_BYTES, MAX_PATH_BYTES, filename_with_extension, relative_component, sanitize,
+    tag, trim_component,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -56,17 +57,9 @@ pub enum GroupAlbumsTarget {
 const AMBIGUOUS: GroupAlbumsTarget = GroupAlbumsTarget::Skipped("album_metadata_ambiguous");
 const INVALID_NAME: GroupAlbumsTarget = GroupAlbumsTarget::Skipped("invalid_filename");
 
-fn valid_component(component: &str) -> bool {
-    !component.is_empty()
-        && component.len() <= MAX_COMPONENT_BYTES
-        && !matches!(component, "." | "..")
-        && !component.contains(['/', '\\', '\0'])
-        && !matches!(component.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
-}
-
-fn valid_directory(directory: &str) -> bool {
+pub(super) fn valid_directory(directory: &str) -> bool {
     directory.len() < MAX_PATH_BYTES
-        && (directory.is_empty() || directory.split('/').all(valid_component))
+        && (directory.is_empty() || directory.split('/').all(relative_component))
 }
 
 pub fn valid_group_albums_options(options: &GroupAlbumsOptions) -> bool {
@@ -89,7 +82,7 @@ fn unanimous<T: Copy + Eq>(mut values: impl Iterator<Item = T>) -> Option<T> {
 
 // Companion fields can describe the first album alone or supply one value per
 // album. Shorter or longer lists with several values leave their association unclear.
-fn detail(values: &[String], index: usize, count: usize) -> Result<Option<&str>, ()> {
+pub(super) fn detail(values: &[String], index: usize, count: usize) -> Result<Option<&str>, ()> {
     match values {
         [] => Ok(None),
         [value] => Ok((index == 0).then(|| clean(value)).flatten()),
@@ -132,13 +125,49 @@ fn release_ids(albums: &[&str], values: &[String]) -> Result<Vec<Uuid>, ()> {
     Ok(ids)
 }
 
-fn tag_key(album: &str, artist: &str, date: Option<&str>) -> String {
+pub(super) fn tag_key(album: &str, artist: &str, date: Option<&str>) -> String {
     let mut digest = blake3::Hasher::new();
     for value in [album, artist, date.unwrap_or_default()] {
         digest.update(&(value.len() as u64).to_le_bytes());
         digest.update(value.as_bytes());
     }
     format!("tags:{}", digest.finalize().to_hex())
+}
+
+pub(super) enum ReleaseEvidenceError {
+    MissingAlbum,
+    Ambiguous,
+}
+
+pub(super) fn release_evidence(
+    tags: &AlbumTags,
+) -> Result<(Vec<&str>, Vec<Uuid>), ReleaseEvidenceError> {
+    let albums: Vec<_> = tags.albums.iter().map(|value| clean(value)).collect();
+    if albums.iter().all(Option::is_none) {
+        return Err(ReleaseEvidenceError::MissingAlbum);
+    }
+    let albums: Vec<_> = albums
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(ReleaseEvidenceError::Ambiguous)?;
+    let ids =
+        release_ids(&albums, &tags.release_ids).map_err(|()| ReleaseEvidenceError::Ambiguous)?;
+    Ok((albums, ids))
+}
+
+pub(super) fn track_artist_fallback(
+    tags: &AlbumTags,
+    album_count: usize,
+) -> Result<Option<&str>, ()> {
+    if album_count != 1 || tags.compilation {
+        return Ok(None);
+    }
+    let mut artists = tags.track_artists.iter().filter_map(|value| clean(value));
+    let first = artists.next();
+    artists
+        .all(|artist| Some(artist) == first)
+        .then_some(first)
+        .ok_or(())
 }
 
 fn proposed_folder(album: &str, artist: Option<&str>, date: Option<&str>) -> String {
@@ -178,7 +207,7 @@ fn track_filename(name: &str, media: &Media, disc: Option<u32>, track: Option<u3
     filename_with_extension(name, &stem).unwrap_or_else(|| name.to_owned())
 }
 
-fn join(directory: &str, component: &str) -> String {
+pub(super) fn join(directory: &str, component: &str) -> String {
     if directory.is_empty() {
         component.to_owned()
     } else {
@@ -189,7 +218,7 @@ fn join(directory: &str, component: &str) -> String {
 fn placement(directory: &str, name: &str, release_key: Option<String>) -> Option<AlbumPlacement> {
     let extension = Path::new(name).extension()?.to_str()?;
     let lyric_name_bytes = name.len() - extension.len() + 3;
-    if !valid_component(name)
+    if !relative_component(name)
         || extension.eq_ignore_ascii_case("lrc")
         || lyric_name_bytes > MAX_COMPONENT_BYTES
     {
@@ -210,19 +239,16 @@ pub fn group_album_targets(
     tags: &AlbumTags,
     options: &GroupAlbumsOptions,
 ) -> GroupAlbumsTarget {
-    if !valid_group_albums_options(options) || !path.split('/').all(valid_component) {
+    if !valid_group_albums_options(options) || !path.split('/').all(relative_component) {
         return INVALID_NAME;
     }
     let name = path.rsplit('/').next().unwrap_or_default();
-    let mut albums: Vec<_> = tags.albums.iter().map(|value| clean(value)).collect();
-    if albums.iter().all(Option::is_none) {
-        return GroupAlbumsTarget::Missing(vec!["album".into()]);
-    }
-    let Some(albums) = albums.drain(..).collect::<Option<Vec<_>>>() else {
-        return AMBIGUOUS;
-    };
-    let Ok(ids) = release_ids(&albums, &tags.release_ids) else {
-        return AMBIGUOUS;
+    let (albums, ids) = match release_evidence(tags) {
+        Ok(evidence) => evidence,
+        Err(ReleaseEvidenceError::MissingAlbum) => {
+            return GroupAlbumsTarget::Missing(vec!["album".into()]);
+        }
+        Err(ReleaseEvidenceError::Ambiguous) => return AMBIGUOUS,
     };
 
     let track = unanimous(tags.tracks.iter().copied()).flatten();
@@ -249,8 +275,8 @@ pub fn group_album_targets(
             let (Ok(mut artist), Ok(date)) = (artist, date) else {
                 return AMBIGUOUS;
             };
-            if artist.is_none() && index == 0 && albums.len() == 1 && !tags.compilation {
-                artist = unanimous(tags.track_artists.iter().filter_map(|value| clean(value)));
+            if artist.is_none() && index == 0 {
+                artist = track_artist_fallback(tags, albums.len()).unwrap_or_default();
             }
             let Some(artist) = artist else {
                 return GroupAlbumsTarget::Missing(vec!["album_artist".into()]);

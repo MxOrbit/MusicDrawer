@@ -1,5 +1,6 @@
 mod albums;
 mod archive;
+mod archive_albums;
 
 use std::path::Path;
 
@@ -11,6 +12,10 @@ pub use albums::{
     valid_group_albums_options,
 };
 pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
+pub use archive_albums::{
+    ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
+    album_root_for, archive_albums_target, archive_release_track, valid_archive_albums_options,
+};
 
 pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 
@@ -20,6 +25,14 @@ pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 pub(crate) const MAX_PATH_BYTES: usize = 1023;
 #[cfg(not(target_vendor = "apple"))]
 pub(crate) const MAX_PATH_BYTES: usize = 4095;
+
+fn relative_component(component: &str) -> bool {
+    !component.is_empty()
+        && component.len() <= MAX_COMPONENT_BYTES
+        && !matches!(component, "." | "..")
+        && !component.contains(['/', '\\', '\0'])
+        && !matches!(component.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
 
 enum Part<'a> {
     Literal(&'a str),

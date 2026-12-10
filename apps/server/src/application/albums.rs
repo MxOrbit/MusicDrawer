@@ -238,6 +238,25 @@ impl Application {
         Ok(None)
     }
 
+    pub(super) async fn follow_archived_track(
+        &self,
+        job: &Job,
+        item: JobItem,
+        identity: FileIdentity,
+        version: Option<String>,
+    ) -> Result<()> {
+        self.follow_move(
+            job,
+            MovedFile {
+                item,
+                identity,
+                links: vec![],
+            },
+            version,
+        )
+        .await
+    }
+
     pub(super) async fn apply_physical(
         &self,
         job: &Job,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeSource } from '../../test/fakeApi';
 import { DEFAULT_GROUP_ALBUMS_FORM } from '../albums/options';
+import { DEFAULT_ARCHIVE_ALBUMS_FORM } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FORM } from '../archive/options';
 import { createSourceForm, getSourceFormErrors, isSourceFormValid, resolveSourceConfig, sourceToForm, toSourceConfig } from './form';
 
@@ -64,6 +65,12 @@ describe('source form', () => {
         action: { kind: 'group_albums', group_albums: { destination: '', link_other_releases: true, additional_directory: '' } },
       }).config,
       makeSource({
+        action: { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' } },
+      }).config,
+      makeSource({
+        action: { kind: 'archive_albums', archive_albums: { destination: '', directory_template: '{album} [{date}]' } },
+      }).config,
+      makeSource({
         action: { kind: 'group_albums', group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: null } },
       }).config,
     ];
@@ -80,6 +87,7 @@ describe('source form', () => {
     expect(getSourceFormErrors({ ...base, kind: 'rename', rename: { album_template: 'plain', loose_template: '{title}' } }).action).toBe(true);
     expect(getSourceFormErrors({ ...base, kind: 'archive_tracks', archive: DEFAULT_ARCHIVE_FORM }).action).toBe(true);
     expect(getSourceFormErrors({ ...base, kind: 'group_albums', groupAlbums: DEFAULT_GROUP_ALBUMS_FORM }).action).toBe(true);
+    expect(getSourceFormErrors({ ...base, kind: 'archive_albums', archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM }).action).toBe(true);
   });
 
   it('fills in the server defaults for fields a saved config omits', () => {

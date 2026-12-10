@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { runWorkDirectory } from './run.ts';
 
 export interface ApiJob {
   id: string;
@@ -15,6 +18,19 @@ export interface ApiItem {
 }
 
 const ITEMS_PER_REQUEST = 500;
+
+/** Resolves a root-relative path to the file the server works on. */
+export function musicPath(relativePath: string): string {
+  return join(runWorkDirectory(), 'music', relativePath);
+}
+
+export function pathExists(relativePath: string): boolean {
+  return existsSync(musicPath(relativePath));
+}
+
+export function fileText(relativePath: string): string {
+  return readFileSync(musicPath(relativePath), 'utf8');
+}
 
 export function openedJobId(page: Page): string {
   const jobId = new URL(page.url()).searchParams.get('job');

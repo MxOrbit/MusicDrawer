@@ -152,6 +152,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ArchiveAlbumsOptions: {
+            /** @description An existing directory relative to the music root. Empty selects the root. */
+            destination: string;
+            /**
+             * @description Slash-separated directory components using album, album_artist, or date.
+             * @default {album_artist}/{album}
+             */
+            directory_template: string;
+        };
         ArchiveOptions: {
             /** @description An existing directory relative to the music root. Empty selects the root. */
             destination: string;
@@ -163,6 +172,7 @@ export interface components {
         };
         CreateJob: {
             archive?: null | components["schemas"]["ArchiveOptions"];
+            archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             directory?: string;
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
@@ -195,6 +205,7 @@ export interface components {
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
         Job: {
             archive?: null | components["schemas"]["ArchiveOptions"];
+            archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             /**
              * Format: int64
              * @description Milliseconds since the Unix epoch (UTC).
@@ -232,7 +243,7 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "rename" | "tag" | "archive_tracks" | "group_albums";
+        JobKind: "scan" | "rename" | "tag" | "archive_tracks" | "archive_albums" | "group_albums";
         JobOrigin: {
             source_id: string;
             trigger: components["schemas"]["Trigger"];
@@ -283,6 +294,10 @@ export interface components {
             group_albums: components["schemas"]["GroupAlbumsOptions"];
             /** @enum {string} */
             kind: "group_albums";
+        } | {
+            archive_albums: components["schemas"]["ArchiveAlbumsOptions"];
+            /** @enum {string} */
+            kind: "archive_albums";
         } | {
             archive: components["schemas"]["ArchiveOptions"];
             /** @enum {string} */

@@ -1,13 +1,17 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFixtureLibrary } from './fixture.ts';
 import { startProviderFixture } from './provider.ts';
+import { runWorkDirectory } from './run.ts';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../..');
-const workDirectory = mkdtempSync(join(tmpdir(), 'musicdrawer-e2e-'));
+process.env.E2E_RUN_TOKEN ??= randomUUID();
+const workDirectory = runWorkDirectory();
+// Fails with EEXIST when the path is already taken, so only a directory created here is ever deleted.
+mkdirSync(workDirectory);
 const musicRoot = join(workDirectory, 'music');
 writeFixtureLibrary(musicRoot);
 const provider = await startProviderFixture();

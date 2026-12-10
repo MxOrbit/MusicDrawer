@@ -6,8 +6,8 @@ use crate::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
         organization::{
-            ArchiveOptions, GroupAlbumsOptions, valid_archive_options, valid_group_albums_options,
-            valid_template,
+            ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, valid_archive_albums_options,
+            valid_archive_options, valid_group_albums_options, valid_template,
         },
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
@@ -54,6 +54,8 @@ struct CreateJob {
     archive: Option<ArchiveOptions>,
     /// Required for `group_albums` jobs.
     group_albums: Option<GroupAlbumsOptions>,
+    /// Required for `archive_albums` jobs.
+    archive_albums: Option<ArchiveAlbumsOptions>,
     selection: Option<TagSelection>,
 }
 
@@ -139,9 +141,10 @@ async fn create_job(
     if input.kind != JobKind::Tag && input.tagging.is_some()
         || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
+        || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
         || !matches!(
             input.kind,
-            JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::Tag
+            JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums | JobKind::Tag
         ) && input.selection.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
@@ -158,6 +161,9 @@ async fn create_job(
     if let Some(group_albums) = &input.group_albums {
         validate_group_albums(&app, group_albums).await?;
     }
+    if let Some(archive_albums) = &input.archive_albums {
+        validate_archive_albums(&app, archive_albums).await?;
+    }
     require_directory(&app, &input.directory).await?;
     let job = app
         .submit(Job {
@@ -165,6 +171,7 @@ async fn create_job(
             tagging: input.tagging.unwrap_or_default(),
             archive: input.archive,
             group_albums: input.group_albums,
+            archive_albums: input.archive_albums,
             selection: input.selection,
             ..queued(input.kind, input.directory).map_err(internal)?
         })
@@ -199,6 +206,16 @@ async fn validate_group_albums(
         require_directory(app, directory).await?;
     }
     Ok(())
+}
+
+async fn validate_archive_albums(
+    app: &Application,
+    options: &ArchiveAlbumsOptions,
+) -> Result<(), ApiError> {
+    if !valid_archive_albums_options(options) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    }
+    require_directory(app, &options.destination).await
 }
 
 async fn require_directory(app: &Application, path: &str) -> Result<(), ApiError> {
@@ -251,7 +268,10 @@ async fn validate_selection(
             let key = root_key(&app.root).map_err(internal)?;
             if !matches!(
                 source.kind,
-                JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums
+                JobKind::Rename
+                    | JobKind::ArchiveTracks
+                    | JobKind::GroupAlbums
+                    | JobKind::ArchiveAlbums
             ) || source.status != JobStatus::Completed
                 || source.missing_tags == 0
                 || (!directory.is_empty() && *directory != source.directory)
@@ -372,6 +392,7 @@ async fn events(
         RenameOptions,
         ArchiveOptions,
         GroupAlbumsOptions,
+        ArchiveAlbumsOptions,
         TagSelection,
         TaggingOptions,
         MatchMode,

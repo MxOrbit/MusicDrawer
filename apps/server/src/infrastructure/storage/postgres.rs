@@ -30,12 +30,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
         6,
         include_str!("../../../migrations/postgres/0006_group_albums.sql"),
     ),
+    (
+        7,
+        include_str!("../../../migrations/postgres/0007_archive_albums.sql"),
+    ),
 ];
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
 // transaction-scoped so it also works through a transaction pooler.
 pub(super) const LOCK_SOURCE_ROOT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+pub(super) const LOCK_ALBUM_DIRECTORIES: &str = "SELECT pg_advisory_xact_lock(hashtextextended('MusicDrawer album directories:' || CAST($1 AS TEXT), 0))";
 
 fn connect_options(url: &str) -> Result<PgConnectOptions> {
     let url = Url::parse(url)?;

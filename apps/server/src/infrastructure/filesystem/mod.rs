@@ -2,6 +2,7 @@ pub mod archive;
 mod directory;
 pub mod links;
 mod lyrics;
+pub mod release_archive;
 
 use std::path::Path;
 

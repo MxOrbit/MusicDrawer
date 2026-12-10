@@ -1,0 +1,346 @@
+mod capture;
+mod plan;
+
+use std::{collections::BTreeMap, path::Path};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use tokio::task::spawn_blocking;
+use unicode_normalization::UnicodeNormalization;
+
+use super::{Application, Operation, root_key, sources::QUIET_TIME};
+use crate::{
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobStatus},
+        media::Media,
+    },
+    infrastructure::{
+        filesystem::{
+            self, FileIdentity,
+            release_archive::{self as fs, Outcome},
+        },
+        monitor,
+    },
+};
+use plan::{Preparation, skipped};
+
+#[derive(Serialize, Deserialize)]
+struct SavedAlbum {
+    intent: fs::Intent,
+    members: Vec<Member>,
+    release_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Member {
+    path: String,
+    identity: FileIdentity,
+    media: Media,
+}
+
+impl Member {
+    // Only attach a new path and retarget its aliases when the original audio
+    // is still present there. A directory-level result alone cannot prove it.
+    fn observe(
+        self,
+        root: &Path,
+        actual_path: String,
+        status: ItemStatus,
+        reason: Option<&str>,
+    ) -> (JobItem, FileIdentity, Option<String>) {
+        let moved = actual_path != self.path;
+        let mut item = JobItem {
+            path: self.path,
+            actual_path,
+            status,
+            reason: reason.map(str::to_owned),
+            media: Some(self.media),
+            links: Vec::new(),
+            missing: Vec::new(),
+        };
+        let version = if moved {
+            monitor::fingerprint(root, &item.actual_path)
+                .ok()
+                .filter(|(_, id)| id == &self.identity)
+                .map(|(v, _)| v)
+        } else {
+            None
+        };
+        // A companion can be unreadable or change during fingerprinting.
+        // The audio's identity still establishes its location independently.
+        if version.is_none()
+            && filesystem::identity(root, &item.actual_path).ok().as_ref() != Some(&self.identity)
+        {
+            item.actual_path.clear();
+            item.status = ItemStatus::Failed;
+            item.reason = Some("album_archive_conflict".into());
+        }
+        (item, self.identity, version)
+    }
+}
+
+fn normalized(path: &str) -> String {
+    path.nfkc().flat_map(char::to_lowercase).collect()
+}
+
+impl Application {
+    pub(super) async fn run_album_archive(&self, job: &Job) -> Result<()> {
+        if !self.store.archive_inputs_sealed(&job.id).await?
+            && let Err(error) = self.capture_album_inputs(job).await?
+        {
+            tracing::warn!(job=%job.id,%error,"could not enumerate album archive inputs");
+            return self
+                .store
+                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                .await;
+        }
+        let mut after = None;
+        while let Some(album) = self
+            .store
+            .next_archive_group(&job.id, after.as_deref())
+            .await?
+        {
+            if self
+                .store
+                .archive_group_intent(&job.id, &album)
+                .await?
+                .is_none()
+            {
+                self.plan_album_group(job, &album).await?;
+            }
+            after = Some(album);
+        }
+        if job.origin.is_some()
+            && self
+                .store
+                .next_archive_group(&job.id, None)
+                .await?
+                .is_some()
+        {
+            // Reobserve all nominated albums after one quiet interval, including
+            // stable siblings and companion files outside the watch event page.
+            tokio::time::sleep(QUIET_TIME).await;
+        }
+        let mut after = None;
+        while let Some(album) = self
+            .store
+            .next_archive_group(&job.id, after.as_deref())
+            .await?
+        {
+            let payload = self
+                .store
+                .archive_group_intent(&job.id, &album)
+                .await?
+                .context("album archive has no plan")?;
+            self.apply_album_group(job, &album, &payload).await?;
+            after = Some(album);
+        }
+        self.store
+            .set_status(&job.id, JobStatus::Completed, None)
+            .await
+    }
+
+    async fn plan_album_group(&self, job: &Job, album: &str) -> Result<()> {
+        let options = job
+            .archive_albums
+            .clone()
+            .context("missing album archive options")?;
+        let paths = self.store.archive_group_paths(&job.id, album).await?;
+        let skip =
+            |reason: &str| Preparation::Done(paths.iter().map(|p| skipped(p, reason)).collect());
+        let mut claims = None;
+        let mut changed = false;
+        if job.origin.is_some() {
+            let mut versions = BTreeMap::new();
+            for path in &paths {
+                if let Some(id) = self.current_claim(job, path).await? {
+                    versions.insert(path.clone(), id);
+                } else {
+                    changed = true;
+                    break;
+                }
+            }
+            claims = Some(versions);
+        }
+        let prepared = if album.is_empty() {
+            skip("album_archive_unsafe")
+        } else if !Path::new(album).starts_with(&job.directory) {
+            skip("album_partial_selection")
+        } else if changed {
+            skip("source_changed")
+        } else {
+            let root = self.root.clone();
+            let folder = album.to_owned();
+            let selected = paths.clone();
+            let options = options.clone();
+            match spawn_blocking(move || {
+                plan::plan(&root, &folder, &selected, claims.as_ref(), &options)
+            })
+            .await?
+            {
+                Ok(plan) => plan,
+                Err(error) => {
+                    tracing::warn!(job=%job.id,%album,%error,"album archive inspection failed");
+                    Preparation::Done(
+                        paths
+                            .iter()
+                            .cloned()
+                            .map(|p| JobItem::failed(p, "album_archive_failed"))
+                            .collect(),
+                    )
+                }
+            }
+        };
+        let items = match prepared {
+            Preparation::Done(items) => items,
+            Preparation::Move(saved) => {
+                let target = saved.intent.target_path();
+                if self
+                    .store
+                    .can_relocate_album_directory(
+                        &root_key(&self.root)?,
+                        album,
+                        &options.destination,
+                        &saved.release_key,
+                        target,
+                        &normalized(target),
+                    )
+                    .await?
+                {
+                    return self
+                        .store
+                        .save_archive_group_intent(&job.id, album, &serde_json::to_string(&saved)?)
+                        .await;
+                }
+                saved
+                    .members
+                    .iter()
+                    .map(|m| {
+                        let mut item = skipped(&m.path, "destination_exists");
+                        item.media = Some(m.media.clone());
+                        item
+                    })
+                    .collect()
+            }
+        };
+        for item in items {
+            self.store.put_item(&job.id, &item).await?;
+        }
+        self.store.finish_archive_group(&job.id, album).await
+    }
+
+    async fn apply_album_group(&self, job: &Job, album: &str, payload: &str) -> Result<()> {
+        let saved: SavedAlbum = serde_json::from_str(payload)?;
+        ensure!(
+            album == saved.intent.source_path(),
+            "archive source checkpoint mismatch"
+        );
+        let _guard = self.mutation.lock().await;
+        let key = root_key(&self.root)?;
+        ensure!(
+            self.store.root_key(&job.id).await?.as_ref() == Some(&key),
+            "archive music root changed"
+        );
+        let root = self.root.clone();
+        let target = saved.intent.target_path().to_owned();
+        let intent = saved.intent;
+        let outcome = spawn_blocking(move || fs::apply(&root, &intent)).await?;
+        let (moved, status, reason) = match outcome {
+            Ok(Outcome::Moved) => (true, ItemStatus::Updated, None),
+            Ok(Outcome::AtTarget(reason)) => (true, ItemStatus::Failed, Some(reason)),
+            Ok(Outcome::AtSource(reason)) => (false, ItemStatus::Skipped, Some(reason)),
+            Ok(Outcome::Conflict) => (false, ItemStatus::Failed, Some("album_archive_conflict")),
+            Err(error) => {
+                tracing::warn!(job=%job.id,%album,%error,"album archive awaiting reconciliation");
+                for member in saved.members {
+                    if !self
+                        .store
+                        .has_final_archive_item(&job.id, &member.path)
+                        .await?
+                    {
+                        let mut item = JobItem::failed(member.path, "album_archive_pending");
+                        item.actual_path.clear();
+                        item.media = Some(member.media);
+                        self.store.put_item(&job.id, &item).await?;
+                    }
+                }
+                return Ok(());
+            }
+        };
+        let options = job
+            .archive_albums
+            .as_ref()
+            .context("missing album archive options")?;
+        let registry_conflict = moved
+            && !self
+                .store
+                .relocate_album_directory(
+                    &key,
+                    album,
+                    &options.destination,
+                    &saved.release_key,
+                    &target,
+                    &normalized(&target),
+                )
+                .await?;
+        for member in saved.members {
+            if self
+                .store
+                .has_final_archive_item(&job.id, &member.path)
+                .await?
+            {
+                continue;
+            }
+            if job.status.is_terminal()
+                && let Some(payload) = self.store.file_intent(&job.id, &member.path).await?
+            {
+                // A previous repair may already have published a new alias.
+                // Its saved receipt must be reconciled before rebuilding any link work.
+                let Operation::Links { album_links } = Operation::restore(job.kind, &payload)?
+                else {
+                    anyhow::bail!("invalid link checkpoint for archived track");
+                };
+                self.apply_links(&job.id, *album_links).await?;
+                continue;
+            }
+            let root = self.root.clone();
+            let relative = Path::new(&member.path).strip_prefix(album)?;
+            let actual = if moved {
+                Path::new(&target)
+                    .join(relative)
+                    .to_str()
+                    .context("invalid archive member path")?
+                    .to_owned()
+            } else {
+                member.path.clone()
+            };
+            let (status, reason) = if registry_conflict {
+                (ItemStatus::Failed, Some("album_archive_conflict"))
+            } else {
+                (status, reason)
+            };
+            let (item, id, version) =
+                spawn_blocking(move || member.observe(&root, actual, status, reason)).await?;
+            self.follow_archived_track(job, item, id, version).await?;
+        }
+        self.store.finish_archive_group(&job.id, album).await
+    }
+
+    pub(super) async fn repair_archived_albums(&self) -> Result<()> {
+        let key = root_key(&self.root)?;
+        let mut after: Option<(String, String)> = None;
+        while let Some((id, album, payload)) = self
+            .store
+            .next_archive_repair(&key, after.as_ref().map(|(j, p)| (j.as_str(), p.as_str())))
+            .await?
+        {
+            if let Some(job) = self.store.snapshot(&id).await?
+                && let Err(error) = self.apply_album_group(&job, &album, &payload).await
+            {
+                tracing::warn!(job=%id,%album,%error,"could not repair archived album");
+            }
+            after = Some((id, album));
+        }
+        Ok(())
+    }
+}

@@ -1,9 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
+import { runToken } from './e2e/support/run.ts';
 
 const bindAddress = process.env.E2E_BIND_ADDR ?? '127.0.0.1:3100';
 const baseURL = `http://${bindAddress}`;
 const browserChannel = process.env.E2E_BROWSER_CHANNEL;
 const browserPath = process.env.E2E_CHROMIUM_PATH;
+
+// Shared with the server and the test workers, so specs can inspect the files the server changed.
+process.env.E2E_RUN_TOKEN ??= randomUUID();
+runToken();
 
 export default defineConfig({
   testDir: 'e2e',

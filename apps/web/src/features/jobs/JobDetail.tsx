@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { OriginLabel } from '../sources/OriginLabel';
 import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
@@ -101,7 +102,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
   }, [focusRequested, onFocused]);
 
   useRefreshItemsOnProgress(job);
-  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums').data;
+  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums').data;
   const active = isJobActive(job);
   const tagging = job.tagging ?? DEFAULT_TAGGING_OPTIONS;
 
@@ -195,6 +196,20 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
               )}
             </>
           ) : null}
+          {job.kind === 'archive_albums' && job.archive_albums ? (
+            <>
+              <div>
+                <dt>{t('detail.destination')}</dt>
+                <dd className={classes.path}>
+                  {job.archive_albums.destination === '' ? t('directoryPicker.root') : `/${job.archive_albums.destination}`}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('detail.albumFolders')}</dt>
+                <dd className={classes.path}>{job.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE}</dd>
+              </div>
+            </>
+          ) : null}
           {job.kind === 'tag' ? (
             <>
               <div>
@@ -239,6 +254,20 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
               <CountTile label={t('counts.albumTracksLeftOut')} value={reasonCounts && (reasonCounts.album_track_excluded ?? 0)} />
               <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
               <CountTile label={t('counts.collisions')} value={reasonCounts && (reasonCounts.destination_exists ?? 0)} />
+              <CountTile label={t('counts.errors')} value={job.failed} />
+            </>
+          ) : job.kind === 'archive_albums' ? (
+            <>
+              <CountTile label={t('counts.moved')} value={job.updated} />
+              <CountTile label={t('counts.unchanged')} value={job.unchanged} />
+              <CountTile label={t('counts.partialSelections')} value={reasonCounts && (reasonCounts.album_partial_selection ?? 0)} />
+              <CountTile label={t('counts.mixedReleaseTracks')} value={reasonCounts && (reasonCounts.album_mixed_releases ?? 0)} />
+              <CountTile label={t('counts.unsafeFolderTracks')} value={reasonCounts && (reasonCounts.album_archive_unsafe ?? 0)} />
+              <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
+              <CountTile
+                label={t('counts.collisions')}
+                value={reasonCounts && (reasonCounts.destination_exists ?? 0) + (reasonCounts.album_archive_conflict ?? 0)}
+              />
               <CountTile label={t('counts.errors')} value={job.failed} />
             </>
           ) : job.kind === 'group_albums' ? (

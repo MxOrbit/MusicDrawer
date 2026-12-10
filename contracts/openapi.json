@@ -529,6 +529,24 @@
   },
   "components": {
     "schemas": {
+      "ArchiveAlbumsOptions": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "An existing directory relative to the music root. Empty selects the root."
+          },
+          "directory_template": {
+            "type": "string",
+            "description": "Slash-separated directory components using album, album_artist, or date.",
+            "default": "{album_artist}/{album}"
+          }
+        },
+        "additionalProperties": false
+      },
       "ArchiveOptions": {
         "type": "object",
         "required": [
@@ -569,6 +587,17 @@
               },
               {
                 "$ref": "#/components/schemas/ArchiveOptions"
+              }
+            ]
+          },
+          "archive_albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveAlbumsOptions",
+                "description": "Required for `archive_albums` jobs."
               }
             ]
           },
@@ -723,6 +752,16 @@
               }
             ]
           },
+          "archive_albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveAlbumsOptions"
+              }
+            ]
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -851,6 +890,7 @@
           "rename",
           "tag",
           "archive_tracks",
+          "archive_albums",
           "group_albums"
         ]
       },
@@ -1053,6 +1093,24 @@
                 "type": "string",
                 "enum": [
                   "group_albums"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "archive_albums",
+              "kind"
+            ],
+            "properties": {
+              "archive_albums": {
+                "$ref": "#/components/schemas/ArchiveAlbumsOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive_albums"
                 ]
               }
             }

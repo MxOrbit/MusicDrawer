@@ -27,6 +27,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         6,
         include_str!("../../../migrations/sqlite/0006_group_albums.sql"),
     ),
+    (
+        7,
+        include_str!("../../../migrations/sqlite/0007_archive_albums.sql"),
+    ),
 ];
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";

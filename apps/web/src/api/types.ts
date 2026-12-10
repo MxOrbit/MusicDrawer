@@ -10,6 +10,7 @@ export type ItemStatus = JobItem['status'];
 export type RenameOptions = NonNullable<Job['options']>;
 export type ArchiveOptions = NonNullable<Job['archive']>;
 export type GroupAlbumsOptions = components['schemas']['GroupAlbumsOptions'];
+export type ArchiveAlbumsOptions = components['schemas']['ArchiveAlbumsOptions'];
 export type TaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = TaggingOptions['match_mode'];
 export type CreateJobRequest = components['schemas']['CreateJob'];

@@ -1,4 +1,5 @@
 mod albums;
+mod archive_albums;
 mod sources;
 mod tagging;
 
@@ -77,6 +78,9 @@ impl Application {
             if let Err(error) = self.repair_album_links().await {
                 tracing::warn!(%error, "could not load pending album links");
             }
+            if let Err(error) = self.repair_archived_albums().await {
+                tracing::warn!(%error, "could not reconcile pending album archive");
+            }
             match self.store.pending().await {
                 Ok(jobs) if !jobs.is_empty() => {
                     for job in jobs {
@@ -127,6 +131,9 @@ impl Application {
             };
             after = Some(path.clone());
             self.apply(job, path, operation).await?;
+        }
+        if job.kind == JobKind::ArchiveAlbums {
+            return self.run_album_archive(job).await;
         }
         if job.origin.is_some() && job.selection.is_none() {
             return self.run_source_directory(job).await;
@@ -223,6 +230,7 @@ impl Application {
             None
         };
         let task = match job.kind {
+            JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
             JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
             JobKind::GroupAlbums => return self.group_albums(job, path, expected).await,
             JobKind::Scan => Inspect::Scan,
@@ -289,6 +297,16 @@ impl Operation {
             })
         }
         match kind {
+            JobKind::ArchiveAlbums => {
+                #[derive(serde::Deserialize)]
+                struct SavedLinks {
+                    album_links: Box<albums::LinkWork>,
+                }
+                let links: SavedLinks = serde_json::from_str(payload)?;
+                Ok(Self::Links {
+                    album_links: links.album_links,
+                })
+            }
             JobKind::GroupAlbums => decode(payload, Self::Group),
             JobKind::ArchiveTracks => decode(payload, Self::Archive),
             JobKind::Tag => serde_json::from_str(payload).map(Self::Tag),
@@ -318,6 +336,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         archive: None,
+        archive_albums: None,
         group_albums: None,
         selection: None,
         origin: None,

@@ -6,8 +6,8 @@ use utoipa::ToSchema;
 use crate::domain::media::Media;
 
 use super::{
-    MAX_COMPONENT_BYTES, MAX_PATH_BYTES, Part, filename_with_extension, parse, sanitize, tag,
-    trim_component, unsafe_component_char,
+    MAX_COMPONENT_BYTES, MAX_PATH_BYTES, Part, filename_with_extension, parse, relative_component,
+    sanitize, tag, trim_component, unsafe_component_char,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -34,14 +34,6 @@ pub enum ArchiveTarget {
     Path(String),
     Missing(Vec<String>),
     Skipped(&'static str),
-}
-
-fn relative_component(component: &str) -> bool {
-    !component.is_empty()
-        && component.len() <= MAX_COMPONENT_BYTES
-        && !matches!(component, "." | "..")
-        && !component.contains(['/', '\\', '\0'])
-        && !matches!(component.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
 }
 
 fn path_components(path: &str) -> impl Iterator<Item = &str> {

@@ -7,7 +7,7 @@ use musicdrawer::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
-        organization::{ArchiveOptions, GroupAlbumsOptions},
+        organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
@@ -53,6 +53,7 @@ fn job(id: &str, created_at: i64) -> Job {
         selection: None,
         archive: None,
         group_albums: None,
+        archive_albums: None,
         origin: None,
         status: JobStatus::Queued,
         reason: None,
@@ -206,7 +207,9 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(
-            "DROP TABLE file_intents;
+            "DROP TABLE archive_album_inputs;
+             DROP TABLE archive_album_groups;
+             DROP TABLE file_intents;
              DROP TABLE managed_links;
              DROP TABLE album_directories;
              DROP TABLE source_claims;
@@ -393,8 +396,116 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     });
     fixture.execute("DROP TABLE album_directories").await?;
 
+    let v6 = if pg {
+        include_str!("../migrations/postgres/0006_group_albums.sql")
+    } else {
+        include_str!("../migrations/sqlite/0006_group_albums.sql")
+    };
+    let mut grouped = job("legacy-group", -3);
+    grouped.kind = JobKind::GroupAlbums;
+    grouped.status = JobStatus::Completed;
+    grouped.group_albums = Some(GroupAlbumsOptions {
+        destination: "Albums".into(),
+        link_other_releases: true,
+        additional_directory: Some("Compilations".into()),
+    });
+    let legacy_source = source("legacy-source", "legacy-root", "Inbox");
+    let mut grouped_item = item("Albums/Live/a.flac");
+    grouped_item.status = ItemStatus::Updated;
+    grouped_item.reason = None;
+    grouped_item.missing.clear();
+    grouped_item.links = vec!["Compilations/a.flac".into()];
+    grouped.updated = 1;
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 6, v6).await?;
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, group_albums)
+             VALUES ($1, 'group_albums', $2, $3, $4, 'completed', $5)",
+        )
+        .bind(&grouped.id)
+        .bind(&grouped.directory)
+        .bind(serde_json::to_string(&grouped.options)?)
+        .bind(grouped.created_at)
+        .bind(serde_json::to_string(&grouped.group_albums)?)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO job_items (job_id, path, actual_path, status, missing, media, links)
+             VALUES ($1, $2, $2, 'updated', '[]', $3, $4)",
+        )
+        .bind(&grouped.id)
+        .bind(&grouped_item.path)
+        .bind(serde_json::to_string(grouped_item.media.as_ref().unwrap())?)
+        .bind(serde_json::to_string(&grouped_item.links)?)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO sources (id, config, root_key, directory, revision)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&legacy_source.id)
+        .bind(serde_json::to_string(&legacy_source.config)?)
+        .bind(&legacy_source.root_key)
+        .bind(&legacy_source.config.directory)
+        .bind(legacy_source.revision)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO managed_links VALUES
+                ('legacy-root', 'Compilations/a.flac', 'Albums/Live/a.flac', 'legacy receipt');
+             INSERT INTO album_directories VALUES
+                ('legacy-root', 'Albums', 'release-live', 'Albums/Live', 'albums/live')",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = ON").await?;
+    }
+    fixture
+        .execute("CREATE TABLE archive_album_inputs (obstruction TEXT)")
+        .await?;
+    assert_migration_rollback(url, fixture, 7, "archive_albums").await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(
+            "ALTER TABLE jobs ADD COLUMN archive_albums TEXT;
+             ALTER TABLE jobs ADD COLUMN archive_inputs_sealed BIGINT;
+             CREATE TABLE archive_album_groups (probe TEXT);
+             CREATE INDEX archive_album_repairs ON archive_album_groups (probe)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP TABLE archive_album_inputs").await?;
+
     let store = competing_starters(url).await?;
     assert_eq!(store.get(&tagged.id).await?, Some(tagged));
+    assert_eq!(store.get(&grouped.id).await?, Some(grouped.clone()));
+    assert_eq!(store.items(&grouped.id, 0, 1, None).await?, [grouped_item]);
+    assert_eq!(store.source(&legacy_source.id).await?, Some(legacy_source));
+    assert!(store.delete_source("legacy-source").await?);
+    assert_eq!(
+        store
+            .managed_link("legacy-root", "Compilations/a.flac")
+            .await?
+            .unwrap()
+            .receipt,
+        "legacy receipt"
+    );
+    assert_eq!(
+        store
+            .existing_album_directory("legacy-root", "Albums", "release-live")
+            .await?
+            .as_deref(),
+        Some("Albums/Live")
+    );
     assert_eq!(
         store.root_key("legacy").await?.as_deref(),
         Some("legacy-root")
@@ -557,6 +668,206 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
     reopened
         .set_status(&group.id, JobStatus::Completed, None)
         .await?;
+    Ok(())
+}
+
+async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
+    let root = "album-archive-root";
+    let mut archive = job("album-archive'一", 81);
+    archive.kind = JobKind::ArchiveAlbums;
+    archive.archive_albums = Some(ArchiveAlbumsOptions {
+        destination: "Archive/现场's Records".into(),
+        directory_template: "{date}/{album}".into(),
+    });
+    archive.selection = Some(TagSelection::Paths {
+        paths: vec!["root.flac".into(), "Album/CD1/a.flac".into()],
+    });
+    let id = archive.id.as_str();
+    store.create_scoped(&archive, root).await?;
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(id).await?, Some(archive.clone()));
+    assert_eq!(reopened.pending().await?, [archive.clone()]);
+    archive.selection = None;
+    assert_eq!(reopened.snapshot(id).await?, Some(archive.clone()));
+    assert_eq!(reopened.list().await?.first(), Some(&archive));
+    assert!(!reopened.archive_inputs_sealed(id).await?);
+    assert!(store.seal_archive_inputs("legacy").await.is_err());
+
+    let (left, right) = tokio::join!(
+        async {
+            store
+                .add_archive_inputs(
+                    id,
+                    &[
+                        candidate("Album", "Album/CD2/é.flac"),
+                        candidate("", "root.flac"),
+                        candidate("Album", "Album/CD1/a.flac"),
+                    ],
+                )
+                .await
+        },
+        async {
+            reopened
+                .add_archive_inputs(
+                    id,
+                    &[
+                        candidate("现场'02", "现场'02/現場.flac"),
+                        candidate("Album", "Album/CD1/a.flac"),
+                    ],
+                )
+                .await
+        },
+    );
+    left?;
+    right?;
+    assert_eq!(reopened.next_archive_group(id, None).await?, None);
+    assert!(
+        reopened
+            .save_archive_group_intent(id, "", "unsealed")
+            .await
+            .is_err()
+    );
+    store.seal_archive_inputs(id).await?;
+    reopened.seal_archive_inputs(id).await?;
+    assert!(reopened.archive_inputs_sealed(id).await?);
+    assert!(
+        store
+            .add_archive_inputs(id, &[candidate("new", "new/song.flac")])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reopened.next_archive_group(id, None).await?.as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        reopened.next_archive_group(id, Some("")).await?.as_deref(),
+        Some("Album")
+    );
+    assert_eq!(
+        reopened
+            .next_archive_group(id, Some("Album"))
+            .await?
+            .as_deref(),
+        Some("现场'02")
+    );
+    assert_eq!(
+        reopened.next_archive_group(id, Some("现场'02")).await?,
+        None
+    );
+    assert_eq!(
+        reopened.archive_group_paths(id, "Album").await?,
+        ["Album/CD1/a.flac", "Album/CD2/é.flac"]
+    );
+    store
+        .save_archive_group_intent(id, "Album", "planned")
+        .await?;
+    store
+        .save_archive_group_intent(id, "Album", "renamed")
+        .await?;
+    store
+        .save_archive_group_intent(id, "", "root group")
+        .await?;
+    store
+        .save_intent(id, "Album", "distinct alias intent")
+        .await?;
+
+    let restarted = Store::connect(url).await?;
+    assert_eq!(
+        restarted
+            .archive_group_intent(id, "Album")
+            .await?
+            .as_deref(),
+        Some("renamed")
+    );
+    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
+    store.set_status(id, JobStatus::Running, None).await?;
+    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
+    store.set_status(id, JobStatus::Completed, None).await?;
+    assert_eq!(
+        restarted.next_archive_repair("other-root", None).await?,
+        None
+    );
+    assert_eq!(
+        restarted.next_archive_repair(root, None).await?,
+        Some((id.into(), "".into(), "root group".into()))
+    );
+    assert_eq!(
+        restarted.next_archive_repair(root, Some((id, ""))).await?,
+        Some((id.into(), "Album".into(), "renamed".into()))
+    );
+    assert_eq!(
+        restarted
+            .next_archive_repair(root, Some((id, "Album")))
+            .await?,
+        None
+    );
+
+    let path = "Album/CD1/a.flac";
+    let mut pending = JobItem::failed(path.into(), "album_archive_pending");
+    pending.actual_path = "Archive/Album/CD1/a.flac".into();
+    store.put_item(id, &pending).await?;
+    assert!(!restarted.has_final_archive_item(id, path).await?);
+    pending.reason = Some("album_link_pending".into());
+    store.put_item(id, &pending).await?;
+    assert!(restarted.has_final_archive_item(id, path).await?);
+    assert!(
+        !restarted
+            .has_final_archive_item(id, &pending.actual_path)
+            .await?
+    );
+    pending.reason = None;
+    pending.status = ItemStatus::Updated;
+    store.put_item(id, &pending).await?;
+    assert!(restarted.has_final_archive_item(id, path).await?);
+
+    restarted.finish_archive_group(id, "Album").await?;
+    restarted.finish_archive_group(id, "Album").await?;
+    assert!(store.archive_group_paths(id, "Album").await?.is_empty());
+    assert_eq!(store.archive_group_intent(id, "Album").await?, None);
+    assert!(
+        store
+            .save_archive_group_intent(id, "Album", "late")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.next_intent(id, None).await?,
+        Some(("Album".into(), "distinct alias intent".into()))
+    );
+    assert_eq!(
+        restarted.file_intent(id, "Album").await?.as_deref(),
+        Some("distinct alias intent")
+    );
+    assert_eq!(restarted.file_intent(id, "album").await?, None);
+    assert_eq!(restarted.file_intent("legacy", "Album").await?, None);
+    assert_eq!(store.archive_group_paths(id, "").await?, ["root.flac"]);
+    store.finish_archive_group(id, "").await?;
+    store.finish_archive_group(id, "现场'02").await?;
+    assert_eq!(restarted.next_archive_group(id, None).await?, None);
+    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
+    assert!(restarted.archive_inputs_sealed(id).await?);
+
+    let mut raced = archive;
+    raced.id = "archive-seal-race".into();
+    raced.status = JobStatus::Completed;
+    store.create_scoped(&raced, root).await?;
+    let (added, sealed) = tokio::join!(
+        async {
+            store
+                .add_archive_inputs(&raced.id, &[candidate("", "raced.flac")])
+                .await
+        },
+        reopened.seal_archive_inputs(&raced.id),
+    );
+    sealed?;
+    assert_eq!(
+        restarted
+            .next_archive_group(&raced.id, None)
+            .await?
+            .is_some(),
+        added.is_ok()
+    );
     Ok(())
 }
 
@@ -758,6 +1069,147 @@ async fn album_directory_contract(url: &str, store: &Store) -> Result<()> {
             .await?
             .as_deref(),
         Some("Albums/现场'S LIVE")
+    );
+    Ok(())
+}
+
+async fn album_directory_relocation_contract(store: &Store) -> Result<()> {
+    let root = "relocation-root";
+    let release = "release-live";
+    let old = "Albums/Live";
+    let target = "Archive/Artist/Live";
+    let normalized = "archive/artist/live";
+
+    // An ordinary archive neither needs nor creates a grouping reservation.
+    assert!(
+        store
+            .can_relocate_album_directory(root, old, "Archive", release, target, normalized)
+            .await?
+    );
+    assert!(
+        store
+            .relocate_album_directory(root, old, "Archive", release, target, normalized)
+            .await?
+    );
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Archive", release)
+            .await?,
+        None
+    );
+
+    for (destination, key, directory, normalized_path) in [
+        ("Albums", release, old, "albums/live"),
+        ("Other", release, "Other/Live", "other/live"),
+        ("Blocked", release, "Blocked/Elsewhere", "blocked/elsewhere"),
+        ("Foreign", "foreign-release", "Foreign/Live", "foreign/live"),
+    ] {
+        assert_eq!(
+            store
+                .album_directory(root, destination, key, directory, normalized_path)
+                .await?
+                .as_deref(),
+            Some(directory)
+        );
+    }
+    // A reservation under either unique key blocks preflight and relocation.
+    for (destination, directory, normalized_path) in [
+        ("Blocked", "Blocked/Live", "blocked/live"),
+        ("Foreign", "Foreign/LIVE", "foreign/live"),
+    ] {
+        for prior in [old, "Plain/Live"] {
+            assert!(
+                !store
+                    .can_relocate_album_directory(
+                        root,
+                        prior,
+                        destination,
+                        release,
+                        directory,
+                        normalized_path
+                    )
+                    .await?
+            );
+            assert!(
+                !store
+                    .relocate_album_directory(
+                        root,
+                        prior,
+                        destination,
+                        release,
+                        directory,
+                        normalized_path
+                    )
+                    .await?
+            );
+        }
+    }
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Albums", release)
+            .await?
+            .as_deref(),
+        Some(old)
+    );
+    for _ in 0..2 {
+        assert!(
+            store
+                .can_relocate_album_directory(root, old, "Archive", release, target, normalized)
+                .await?
+        );
+        assert!(
+            store
+                .relocate_album_directory(root, old, "Archive", release, target, normalized)
+                .await?
+        );
+    }
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Albums", release)
+            .await?,
+        None
+    );
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Other", release)
+            .await?
+            .as_deref(),
+        Some("Other/Live")
+    );
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Archive", release)
+            .await?
+            .as_deref(),
+        Some(target)
+    );
+    assert_eq!(
+        store
+            .album_directory(root, "Albums", "new-release", old, "albums/live")
+            .await?
+            .as_deref(),
+        Some(old)
+    );
+
+    let moved_within_destination = "Archive/New Artist/Live";
+    assert!(
+        store
+            .relocate_album_directory(
+                root,
+                target,
+                "Archive",
+                release,
+                moved_within_destination,
+                "archive/new artist/live",
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Archive", release)
+            .await?
+            .as_deref(),
+        Some(moved_within_destination)
     );
     Ok(())
 }
@@ -1439,8 +1891,10 @@ async fn storage_contract() -> Result<()> {
     tag_contract(url, &store, &mut fixture).await?;
     archive_contract(url, &store).await?;
     group_albums_contract(url, &store).await?;
+    archive_albums_contract(url, &store).await?;
     managed_links_contract(url, &store).await?;
     album_directory_contract(url, &store).await?;
+    album_directory_relocation_contract(&store).await?;
     item_contract(url, &store, &mut fixture).await?;
     concurrency_contract(&store).await?;
     source_queue_contract(url, &store).await?;

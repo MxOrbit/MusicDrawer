@@ -1,0 +1,552 @@
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, symlink},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use lofty::{
+    config::WriteOptions,
+    id3::v2::Id3v2Tag,
+    prelude::{Accessor, TagExt},
+    tag::{ItemKey, Tag, TagType},
+};
+use musicdrawer::{
+    application::Application,
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        sources::Trigger,
+    },
+    http::router,
+    infrastructure::{providers::Providers, storage::Store},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    app: Router,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let parent = temp.path().canonicalize()?;
+        let root = parent.join("Music");
+        for directory in ["Inbox", "Library", "Grouped", "Extras"] {
+            fs::create_dir_all(root.join(directory))?;
+        }
+        let url = format!("sqlite://{}", parent.join("jobs.db").display());
+        let app = router(
+            Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+            parent.join("web"),
+        );
+        Ok(Self {
+            _temp: temp,
+            root,
+            app,
+        })
+    }
+
+    async fn request(&self, method: &str, path: &str, body: Value) -> Result<(StatusCode, Value)> {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
+    async fn submit(&self, body: Value) -> Result<(Job, Vec<JobItem>)> {
+        let (status, response) = self.request("POST", "/api/jobs", body).await?;
+        ensure!(
+            status == StatusCode::ACCEPTED,
+            "submit: {status} {response}"
+        );
+        self.finish(&serde_json::from_value::<Job>(response)?.id)
+            .await
+    }
+
+    async fn finish(&self, id: &str) -> Result<(Job, Vec<JobItem>)> {
+        let path = format!("/api/jobs/{id}");
+        let job = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let (status, body) = self.request("GET", &path, Value::Null).await?;
+                ensure!(status == StatusCode::OK, "get job: {status} {body}");
+                let job: Job = serde_json::from_value(body)?;
+                if job.status.is_terminal() {
+                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                    return Ok(job);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        let (status, body) = self
+            .request("GET", &format!("{path}/items"), Value::Null)
+            .await?;
+        ensure!(status == StatusCode::OK, "get items: {status} {body}");
+        Ok((job, serde_json::from_value(body)?))
+    }
+}
+
+const RELEASE: &str = "00000000-0000-4000-8000-000000000001";
+const OTHER_RELEASE: &str = "00000000-0000-4000-8000-000000000002";
+const FIRST_DISC: &str = "Searching/CD1/Original one.wav";
+const SECOND_DISC: &str = "Searching/Disc 02/02-original.WAV";
+
+fn write_wav(path: &Path) -> Result<()> {
+    fs::create_dir_all(path.parent().context("WAV parent")?)?;
+    // Mono 8 kHz PCM with eight silent samples.
+    fs::write(
+        path,
+        b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
+          data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    )?;
+    Ok(())
+}
+
+fn track(path: &Path, album: &str, disc: u32, release: &str) -> Result<()> {
+    write_wav(path)?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title(format!("Song {disc}"));
+    tag.set_artist("Track Artist".into());
+    tag.set_album(album.into());
+    tag.insert_text(ItemKey::AlbumArtist, "Album Artist".into());
+    tag.set_disk(disc);
+    tag.set_track(1);
+    let mut id3 = Id3v2Tag::from(tag);
+    id3.insert_user_text("MusicBrainz Album Id".into(), release.into());
+    id3.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+fn multi_disc(root: &Path) -> Result<()> {
+    track(&root.join("Inbox").join(FIRST_DISC), "Record", 1, RELEASE)?;
+    track(&root.join("Inbox").join(SECOND_DISC), "Record", 2, RELEASE)
+}
+
+fn archive(directory: &str) -> Value {
+    json!({
+        "kind":"archive_albums",
+        "directory":directory,
+        "archive_albums":{"destination":"Library"}
+    })
+}
+
+fn row<'a>(rows: &'a [JobItem], path: &str) -> &'a JobItem {
+    rows.iter()
+        .find(|item| item.path == path)
+        .unwrap_or_else(|| panic!("missing result for {path}: {rows:?}"))
+}
+
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let meta = fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[tokio::test]
+async fn explicit_full_release_moves_directory_and_sidecars_then_repeats_in_place() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    multi_disc(root)?;
+    let source = root.join("Inbox/Searching");
+    let attachments: [(&str, &[u8]); 4] = [
+        ("cover.jpg", b"cover bytes"),
+        ("folder.png", b"alternate cover bytes"),
+        ("booklet.pdf", b"%PDF-1.4\nbooklet bytes"),
+        ("CD1/Original one.lrc", b"[00:00.10]lyrics"),
+    ];
+    for (name, bytes) in attachments {
+        fs::write(source.join(name), bytes)?;
+    }
+    let directory_identity = identity(&source)?;
+    let sources = [FIRST_DISC, SECOND_DISC].map(|p| format!("Inbox/{p}"));
+    let bytes = sources
+        .iter()
+        .map(|p| fs::read(root.join(p)))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut request = archive("Inbox");
+    request["selection"] = json!({"mode":"paths","paths":sources});
+
+    let (job, rows) = fixture.submit(request).await?;
+    assert_eq!(job.kind, JobKind::ArchiveAlbums);
+    let options = job
+        .archive_albums
+        .context("durable archive album options")?;
+    assert_eq!(options.destination, "Library");
+    assert_eq!(options.directory_template, "{album_artist}/{album}");
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (2, 0, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 2);
+    let target = root.join("Library/Album Artist/Record");
+    assert!(!source.exists());
+    assert_eq!(identity(&target)?, directory_identity);
+    for (path, content) in sources.iter().zip(bytes) {
+        let item = row(&rows, path);
+        let relative = path.strip_prefix("Inbox/Searching/").unwrap();
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(
+            item.actual_path,
+            format!("Library/Album Artist/Record/{relative}")
+        );
+        assert_eq!(fs::read(target.join(relative))?, content);
+    }
+    for (name, bytes) in attachments {
+        assert_eq!(fs::read(target.join(name))?, bytes);
+    }
+
+    let (repeat, rows) = fixture.submit(archive("Library")).await?;
+    assert_eq!(
+        (
+            repeat.updated,
+            repeat.unchanged,
+            repeat.skipped,
+            repeat.failed
+        ),
+        (0, 2, 0, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|item| item.path == item.actual_path && item.reason.is_none())
+    );
+    assert_eq!(identity(&target)?, directory_identity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disc_scope_and_explicit_partial_selection_skip_and_allow_a_complete_neighbor() -> Result<()>
+{
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    multi_disc(root)?;
+    let first = format!("Inbox/{FIRST_DISC}");
+    let second = format!("Inbox/{SECOND_DISC}");
+    let sources = [&first, &second];
+    let bytes = [fs::read(root.join(&first))?, fs::read(root.join(&second))?];
+    let neighbor = "Inbox/ZZ Neighbor/song.wav";
+    track(&root.join(neighbor), "Neighbor Record", 1, OTHER_RELEASE)?;
+
+    let (job, rows) = fixture.submit(archive("Inbox/Searching/CD1")).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (0, 1, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        row(&rows, &first).reason.as_deref(),
+        Some("album_partial_selection")
+    );
+    assert_eq!(row(&rows, &first).actual_path, first);
+
+    let mut request = archive("Inbox");
+    request["selection"] = json!({"mode":"paths","paths":[first, neighbor]});
+    let (job, rows) = fixture.submit(request).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 1, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        row(&rows, &first).reason.as_deref(),
+        Some("album_partial_selection")
+    );
+    assert_eq!(
+        row(&rows, neighbor).actual_path,
+        "Library/Album Artist/Neighbor Record/song.wav"
+    );
+    assert!(root.join(&row(&rows, neighbor).actual_path).is_file());
+    assert!(!root.join("Inbox/ZZ Neighbor").exists());
+    assert!(!root.join("Library/Album Artist/Record").exists());
+    for (path, content) in sources.into_iter().zip(bytes) {
+        assert_eq!(fs::read(root.join(path))?, content);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    let occupied = "Inbox/Occupied/song.wav";
+    let first = "Inbox/Mixed/first.wav";
+    let second = "Inbox/Mixed/second.wav";
+    track(&root.join(occupied), "Existing", 1, RELEASE)?;
+    track(&root.join(first), "Same Album Labels", 1, RELEASE)?;
+    track(&root.join(second), "Same Album Labels", 1, OTHER_RELEASE)?;
+    let target = root.join("Library/Album Artist/Existing");
+    fs::create_dir_all(&target)?;
+    // A plain rename can replace an empty directory; no-replace must preserve it.
+    let occupied_identity = identity(&target)?;
+    let paths = [occupied, first, second];
+    let bytes = paths
+        .iter()
+        .map(|p| fs::read(root.join(p)))
+        .collect::<std::io::Result<Vec<_>>>()?;
+
+    let (job, rows) = fixture.submit(archive("Inbox")).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (0, 3, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        row(&rows, occupied).reason.as_deref(),
+        Some("destination_exists")
+    );
+    for path in [first, second] {
+        assert_eq!(
+            row(&rows, path).reason.as_deref(),
+            Some("album_mixed_releases")
+        );
+    }
+    for (path, content) in paths.into_iter().zip(bytes) {
+        assert_eq!(row(&rows, path).actual_path, path);
+        assert_eq!(fs::read(root.join(path))?, content);
+    }
+    assert_eq!(identity(&target)?, occupied_identity);
+    assert_eq!(fs::read_dir(&target)?.count(), 0);
+    assert!(!root.join("Library/Album Artist/Same Album Labels").exists());
+
+    fs::remove_dir(&target)?;
+    let source_identity = identity(&root.join("Inbox/Occupied"))?;
+    let (retry, rows) = fixture.submit(archive("Inbox")).await?;
+    assert_eq!(
+        (retry.updated, retry.skipped, retry.failed),
+        (1, 2, 0),
+        "{rows:?}"
+    );
+    assert_eq!(row(&rows, occupied).status, ItemStatus::Updated);
+    assert_eq!(identity(&target)?, source_identity);
+    assert!(!root.join("Inbox/Occupied").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_album_tags_feed_a_followup_tag_job() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let missing = "Inbox/No Tags/untagged.wav";
+    write_wav(&fixture.root.join(missing))?;
+    let skipped = "Inbox/Blocked/second.wav";
+    track(&fixture.root.join(skipped), "Blocked", 1, RELEASE)?;
+    fs::create_dir_all(fixture.root.join("Library/Album Artist/Blocked"))?;
+
+    let (job, rows) = fixture.submit(archive("Inbox")).await?;
+    assert_eq!(
+        (job.missing_tags, job.skipped, job.failed),
+        (1, 2, 0),
+        "{rows:?}"
+    );
+    let item = row(&rows, missing);
+    assert_eq!(item.reason.as_deref(), Some("missing_tags"));
+    assert!(item.missing.iter().any(|field| field == "album"));
+
+    let (tag, rows) = fixture
+        .submit(json!({"kind":"tag","selection":{"mode":"missing_tags","job_id":job.id}}))
+        .await?;
+    assert_eq!(tag.directory, "Inbox");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, missing);
+    Ok(())
+}
+
+#[tokio::test]
+async fn existing_managed_external_alias_follows_the_archived_release() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    track(&root.join("Inbox/song.wav"), "Record", 1, RELEASE)?;
+    let (grouped, rows) = fixture
+        .submit(json!({
+            "kind":"group_albums",
+            "directory":"Inbox",
+            "group_albums":{"destination":"Grouped","link_other_releases":true,"additional_directory":"Extras"}
+        }))
+        .await?;
+    assert_eq!((grouped.updated, grouped.failed), (1, 0), "{rows:?}");
+    let original = row(&rows, "Inbox/song.wav");
+    assert_eq!(original.links, ["Extras/Song 1.wav"]);
+    let alias = root.join(&original.links[0]);
+    let before = fs::read_link(&alias)?;
+    assert!(before.is_relative());
+    let old_path = root.join(&original.actual_path);
+    let old_folder = old_path.parent().context("original grouping folder")?;
+    assert_eq!(alias.canonicalize()?, old_path);
+    let audio = fs::read(&alias)?;
+
+    let (job, rows) = fixture.submit(archive("Grouped")).await?;
+    assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
+    let archived = row(&rows, &original.actual_path);
+    assert_eq!(
+        archived.actual_path,
+        "Library/Album Artist/Record/1-01 - Song 1.wav"
+    );
+    assert!(!old_folder.exists());
+    let after = fs::read_link(&alias)?;
+    assert!(after.is_relative());
+    assert_ne!(before, after);
+    assert_eq!(alias.canonicalize()?, root.join(&archived.actual_path));
+    assert_eq!(fs::read(&alias)?, audio);
+
+    track(&root.join("Inbox/later.wav"), "Record", 2, RELEASE)?;
+    let (added, rows) = fixture
+        .submit(json!({
+            "kind":"group_albums",
+            "directory":"Inbox",
+            "group_albums":{"destination":"Library"}
+        }))
+        .await?;
+    assert_eq!((added.updated, added.failed), (1, 0), "{rows:?}");
+    assert_eq!(
+        row(&rows, "Inbox/later.wav").actual_path,
+        "Library/Album Artist/Record/2-01 - Song 2.wav"
+    );
+    assert_eq!(fs::read_dir(root.join("Library"))?.count(), 1);
+
+    track(
+        &root.join("Inbox/revised.wav"),
+        "Revised Record",
+        3,
+        RELEASE,
+    )?;
+    let (added, rows) = fixture
+        .submit(json!({
+            "kind":"group_albums",
+            "directory":"Inbox",
+            "group_albums":{"destination":"Grouped"}
+        }))
+        .await?;
+    assert_eq!((added.updated, added.failed), (1, 0), "{rows:?}");
+    assert_eq!(
+        row(&rows, "Inbox/revised.wav").actual_path,
+        "Grouped/Revised Record - Album Artist/3-01 - Song 3.wav"
+    );
+    assert!(!old_folder.exists());
+    assert_eq!(alias.canonicalize()?, root.join(&archived.actual_path));
+    Ok(())
+}
+
+#[tokio::test]
+async fn validates_job_payload_and_persists_source_action_on_create_and_update() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    symlink("Library", root.join("Library Alias"))?;
+    for (body, code) in [
+        (json!({"kind":"archive_albums"}), "invalid_job"),
+        (
+            json!({"kind":"scan","archive_albums":{"destination":"Library"}}),
+            "invalid_job",
+        ),
+        (
+            json!({"kind":"archive_albums","archive_albums":{"destination":"Library","directory_template":"{track}"}}),
+            "invalid_template",
+        ),
+        (
+            json!({"kind":"archive_albums","archive_albums":{"destination":"Missing"}}),
+            "directory_unavailable",
+        ),
+        (
+            json!({"kind":"archive_albums","archive_albums":{"destination":"Library Alias"}}),
+            "directory_unavailable",
+        ),
+        (
+            json!({"kind":"archive_albums","directory":"Inbox","archive_albums":{"destination":"Library"},"selection":{"mode":"paths","paths":["Library/extra.wav"]}}),
+            "invalid_selection",
+        ),
+        (
+            json!({"kind":"archive_albums","archive_albums":{"destination":"Library"},"selection":{"mode":"missing_tags","job_id":"any"}}),
+            "invalid_selection",
+        ),
+    ] {
+        assert_eq!(
+            fixture.request("POST", "/api/jobs", body).await?,
+            (StatusCode::BAD_REQUEST, json!({"code":code}))
+        );
+    }
+
+    let mut config = json!({
+        "directory":"Inbox",
+        "action":{"kind":"archive_albums","archive_albums":{"destination":"Library"}}
+    });
+    let mut malformed = config.clone();
+    malformed["action"] = json!({"kind":"archive_albums"});
+    assert_eq!(
+        fixture.request("POST", "/api/sources", malformed).await?,
+        (StatusCode::BAD_REQUEST, json!({"code":"invalid_source"}))
+    );
+    let (status, source) = fixture
+        .request("POST", "/api/sources", config.clone())
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{source}");
+    assert_eq!(source["config"]["action"]["kind"], "archive_albums");
+    assert_eq!(
+        source["config"]["action"]["archive_albums"]["directory_template"],
+        "{album_artist}/{album}"
+    );
+    let id = source["id"].as_str().context("source id")?;
+    let path = format!("/api/sources/{id}");
+    let scan = format!("{path}/scan");
+
+    config["action"]["archive_albums"]["directory_template"] = json!("../{album}");
+    assert_eq!(
+        fixture.request("PUT", &path, config.clone()).await?,
+        (StatusCode::BAD_REQUEST, json!({"code":"invalid_template"}))
+    );
+    config["action"]["archive_albums"]["directory_template"] = json!("Saved/{album}");
+    let (status, source) = fixture.request("PUT", &path, config).await?;
+    assert_eq!(status, StatusCode::OK, "{source}");
+    assert_eq!(
+        source["config"]["action"]["archive_albums"]["directory_template"],
+        "Saved/{album}"
+    );
+
+    fs::remove_dir(root.join("Library"))?;
+    assert_eq!(
+        fixture.request("POST", &scan, Value::Null).await?,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"code":"directory_unavailable"})
+        )
+    );
+    fs::create_dir(root.join("Library"))?;
+    let input = "Inbox/Unsorted/song.wav";
+    track(&root.join(input), "Source Record", 1, RELEASE)?;
+    let (status, response) = fixture.request("POST", &scan, Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{response}");
+    let queued: Job = serde_json::from_value(response)?;
+    assert_eq!(queued.kind, JobKind::ArchiveAlbums);
+    let origin = queued.origin.context("source job origin")?;
+    assert_eq!(origin.source_id, id);
+    assert_eq!(origin.trigger, Trigger::Manual);
+    let (job, rows) = fixture.finish(&queued.id).await?;
+    assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
+    assert_eq!(
+        row(&rows, input).actual_path,
+        "Library/Saved/Source Record/song.wav"
+    );
+    assert!(root.join(&row(&rows, input).actual_path).is_file());
+    assert!(!root.join("Inbox/Unsorted").exists());
+    Ok(())
+}

@@ -29,7 +29,7 @@ function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
   if (kind === 'scan' && status === 'unchanged') {
     return 'read';
   }
-  if (kind === 'archive_tracks' && status === 'updated') {
+  if ((kind === 'archive_tracks' || kind === 'archive_albums') && status === 'updated') {
     return 'moved';
   }
   if (kind === 'group_albums' && status === 'updated') {

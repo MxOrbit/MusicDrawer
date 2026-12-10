@@ -46,7 +46,11 @@ export type ArchiveTemplateError =
 const PLACEHOLDER_PATTERN = /\{([^{}]*)\}/g;
 const UNSAFE_CHARACTERS = /[\u0000-\u001f\u007f:*?"<>|]/;
 
-function validateComponent(component: string, onEmpty: ArchiveTemplateError): ArchiveTemplateError | null {
+function validateComponent(
+  component: string,
+  onEmpty: ArchiveTemplateError,
+  fields: readonly string[],
+): ArchiveTemplateError | null {
   if (/^[\s.]*$/.test(component)) {
     return onEmpty;
   }
@@ -55,7 +59,7 @@ function validateComponent(component: string, onEmpty: ArchiveTemplateError): Ar
   }
   for (const match of component.matchAll(PLACEHOLDER_PATTERN)) {
     const field = match[1] ?? '';
-    if (!(ARCHIVE_FIELDS as readonly string[]).includes(field)) {
+    if (!fields.includes(field)) {
       return { code: 'unknownField', field: `{${field}}` };
     }
   }
@@ -68,12 +72,13 @@ function literalByteLength(component: string): number {
   return new TextEncoder().encode(literal).length;
 }
 
-export function validateFolderTemplate(template: string): ArchiveTemplateError | null {
+/** Checks a slash-separated folder template. Only the listed fields are accepted. */
+export function validateFolderTemplate(template: string, fields: readonly string[] = ARCHIVE_FIELDS): ArchiveTemplateError | null {
   if (template.includes('\\')) {
     return { code: 'pathSeparator' };
   }
   for (const component of template.split('/')) {
-    const error = validateComponent(component, template.trim() === '' ? { code: 'empty' } : { code: 'invalidFolder' });
+    const error = validateComponent(component, template.trim() === '' ? { code: 'empty' } : { code: 'invalidFolder' }, fields);
     if (error !== null) {
       return error;
     }
@@ -88,7 +93,7 @@ export function validateFilenameTemplate(template: string): ArchiveTemplateError
   if (/[/\\]/.test(template)) {
     return { code: 'pathSeparator' };
   }
-  return validateComponent(template, { code: 'empty' });
+  return validateComponent(template, { code: 'empty' }, ARCHIVE_FIELDS);
 }
 
 export interface ArchiveFormErrors {

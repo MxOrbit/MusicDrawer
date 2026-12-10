@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 
 use super::{
     jobs::RenameOptions,
-    organization::{ArchiveOptions, GroupAlbumsOptions},
+    organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
     tagging::TaggingOptions,
 };
 
@@ -107,6 +107,9 @@ pub enum SourceAction {
     },
     GroupAlbums {
         group_albums: GroupAlbumsOptions,
+    },
+    ArchiveAlbums {
+        archive_albums: ArchiveAlbumsOptions,
     },
     ArchiveTracks {
         archive: ArchiveOptions,

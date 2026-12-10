@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct DirectoryId {
     pub(super) device: u64,
-    inode: u64,
+    pub(super) inode: u64,
 }
 
 pub(crate) struct PinnedDirectory {

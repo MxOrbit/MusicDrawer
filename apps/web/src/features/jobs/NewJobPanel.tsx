@@ -7,6 +7,9 @@ import type { Job, JobKind } from '../../api/types';
 import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
 import { isGroupAlbumsFormValid, toGroupAlbumsOptions } from '../albums/options';
 import { useGroupAlbumsForm } from '../albums/useGroupAlbumsForm';
+import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
+import { isArchiveAlbumsFormValid, toArchiveAlbumsOptions } from '../albumArchive/options';
+import { useArchiveAlbumsForm } from '../albumArchive/useArchiveAlbumsForm';
 import { ArchiveFields } from '../archive/ArchiveFields';
 import { isArchiveFormValid, toArchiveOptions } from '../archive/options';
 import { useArchiveForm } from '../archive/useArchiveForm';
@@ -36,6 +39,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
   });
   const [taggingOptions, setTaggingOptions] = useTaggingOptions();
   const [archiveForm, setArchiveForm] = useArchiveForm();
+  const [archiveAlbumsForm, setArchiveAlbumsForm] = useArchiveAlbumsForm();
   const [groupAlbumsForm, setGroupAlbumsForm, forgetAdditionalDirectory] = useGroupAlbumsForm();
   const templateErrors = getTemplateErrors(templates);
   const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
@@ -57,6 +61,9 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     if (kind === 'group_albums' && !isGroupAlbumsFormValid(groupAlbumsForm)) {
       return;
     }
+    if (kind === 'archive_albums' && !isArchiveAlbumsFormValid(archiveAlbumsForm)) {
+      return;
+    }
     createJob.mutate({
       kind,
       directory,
@@ -65,6 +72,10 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
       archive:
         kind === 'archive_tracks' && archiveForm.destination !== null
           ? toArchiveOptions({ ...archiveForm, destination: archiveForm.destination })
+          : undefined,
+      archive_albums:
+        kind === 'archive_albums' && archiveAlbumsForm.destination !== null
+          ? toArchiveAlbumsOptions({ ...archiveAlbumsForm, destination: archiveAlbumsForm.destination })
           : undefined,
       group_albums:
         kind === 'group_albums' && groupAlbumsForm.destination !== null
@@ -98,6 +109,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
                 { value: 'tag', label: t('jobKind.tag') },
                 { value: 'archive_tracks', label: t('jobKind.archive_tracks') },
                 { value: 'group_albums', label: t('jobKind.group_albums') },
+                { value: 'archive_albums', label: t('jobKind.archive_albums') },
               ]}
             />
             <Text size="xs" c="dimmed">
@@ -108,7 +120,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
           <Group gap="xs" align="flex-end" wrap="nowrap">
             <TextInput
               flex={1}
-              label={kind === 'archive_tracks' || kind === 'group_albums' ? t('newJob.sourceDirectory') : t('newJob.directory')}
+              label={kind === 'archive_tracks' || kind === 'group_albums' || kind === 'archive_albums' ? t('newJob.sourceDirectory') : t('newJob.directory')}
               value={directory === '' ? t('directoryPicker.root') : `/${directory}`}
               readOnly
               classNames={{ input: classes.pathInput }}
@@ -136,6 +148,10 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
 
           {kind === 'archive_tracks' ? (
             <ArchiveFields value={archiveForm} onChange={setArchiveForm} showErrors={attempted} />
+          ) : null}
+
+          {kind === 'archive_albums' ? (
+            <ArchiveAlbumsFields value={archiveAlbumsForm} onChange={setArchiveAlbumsForm} showErrors={attempted} />
           ) : null}
 
           {kind === 'group_albums' ? (

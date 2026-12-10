@@ -1,5 +1,5 @@
 use crate::domain::media::Media;
-use crate::domain::organization::{ArchiveOptions, GroupAlbumsOptions};
+use crate::domain::organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions};
 use crate::domain::tagging::TaggingOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -11,6 +11,7 @@ pub enum JobKind {
     Rename,
     Tag,
     ArchiveTracks,
+    ArchiveAlbums,
     GroupAlbums,
 }
 
@@ -71,6 +72,8 @@ pub struct Job {
     pub tagging: TaggingOptions,
     #[serde(default)]
     pub archive: Option<ArchiveOptions>,
+    #[serde(default)]
+    pub archive_albums: Option<ArchiveAlbumsOptions>,
     #[serde(default)]
     pub group_albums: Option<GroupAlbumsOptions>,
     #[serde(default)]

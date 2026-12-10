@@ -16,8 +16,8 @@ use crate::{
 };
 
 use super::{
-    ApiError, ErrorBody, internal, require_directory, validate_archive, validate_group_albums,
-    validate_rename_options,
+    ApiError, ErrorBody, internal, require_directory, validate_archive, validate_archive_albums,
+    validate_group_albums, validate_rename_options,
 };
 
 pub(super) fn routes() -> Router<Application> {
@@ -165,6 +165,9 @@ async fn validate_directories_and_action(
         SourceAction::ArchiveTracks { archive } => validate_archive(app, archive).await,
         SourceAction::GroupAlbums { group_albums } => {
             validate_group_albums(app, group_albums).await
+        }
+        SourceAction::ArchiveAlbums { archive_albums } => {
+            validate_archive_albums(app, archive_albums).await
         }
     }
 }

@@ -19,10 +19,11 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 256;
-const QUIET_TIME: Duration = Duration::from_secs(2);
+pub(super) const QUIET_TIME: Duration = Duration::from_secs(2);
 
 fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
     let kind = match source.config.action {
+        SourceAction::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
         SourceAction::Scan => JobKind::Scan,
         SourceAction::GroupAlbums { .. } => JobKind::GroupAlbums,
         SourceAction::Tag { .. } => JobKind::Tag,
@@ -31,6 +32,9 @@ fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
     };
     let mut job = queued(kind, source.config.directory.clone())?;
     match &source.config.action {
+        SourceAction::ArchiveAlbums { archive_albums } => {
+            job.archive_albums = Some(archive_albums.clone())
+        }
         SourceAction::Scan => (),
         SourceAction::GroupAlbums { group_albums } => job.group_albums = Some(group_albums.clone()),
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
@@ -97,7 +101,7 @@ impl Application {
     // Capture bounded pages of versions before running the saved action. The
     // durable claims double as the restart cursor and the second observation
     // happens after a single quiet period for the entire directory.
-    pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
+    pub(super) async fn capture_source_versions(&self, job: &Job) -> Result<Result<()>> {
         let key = self
             .store
             .root_key(&job.id)
@@ -130,6 +134,11 @@ impl Application {
         if !page.is_empty() {
             self.store.claim_source_page(job, &key, &page).await?;
         }
+        Ok(walked)
+    }
+
+    pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
+        let walked = self.capture_source_versions(job).await?;
         let mut after = None;
         loop {
             let paths = self

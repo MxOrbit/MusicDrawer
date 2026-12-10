@@ -67,8 +67,8 @@ macro_rules! insert_job {
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, options, created_at, status, reason, root_key,
-                tagging, selection, archive, origin, group_albums
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                tagging, selection, archive, origin, group_albums, archive_albums
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(&job.id)
         .bind(match job.kind {
@@ -77,6 +77,7 @@ macro_rules! insert_job {
             JobKind::Tag => "tag",
             JobKind::ArchiveTracks => "archive_tracks",
             JobKind::GroupAlbums => "group_albums",
+            JobKind::ArchiveAlbums => "archive_albums",
         })
         .bind(&job.directory)
         .bind(serde_json::to_string(&job.options)?)
@@ -104,6 +105,12 @@ macro_rules! insert_job {
                 .map(serde_json::to_string)
                 .transpose()?,
         )
+        .bind(
+            job.archive_albums
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
         .execute($conn)
         .await?;
     }};
@@ -120,6 +127,7 @@ macro_rules! delete_intent {
 }
 
 mod album_directories;
+mod archive_albums;
 mod managed_links;
 mod sources;
 
@@ -165,7 +173,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<Job>> {
         self.read_jobs(
-            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums,
+            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums,
                     CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs ORDER BY created_at DESC, id DESC LIMIT 100",
@@ -196,7 +204,7 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums,
+            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums,
                     CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs WHERE id = $1",
@@ -319,6 +327,21 @@ impl Store {
         })
     }
 
+    pub async fn file_intent(&self, id: &str, path: &str) -> Result<Option<String>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let payload = sqlx::query_scalar(
+                "SELECT payload FROM file_intents WHERE job_id = $1 AND path = $2",
+            )
+            .bind(id)
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(payload)
+        })
+    }
+
     /// Read at most one intent, starting strictly after the optional path cursor.
     pub async fn next_intent(
         &self,
@@ -384,6 +407,7 @@ where
     let archive: Option<&str> = row.try_get("archive")?;
     let origin: Option<&str> = row.try_get("origin")?;
     let group_albums: Option<&str> = row.try_get("group_albums")?;
+    let archive_albums: Option<&str> = row.try_get("archive_albums")?;
     Ok(Job {
         id: row.try_get("id")?,
         kind: enum_value(row.try_get("kind")?)?,
@@ -397,6 +421,7 @@ where
         archive: archive.map(serde_json::from_str).transpose()?,
         origin: origin.map(serde_json::from_str).transpose()?,
         group_albums: group_albums.map(serde_json::from_str).transpose()?,
+        archive_albums: archive_albums.map(serde_json::from_str).transpose()?,
         created_at: row.try_get("created_at")?,
         status: enum_value(row.try_get("status")?)?,
         reason: row.try_get("reason")?,

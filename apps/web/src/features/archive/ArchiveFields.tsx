@@ -30,7 +30,7 @@ interface TemplateInputProps {
   onChange: (value: string) => void;
 }
 
-function TemplateInput({ label, value, fields, error, onChange }: TemplateInputProps) {
+export function TemplateInput({ label, value, fields, error, onChange }: TemplateInputProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
 

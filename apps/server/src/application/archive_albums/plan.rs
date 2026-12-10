@@ -1,0 +1,152 @@
+use std::{collections::BTreeMap, path::Path};
+
+use super::{Member, SavedAlbum};
+use crate::{
+    domain::{
+        jobs::{ItemStatus, JobItem},
+        organization::{
+            ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrackError, album_root_for,
+            archive_albums_target, archive_release_track,
+        },
+    },
+    infrastructure::{
+        audio,
+        filesystem::{
+            FileIdentity,
+            release_archive::{self as fs, Inspection, Plan},
+        },
+    },
+};
+use anyhow::Result;
+
+pub(super) enum Preparation {
+    Move(Box<SavedAlbum>),
+    Done(Vec<JobItem>),
+}
+
+pub(super) fn skipped(path: &str, reason: &str) -> JobItem {
+    JobItem {
+        path: path.into(),
+        actual_path: path.into(),
+        status: ItemStatus::Skipped,
+        reason: Some(reason.into()),
+        media: None,
+        missing: vec![],
+        links: vec![],
+    }
+}
+
+fn skip_items(items: &mut [JobItem], reason: &str) {
+    for item in items {
+        item.reason = Some(reason.into());
+    }
+}
+
+pub(super) fn plan(
+    root: &Path,
+    album: &str,
+    selected: &[String],
+    claims: Option<&BTreeMap<String, FileIdentity>>,
+    options: &ArchiveAlbumsOptions,
+) -> Result<Preparation> {
+    let skip =
+        |reason: &str| Preparation::Done(selected.iter().map(|p| skipped(p, reason)).collect());
+    let inventory = match fs::inventory(root, album)? {
+        Inspection::Ready(inventory) => inventory,
+        Inspection::Skipped(reason) => return Ok(skip(reason)),
+    };
+    let audio: BTreeMap<_, _> = inventory
+        .audio()
+        .iter()
+        .map(|(p, id)| (p.as_str(), id))
+        .collect();
+    if selected.iter().any(|p| !audio.contains_key(p.as_str())) {
+        return Ok(skip("source_changed"));
+    }
+    if claims.is_some_and(|claims| {
+        claims
+            .iter()
+            .any(|(p, id)| audio.get(p.as_str()).copied() != Some(id))
+    }) {
+        return Ok(skip("source_changed"));
+    }
+    if audio.keys().any(|p| album_root_for(p) != album) {
+        return Ok(skip("album_archive_unsafe"));
+    }
+    if claims.is_none() && audio.len() != selected.len() {
+        return Ok(skip("album_partial_selection"));
+    }
+    let mut tracks = vec![];
+    let mut members = vec![];
+    let mut items = vec![];
+    for (path, expected) in audio {
+        let mut item = skipped(path, "album_incomplete_metadata");
+        match audio::read_albums(root, path) {
+            Ok((media, id, tags)) if &id == expected => {
+                match archive_release_track(path, &media, &tags) {
+                    Ok(track) => tracks.push(track),
+                    Err(ArchiveReleaseTrackError::Missing(fields)) => {
+                        item.reason = Some("missing_tags".into());
+                        item.missing = fields;
+                    }
+                    Err(ArchiveReleaseTrackError::Skipped(reason)) => {
+                        item.reason = Some(reason.into())
+                    }
+                }
+                item.media = Some(media.clone());
+                members.push(Member {
+                    path: path.into(),
+                    media,
+                    identity: id,
+                });
+            }
+            Ok(_) => {
+                item.actual_path.clear();
+                item.reason = Some("source_changed".into());
+            }
+            Err(error) => {
+                tracing::warn!(%path,%error,"could not read album member");
+                item.status = ItemStatus::Failed;
+                item.reason = Some("read_failed".into());
+            }
+        }
+        items.push(item);
+    }
+    if tracks.len() != items.len() || tracks.is_empty() {
+        return Ok(Preparation::Done(items));
+    }
+    let target = match archive_albums_target(&tracks, options) {
+        ArchiveAlbumsTarget::Directory(target) => target,
+        ArchiveAlbumsTarget::Skipped(reason) => {
+            skip_items(&mut items, reason);
+            return Ok(Preparation::Done(items));
+        }
+        ArchiveAlbumsTarget::Missing(fields) => {
+            for (item, missing) in items.iter_mut().zip(fields) {
+                if !missing.is_empty() {
+                    item.reason = Some("missing_tags".into());
+                    item.missing = missing;
+                }
+            }
+            return Ok(Preparation::Done(items));
+        }
+    };
+    match fs::prepare(root, &inventory, &options.destination, &target)? {
+        Plan::Ready(intent) => Ok(Preparation::Move(Box::new(SavedAlbum {
+            intent,
+            members,
+            release_key: tracks.remove(0).release_key,
+        }))),
+        Plan::Unchanged => {
+            for item in &mut items {
+                item.status = ItemStatus::Unchanged;
+                item.reason = None;
+            }
+            Ok(Preparation::Done(items))
+        }
+        Plan::Skipped(reason) => {
+            skip_items(&mut items, reason);
+            Ok(Preparation::Done(items))
+        }
+    }
+}
