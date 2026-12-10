@@ -5,9 +5,9 @@ test.use({ locale: 'zh-CN' });
 
 test('can switch to every language offered by the production bundle', async ({ page }) => {
   await page.goto('/');
-  const picker = page.locator('header select');
-  const languages = await picker.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
-  expect(languages).toContain('zh-TW');
+  const picker = page.getByRole('banner').getByRole('combobox');
+  await expect(picker.locator('option[value="zh-TW"]')).toBeAttached();
+  const languages = await picker.evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
   for (const language of languages) {
     await picker.selectOption(language);
     await expect(page.locator('html')).toHaveAttribute('lang', language);
