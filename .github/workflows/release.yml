@@ -17,12 +17,69 @@ defaults:
     shell: bash
 
 jobs:
-  web:
+  tag:
+    name: Validate release tag
     if: github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      object: ${{ steps.tag.outputs.object }}
+    steps:
+      - uses: actions/github-script@v8
+        id: tag
+        with:
+          script: |
+            const tag = context.ref.slice('refs/tags/'.length);
+            const version = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(tag);
+            if (!version || version.slice(1).some(part => BigInt(part) > 18446744073709551615n)) {
+              core.setFailed('Expected a Helm-compatible stable release tag (vMAJOR.MINOR.PATCH).');
+              return;
+            }
+
+            const { git } = github.rest;
+            const repo = context.repo;
+            const ref = `tags/${tag}`;
+            let object;
+            try {
+              ({ object } = (await git.getRef({ ...repo, ref })).data);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.notice('The tag no longer exists.');
+              return;
+            }
+            const tagObject = object.sha;
+            const eventObject = context.payload.after ?? context.sha;
+            let matchesEvent = object.sha === eventObject;
+            while (object.type === 'tag') {
+              ({ object } = (await git.getTag({ ...repo, tag_sha: object.sha })).data);
+              matchesEvent ||= object.sha === eventObject;
+            }
+            if (object.type !== 'commit' || !matchesEvent) {
+              core.notice('The tag moved after this run was queued.');
+              return;
+            }
+            core.setOutput('commit', object.sha);
+            core.setOutput('object', tagObject);
+
+  image:
+    needs: tag
+    if: needs.tag.outputs.commit != ''
+    uses: ./.github/workflows/release_docker.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      release_commit: ${{ needs.tag.outputs.commit }}
+      release_tag_object: ${{ needs.tag.outputs.object }}
+
+  web:
+    needs: tag
+    if: needs.tag.outputs.commit != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.tag.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -39,7 +96,7 @@ jobs:
 
   package:
     name: Package (${{ matrix.target }})
-    needs: web
+    needs: [tag, web]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -112,6 +169,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.tag.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
@@ -215,11 +273,82 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  package-chart:
+    name: Package Helm chart
+    needs: tag
+    if: needs.tag.outputs.commit != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.commit }}
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - run: ruby scripts/ci-helm.rb
+      - name: Package the release chart
+        run: |
+          tag=$GITHUB_REF_NAME
+          helm package charts/musicdrawer --version "${tag#v}" --app-version "$tag" --destination release-chart
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-chart
+          path: release-chart/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  chart:
+    name: Publish Helm chart
+    needs: [tag, image, package-chart]
+    if: needs.image.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-chart
+          path: release-chart
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Check that the release tag is current
+        id: current
+        uses: actions/github-script@v8
+        env:
+          TAG_OBJECT: ${{ needs.tag.outputs.object }}
+        with:
+          script: |
+            const ref = context.ref.slice('refs/'.length);
+            try {
+              const { data } = await github.rest.git.getRef({ ...context.repo, ref });
+              if (data.object.sha === process.env.TAG_OBJECT) {
+                core.setOutput('current', 'true');
+                return;
+              }
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.notice('The release tag moved or was deleted.');
+      - name: Push the packaged chart
+        if: steps.current.outputs.current == 'true'
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          helm push "release-chart/musicdrawer-$version.tgz" "oci://ghcr.io/$owner/charts"
+
   draft:
     name: Update draft release
-    needs: package
+    needs: [tag, package, package-chart]
     # Create a draft even when there are no successful packages, including when web failed.
-    if: ${{ !cancelled() && github.ref_type == 'tag' && !github.event.deleted }}
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.tag.outputs.commit != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -229,22 +358,32 @@ jobs:
           pattern: release-tarball-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/download-artifact@v7
+        if: needs.package-chart.result == 'success'
+        with:
+          name: release-chart
+          path: release-assets
 
       - name: Create or update draft for the exact tag
         uses: actions/github-script@v8
+        env:
+          RELEASE_COMMIT: ${{ needs.tag.outputs.commit }}
+          TAG_OBJECT: ${{ needs.tag.outputs.object }}
         with:
           script: |
             const { createHash } = require('node:crypto');
             const { existsSync, readdirSync, readFileSync } = require('node:fs');
             const directory = 'release-assets';
-            const isPackage = name => /^musicdrawer-[a-z0-9_-]+\.tar\.gz$/.test(name);
-            const packages = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
-              .filter(file => file.isFile() && isPackage(file.name))
-              .map(file => file.name).sort() : [];
             const { git, repos } = github.rest;
             const repo = context.repo;
             const ref = context.ref.slice('refs/'.length);
             const tag = ref.slice('tags/'.length);
+            const version = tag.slice(1);
+            const chart = `musicdrawer-${version}.tgz`;
+            const isPackage = name => name === chart || /^musicdrawer-[a-z0-9_-]+\.tar\.gz$/.test(name);
+            const packages = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
+              .filter(file => file.isFile() && isPackage(file.name))
+              .map(file => file.name).sort() : [];
             const matching = (await github.paginate(repos.listReleases, { ...repo, per_page: 100 }))
               .filter(release => release.tag_name === tag);
             if (matching.some(release => !release.draft)) {
@@ -252,39 +391,37 @@ jobs:
               return;
             }
 
-            // Guard against a tag deleted or moved after this run's push event.
-            let object;
-            try {
-              ({ object } = (await git.getRef({ ...repo, ref })).data);
-            } catch (error) {
-              if (error.status !== 404) throw error;
-              core.notice('The tag no longer exists.');
-              return;
+            const tagIsCurrent = async () => {
+              try {
+                const { data } = await git.getRef({ ...repo, ref });
+                if (data.object.sha === process.env.TAG_OBJECT) return true;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+              core.notice('The release tag moved or was deleted.');
+              return false;
+            };
+            const commit = process.env.RELEASE_COMMIT;
+            let release = matching[0];
+            if (!release) {
+              if (!await tagIsCurrent()) return;
+              ({ data: release } = await repos.createRelease({
+                ...repo, tag_name: tag, draft: true, generate_release_notes: true,
+                body: [
+                  'Each binary tarball contains the server and web app for the named target and ABI.',
+                  'Extract it, change to the extracted folder, and run `MUSIC_ROOT=/absolute/path/to/music ./musicdrawer`. Open <http://127.0.0.1:3000>. By default, SQLite stores its database in this folder.',
+                  'The i686 builds require SSE2. LoongArch64 builds require LP64D and LSX.',
+                  'Weak duplicate matching and AcoustID fingerprint lookup require a compatible Chromaprint `fpcalc` on `PATH`. AcoustID also requires `ACOUSTID_API_KEY`. The binary tarballs omit `fpcalc`.',
+                  'Container images are available from [the MusicDrawer GHCR package](https://github.com/orgs/MxOrbit/packages/container/package/musicdrawer).',
+                  `The Helm chart is attached as \`${chart}\` when packaging succeeds. Once the chart is available in GHCR, replace \`YOUR_MUSIC_PVC\` with an existing claim and run`,
+                  `\`\`\`sh\nhelm install musicdrawer oci://ghcr.io/${repo.owner.toLowerCase()}/charts/musicdrawer --version ${version} --set-string music.existingClaim=YOUR_MUSIC_PVC\n\`\`\``,
+                ].join('\n\n'),
+              }));
             }
-            let matchesEvent = object.sha === context.sha;
-            while (object.type === 'tag') {
-              ({ object } = (await git.getTag({ ...repo, tag_sha: object.sha })).data);
-              matchesEvent ||= object.sha === context.sha;
-            }
-            if (object.type !== 'commit' || !matchesEvent) {
-              core.notice('The tag moved after this run was queued.');
-              return;
-            }
-            const commit = object.sha;
-            const release = matching[0] ?? (await repos.createRelease({
-              ...repo, tag_name: tag, draft: true, generate_release_notes: true,
-              body: [
-                'Each tarball contains the server and web app for the named target and ABI.',
-                'Extract it, change to the extracted folder, and run `MUSIC_ROOT=/absolute/path/to/music ./musicdrawer`. Open <http://127.0.0.1:3000>. By default, SQLite stores its database in this folder.',
-                'The i686 builds require SSE2. LoongArch64 builds require LP64D and LSX.',
-                'Weak duplicate matching and AcoustID fingerprint lookup require a compatible Chromaprint `fpcalc` on `PATH`. AcoustID also requires `ACOUSTID_API_KEY`. The tarballs omit `fpcalc`.',
-                'Container images are available from [the MusicDrawer GHCR package](https://github.com/orgs/MxOrbit/packages/container/package/musicdrawer).',
-              ].join('\n\n'),
-            })).data;
 
             const readDraft = async () => {
               const { data } = await repos.getRelease({ ...repo, release_id: release.id });
-              return data.draft && data.tag_name === tag ? data : null;
+              return data.draft && data.tag_name === tag && await tagIsCurrent() ? data : null;
             };
             const labelFor = name => `${name} (commit ${commit})`;
             const draft = await readDraft();

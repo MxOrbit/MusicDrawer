@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "definitions": {
+    "string": { "type": "string" },
+    "nonEmptyString": { "type": "string", "minLength": 1 },
+    "absolutePath": { "type": "string", "pattern": "^/." },
+    "storageClass": { "type": ["string", "null"] },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "baseUrl": { "$ref": "#/definitions/string" } }
+    },
+    "credentialProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingSecret", "secretKey"],
+      "properties": {
+        "baseUrl": { "$ref": "#/definitions/string" },
+        "existingSecret": { "$ref": "#/definitions/string" },
+        "secretKey": { "$ref": "#/definitions/nonEmptyString" }
+      }
+    }
+  },
+  "properties": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "tag", "pullPolicy"],
+      "properties": {
+        "repository": { "$ref": "#/definitions/nonEmptyString" },
+        "tag": { "$ref": "#/definitions/string" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bindHost", "port", "staticDir"],
+      "properties": {
+        "bindHost": { "$ref": "#/definitions/nonEmptyString" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "staticDir": { "$ref": "#/definitions/absolutePath" },
+        "logFilter": { "$ref": "#/definitions/string" }
+      }
+    },
+    "music": {
+      "type": "object",
+      "required": ["existingClaim", "create", "size", "mountPath", "subPath", "accessModes"],
+      "properties": {
+        "existingClaim": { "$ref": "#/definitions/string" },
+        "create": { "type": "boolean" },
+        "size": { "$ref": "#/definitions/string" },
+        "mountPath": { "$ref": "#/definitions/absolutePath" },
+        "subPath": { "$ref": "#/definitions/string" },
+        "storageClassName": { "$ref": "#/definitions/storageClass" },
+        "accessModes": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "enum": ["ReadWriteOnce", "ReadWriteMany", "ReadWriteOncePod"] }
+        }
+      }
+    },
+    "database": {
+      "type": "object",
+      "required": ["type", "sqlite", "postgresql"],
+      "properties": {
+        "type": { "enum": ["sqlite", "postgresql"] },
+        "sqlite": {
+          "type": "object",
+          "required": ["existingClaim", "size", "path"],
+          "properties": {
+            "existingClaim": { "$ref": "#/definitions/string" },
+            "size": { "$ref": "#/definitions/nonEmptyString" },
+            "path": { "$ref": "#/definitions/absolutePath" },
+            "storageClassName": { "$ref": "#/definitions/storageClass" }
+          }
+        },
+        "postgresql": {
+          "type": "object",
+          "required": ["existingSecret", "secretKey"],
+          "properties": {
+            "existingSecret": { "$ref": "#/definitions/string" },
+            "secretKey": { "$ref": "#/definitions/nonEmptyString" }
+          }
+        }
+      }
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "musicbrainz": { "$ref": "#/definitions/provider" },
+        "coverArt": { "$ref": "#/definitions/provider" },
+        "lrclib": { "$ref": "#/definitions/provider" },
+        "discogs": { "$ref": "#/definitions/credentialProvider" },
+        "acoustid": { "$ref": "#/definitions/credentialProvider" },
+        "qqmusic": { "$ref": "#/definitions/provider" },
+        "netease": { "$ref": "#/definitions/provider" },
+        "kugou": { "$ref": "#/definitions/provider" },
+        "migu": { "$ref": "#/definitions/provider" },
+        "kuwo": { "$ref": "#/definitions/provider" }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "required": ["enabled", "hosts"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "$ref": "#/definitions/string" },
+        "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
+        "hosts": { "type": "array", "items": { "$ref": "#/definitions/nonEmptyString" } },
+        "tls": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "httpRoute": {
+      "type": "object",
+      "required": ["enabled", "parentRefs"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hostnames": { "type": "array", "items": { "$ref": "#/definitions/nonEmptyString" } },
+        "parentRefs": {
+          "type": "array",
+          "items": { "type": "object", "required": ["name"], "properties": { "name": { "$ref": "#/definitions/nonEmptyString" } } }
+        }
+      }
+    },
+    "podSecurityContext": { "type": "object" },
+    "extraEnv": { "type": "array", "items": { "type": "object", "required": ["name"] } },
+    "resources": { "type": "object" },
+    "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+    "tolerations": { "type": "array" },
+    "affinity": { "type": "object" }
+  }
+}

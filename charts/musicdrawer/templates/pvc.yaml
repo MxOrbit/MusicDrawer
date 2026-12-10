@@ -1,0 +1,36 @@
+{{- if .Values.music.create }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "musicdrawer.musicClaim" . | quote }}
+  labels: {{- include "musicdrawer.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: {{- toYaml .Values.music.accessModes | nindent 4 }}
+  {{- if kindIs "string" .Values.music.storageClassName }}
+  storageClassName: {{ .Values.music.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.music.size | quote }}
+{{- end }}
+{{- if and (eq .Values.database.type "sqlite") (not .Values.database.sqlite.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "musicdrawer.dataClaim" . | quote }}
+  labels: {{- include "musicdrawer.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if kindIs "string" .Values.database.sqlite.storageClassName }}
+  storageClassName: {{ .Values.database.sqlite.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.database.sqlite.size | quote }}
+{{- end }}

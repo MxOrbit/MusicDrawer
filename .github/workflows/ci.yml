@@ -6,6 +6,16 @@ permissions:
   contents: read
 
 jobs:
+  helm:
+    if: github.event_name == 'pull_request' || github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - run: ruby scripts/ci-helm.rb
+
   code-and-contracts:
     runs-on: ubuntu-24.04
     steps:
@@ -106,3 +116,25 @@ jobs:
           python3 scripts/ci-duplicates.py verify "http://$address"
       - name: Verify packaged AcoustID tagging
         run: python3 scripts/ci-acoustid.py musicdrawer:ci "$RUNNER_TEMP/musicdrawer-music/original.wav"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: musicdrawer-ci
+      - name: Install, upgrade and reinstall with retained volumes
+        shell: bash
+        run: |
+          kind load docker-image musicdrawer:ci --name musicdrawer-ci
+          context=kind-musicdrawer-ci
+          chart=charts/musicdrawer
+          options=(--kube-context "$context" --wait --set-string image.repository=musicdrawer,image.tag=ci,image.pullPolicy=Never)
+          helm install library "$chart" "${options[@]}" --set music.create=true,music.size=1Gi
+          claims=(kubectl --context "$context" get pvc library-music library-data -o custom-columns=NAME:.metadata.name,UID:.metadata.uid --no-headers)
+          original=$("${claims[@]}")
+          helm upgrade library "$chart" "${options[@]}" --reuse-values --set server.port=3817 \
+            --set-string music.mountPath=/library,database.sqlite.path=/state/musicdrawer.db
+          helm uninstall library --kube-context "$context" --wait
+          test "$("${claims[@]}")" = "$original"
+          helm install library "$chart" "${options[@]}" --set-string music.existingClaim=library-music,database.sqlite.existingClaim=library-data
+          test "$("${claims[@]}")" = "$original"

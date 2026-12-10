@@ -1,0 +1,9 @@
+apiVersion: v2
+name: musicdrawer
+description: Unattended batch tagging, organization and duplicate detection for a music library
+type: application
+version: 0.0.0
+appVersion: "v0.0.0"
+home: https://github.com/MxOrbit/MusicDrawer
+sources:
+  - https://github.com/MxOrbit/MusicDrawer

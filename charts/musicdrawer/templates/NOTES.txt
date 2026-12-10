@@ -1,0 +1,6 @@
+The music volume is {{ include "musicdrawer.musicClaim" . }}{{ with .Values.music.subPath }} (subdirectory {{ . }}){{ end }}.
+{{- if eq .Values.database.type "sqlite" }}
+The SQLite volume is {{ include "musicdrawer.dataClaim" . }}.
+{{- end }}
+Helm keeps chart-created PVCs on uninstall. To reuse them, set music.existingClaim
+and music.create=false{{ if eq .Values.database.type "sqlite" }}, and set database.sqlite.existingClaim{{ end }} when installing again.

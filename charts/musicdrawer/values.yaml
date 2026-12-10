@@ -1,0 +1,104 @@
+image:
+  repository: ghcr.io/mxorbit/musicdrawer
+  # Defaults to the application tag embedded in the chart.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+server:
+  # Bind to an address reachable through the Pod IP for the Service and readiness probe.
+  bindHost: 0.0.0.0
+  port: 3000
+  staticDir: /app/web
+  # Rust tracing filter (RUST_LOG). Empty uses the application's default.
+  logFilter: ""
+
+music:
+  # Choose an existing claim in the release namespace or set create and size.
+  existingClaim: ""
+  create: false
+  size: ""
+  # MUSIC_ROOT and the container's music volume mount.
+  mountPath: /music
+  # A relative directory inside the volume, for example Music on a shared media PVC.
+  subPath: ""
+  # null uses the cluster default. An explicit empty string requests a classless PV.
+  storageClassName: null
+  accessModes:
+    - ReadWriteOnce
+
+database:
+  type: sqlite
+  sqlite:
+    # When empty the chart creates a retained PVC. Use a filesystem suitable for SQLite WAL.
+    existingClaim: ""
+    size: 1Gi
+    storageClassName: null
+    # The parent directory is mounted from the SQLite PVC.
+    path: /data/musicdrawer.db
+  postgresql:
+    # The Secret key contains a PostgreSQL or PgBouncer transaction-pool connection URL.
+    existingSecret: ""
+    secretKey: DATABASE_URL
+
+# Leave baseUrl empty to use the service origin built into MusicDrawer.
+# To enable Discogs or AcoustID, reference a Secret in the release namespace.
+providers:
+  musicbrainz:
+    baseUrl: ""
+  coverArt:
+    baseUrl: ""
+  lrclib:
+    baseUrl: ""
+  discogs:
+    baseUrl: ""
+    existingSecret: ""
+    secretKey: DISCOGS_TOKEN
+  acoustid:
+    baseUrl: ""
+    existingSecret: ""
+    secretKey: ACOUSTID_API_KEY
+  qqmusic:
+    baseUrl: ""
+  netease:
+    baseUrl: ""
+  kugou:
+    baseUrl: ""
+  migu:
+    baseUrl: ""
+  kuwo:
+    baseUrl: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  # Add the shared library's writable group here if needed.
+  supplementalGroups: []
+  # fsGroup is opt-in. It affects both mounted volumes. Set it if your storage
+  # provisions root-only directories and should grant this group write access.
+  # fsGroup: 10001
+  # fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Additional Kubernetes EnvVar entries, for example HTTPS_PROXY.
+extraEnv: []
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Configure authentication and TLS at your Ingress controller or Gateway.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # For example: [music.example.org]
+  hosts: []
+  tls: []
+
+httpRoute:
+  enabled: false
+  # Attach to an existing Gateway, for example: [{name: public, namespace: gateway}]
+  parentRefs: []
+  hostnames: []

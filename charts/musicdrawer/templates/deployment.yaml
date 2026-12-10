@@ -1,0 +1,66 @@
+{{- include "musicdrawer.validate" . -}}
+{{- $tag := default .Chart.AppVersion .Values.image.tag -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "musicdrawer.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "musicdrawer.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "musicdrawer.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: musicdrawer
+          image: {{ printf "%s:%s" .Values.image.repository $tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.server.port }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          env: {{- include "musicdrawer.env" . | nindent 12 }}
+          volumeMounts:
+            - name: music
+              mountPath: {{ .Values.music.mountPath | quote }}
+              {{- with .Values.music.subPath }}
+              subPath: {{ . | quote }}
+              {{- end }}
+            {{- if eq .Values.database.type "sqlite" }}
+            - name: data
+              mountPath: {{ dir .Values.database.sqlite.path | quote }}
+            {{- end }}
+          {{- with .Values.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: music
+          persistentVolumeClaim:
+            claimName: {{ include "musicdrawer.musicClaim" . | quote }}
+        {{- if eq .Values.database.type "sqlite" }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "musicdrawer.dataClaim" . | quote }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
