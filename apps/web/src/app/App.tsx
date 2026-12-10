@@ -10,6 +10,7 @@ import { EditTagsPage, type EditorRequest } from '../features/refinement/EditTag
 import { SourcesPanel } from '../features/sources/SourcesPanel';
 import { isJobActive, type Job } from '../api/types';
 import classes from './App.module.css';
+import { LanguageSwitch } from './LanguageSwitch';
 import { ThemeSwitch } from './ThemeSwitch';
 import { useQueryParam, useQueryParamsUpdater } from './useQueryParam';
 
@@ -95,7 +96,10 @@ export function App() {
                 {t('nav.edit')}
               </button>
             </nav>
-            <ThemeSwitch />
+            <Group gap="xs">
+              <LanguageSwitch />
+              <ThemeSwitch />
+            </Group>
           </Group>
         </Container>
       </header>

@@ -224,7 +224,13 @@ export function EditTagsPage({ request, onBack, onSaved }: EditTagsPageProps) {
         onSave={(files) => createJob.mutate(files)}
       />
 
-      <Modal opened={discarding} onClose={discard.close} title={t('refinement.discardTitle')} centered>
+      <Modal
+        opened={discarding}
+        onClose={discard.close}
+        title={t('refinement.discardTitle')}
+        closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+        centered
+      >
         <Text size="sm" mb="md">
           {t('refinement.discardBody', { count: changed.length })}
         </Text>

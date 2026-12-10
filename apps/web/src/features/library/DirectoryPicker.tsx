@@ -18,7 +18,14 @@ interface DirectoryPickerProps {
 export function DirectoryPicker({ opened, title, initialPath, onClose, onSelect }: DirectoryPickerProps) {
   const { t } = useTranslation();
   return (
-    <Modal opened={opened} onClose={onClose} title={title ?? t('directoryPicker.title')} size="lg" centered>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={title ?? t('directoryPicker.title')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="lg"
+      centered
+    >
       {opened ? <PickerBody initialPath={initialPath} onClose={onClose} onSelect={onSelect} /> : null}
     </Modal>
   );

@@ -226,7 +226,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
               {tagging.catalog === undefined || tagging.catalog === null || tagging.catalog === DEFAULT_CATALOG ? null : (
                 <div>
                   <dt>{t('detail.tagSource')}</dt>
-                  <dd>{catalogName(tagging.catalog)}</dd>
+                  <dd>{catalogName(t, tagging.catalog)}</dd>
                 </div>
               )}
               <div>

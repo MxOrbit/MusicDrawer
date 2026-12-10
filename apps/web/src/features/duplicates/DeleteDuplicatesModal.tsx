@@ -71,7 +71,14 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
   }
 
   return (
-    <Modal opened={paths !== null} onClose={close} title={t('duplicates.delete.title')} size="xl" centered>
+    <Modal
+      opened={paths !== null}
+      onClose={close}
+      title={t('duplicates.delete.title')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="xl"
+      centered
+    >
       {paths === null ? null : (
         <Stack gap="md">
           {preview.isPending ? (

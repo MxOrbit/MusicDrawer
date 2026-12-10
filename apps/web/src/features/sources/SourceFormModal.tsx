@@ -40,6 +40,7 @@ export function SourceFormModal({ opened, source, onClose }: SourceFormModalProp
       opened={opened}
       onClose={onClose}
       title={source === null ? t('sources.form.addTitle') : t('sources.form.editTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
       size="lg"
       centered
     >

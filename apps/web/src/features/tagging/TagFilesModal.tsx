@@ -48,7 +48,13 @@ export function TagFilesModal({ source, target, onClose, onCreated }: TagFilesMo
   }
 
   return (
-    <Modal opened={target !== null} onClose={close} title={t('tagging.modalTitle')} centered>
+    <Modal
+      opened={target !== null}
+      onClose={close}
+      title={t('tagging.modalTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      centered
+    >
       {target === null ? null : (
         <Stack gap="md">
           <Stack gap={4}>

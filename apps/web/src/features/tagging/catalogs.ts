@@ -1,24 +1,24 @@
+import type { TFunction } from 'i18next';
 import type { Catalog } from '../../api/refinement';
 
 export const DEFAULT_CATALOG: Catalog = 'musicbrainz';
 
-/** Catalog names are brand names and are not translated. */
-const CATALOG_NAMES: Readonly<Record<string, string>> = {
-  musicbrainz: 'MusicBrainz',
-  qqmusic: 'QQ Music',
-  netease: 'NetEase Cloud Music',
-  kugou: 'KuGou Music',
-  migu: 'Migu Music',
-  kuwo: 'Kuwo Music',
-  discogs: 'Discogs',
-};
+const CATALOG_IDS = ['musicbrainz', 'discogs', 'qqmusic', 'netease', 'kugou', 'migu', 'kuwo'] as const satisfies readonly Catalog[];
+const PRIORITY_CATALOGS: readonly Catalog[] = [DEFAULT_CATALOG, 'discogs'];
 
-export function catalogName(catalog: string): string {
-  return CATALOG_NAMES[catalog] ?? catalog;
+export function orderCatalogs(catalogs: Catalog[]): Catalog[] {
+  return [
+    ...PRIORITY_CATALOGS.filter((id) => catalogs.includes(id)),
+    ...catalogs.filter((id) => !PRIORITY_CATALOGS.includes(id)),
+  ];
+}
+
+export function catalogName(t: TFunction, catalog: string): string {
+  return t(`catalogNames.${catalog}`, { defaultValue: catalog });
 }
 
 export function isKnownCatalog(value: unknown): value is Catalog {
-  return typeof value === 'string' && value in CATALOG_NAMES;
+  return CATALOG_IDS.some((catalog) => catalog === value);
 }
 
 /** Whether the catalog is the one the server uses when a request names none. */

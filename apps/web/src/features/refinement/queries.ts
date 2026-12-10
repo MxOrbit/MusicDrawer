@@ -4,6 +4,7 @@ import { useApi } from '../../api/ApiProvider';
 import type { Catalog, RefinementFile, RefinementEdit, SearchKind } from '../../api/refinement';
 import type { Job } from '../../api/types';
 import { applyJobSnapshot, jobKeys } from '../jobs/queries';
+import { orderCatalogs } from '../tagging/catalogs';
 
 const CONCURRENT_FILE_LOADS = 6;
 
@@ -27,6 +28,7 @@ export function useCatalogs() {
   return useQuery({
     queryKey: ['refinement', 'catalogs'],
     queryFn: ({ signal }) => api.listCatalogs(signal),
+    select: orderCatalogs,
     retry: false,
   });
 }

@@ -58,7 +58,14 @@ export function GroupAlbumsModal({ source, target, onClose, onCreated }: GroupAl
   }
 
   return (
-    <Modal opened={target !== null} onClose={close} title={t('groupAlbums.modalTitle')} size="lg" centered>
+    <Modal
+      opened={target !== null}
+      onClose={close}
+      title={t('groupAlbums.modalTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="lg"
+      centered
+    >
       {target === null ? null : (
         <Stack gap="md">
           <Stack gap={4}>

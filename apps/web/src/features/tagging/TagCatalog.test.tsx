@@ -1,16 +1,25 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createInstance, type i18n } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
+import { en } from '../../i18n/en';
 import { createFakeApi, makeSource, type FakeApiState } from '../../test/fakeApi';
 
-function renderApp(state: FakeApiState) {
+function renderApp(state: FakeApiState, translations?: i18n) {
   window.history.replaceState(null, '', '/');
   const fake = createFakeApi(state);
   render(
     <Providers api={fake.api}>
-      <App />
+      {translations ? (
+        <I18nextProvider i18n={translations}>
+          <App />
+        </I18nextProvider>
+      ) : (
+        <App />
+      )}
     </Providers>,
   );
   return fake;
@@ -61,7 +70,7 @@ describe('tag source selection', () => {
     expect(JSON.parse(window.localStorage.getItem('musicdrawer.tagging-options') ?? '{}')).toMatchObject({ catalog: 'netease' });
   });
 
-  it('lists every catalog the server reports by name', async () => {
+  it('puts MusicBrainz and Discogs first among the available catalogs', async () => {
     const user = userEvent.setup();
     renderApp({ jobs: [], items: {}, refinement: { catalogs: ['musicbrainz', 'qqmusic', 'netease', 'kugou', 'migu', 'kuwo', 'discogs'] } });
 
@@ -71,13 +80,41 @@ describe('tag source selection', () => {
     const listbox = document.getElementById(select.getAttribute('aria-controls') ?? '') as HTMLElement;
     expect(within(listbox).getAllByRole('option', { hidden: true }).map((option) => option.textContent)).toEqual([
       'MusicBrainz',
+      'Discogs',
       'QQ Music',
       'NetEase Cloud Music',
       'KuGou Music',
       'Migu Music',
       'Kuwo Music',
-      'Discogs',
     ]);
+  });
+
+  it('updates the selected catalog label when the language changes and still submits its ID', async () => {
+    const translations = createInstance();
+    await translations.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: en },
+        zh: { translation: { catalogNames: { netease: '网易云音乐' } } },
+      },
+    });
+    const user = userEvent.setup();
+    const { created } = renderApp({ jobs: [], items: {}, refinement: { catalogs: ['musicbrainz', 'netease'] } }, translations);
+
+    await user.click(await screen.findByRole('radio', { name: 'Tag files' }));
+    await screen.findByRole('combobox', { name: 'Tag source' });
+    await chooseCatalog(user, document.body, 'NetEase Cloud Music');
+
+    await act(async () => {
+      await translations.changeLanguage('zh');
+    });
+    expect(screen.getByRole('combobox', { name: 'Tag source' })).toHaveValue('网易云音乐');
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+    await waitFor(() => expect(created).toEqual([
+      { kind: 'tag', directory: '', tagging: { match_mode: 'strict', overwrite: false, catalog: 'netease' } },
+    ]));
   });
 
   it('keeps a remembered catalog that the server does not offer and says so', async () => {

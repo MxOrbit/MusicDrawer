@@ -38,6 +38,7 @@ describe('source folders', () => {
     await user.click(screen.getByRole('button', { name: 'Add source' }));
     const dialog = await screen.findByRole('dialog', { name: 'Add source' });
 
+    expect(within(dialog).getByRole('button', { name: 'Close dialog' })).toBeInTheDocument();
     expect(within(dialog).getByRole('checkbox', { name: /Watch for new and changed files/ })).not.toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: /Run on a daily schedule/ })).not.toBeChecked();
     expect(within(dialog).queryByLabelText('Time')).not.toBeInTheDocument();

@@ -3,7 +3,7 @@ import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MatchMode, TaggingOptions } from '../../api/types';
 import { useCatalogs } from '../refinement/queries';
-import { catalogName, DEFAULT_CATALOG, isDefaultCatalog } from './catalogs';
+import { catalogName, DEFAULT_CATALOG, isDefaultCatalog, orderCatalogs } from './catalogs';
 import { MATCH_MODES, withCatalog } from './options';
 
 interface TaggingFieldsProps {
@@ -18,8 +18,9 @@ export function TaggingFields({ value, onChange }: TaggingFieldsProps) {
   const selectedCatalog = value.catalog ?? DEFAULT_CATALOG;
   const available = catalogs.data ?? [];
   const missing = catalogs.isSuccess && !available.includes(selectedCatalog);
-  const choices = available.includes(selectedCatalog) || catalogs.isSuccess === false ? available : [...available, selectedCatalog];
+  const choices = available.includes(selectedCatalog) ? available : orderCatalogs([...available, selectedCatalog]);
   const showCatalog = catalogs.isSuccess ? available.length > 1 || !isDefaultCatalog(selectedCatalog) : !isDefaultCatalog(selectedCatalog);
+  const selectedName = catalogName(t, selectedCatalog);
 
   return (
     <Stack gap="sm">
@@ -30,20 +31,23 @@ export function TaggingFields({ value, onChange }: TaggingFieldsProps) {
             allowDeselect={false}
             value={selectedCatalog}
             onChange={(catalog) => catalog !== null && onChange(withCatalog(value, catalog))}
-            data={(choices.includes(selectedCatalog) ? choices : [selectedCatalog, ...choices]).map((catalog) => ({
+            data={choices.map((catalog) => ({
               value: catalog,
-              label: missing && catalog === selectedCatalog ? t('tagging.catalogMissing', { name: catalogName(catalog) }) : catalogName(catalog),
+              label:
+                missing && catalog === selectedCatalog
+                  ? t('tagging.catalogMissing', { name: selectedName })
+                  : catalogName(t, catalog),
             }))}
             comboboxProps={{ withinPortal: true }}
           />
           {missing ? (
             <Alert color="yellow" role="alert">
-              {t('tagging.catalogMissingNotice', { name: catalogName(selectedCatalog) })}
+              {t('tagging.catalogMissingNotice', { name: selectedName })}
             </Alert>
           ) : null}
           {isDefaultCatalog(selectedCatalog) ? null : (
             <Text size="xs" c="dimmed">
-              {t('tagging.catalogMatching', { name: catalogName(selectedCatalog) })}
+              {t('tagging.catalogMatching', { name: selectedName })}
             </Text>
           )}
         </Stack>

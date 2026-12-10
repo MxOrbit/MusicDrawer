@@ -117,7 +117,7 @@ export function ReleaseLookup({ targets, activeFile, edits, onEditsChange }: Rel
         <Select
           label={t('refinement.catalog')}
           value={selectedSource}
-          data={available.map((catalog) => ({ value: catalog, label: catalogName(catalog) }))}
+          data={available.map((catalog) => ({ value: catalog, label: catalogName(t, catalog) }))}
           allowDeselect={false}
           onChange={(value) => setSource(value as Catalog)}
           comboboxProps={{ withinPortal: true }}

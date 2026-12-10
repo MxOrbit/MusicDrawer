@@ -27,7 +27,14 @@ interface ReviewModalProps {
 export function ReviewModal({ opened, files, saving, error, onClose, onSave }: ReviewModalProps) {
   const { t } = useTranslation();
   return (
-    <Modal opened={opened} onClose={onClose} title={t('refinement.reviewTitle')} size="xl" centered>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={t('refinement.reviewTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="xl"
+      centered
+    >
       {opened ? <ReviewBody files={files} saving={saving} error={error} onClose={onClose} onSave={onSave} /> : null}
     </Modal>
   );

@@ -116,7 +116,7 @@ function SourceEntry({ source, running, onRun, onEdit, onDelete }: SourceEntryPr
               <dt>{t('sources.fact.action')}</dt>
               <dd>
                 {t(`jobKind.${action.kind}`)}
-                {tagCatalog === null || tagCatalog === undefined ? null : ` · ${catalogName(tagCatalog)}`}
+                {tagCatalog === null || tagCatalog === undefined ? null : ` · ${catalogName(t, tagCatalog)}`}
                 {tagCatalogMissing ? (
                   <Badge color="yellow" variant="light" size="sm" ml={6}>
                     {t('sources.catalogMissing')}
@@ -168,7 +168,13 @@ function DeleteSourceModal({ source, onClose }: { source: Source | null; onClose
   }
 
   return (
-    <Modal opened={source !== null} onClose={close} title={t('sources.deleteTitle')} centered>
+    <Modal
+      opened={source !== null}
+      onClose={close}
+      title={t('sources.deleteTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      centered
+    >
       {source === null ? null : (
         <Stack gap="md">
           <Text size="sm">{t('sources.deleteConfirm', { folder: sourceFolderLabel(t, source.config.directory) })}</Text>

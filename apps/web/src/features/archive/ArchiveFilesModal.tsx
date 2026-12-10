@@ -55,7 +55,14 @@ export function ArchiveFilesModal({ source, target, onClose, onCreated }: Archiv
   }
 
   return (
-    <Modal opened={target !== null} onClose={close} title={t('archive.modalTitle')} size="lg" centered>
+    <Modal
+      opened={target !== null}
+      onClose={close}
+      title={t('archive.modalTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="lg"
+      centered
+    >
       {target === null ? null : (
         <Stack gap="md">
           <Stack gap={4}>

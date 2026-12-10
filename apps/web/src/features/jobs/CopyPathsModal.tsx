@@ -9,7 +9,14 @@ interface CopyPathsModalProps {
 export function CopyPathsModal({ text, onClose }: CopyPathsModalProps) {
   const { t } = useTranslation();
   return (
-    <Modal opened={text !== null} onClose={onClose} title={t('copyModal.title')} size="lg" centered>
+    <Modal
+      opened={text !== null}
+      onClose={onClose}
+      title={t('copyModal.title')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      size="lg"
+      centered
+    >
       <Stack gap="sm">
         <Text size="sm">{t('copyModal.description')}</Text>
         <Textarea

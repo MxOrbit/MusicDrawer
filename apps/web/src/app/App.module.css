@@ -64,9 +64,16 @@
 
 .nav {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--mantine-spacing-xs);
   margin-right: auto;
   margin-left: var(--mantine-spacing-xl);
+}
+
+@media (max-width: 48em) {
+  .nav {
+    margin-left: 0;
+  }
 }
 
 .navLink {

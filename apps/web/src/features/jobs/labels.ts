@@ -12,7 +12,7 @@ export function tagFieldLabel(t: TFunction, field: string): string {
 
 export function errorLabel(t: TFunction, error: ApiError): string {
   return error.code === null
-    ? error.message
+    ? t('errors.http', { status: error.status })
     : t(`errors.${error.code}`, { defaultValue: t('errors.unknown', { code: error.code }) });
 }
 

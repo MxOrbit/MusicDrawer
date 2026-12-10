@@ -38,7 +38,13 @@ export function FindDuplicatesModal({ source, target, onClose, onCreated }: Find
   }
 
   return (
-    <Modal opened={target !== null} onClose={close} title={t('duplicates.modalTitle')} centered>
+    <Modal
+      opened={target !== null}
+      onClose={close}
+      title={t('duplicates.modalTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
+      centered
+    >
       {target === null ? null : (
         <Stack gap="md">
           <Stack gap={4}>

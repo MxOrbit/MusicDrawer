@@ -3,6 +3,9 @@ export const en = {
     name: 'MusicDrawer',
     skipToContent: 'Skip to content',
   },
+  language: {
+    label: 'Language',
+  },
   theme: {
     label: 'Color theme',
     light: 'Light',
@@ -14,6 +17,18 @@ export const en = {
     jobs: 'Jobs',
     sources: 'Sources',
     edit: 'Edit tags',
+  },
+  controls: {
+    closeDialog: 'Close dialog',
+  },
+  catalogNames: {
+    musicbrainz: 'MusicBrainz',
+    qqmusic: 'QQ Music',
+    netease: 'NetEase Cloud Music',
+    kugou: 'KuGou Music',
+    migu: 'Migu Music',
+    kuwo: 'Kuwo Music',
+    discogs: 'Discogs',
   },
   jobKind: {
     scan: 'Library scan',
@@ -127,6 +142,7 @@ export const en = {
     cover_not_found: 'The file has no embedded cover.',
     not_found: 'Not found.',
     internal_error: 'The server hit an internal error.',
+    http: 'HTTP error {{status}}',
     unknown: 'The request was rejected ({{code}}).',
   },
   tagFields: {
@@ -135,6 +151,8 @@ export const en = {
     album_artist: 'album artist',
     title: 'title',
     track: 'track',
+    date: 'date',
+    disc: 'disc',
   },
   newJob: {
     heading: 'New job',
@@ -790,6 +808,6 @@ export const en = {
     textLabel: 'Paths',
     close: 'Close',
   },
-} as const;
+};
 
 export type Messages = typeof en;
