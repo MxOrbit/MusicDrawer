@@ -68,6 +68,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     with:
       release_commit: ${{ needs.tag.outputs.commit }}
       release_tag_object: ${{ needs.tag.outputs.object }}
@@ -307,6 +308,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -315,10 +317,12 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.0
-      - name: Log in to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Check that the release tag is current
         id: current
         uses: actions/github-script@v8
@@ -337,12 +341,17 @@ jobs:
               if (error.status !== 404) throw error;
             }
             core.notice('The release tag moved or was deleted.');
-      - name: Push the packaged chart
+      - name: Publish and sign the Helm chart
         if: steps.current.outputs.current == 'true'
         run: |
           version=${GITHUB_REF_NAME#v}
           owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          helm push "release-chart/musicdrawer-$version.tgz" "oci://ghcr.io/$owner/charts"
+          registry="ghcr.io/$owner/charts"
+          log="$RUNNER_TEMP/helm-push.log"
+          helm push "release-chart/musicdrawer-$version.tgz" "oci://$registry" 2>&1 | tee "$log"
+          digest=$(awk '$1 == "Digest:" {print $2}' "$log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          cosign sign --yes "$registry/musicdrawer@$digest"
 
   draft:
     name: Update draft release

@@ -126,6 +126,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     outputs:
       published: ${{ steps.index.outputs.published || 'false' }}
     steps:
@@ -135,6 +136,7 @@ jobs:
           path: digests
           merge-multiple: true
       - uses: docker/setup-buildx-action@v4
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -159,7 +161,7 @@ jobs:
               if (error.status !== 404) throw error;
             }
             core.notice('The release tag moved or was deleted.');
-      - name: Tag the completed image index
+      - name: Publish and sign the multi-platform image index
         id: index
         if: github.ref_type != 'tag' || steps.current.outputs.current == 'true'
         env:
@@ -177,6 +179,10 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
             args+=("$IMAGE@$digest")
           done < <(jq -r '.[]' <<< "$ARCHITECTURES")
-          docker buildx imagetools create "${args[@]}"
+          metadata="$RUNNER_TEMP/image-index.json"
+          docker buildx imagetools create --metadata-file "$metadata" "${args[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          cosign sign --yes "$IMAGE@$digest"
           printf 'published=true\n' >> "$GITHUB_OUTPUT"
           printf 'Published images:\n```\n%s\n```\n' "$TAGS" >> "$GITHUB_STEP_SUMMARY"
