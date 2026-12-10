@@ -214,7 +214,12 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          cargo zigbuild --locked --release --target "$TARGET" -p musicdrawer --bin musicdrawer
+          feature_args=()
+          if [[ "$TARGET" == i686-unknown-linux-musl ]]; then
+            # Zig 0.15.2 cannot compile BLAKE3's AVX-512 C intrinsics for 32-bit x86.
+            feature_args=(--features blake3/pure)
+          fi
+          cargo zigbuild --locked --release --target "$TARGET" -p musicdrawer --bin musicdrawer "${feature_args[@]}"
           binary="target/$TARGET/release/musicdrawer"
           program_headers=$(readelf -lW "$binary")
           dynamic_section=$(readelf -dW "$binary")
@@ -415,16 +420,7 @@ jobs:
             if (!release) {
               if (!await tagIsCurrent()) return;
               ({ data: release } = await repos.createRelease({
-                ...repo, tag_name: tag, draft: true, generate_release_notes: true,
-                body: [
-                  'Each binary tarball contains the server and web app for the named target and ABI.',
-                  'Extract it, change to the extracted folder, and run `MUSIC_ROOT=/absolute/path/to/music ./musicdrawer`. Open <http://127.0.0.1:3000>. By default, SQLite stores its database in this folder.',
-                  'The i686 builds require SSE2. LoongArch64 builds require LP64D and LSX.',
-                  'Weak duplicate matching and AcoustID fingerprint lookup require a compatible Chromaprint `fpcalc` on `PATH`. AcoustID also requires `ACOUSTID_API_KEY`. The binary tarballs omit `fpcalc`.',
-                  'Container images are available from [the MusicDrawer GHCR package](https://github.com/orgs/MxOrbit/packages/container/package/musicdrawer).',
-                  `The Helm chart is attached as \`${chart}\` when packaging succeeds. Once the chart is available in GHCR, replace \`YOUR_MUSIC_PVC\` with an existing claim and run`,
-                  `\`\`\`sh\nhelm install musicdrawer oci://ghcr.io/${repo.owner.toLowerCase()}/charts/musicdrawer --version ${version} --set-string music.existingClaim=YOUR_MUSIC_PVC\n\`\`\``,
-                ].join('\n\n'),
+                ...repo, tag_name: tag, draft: true, generate_release_notes: false,
               }));
             }
 
