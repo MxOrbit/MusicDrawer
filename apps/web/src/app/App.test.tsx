@@ -348,7 +348,8 @@ describe('batch workflow', () => {
         items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] })] },
       });
 
-      expect(await screen.findByText('No match found')).toBeInTheDocument();
+      const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
+      expect(await files.findByText('No match found')).toBeInTheDocument();
       expect(screen.getByText('Strict', { selector: 'dd' })).toBeInTheDocument();
       expect(screen.getByText('Kept, missing tags filled in')).toBeInTheDocument();
       await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
@@ -540,7 +541,8 @@ describe('batch workflow', () => {
         items: { 'job-1': items },
       });
 
-      expect(await screen.findAllByText('Destination is on another filesystem')).not.toHaveLength(0);
+      const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
+      expect(await files.findAllByText('Destination is on another filesystem')).toHaveLength(3);
       expect(await screen.findByRole('button', { name: 'Select all 3 matching files' })).toBeInTheDocument();
       await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
       expect(await screen.findByRole('option', { name: 'Destination is on another filesystem', hidden: true })).toBeInTheDocument();

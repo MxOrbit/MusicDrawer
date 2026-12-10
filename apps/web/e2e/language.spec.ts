@@ -23,10 +23,11 @@ test('uses the browser language, switches the current job in place and remembers
   const url = page.url();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page.getByRole('heading', { name: '扫描音乐库' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: '按处理结果筛选' })).toHaveValue('无法读取文件');
+  const filter = page.getByRole('combobox', { name: '按处理结果筛选' });
+  await expect(filter.locator('option:checked')).toHaveText('无法读取文件');
   await page.getByRole('combobox', { name: '语言', exact: true }).selectOption('en');
   await expect(page.getByRole('heading', { name: 'Library scan' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Filter by outcome' })).toHaveValue('Could not read file');
+  await expect(page.getByRole('combobox', { name: 'Filter by outcome' }).locator('option:checked')).toHaveText('Could not read file');
   await expect(page).toHaveURL(url);
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');

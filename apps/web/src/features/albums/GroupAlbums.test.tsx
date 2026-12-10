@@ -200,7 +200,8 @@ describe('group into albums', () => {
     expect(screen.getAllByText('Grouped').length).toBeGreaterThan(0);
     expect(await screen.findByText('Also linked at')).toBeInTheDocument();
     expect(screen.getByText('/Albums/Best Of/a.flac')).toBeInTheDocument();
-    expect(screen.getAllByText('Album link path is already taken').length).toBeGreaterThan(0);
+    const files = within(screen.getByRole('list', { name: 'Files in this job' }));
+    expect(files.getByText('Album link path is already taken')).toBeInTheDocument();
 
     await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
     for (const name of [

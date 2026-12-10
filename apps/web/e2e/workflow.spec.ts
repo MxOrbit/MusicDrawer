@@ -77,14 +77,14 @@ test('opens a completed job from the global queue and restores its outcome filte
   await queue.getByRole('button', { name: /Filename rename/ }).filter({ hasText: `/${FIXTURE_DIRECTORY}` }).click();
   await expect(queue).toBeHidden();
 
-  await page.getByRole('combobox', { name: 'Filter by outcome' }).click();
-  await page.getByRole('option', { name: 'Destination exists', exact: true }).click();
+  const filter = page.getByRole('combobox', { name: 'Filter by outcome' });
+  await filter.selectOption({ label: 'Destination exists' });
   await expect(page).toHaveURL(/reason=destination_exists/);
   const filteredJobUrl = page.url();
   await page.reload();
   await expect(page).toHaveURL(filteredJobUrl);
   await expect(page.getByRole('heading', { level: 2, name: 'Filename rename' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Filter by outcome' })).toHaveValue('Destination exists');
+  await expect(filter).toHaveValue('destination_exists');
   await expect(page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem')).not.toHaveCount(0);
 
   await page.getByRole('button', { name: 'Copy paths of all matching files' }).click();
@@ -92,6 +92,14 @@ test('opens a completed job from the global queue and restores its outcome filte
   const copied = (await page.evaluate(() => navigator.clipboard.readText())).split('\n');
   expect(copied).toHaveLength(3);
   expect(copied.every((path) => path.startsWith(`${FIXTURE_DIRECTORY}/twin-`))).toBe(true);
+
+  await filter.focus();
+  await filter.pressSequentially('All');
+  await expect(filter).toHaveValue('');
+  await expect(page).not.toHaveURL(/reason=/);
+  await filter.click();
+  await expect(filter).toBeFocused();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
 });
 
 test('finds a missing-tag file beyond the first page and bulk-copies only the matches', async ({ page, request }) => {

@@ -70,8 +70,7 @@ test('moves an album whose files are all selected and skips an album selected on
   await expectCount(page, 'Tracks in partial selections', 1);
   await expectCount(page, 'Errors', 0);
 
-  await page.getByRole('combobox', { name: 'Filter by outcome' }).click();
-  await page.getByRole('option', { name: 'Not every file of the album was selected' }).click();
+  await page.getByRole('combobox', { name: 'Filter by outcome' }).selectOption({ label: 'Not every file of the album was selected' });
   const filtered = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem');
   await expect(filtered).toHaveCount(1);
   await expect(filtered.first()).toContainText(partial.files[0]);

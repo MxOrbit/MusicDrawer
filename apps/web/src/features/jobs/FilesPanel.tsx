@@ -1,4 +1,4 @@
-import { ActionIcon, Button, CloseButton, Group, Select, Stack, Text, TextInput, Title, Tooltip } from '@mantine/core';
+import { ActionIcon, Button, CloseButton, Group, NativeSelect, Stack, Text, TextInput, Title, Tooltip } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconEdit, IconFolderPlus, IconListCheck, IconSearch, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
@@ -19,7 +19,6 @@ import { filterReasonsFor, reasonLabel } from './labels';
 import { useReasonCounts } from './queries';
 import { selectedCurrentPaths, selectedKnownPaths, useSelection } from './useSelection';
 
-const ALL_FILES = 'all';
 const SEARCH_DEBOUNCE_MS = 250;
 
 /** Jobs that move files, report missing tags per file and break their outcomes down by reason. */
@@ -225,17 +224,16 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
             <CloseButton aria-label={t('files.clearSearch')} onClick={() => updateSearch('')} />
           )}
         />
-          <Select
+          <NativeSelect
             className={classes.filter}
             label={t('files.filter')}
-            allowDeselect={false}
-            value={reason === '' ? ALL_FILES : reason}
-            onChange={(value) => {
+            value={reason}
+            onChange={(event) => {
               bulkController.current?.abort();
-              setReasonParam(value === null || value === ALL_FILES ? null : value, { replace: true });
+              setReasonParam(event.currentTarget.value || null, { replace: true });
             }}
             data={[
-              { value: ALL_FILES, label: t('files.filterAll') },
+              { value: '', label: t('files.filterAll') },
               ...reasonOptions.map((option) => ({
                 value: option,
                 label:
@@ -244,7 +242,6 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
                     : reasonLabel(t, option),
               })),
             ]}
-            comboboxProps={{ withinPortal: true }}
           />
         </div>
         <Group gap="xs" className={classes.toolbar}>
