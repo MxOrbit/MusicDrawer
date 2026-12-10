@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
+  class="musicdrawer-logo" color="#b93d1b" fill="currentColor" fill-rule="evenodd">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .musicdrawer-logo { color: #fa7550; }
+    }
+  </style>
+  <path d="M5 17a9.75 9.75 0 1 1 18 0H5Z
+    M6.8 13.25a7.2 7.2 0 0 1 7.2-7.2.9.9 0 0 1 0 1.8 5.4 5.4 0 0 0-5.4 5.4.9.9 0 0 1-1.8 0Z
+    M16 13.25a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z"/>
+  <path d="M2.4 19.1l2-2.8 1.4 1.7h20.6l-1.8-2.5h1.8q1 0 1.6.9l1.6 2.7
+    q.4.5.4 1.3v5.1a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 2 25.5v-5.1q0-.8.4-1.3Z
+    M5 19.25h22v1.5H5Z
+    M12.25 23h7.5a1.25 1.25 0 0 1 0 2.5h-7.5a1.25 1.25 0 0 1 0-2.5Z"/>
+</svg>
