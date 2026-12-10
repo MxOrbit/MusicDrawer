@@ -885,7 +885,7 @@
     "waitingForFields": "{{fields}} の補完を待機中（{{count, number}} 件）",
     "waitingForTags": "必須タグの補完を待機中（{{count, number}} 件）",
     "waitingForGrace": "書き込み猶予期間の終了を待機中（{{count, number}} 件）",
-    "waitingForTask": "別のジョブの完了を待機中（{{count, number}} 件）"
+    "waitingForTask": "ほかの処理がファイルを解放するのを待機中（{{count, number}} 件）"
   },
   "libraryFiles": {
     "search": "ファイル名やパスで検索",

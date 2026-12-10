@@ -885,7 +885,7 @@
     "waitingForFields": "{{fields}} 입력 대기 ({{count, number}}건)",
     "waitingForTags": "필수 태그 입력 대기 ({{count, number}}건)",
     "waitingForGrace": "쓰기 유예 기간 종료 대기 ({{count, number}}건)",
-    "waitingForTask": "다른 작업 완료 대기 ({{count, number}}건)"
+    "waitingForTask": "다른 작업이 파일을 놓을 때까지 대기 중 ({{count, number}}건)"
   },
   "libraryFiles": {
     "search": "파일 이름 또는 경로 검색",

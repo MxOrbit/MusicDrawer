@@ -431,8 +431,7 @@ async fn stats(
     State(app): State<Application>,
     Path(id): Path<String>,
 ) -> Result<Json<crate::domain::stats::JobStatistics>, ApiError> {
-    app.telemetry
-        .snapshot(&id)
+    app.job_statistics(&id)
         .await
         .map_err(internal)?
         .map(Json)

@@ -921,7 +921,7 @@
     "waitingForFields": "Esperando {{fields}} ({{count, number}})",
     "waitingForTags": "Esperando las etiquetas necesarias ({{count, number}})",
     "waitingForGrace": "Esperando a que termine el periodo de gracia para escribir ({{count, number}})",
-    "waitingForTask": "Esperando a que termine otra tarea ({{count, number}})"
+    "waitingForTask": "Esperando a que otra operación libere los archivos ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Buscar por nombre o ruta",

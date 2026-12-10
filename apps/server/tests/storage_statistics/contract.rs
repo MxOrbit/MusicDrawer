@@ -134,7 +134,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(live.file_waiting.count, 23);
     assert_eq!(live.file_waiting.paths.len(), 20);
     assert_eq!(live.file_waiting.paths[0], "live/现场/a.flac");
-    assert_eq!(live.work_waiting.len(), 3);
+    assert_eq!(live.work_waiting.len(), 2);
     let work_wait = |reason| {
         live.work_waiting
             .iter()
@@ -151,10 +151,12 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(grace.count, 1);
     assert_eq!(grace.paths[0].path, "Release folder");
     assert!(grace.paths[0].missing_fields.is_empty());
-    let overlap = work_wait(WorkWaitReason::WaitingForTask);
-    assert_eq!(overlap.count, 1);
-    assert_eq!(overlap.paths[0].path, "overlap.flac");
-    assert!(overlap.paths[0].missing_fields.is_empty());
+    assert!(reopened.deferred_file(&job.id, "overlap.flac").await?);
+    assert!(
+        live.work_waiting
+            .iter()
+            .all(|wait| wait.reason != WorkWaitReason::WaitingForTask)
+    );
     assert!(live.duration_ms.is_some());
     assert!(live.average_file_ms.is_none());
     let provider = &live.providers[0];

@@ -126,23 +126,25 @@ describe('global job queue', () => {
   it('labels work waits and exposes the affected paths in the global queue', async () => {
     const user = userEvent.setup();
     const job = makeJob({ kind: 'rename', status: 'running' });
-    const { api, renderApp } = mount({ jobs: [job], items: {} });
+    const blocker = makeJob({ id: 'tag', kind: 'tag', status: 'running' });
+    const { api, renderApp } = mount({ jobs: [job, blocker], items: {} });
     const stats = await api.getJobStats(job.id);
-    vi.spyOn(api, 'getJobStats').mockResolvedValue({
+    const blockerStats = await api.getJobStats(blocker.id);
+    vi.spyOn(api, 'getJobStats').mockImplementation(async id => id === blocker.id ? blockerStats : ({
       ...stats,
       work_waiting: [
         { reason: 'waiting_for_tags', count: 1, paths: [{ path: 'Inbox/tags.flac', missing_fields: ['album', 'track'] }] },
         { reason: 'write_grace', count: 1, paths: [{ path: 'Inbox/grace.flac', missing_fields: [] }] },
         { reason: 'waiting_for_task', count: 1, paths: [{ path: 'Inbox/Release folder', missing_fields: [] }] },
       ],
-    });
+    }));
     renderApp();
 
-    await user.click(await screen.findByRole('button', { name: 'Job queue (1 active)' }));
+    await user.click(await screen.findByRole('button', { name: 'Job queue (2 active)' }));
     const queue = within(await screen.findByRole('dialog', { name: 'Job queue' }));
     expect(await queue.findByText('Waiting for Album and Track number (1)')).toBeInTheDocument();
     expect(queue.getByText('Waiting for the write grace period (1)')).toBeInTheDocument();
-    expect(queue.getByText('Waiting for another task (1)')).toBeInTheDocument();
+    expect(queue.getByText('Waiting for files held by another operation (1)')).toBeInTheDocument();
     for (const summary of queue.getAllByText('Affected paths')) await user.click(summary);
     expect(queue.getByText('Inbox/tags.flac')).toBeVisible();
     expect(queue.getByText('Inbox/grace.flac')).toBeVisible();

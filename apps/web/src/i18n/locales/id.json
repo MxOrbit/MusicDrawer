@@ -885,7 +885,7 @@
     "waitingForFields": "Menunggu {{fields}} ({{count, number}})",
     "waitingForTags": "Menunggu tag wajib ({{count, number}})",
     "waitingForGrace": "Menunggu masa tenggang penulisan berakhir ({{count, number}})",
-    "waitingForTask": "Menunggu tugas lain selesai ({{count, number}})"
+    "waitingForTask": "Menunggu operasi lain selesai menggunakan berkas ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Cari nama atau jalur file",

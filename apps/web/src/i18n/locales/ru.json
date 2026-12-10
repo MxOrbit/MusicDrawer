@@ -957,7 +957,7 @@
     "waitingForFields": "Ожидание значений полей «{{fields}}» ({{count, number}})",
     "waitingForTags": "Ожидание обязательных тегов ({{count, number}})",
     "waitingForGrace": "Ожидание окончания паузы перед записью ({{count, number}})",
-    "waitingForTask": "Ожидание завершения другой задачи ({{count, number}})"
+    "waitingForTask": "Ожидание освобождения файлов другой операцией ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Поиск по имени или пути файла",

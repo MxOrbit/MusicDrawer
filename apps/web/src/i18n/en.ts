@@ -892,7 +892,7 @@ export const en = {
     waitingForFields: 'Waiting for {{fields}} ({{count, number}})',
     waitingForTags: 'Waiting for required tags ({{count, number}})',
     waitingForGrace: 'Waiting for the write grace period ({{count, number}})',
-    waitingForTask: 'Waiting for another task ({{count, number}})',
+    waitingForTask: 'Waiting for files held by another operation ({{count, number}})',
   },
   libraryFiles: {
     search: 'Search filenames or paths',

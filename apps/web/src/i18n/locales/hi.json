@@ -885,7 +885,7 @@
     "waitingForFields": "{{fields}} की प्रतीक्षा ({{count, number}})",
     "waitingForTags": "ज़रूरी टैग की प्रतीक्षा ({{count, number}})",
     "waitingForGrace": "लिखने से पहले तय समय पूरा होने की प्रतीक्षा ({{count, number}})",
-    "waitingForTask": "दूसरे कार्य के पूरा होने की प्रतीक्षा ({{count, number}})"
+    "waitingForTask": "दूसरी प्रक्रिया से फ़ाइलें मुक्त होने की प्रतीक्षा ({{count, number}})"
   },
   "libraryFiles": {
     "search": "फ़ाइल का नाम या पाथ खोजें",

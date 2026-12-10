@@ -213,6 +213,14 @@ async fn same_file_rename_waits_for_tag_lookup_then_rereads_the_new_value() -> R
         .submit(rename_request("Inbox", "{track} - {title}"))
         .await?;
     f.wait_reason(&rename, LOCKED, "waiting_for_task").await?;
+    let stats = f.stats(&rename).await?;
+    let wait = stats
+        .work_waiting
+        .iter()
+        .find(|wait| wait.reason == WorkWaitReason::WaitingForTask)
+        .context("tagging holds a live reservation on the rename input")?;
+    assert_eq!(wait.count, 1);
+    assert_eq!(wait.paths[0].path, LOCKED);
     assert_eq!(f.bytes(LOCKED)?, before);
     assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
     assert!(f.items(&rename).await?.is_empty());

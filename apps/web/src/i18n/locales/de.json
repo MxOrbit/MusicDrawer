@@ -885,7 +885,7 @@
     "waitingForFields": "Wartet auf {{fields}} ({{count, number}})",
     "waitingForTags": "Wartet auf erforderliche Tags ({{count, number}})",
     "waitingForGrace": "Wartet auf Ablauf der Schreibwartezeit ({{count, number}})",
-    "waitingForTask": "Wartet auf einen anderen Auftrag ({{count, number}})"
+    "waitingForTask": "Wartet auf Dateifreigabe durch einen anderen Vorgang ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Dateinamen oder Pfade suchen",

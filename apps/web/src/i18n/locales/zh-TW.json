@@ -885,7 +885,7 @@
     "waitingForFields": "等待補齊{{fields}}（{{count, number}} 項）",
     "waitingForTags": "等待補齊必要標籤（{{count, number}} 項）",
     "waitingForGrace": "等待寫入寬限期結束（{{count, number}} 項）",
-    "waitingForTask": "等待其他任務完成（{{count, number}} 項）"
+    "waitingForTask": "等待其他操作釋放檔案（{{count, number}} 項）"
   },
   "libraryFiles": {
     "search": "搜尋檔案名稱或路徑",

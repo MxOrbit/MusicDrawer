@@ -360,7 +360,7 @@ impl Store {
             if active {
                 let counts: Vec<(String, i64)> = sqlx::query_as(
                     "SELECT reason, COUNT(*) FROM job_deferred_files
-                     WHERE job_id = $1 AND reason IN ('waiting_for_tags', 'write_grace', 'waiting_for_task')
+                     WHERE job_id = $1 AND reason IN ('waiting_for_tags', 'write_grace')
                      GROUP BY reason ORDER BY reason",
                 )
                 .bind(id)

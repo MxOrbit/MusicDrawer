@@ -1,11 +1,16 @@
 use super::{
     Application, Job, JobKind, JobStatus, Operation, now_millis, tagging::TagBusy, telemetry,
 };
-use crate::infrastructure::filesystem::activity::Gate;
+use crate::{
+    domain::stats::{
+        JobStatistics, PATH_SAMPLE_LIMIT, WorkWaitReason, WorkWaiting, WorkWaitingPath,
+    },
+    infrastructure::filesystem::activity::Gate,
+};
 use anyhow::Result;
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
     future::Future,
     path::PathBuf,
@@ -22,7 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Clone)]
 pub(super) struct Queue {
     cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
-    scopes: Arc<Mutex<Vec<Reservation>>>,
+    scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
     active_files: Arc<Semaphore>,
 }
@@ -38,28 +43,33 @@ impl Default for Queue {
     }
 }
 
+#[derive(Default)]
+struct Reservations {
+    next_id: u64,
+    held: BTreeMap<u64, Reservation>,
+}
+
 struct Reservation {
     owner: (String, String),
     paths: Vec<PathBuf>,
+    // (job, item) pairs blocked by this particular lease.
+    other_job_waiters: BTreeSet<(String, String)>,
 }
 
 pub(super) struct Lease {
     queue: Queue,
-    id: String,
-    path: String,
-    paths: Vec<PathBuf>,
+    lease_id: u64,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut scopes = self.queue.scopes.lock().unwrap();
-        if let Some(index) = scopes
-            .iter()
-            .position(|s| s.owner.0 == self.id && s.owner.1 == self.path && s.paths == self.paths)
-        {
-            scopes.swap_remove(index);
-            self.queue.scope_changed.notify_waiters();
-        }
+        self.queue
+            .scopes
+            .lock()
+            .unwrap()
+            .held
+            .remove(&self.lease_id);
+        self.queue.scope_changed.notify_waiters();
     }
 }
 
@@ -89,24 +99,63 @@ impl Queue {
             })
             .collect();
         let mut scopes = self.scopes.lock().unwrap();
-        if scopes.iter().any(|active| {
-            (active.owner.0 != id || active.owner.1 != item)
+        let owner = (id.to_owned(), item.to_owned());
+        let mut blocked = false;
+        for active in scopes.held.values_mut() {
+            let overlaps = active.owner != owner
                 && active
                     .paths
                     .iter()
-                    .any(|a| paths.iter().any(|b| a.starts_with(b) || b.starts_with(a)))
-        }) {
+                    .any(|a| paths.iter().any(|b| a.starts_with(b) || b.starts_with(a)));
+            blocked |= overlaps;
+            if overlaps && active.owner.0 != id {
+                active.other_job_waiters.insert(owner.clone());
+            } else {
+                active.other_job_waiters.remove(&owner);
+            }
+        }
+        if blocked {
             return Err(Deferred::new("waiting_for_task", Duration::from_millis(250)).into());
         }
-        scopes.push(Reservation {
-            owner: (id.into(), item.into()),
-            paths: paths.clone(),
-        });
+        let lease_id = scopes.next_id;
+        scopes.next_id += 1;
+        scopes.held.insert(
+            lease_id,
+            Reservation {
+                owner,
+                paths,
+                other_job_waiters: BTreeSet::new(),
+            },
+        );
         Ok(Lease {
             queue: self.clone(),
-            id: id.into(),
-            path: item.into(),
-            paths,
+            lease_id,
+        })
+    }
+
+    fn other_job_wait(&self, job: &str) -> Option<WorkWaiting> {
+        let scopes = self.scopes.lock().unwrap();
+        let paths: BTreeSet<_> = scopes
+            .held
+            .values()
+            .flat_map(|lease| &lease.other_job_waiters)
+            .filter(|(id, _)| id == job)
+            .map(|(_, path)| path.as_str())
+            .collect();
+        if paths.is_empty() {
+            return None;
+        }
+        Some(WorkWaiting {
+            reason: WorkWaitReason::WaitingForTask,
+            count: paths.len() as i64,
+            paths: paths
+                .into_iter()
+                .take(PATH_SAMPLE_LIMIT)
+                .map(|path| WorkWaitingPath {
+                    path: path.to_owned(),
+                    missing_fields: Vec::new(),
+                })
+                .collect(),
         })
     }
 }
@@ -186,6 +235,18 @@ impl fmt::Display for Deferred {
 impl std::error::Error for Deferred {}
 
 impl Application {
+    pub(crate) async fn job_statistics(&self, id: &str) -> Result<Option<JobStatistics>> {
+        let Some(mut stats) = self.telemetry.snapshot(id).await? else {
+            return Ok(None);
+        };
+        if stats.finished_at.is_none()
+            && let Some(wait) = self.queue.other_job_wait(id)
+        {
+            stats.work_waiting.push(wait);
+        }
+        Ok(Some(stats))
+    }
+
     pub(crate) async fn cancel_job(&self, id: &str) -> Result<bool> {
         let accepted = self.store.request_cancel(id).await?;
         if accepted {
@@ -281,6 +342,9 @@ impl Application {
                         if let Some(job_id) = tasks.remove(&task_id) {
                             active.remove(&job_id);
                             self.queue.cancellations.lock().unwrap().remove(&job_id);
+                            for lease in self.queue.scopes.lock().unwrap().held.values_mut() {
+                                lease.other_job_waiters.retain(|(id, _)| id != &job_id);
+                            }
                         }
                     }
                 }
@@ -559,5 +623,36 @@ impl Application {
             }
         }
         error.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_live_cross_job_conflicts_are_reported() -> Result<()> {
+        let queue = Queue::default();
+        let folder = queue.reserve("scan", "Music/Album", &["Music/Album"])?;
+        let track = queue.reserve("scan", "Music/Album", &["Music/Album/Track.flac"])?;
+        let _other_track = queue.reserve("scan", "Music/Other.flac", &["Music/Other.flac"])?;
+        let path = "Music/album/track.flac";
+
+        // Separate work items in the same scan may still need to serialize.
+        assert!(queue.reserve("scan", path, &[path]).is_err());
+        assert!(queue.other_job_wait("scan").is_none());
+
+        assert!(queue.reserve("rename", path, &[path]).is_err());
+        let waiting = queue.other_job_wait("rename").unwrap();
+        assert_eq!(waiting.count, 1);
+        assert_eq!(waiting.paths[0].path, path);
+        drop(track);
+        assert!(queue.other_job_wait("rename").is_some());
+
+        // The blocking job continues running, but the requested file is free.
+        drop(folder);
+        assert!(queue.other_job_wait("rename").is_none());
+        let _ready = queue.reserve("rename", path, &[path])?;
+        Ok(())
     }
 }

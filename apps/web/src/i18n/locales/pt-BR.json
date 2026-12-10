@@ -921,7 +921,7 @@
     "waitingForFields": "Aguardando {{fields}} ({{count, number}})",
     "waitingForTags": "Aguardando as tags obrigatórias ({{count, number}})",
     "waitingForGrace": "Aguardando o fim do tempo de espera antes da gravação ({{count, number}})",
-    "waitingForTask": "Aguardando outra tarefa ({{count, number}})"
+    "waitingForTask": "Aguardando outra operação liberar os arquivos ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Buscar por nome ou caminho do arquivo",
