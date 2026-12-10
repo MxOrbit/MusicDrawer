@@ -105,68 +105,88 @@ jobs:
         include:
           # Use Ubuntu 22.04's glibc and cross sysroots where available.
           - target: x86_64-unknown-linux-gnu
+            package: linux-amd64-glibc
             runner: ubuntu-22.04
             native: true
           - target: aarch64-unknown-linux-gnu
+            package: linux-arm64-glibc
             runner: ubuntu-22.04-arm
             native: true
           - target: armv5te-unknown-linux-gnueabi
+            package: linux-armv5te-glibc
             runner: ubuntu-22.04
             gcc: arm-linux-gnueabi
             sysroot: armel
           - target: armv7-unknown-linux-gnueabihf
+            package: linux-armv7hf-glibc
             runner: ubuntu-22.04
             gcc: arm-linux-gnueabihf
             sysroot: armhf
           - target: i686-unknown-linux-gnu
+            package: linux-i686-glibc
             runner: ubuntu-22.04
             gcc: i686-linux-gnu
             sysroot: i386
           - target: riscv64gc-unknown-linux-gnu
+            package: linux-riscv64gc-glibc
             runner: ubuntu-22.04
             gcc: riscv64-linux-gnu
             sysroot: riscv64
           - target: powerpc64le-unknown-linux-gnu
+            package: linux-ppc64le-glibc
             runner: ubuntu-22.04
             gcc: powerpc64le-linux-gnu
             sysroot: ppc64el
           - target: s390x-unknown-linux-gnu
+            package: linux-s390x-glibc
             runner: ubuntu-22.04
             gcc: s390x-linux-gnu
             sysroot: s390x
           - target: loongarch64-unknown-linux-gnu
+            package: linux-loong64-glibc
             runner: ubuntu-26.04
             gcc: loongarch64-linux-gnu
             sysroot: loong64
           # Rust 1.100.0 distributes musl std for these targets. Its s390x musl target is Tier 3.
           - target: x86_64-unknown-linux-musl
+            package: linux-amd64-musl
             runner: ubuntu-24.04
             native: true
           - target: aarch64-unknown-linux-musl
+            package: linux-arm64-musl
             runner: ubuntu-24.04-arm
             native: true
           # Ubuntu's GNU armhf sysroot assumes ARMv7. Zig supplies an ARMv6 musl sysroot.
           - target: arm-unknown-linux-musleabihf
+            package: linux-armv6hf-musl
             runner: ubuntu-24.04
             armv6: true
           - target: armv7-unknown-linux-musleabihf
+            package: linux-armv7hf-musl
             runner: ubuntu-24.04
           - target: i686-unknown-linux-musl
+            package: linux-i686-musl
             runner: ubuntu-24.04
           - target: riscv64gc-unknown-linux-musl
+            package: linux-riscv64gc-musl
             runner: ubuntu-24.04
           - target: powerpc64le-unknown-linux-musl
+            package: linux-ppc64le-musl
             runner: ubuntu-24.04
           - target: loongarch64-unknown-linux-musl
+            package: linux-loong64-musl
             runner: ubuntu-24.04
           - target: aarch64-apple-darwin
+            package: macos-arm64
             runner: macos-15
             native: true
           - target: x86_64-apple-darwin
+            package: macos-amd64
             runner: macos-15-intel
             native: true
     env:
       TARGET: ${{ matrix.target }}
+      PACKAGE: musicdrawer-${{ matrix.package }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -234,14 +254,13 @@ jobs:
 
       - name: Package server and web app
         run: |
-          package="musicdrawer-$TARGET"
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
           test -s apps/web/dist/index.html
-          mkdir -p "$stage/$package/apps/web" release-assets
-          install -m 755 "target/$TARGET/release/musicdrawer" "$stage/$package/musicdrawer"
-          cp -R apps/web/dist "$stage/$package/apps/web/"
-          tar -czf "release-assets/$package.tar.gz" -C "$stage" "$package"
+          mkdir -p "$stage/$PACKAGE/apps/web" release-assets
+          install -m 755 "target/$TARGET/release/musicdrawer" "$stage/$PACKAGE/musicdrawer"
+          cp -R apps/web/dist "$stage/$PACKAGE/apps/web/"
+          tar -czf "release-assets/$PACKAGE.tar.gz" -C "$stage" "$PACKAGE"
 
       - name: Install ARMv6 user-mode emulator
         if: matrix.armv6
@@ -254,11 +273,10 @@ jobs:
         env:
           EMULATE_ARMV6: ${{ matrix.armv6 }}
         run: |
-          package="musicdrawer-$TARGET"
           work=$(mktemp -d)
           mkdir "$work/music"
-          tar -xzf "release-assets/$package.tar.gz" -C "$work"
-          cd "$work/$package"
+          tar -xzf "release-assets/$PACKAGE.tar.gz" -C "$work"
+          cd "$work/$PACKAGE"
           command=(./musicdrawer)
           if [[ $EMULATE_ARMV6 == true ]]; then
             command=(qemu-arm -cpu arm1176 "${command[@]}")
@@ -274,7 +292,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: release-tarball-${{ matrix.target }}
-          path: release-assets/musicdrawer-${{ matrix.target }}.tar.gz
+          path: release-assets/${{ env.PACKAGE }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -394,7 +412,12 @@ jobs:
             const tag = ref.slice('tags/'.length);
             const version = tag.slice(1);
             const chart = `musicdrawer-${version}.tgz`;
-            const isPackage = name => name === chart || /^musicdrawer-[a-z0-9_-]+\.tar\.gz$/.test(name);
+            const binary = /^musicdrawer-(?:linux-[a-z0-9]+-(?:glibc|musl)|macos-(?:amd64|arm64))\.tar\.gz$/;
+            const oldBinary = /^musicdrawer-[a-z0-9_]+-(?:unknown-linux-[a-z0-9]+|apple-darwin)\.tar\.gz$/;
+            const isPackage = name => name === chart || binary.test(name);
+            const legacyCommit = asset => asset.label?.startsWith(asset.name)
+              ? /^ \(commit ([a-f0-9]{40})\)$/.exec(asset.label.slice(asset.name.length))?.[1]
+              : undefined;
             const packages = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
               .filter(file => file.isFile() && isPackage(file.name))
               .map(file => file.name).sort() : [];
@@ -420,7 +443,7 @@ jobs:
             if (!release) {
               if (!await tagIsCurrent()) return;
               ({ data: release } = await repos.createRelease({
-                ...repo, tag_name: tag, draft: true, generate_release_notes: false,
+                ...repo, tag_name: tag, target_commitish: commit, draft: true, generate_release_notes: false,
               }));
             }
 
@@ -428,17 +451,25 @@ jobs:
               const { data } = await repos.getRelease({ ...repo, release_id: release.id });
               return data.draft && data.tag_name === tag && await tagIsCurrent() ? data : null;
             };
-            const labelFor = name => `${name} (commit ${commit})`;
             const draft = await readDraft();
             if (!draft) return;
-            // Retire our packages from a previous tag commit even if this run built none.
+            // The draft target identifies the build even on a partial rerun.
+            // Older workflow assets carry that identity in their display label.
             for (const asset of draft.assets) {
-              if (isPackage(asset.name) && asset.label?.startsWith(asset.name) &&
-                  /^ \(commit [a-f0-9]{40}\)$/.test(asset.label.slice(asset.name.length)) &&
-                  asset.label !== labelFor(asset.name)) {
+              const previousCommit = legacyCommit(asset);
+              const retiredBinary = previousCommit && oldBinary.test(asset.name);
+              const managed = isPackage(asset.name) && (asset.label === asset.name || previousCommit);
+              if (retiredBinary || (managed && (previousCommit ?? draft.target_commitish) !== commit)) {
                 if (!await readDraft()) return;
                 await repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
+              } else if (managed && previousCommit) {
+                if (!await readDraft()) return;
+                await repos.updateReleaseAsset({ ...repo, asset_id: asset.id, name: asset.name, label: asset.name });
               }
+            }
+            if (draft.target_commitish !== commit) {
+              if (!await readDraft()) return;
+              await repos.updateRelease({ ...repo, release_id: draft.id, target_commitish: commit });
             }
 
             if (packages.length === 0) core.notice('No successful packages to attach.');
@@ -448,13 +479,13 @@ jobs:
               const current = await readDraft();
               if (!current) return;
               const asset = current.assets.find(asset => asset.name === name);
-              if (asset?.state === 'uploaded' && asset.digest === digest && asset.label === labelFor(name)) continue;
+              if (asset?.state === 'uploaded' && asset.digest === digest && asset.label === name) continue;
               if (asset) {
                 await repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
                 if (!await readDraft()) return;
               }
               await repos.uploadReleaseAsset({
-                url: current.upload_url, name, label: labelFor(name), data,
+                url: current.upload_url, name, label: name, data,
                 headers: { 'content-type': 'application/gzip', 'content-length': data.length },
               });
             }
