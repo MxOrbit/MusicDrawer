@@ -360,7 +360,7 @@ async fn rejects_invalid_requests_and_other_refinement_entry_points() -> Result<
         ("/api/jobs", json!({"kind":"refine"}), "invalid_job"),
         (
             "/api/sources",
-            json!({"directory":"Inbox","action":{"kind":"refine"}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"refine"}}]}),
             "invalid_source",
         ),
     ] {
@@ -419,11 +419,12 @@ async fn catalogs_list_configured_services_and_report_unavailable_catalogs() -> 
     for (uri, body) in [
         (
             "/api/jobs",
-            json!({"kind":"tag","tagging":{"catalog":"discogs"}}),
+            json!({"kind":"tag","tagging":{"catalogs":["discogs"]}}),
         ),
         (
             "/api/sources",
-            json!({"directory":"Inbox","action":{"kind":"tag","tagging":{"catalog":"discogs"}}}),
+            json!({"directory":"Inbox","actions":[{"enabled":true,
+                "action":{"kind":"tag","tagging":{"catalogs":["discogs"]}}}]}),
         ),
     ] {
         assert_eq!(
@@ -434,6 +435,141 @@ async fn catalogs_list_configured_services_and_report_unavailable_catalogs() -> 
             )
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordered_tagging_fetches_only_pending_fields_and_reports_partial_updates() -> Result<()> {
+    use axum::{Json, extract::Request, response::IntoResponse};
+    use musicdrawer::domain::tagging::TagField;
+    use std::sync::{Arc, Mutex};
+
+    const RECORDING: &str = "12345678-1234-4abc-8abc-123456789012";
+    const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
+    const LYRICS: &str = "Words from the first catalog";
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let calls = requests.clone();
+    let service = Router::new().fallback(move |request: Request| {
+        let calls = calls.clone();
+        async move {
+            let path = request.uri().path();
+            calls.lock().unwrap().push(path.to_owned());
+            let recording = json!({
+                "id":RECORDING,"title":"Song","length":1,
+                "artist-credit":[{"name":"Original artist"}],
+                "releases":[{"id":RELEASE,"title":"Record"}]
+            });
+            match path {
+                "/api/search/get" => Json(json!({"code":200,"result":{
+                    "songCount":1,"hasMore":false,"songs":[{"id":91,"name":"Song",
+                        "artists":[{"name":"Original artist"}],"album":{"id":12,"name":"Record"}}]
+                }})).into_response(),
+                "/api/album/12" => Json(json!({"code":200,"album":{
+                    "id":12,"name":"Record","size":1,"songs":[{
+                        "id":91,"name":"Song","no":4,"disc":"01","artists":[{"name":"Original artist"}]
+                    }]
+                }})).into_response(),
+                "/api/song/lyric" => Json(json!({"code":200,"lrc":{"lyric":LYRICS}})).into_response(),
+                "/ws/2/recording" => Json(json!({"count":1,"recordings":[recording]})).into_response(),
+                "/ws/2/release" => Json(json!({
+                    "release-count":1,"release-offset":0,"releases":[{"id":RELEASE,"title":"Record"}]
+                })).into_response(),
+                path if path == format!("/ws/2/release/{RELEASE}") =>
+                    Json(json!({"id":RELEASE,"title":"Record","media":[{"position":1,"tracks":[{
+                        "title":"Song","position":4,"length":1,"recording":recording
+                    }]}]})).into_response(),
+                path if path == format!("/release/{RELEASE}/front-500") =>
+                    (&b"\x89PNG\r\n\x1a\nfixture"[..]).into_response(),
+                "/api/get" => Json(json!({"plainLyrics":"Words from the second catalog"})).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async { axum::serve(listener, service).await });
+    let providers = Providers::with_endpoints(&base, &base, &base)?
+        .with_netease(&base)?
+        .with_qqmusic(&base)?;
+    let fixture = Fixture::new(providers).await?;
+    let path = fixture.root.path().join(FIRST);
+    write_wav(&path, "Song", None)?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title("Song".into());
+    tag.set_artist("Original artist".into());
+    tag.set_comment("Keep this text".into());
+    tag.save_to_path(&path, WriteOptions::default())?;
+
+    let (_, items) = fixture
+        .submit_job(
+            "/api/jobs",
+            json!({
+                "kind":"tag","directory":"Inbox","tagging":{
+                    "catalogs":["netease","musicbrainz","qqmusic"],"fields":["lyrics","artwork"]
+                }
+            }),
+            JobKind::Tag,
+        )
+        .await?;
+    assert_eq!(items[0].status, ItemStatus::Updated);
+    assert!(items[0].updated_fields.contains(&TagField::Lyrics));
+    assert!(items[0].updated_fields.contains(&TagField::Artwork));
+    assert!(items[0].missing.is_empty());
+    let file = fixture.file(FIRST).await?;
+    assert_eq!(file.tags.lyrics.as_deref(), Some(LYRICS));
+    assert_eq!(file.tags.album, None);
+    assert_eq!(file.tags.track, None);
+    let calls = std::mem::take(&mut *requests.lock().unwrap());
+    let lyric_index = calls
+        .iter()
+        .position(|call| call == "/api/song/lyric")
+        .context("no first-source lyrics")?;
+    let cover_index = calls
+        .iter()
+        .position(|call| call.ends_with("/front-500"))
+        .context("no second-source cover")?;
+    assert!(lyric_index < cover_index);
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call == "/api/get" || call.contains("client_search_cp"))
+    );
+
+    let bytes = fs::read(&path)?;
+    let (_, items) = fixture
+        .submit_job(
+            "/api/jobs",
+            json!({
+                "kind":"tag","directory":"Inbox","tagging":{
+                    "catalogs":["netease","musicbrainz"],"fields":["lyrics","artwork"]
+                }
+            }),
+            JobKind::Tag,
+        )
+        .await?;
+    assert_eq!(items[0].status, ItemStatus::Unchanged);
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(fs::read(&path)?, bytes);
+
+    let (_, items) = fixture
+        .submit_job(
+            "/api/jobs",
+            json!({
+                "kind":"tag","directory":"Inbox","tagging":{
+                    "catalogs":["netease"],"fields":["track","date"]
+                }
+            }),
+            JobKind::Tag,
+        )
+        .await?;
+    assert_eq!(items[0].status, ItemStatus::Updated);
+    assert_eq!(items[0].updated_fields, [TagField::Track]);
+    assert_eq!(items[0].missing, ["date"]);
+    assert_eq!(
+        fixture.file(FIRST).await?.tags.lyrics.as_deref(),
+        Some(LYRICS)
+    );
+    server.abort();
     Ok(())
 }
 
@@ -476,7 +612,7 @@ async fn unattended_tagging_uses_a_unique_catalog_edition_and_skips_incomplete_s
     let (job, items) = fixture
         .submit_job(
             "/api/jobs",
-            json!({"kind":"tag","directory":"Inbox","tagging":{"catalog":"discogs"}}),
+            json!({"kind":"tag","directory":"Inbox","tagging":{"catalogs":["discogs"]}}),
             JobKind::Tag,
         )
         .await?;
@@ -532,7 +668,7 @@ async fn loose_track_search_can_fill_album_and_provider_lyrics() -> Result<()> {
         .submit_job(
             "/api/jobs",
             json!({"kind":"tag","directory":"Inbox",
-        "tagging":{"catalog":"netease","overwrite":true}}),
+        "tagging":{"catalogs":["netease"],"overwrite":true}}),
             JobKind::Tag,
         )
         .await?;
@@ -577,7 +713,7 @@ async fn provider_access_errors_reach_manual_and_batch_users() -> Result<()> {
         .submit_job(
             "/api/jobs",
             json!({"kind":"tag","directory":"Inbox",
-        "tagging":{"catalog":"netease"}}),
+        "tagging":{"catalogs":["netease"]}}),
             JobKind::Tag,
         )
         .await?;

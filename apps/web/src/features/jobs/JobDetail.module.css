@@ -1,5 +1,5 @@
 .summary {
-  padding: var(--mantine-spacing-lg);
+  padding: var(--md-panel-padding);
   background: var(--md-surface);
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-md);
@@ -8,8 +8,8 @@
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
-  margin: var(--mantine-spacing-md) 0 0;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-lg);
+  margin: var(--mantine-spacing-sm) 0 0;
 }
 
 .facts dt {
@@ -31,7 +31,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
   gap: 0;
-  margin: var(--mantine-spacing-lg) 0 0;
+  margin: var(--mantine-spacing-md) 0 0;
   border-top: 1px solid var(--md-rule);
 }
 
@@ -46,8 +46,16 @@
 
 .tileValue {
   margin: 0;
-  font-family: var(--mantine-font-family-headings);
-  font-size: var(--mantine-font-size-xl);
+  font-size: var(--mantine-font-size-lg);
+  line-height: 1.3;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 48em) {
+  .facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    column-gap: var(--mantine-spacing-sm);
+  }
+  .facts dd { overflow-wrap: anywhere; }
 }

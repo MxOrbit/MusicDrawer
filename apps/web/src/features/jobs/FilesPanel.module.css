@@ -1,5 +1,5 @@
 .panel {
-  padding: var(--mantine-spacing-lg);
+  padding: var(--md-panel-padding);
   background: var(--md-surface);
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-md);
@@ -7,16 +7,85 @@
 
 .controls {
   position: sticky;
-  top: 0;
+  top: 4.25rem;
   z-index: 5;
-  margin: 0 calc(-1 * var(--mantine-spacing-lg)) var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  margin: 0 calc(-1 * var(--md-panel-padding)) 0;
+  padding: var(--mantine-spacing-xs) var(--md-panel-padding);
   background: var(--md-surface);
   border-bottom: 1px solid var(--md-rule);
+}
+
+.toolbar {
+  row-gap: var(--mantine-spacing-xs);
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(11rem, 30%);
+  gap: var(--mantine-spacing-sm);
+  align-items: end;
+}
+
+.filter {
+  min-width: 0;
+}
+
+.selectionBar:not([data-active]):not([data-loading]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: 0;
+}
+
+.selectionBar {
+  min-height: 2rem;
+  padding: 4px var(--mantine-spacing-xs);
+  border-radius: var(--mantine-radius-sm);
+  gap: 4px;
+}
+
+.selectionBar[data-active] {
+  background: var(--md-hover);
+  box-shadow: inset 3px 0 0 var(--md-accent);
+}
+
+.selectionCount {
+  margin-inline-end: var(--mantine-spacing-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.selectionBar:not([data-active]) .selectionCount {
+  color: var(--md-ink-muted);
+  font-weight: 400;
 }
 
 @media (max-width: 48em) {
   .controls {
     position: static;
+  }
+
+  .selectionBar > * {
+    flex-shrink: 0;
+  }
+
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 30em) {
+  .copyMatching {
+    width: 2.5rem;
+    padding-inline: 0;
+  }
+  .copyMatching :global(.mantine-Button-section) {
+    margin: 0;
+  }
+  .copyMatching :global(.mantine-Button-label) {
+    display: none;
   }
 }

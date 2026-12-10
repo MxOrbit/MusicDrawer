@@ -20,8 +20,3 @@ export function catalogName(t: TFunction, catalog: string): string {
 export function isKnownCatalog(value: unknown): value is Catalog {
   return CATALOG_IDS.some((catalog) => catalog === value);
 }
-
-/** Whether the catalog is the one the server uses when a request names none. */
-export function isDefaultCatalog(catalog: string | null | undefined): boolean {
-  return catalog === null || catalog === undefined || catalog === DEFAULT_CATALOG;
-}

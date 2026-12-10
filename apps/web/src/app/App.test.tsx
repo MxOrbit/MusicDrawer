@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/errors';
 import { createApi, MAX_ITEMS_PER_REQUEST } from '../api/client';
 import { FilesPanel } from '../features/jobs/FilesPanel';
+import { defaultTaggingOptions, TAGGING_CATALOGS_STORAGE_KEY } from '../features/tagging/options';
 import { createFakeApi, makeItem, makeJob } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
@@ -68,7 +69,7 @@ describe('batch workflow', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Filename rename' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Filename rename');
     const album = screen.getByRole('textbox', { name: 'Files with album tags' });
     await user.clear(album);
     await user.type(album, '{{track} {{title}');
@@ -79,16 +80,17 @@ describe('batch workflow', () => {
         { kind: 'rename', directory: '', options: { album_template: '{track} {title}', loose_template: '{artist} - {title}' } },
       ]),
     );
-    const recent = await screen.findByRole('region', { name: 'Recent jobs' });
-    expect(within(recent).getByText('Filename rename')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Filename rename' })).toHaveFocus());
+    await user.click(screen.getByRole('button', { name: /Job queue/ }));
+    const queue = await screen.findByRole('dialog', { name: 'Job queue' });
+    expect(within(queue).getByText('Filename rename')).toBeInTheDocument();
   });
 
   it('blocks a rename with an invalid template', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Filename rename' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Filename rename');
     const loose = screen.getByRole('textbox', { name: 'Files without album tags' });
     await user.clear(loose);
     await user.type(loose, 'no fields');
@@ -222,14 +224,14 @@ describe('batch workflow', () => {
       const user = userEvent.setup();
       const { created } = renderApp('/', { jobs: [], items: {} });
 
-      await user.click(await screen.findByRole('radio', { name: 'Tag files' }));
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Tag files');
       expect(screen.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
       await user.click(screen.getByRole('radio', { name: 'Relaxed' }));
       await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
       await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
       await waitFor(() =>
-        expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { match_mode: 'relaxed', overwrite: true } }]),
+        expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { ...defaultTaggingOptions(), match_mode: 'relaxed', overwrite: true } }]),
       );
       const summary = await screen.findByRole('region', { name: 'Tag files' });
       expect(within(summary).getByText('Relaxed')).toBeInTheDocument();
@@ -239,12 +241,13 @@ describe('batch workflow', () => {
 
     it('tags every missing-tag file through a server-side reference to the job', async () => {
       const user = userEvent.setup();
-      window.localStorage.setItem('musicdrawer.tagging-options', JSON.stringify({ match_mode: 'relaxed', overwrite: false }));
+      window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, JSON.stringify(['netease', 'musicbrainz']));
       const count = MAX_ITEMS_PER_REQUEST + 1;
       const missing = Array.from({ length: count }, (_, index) => makeItem(index));
       const { created, itemRequests } = renderApp('/?job=job-1&reason=destination_exists', {
         jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: count, missing_tags: count })],
         items: { 'job-1': missing },
+        refinement: { catalogs: ['musicbrainz', 'netease'] },
       });
 
       const files = within(await screen.findByRole('region', { name: 'Files' }));
@@ -252,7 +255,10 @@ describe('batch workflow', () => {
       await user.click(files.getByRole('button', { name: `Tag all ${count} files missing tags` }));
       const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
       expect(within(dialog).getByText(`Tag the ${count} files missing tags in /Inbox.`)).toBeInTheDocument();
-      expect(within(dialog).getByRole('radio', { name: 'Relaxed' })).toBeChecked();
+      expect(within(dialog).getByRole('checkbox', { name: 'Remember sources and order' })).toBeChecked();
+      await user.click(within(dialog).getByRole('checkbox', { name: 'Select all fields' }));
+      await user.click(within(dialog).getByRole('checkbox', { name: 'Lyrics' }));
+      await user.click(within(dialog).getByRole('radio', { name: 'Relaxed' }));
       await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
 
       await waitFor(() =>
@@ -260,7 +266,7 @@ describe('batch workflow', () => {
           {
             kind: 'tag',
             directory: 'Inbox',
-            tagging: { match_mode: 'relaxed', overwrite: false },
+            tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'], fields: ['lyrics'], match_mode: 'relaxed' },
             selection: { mode: 'missing_tags', job_id: 'job-1' },
           },
         ]),
@@ -284,8 +290,9 @@ describe('batch workflow', () => {
         },
       });
 
-      expect(await screen.findByRole('button', { name: 'Tag 0 selected files' })).toBeDisabled();
-      await user.click(await screen.findByRole('checkbox', { name: 'Select A - Song.flac' }));
+      const firstFile = await screen.findByRole('checkbox', { name: 'Select A - Song.flac' });
+      expect(screen.queryByRole('button', { name: 'Tag 0 selected files' })).not.toBeInTheDocument();
+      await user.click(firstFile);
       await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
       await user.click(screen.getByRole('checkbox', { name: 'Select c.flac' }));
       await user.click(screen.getByRole('button', { name: 'Tag 3 selected files' }));
@@ -300,7 +307,7 @@ describe('batch workflow', () => {
           {
             kind: 'tag',
             directory: 'Inbox',
-            tagging: { match_mode: 'strict', overwrite: false },
+            tagging: defaultTaggingOptions(),
             selection: { mode: 'paths', paths: ['Inbox/A - Song.flac', 'Inbox/c.flac'] },
           },
         ]),
@@ -337,7 +344,7 @@ describe('batch workflow', () => {
     it('labels tag results and offers matching outcome filters', async () => {
       const user = userEvent.setup();
       renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'tag', tagging: { match_mode: 'strict', overwrite: false }, skipped: 1 })],
+        jobs: [makeJob({ kind: 'tag', tagging: defaultTaggingOptions(), skipped: 1 })],
         items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] })] },
       });
 
@@ -371,7 +378,7 @@ describe('batch workflow', () => {
       const user = userEvent.setup();
       const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
 
-      await user.click(await screen.findByRole('radio', { name: 'Archive loose tracks' }));
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive loose tracks');
       await user.click(screen.getByRole('button', { name: 'Start archiving' }));
       expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
       expect(created).toEqual([]);
@@ -399,7 +406,7 @@ describe('batch workflow', () => {
       const user = userEvent.setup();
       const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
 
-      await user.click(await screen.findByRole('radio', { name: 'Archive loose tracks' }));
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive loose tracks');
       await user.click(screen.getByRole('radio', { name: /Custom folders/ }));
       await user.click(screen.getByRole('checkbox', { name: 'Rename files while archiving' }));
       for (const label of ['Folder template', 'File name template']) {

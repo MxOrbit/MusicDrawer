@@ -7,18 +7,22 @@
   overflow-wrap: anywhere;
 }
 
+.path {
+  font-family: var(--mantine-font-family-monospace);
+}
+
 .layout {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--mantine-spacing-lg);
+  gap: var(--mantine-spacing-md);
   align-items: flex-start;
 }
 
 .fields {
   display: grid;
   flex: 1 1 18rem;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
   min-width: 0;
 }
 

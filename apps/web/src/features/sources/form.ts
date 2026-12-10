@@ -1,4 +1,5 @@
-import type { RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig, SourceSchedule, TaggingOptions } from '../../api/types';
+import type { Catalog } from '../../api/refinement';
+import type { DuplicateOptions, RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
 import {
   DEFAULT_GROUP_ALBUMS_FORM,
   isGroupAlbumsFormValid,
@@ -15,179 +16,196 @@ import {
 } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FORM, isArchiveFormValid, toArchiveForm, toArchiveOptions, type ArchiveForm } from '../archive/options';
 import { DEFAULT_RENAME_OPTIONS, validateTemplate } from '../organization/templates';
-import { DEFAULT_TAGGING_OPTIONS, normalizeTagging } from '../tagging/options';
+import { defaultTaggingOptions, isTaggingValid, normalizeTagging, type TaggingOptions } from '../tagging/options';
 
-export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = ['scan', 'tag', 'rename', 'archive_tracks', 'group_albums', 'archive_albums'];
+type SourceRule = NonNullable<SourceConfig['actions']>[number];
+type ScheduleScope = NonNullable<SourceRule['scope']>;
 
-export const DEFAULT_SCHEDULE_TIME = '03:00';
+export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = [
+  'scan', 'tag', 'rename', 'archive_tracks', 'group_albums', 'archive_albums', 'find_duplicates',
+];
 
+export const DEFAULT_GRACE_SECONDS = 300;
+export const MAX_GRACE_SECONDS = 4_294_967_295;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-/** The source form as the user edits it. Settings of every action stay in the form so switching actions loses nothing. */
-export interface SourceForm {
-  /** Root-relative folder. Null until the user chooses one. */
-  directory: string | null;
-  watch: boolean;
-  scheduleEnabled: boolean;
-  /** True when the saved source already has a schedule, which turning it off must keep as a disabled schedule. */
-  hadSchedule: boolean;
+export interface ScheduleForm {
+  id: number;
   time: string;
   timezone: string;
-  kind: SourceActionKind;
-  tagging: TaggingOptions;
+}
+
+interface RuleForm {
+  saved: boolean;
+  editedOptions: boolean;
+  enabled: boolean;
+  schedules: ScheduleForm[];
+  onDiscovery: boolean;
+  scope: ScheduleScope;
+}
+
+export interface SourceForm {
+  directory: string | null;
+  watch: boolean;
+  graceSeconds: number | string;
+  rules: Record<SourceActionKind, RuleForm>;
+  tagging: TaggingOptions | null;
   rename: RenameOptions;
   archive: ArchiveForm;
   groupAlbums: GroupAlbumsForm;
   archiveAlbums: ArchiveAlbumsForm;
+  duplicates: DuplicateOptions;
+  includeExisting: boolean;
+}
+
+export function supportsDiscovery(kind: SourceActionKind): boolean {
+  return kind !== 'scan' && kind !== 'find_duplicates';
+}
+
+export function createSourceForm(): SourceForm {
+  const rule: RuleForm = { saved: false, editedOptions: false, enabled: false, schedules: [], onDiscovery: false, scope: 'incremental' };
+  return {
+    directory: null,
+    watch: false,
+    graceSeconds: DEFAULT_GRACE_SECONDS,
+    rules: {
+      scan: rule,
+      tag: rule,
+      rename: rule,
+      archive_tracks: rule,
+      group_albums: rule,
+      archive_albums: rule,
+      find_duplicates: rule,
+    },
+    tagging: null,
+    rename: DEFAULT_RENAME_OPTIONS,
+    archive: DEFAULT_ARCHIVE_FORM,
+    groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
+    archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM,
+    duplicates: { include_weak: false },
+    includeExisting: false,
+  };
+}
+
+export function sourceToForm(source: Source): SourceForm {
+  const { directory, watch, grace_seconds, actions } = source.config;
+  const form = createSourceForm();
+  form.directory = directory;
+  form.watch = watch ?? false;
+  form.graceSeconds = grace_seconds ?? DEFAULT_GRACE_SECONDS;
+  for (const rule of actions ?? []) {
+    const { action } = rule;
+    form.rules[action.kind] = {
+      ...form.rules[action.kind],
+      saved: true,
+      enabled: rule.enabled ?? false,
+      schedules: (rule.schedules ?? []).map(({ time, timezone }, id) => ({ id, time, timezone: timezone ?? 'UTC' })),
+      onDiscovery: rule.on_discovery ?? false,
+      scope: rule.scope ?? form.rules[action.kind].scope,
+    };
+    switch (action.kind) {
+      case 'scan': break;
+      case 'tag': form.tagging = normalizeTagging(action.tagging); break;
+      case 'rename': form.rename = action.options; break;
+      case 'archive_tracks': form.archive = toArchiveForm(action.archive); break;
+      case 'group_albums': form.groupAlbums = toGroupAlbumsForm(action.group_albums); break;
+      case 'archive_albums': form.archiveAlbums = toArchiveAlbumsForm(action.archive_albums); break;
+      case 'find_duplicates': form.duplicates = action.duplicates; break;
+    }
+  }
+  return form;
+}
+
+export function scheduleHasValidTime(schedule: ScheduleForm): boolean {
+  return TIME_PATTERN.test(schedule.time);
+}
+
+export function scheduleDuplicates(schedule: ScheduleForm, schedules: readonly ScheduleForm[]): boolean {
+  return schedules.some(({ id, time, timezone }) => id !== schedule.id && time === schedule.time && timezone === schedule.timezone);
+}
+
+function isGraceValid(value: SourceForm['graceSeconds']): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_GRACE_SECONDS;
+}
+
+export function hasRule(form: SourceForm, kind: SourceActionKind): boolean {
+  const rule = form.rules[kind];
+  return rule.saved || rule.editedOptions || rule.enabled || rule.schedules.length > 0 || rule.onDiscovery
+    || (kind === 'tag' && (rule.scope !== 'incremental' || form.includeExisting));
+}
+
+function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
+  switch (kind) {
+    case 'scan':
+    case 'find_duplicates': return true;
+    case 'tag': return isTaggingValid(tagging, available);
+    case 'rename': return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
+    case 'archive_tracks': return isArchiveFormValid(form.archive);
+    case 'group_albums': return isGroupAlbumsFormValid(form.groupAlbums);
+    case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums);
+  }
+}
+
+export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, available?: readonly Catalog[]) {
+  return {
+    grace: !isGraceValid(form.graceSeconds),
+    actions: SOURCE_ACTION_KINDS.filter((kind) => {
+      if (!hasRule(form, kind)) return false;
+      const { schedules } = form.rules[kind];
+      return !optionsValid(form, kind, tagging, available) || schedules.some((schedule) =>
+        !scheduleHasValidTime(schedule) || schedule.timezone === '' || scheduleDuplicates(schedule, schedules),
+      );
+    }),
+  };
+}
+
+function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions): SourceAction {
+  switch (kind) {
+    case 'scan': return { kind };
+    case 'tag': return { kind, tagging };
+    case 'rename': return { kind, options: form.rename };
+    case 'find_duplicates': return { kind, duplicates: form.duplicates };
+    case 'archive_tracks': {
+      const { destination } = form.archive;
+      if (destination === null) throw new Error('An archive rule needs a destination');
+      return { kind, archive: toArchiveOptions({ ...form.archive, destination }) };
+    }
+    case 'group_albums': {
+      const { destination } = form.groupAlbums;
+      if (destination === null) throw new Error('A group-albums rule needs a destination');
+      return { kind, group_albums: toGroupAlbumsOptions({ ...form.groupAlbums, destination }) };
+    }
+    case 'archive_albums': {
+      const { destination } = form.archiveAlbums;
+      if (destination === null) throw new Error('An archive-albums rule needs a destination');
+      return { kind, archive_albums: toArchiveAlbumsOptions({ ...form.archiveAlbums, destination }) };
+    }
+  }
+}
+
+export function toSourceConfig(form: SourceForm & { directory: string }, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
+  if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
+  return {
+    directory: form.directory,
+    watch: form.watch,
+    grace_seconds: form.graceSeconds,
+    actions: SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind) => {
+      const rule = form.rules[kind];
+      return {
+        action: toAction(form, kind, tagging),
+        enabled: rule.enabled,
+        schedules: rule.schedules.map(({ time, timezone }) => ({ time, timezone })),
+        on_discovery: supportsDiscovery(kind) && rule.onDiscovery,
+        scope: rule.scope,
+      };
+    }),
+  };
 }
 
 export function browserTimezone(): string {
   return new Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-/** A new source watches nothing and has no schedule. */
-export function createSourceForm(timezone: string): SourceForm {
-  return {
-    directory: null,
-    watch: false,
-    scheduleEnabled: false,
-    hadSchedule: false,
-    time: DEFAULT_SCHEDULE_TIME,
-    timezone,
-    kind: 'scan',
-    tagging: DEFAULT_TAGGING_OPTIONS,
-    rename: DEFAULT_RENAME_OPTIONS,
-    archive: DEFAULT_ARCHIVE_FORM,
-    groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
-    archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM,
-  };
-}
-
-/** A saved source config with every field the server may omit filled in with the server default. */
-export interface ResolvedSourceConfig {
-  directory: string;
-  watch: boolean;
-  schedule: (SourceSchedule & { timezone: string }) | null;
-  action: SourceAction;
-}
-
-export function resolveSourceConfig(config: SourceConfig): ResolvedSourceConfig {
-  return {
-    directory: config.directory,
-    watch: config.watch ?? false,
-    schedule: config.schedule ? { ...config.schedule, timezone: config.schedule.timezone ?? 'UTC' } : null,
-    action: config.action ?? { kind: 'scan' },
-  };
-}
-
-export function sourceToForm(source: Source, fallbackTimezone: string): SourceForm {
-  const { directory, watch, schedule, action } = resolveSourceConfig(source.config);
-  const form = createSourceForm(fallbackTimezone);
-  return {
-    ...form,
-    directory,
-    watch,
-    scheduleEnabled: schedule?.enabled ?? false,
-    hadSchedule: schedule !== null,
-    time: schedule?.time ?? form.time,
-    timezone: schedule?.timezone ?? form.timezone,
-    kind: action.kind,
-    tagging: action.kind === 'tag' ? normalizeTagging(action.tagging) : form.tagging,
-    rename: action.kind === 'rename' ? action.options : form.rename,
-    archive: action.kind === 'archive_tracks' ? toArchiveForm(action.archive) : form.archive,
-    groupAlbums: action.kind === 'group_albums' ? toGroupAlbumsForm(action.group_albums) : form.groupAlbums,
-    archiveAlbums: action.kind === 'archive_albums' ? toArchiveAlbumsForm(action.archive_albums) : form.archiveAlbums,
-  };
-}
-
-export interface SourceFormErrors {
-  directory: boolean;
-  time: boolean;
-  timezone: boolean;
-  action: boolean;
-}
-
-function hasSchedule(form: SourceForm): boolean {
-  return form.scheduleEnabled || form.hadSchedule;
-}
-
-function isActionValid(form: SourceForm): boolean {
-  switch (form.kind) {
-    case 'scan':
-    case 'tag':
-      return true;
-    case 'rename':
-      return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
-    case 'archive_tracks':
-      return isArchiveFormValid(form.archive);
-    case 'group_albums':
-      return isGroupAlbumsFormValid(form.groupAlbums);
-    case 'archive_albums':
-      return isArchiveAlbumsFormValid(form.archiveAlbums);
-  }
-}
-
-export function getSourceFormErrors(form: SourceForm): SourceFormErrors {
-  return {
-    directory: form.directory === null,
-    time: hasSchedule(form) && !TIME_PATTERN.test(form.time),
-    timezone: hasSchedule(form) && form.timezone === '',
-    action: !isActionValid(form),
-  };
-}
-
-export function isSourceFormValid(form: SourceForm): boolean {
-  const errors = getSourceFormErrors(form);
-  return !errors.directory && !errors.time && !errors.timezone && !errors.action;
-}
-
-/** Converts a valid form to the API config. Only the settings of the chosen action are sent. */
-export function toSourceConfig(form: SourceForm & { directory: string }): SourceConfig {
-  const schedule = hasSchedule(form)
-    ? { enabled: form.scheduleEnabled, time: form.time, timezone: form.timezone }
-    : null;
-  const base = { directory: form.directory, watch: form.watch, schedule };
-  switch (form.kind) {
-    case 'scan':
-      return { ...base, action: { kind: 'scan' } };
-    case 'tag':
-      return { ...base, action: { kind: 'tag', tagging: form.tagging } };
-    case 'rename':
-      return { ...base, action: { kind: 'rename', options: form.rename } };
-    case 'archive_tracks': {
-      const { destination } = form.archive;
-      if (destination === null) {
-        throw new Error('An archive source needs a destination');
-      }
-      return { ...base, action: { kind: 'archive_tracks', archive: toArchiveOptions({ ...form.archive, destination }) } };
-    }
-    case 'group_albums': {
-      const { destination } = form.groupAlbums;
-      if (destination === null) {
-        throw new Error('A group-into-albums source needs a destination');
-      }
-      return {
-        ...base,
-        action: { kind: 'group_albums', group_albums: toGroupAlbumsOptions({ ...form.groupAlbums, destination }) },
-      };
-    }
-    case 'archive_albums': {
-      const { destination } = form.archiveAlbums;
-      if (destination === null) {
-        throw new Error('An archive-albums source needs a destination');
-      }
-      return {
-        ...base,
-        action: { kind: 'archive_albums', archive_albums: toArchiveAlbumsOptions({ ...form.archiveAlbums, destination }) },
-      };
-    }
-  }
-}
-
-/** Lists the IANA time zones this browser knows, always including `current`. */
-export function timezoneOptions(current: string): string[] {
-  const known = new Set(Intl.supportedValuesOf('timeZone'));
-  known.add('UTC');
-  known.add(current);
-  return [...known].sort((left, right) => left.localeCompare(right));
+export function timezoneOptions(current: readonly string[]): string[] {
+  return [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone'), ...current])].sort((left, right) => left.localeCompare(right));
 }

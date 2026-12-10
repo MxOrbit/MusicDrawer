@@ -81,14 +81,27 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let result = sqlx::query(
-                "UPDATE jobs SET status = 'completed', reason = NULL
-                 WHERE id = $1 AND kind = 'find_duplicates' AND status = 'running'",
+            let status: Option<String> = sqlx::query_scalar(
+                "UPDATE jobs SET status = CASE
+                    WHEN status = 'cancelled' OR cancel_requested = 1 THEN 'cancelled' ELSE 'completed' END,
+                    reason = NULL
+                 WHERE id = $1 AND kind = 'find_duplicates' AND status IN ('running', 'cancelled')
+                 RETURNING status",
             )
             .bind(job_id)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            ensure!(result.rows_affected() == 1, "duplicate scan is not running");
+            ensure!(status.is_some(), "duplicate scan is not running");
+            super::statistics::finalize_job_statistics!(
+                &mut *tx,
+                job_id,
+                jiff::Timestamp::now().as_millisecond()
+            );
+            if status.as_deref() == Some("cancelled") {
+                delete_job_deferrals!(&mut *tx, job_id);
+                tx.commit().await?;
+                return Ok(());
+            }
             sqlx::query("DELETE FROM duplicate_groups WHERE job_id = $1")
                 .bind(job_id)
                 .execute(&mut *tx)

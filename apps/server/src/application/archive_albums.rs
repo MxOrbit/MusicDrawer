@@ -1,14 +1,14 @@
 mod capture;
 mod plan;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 
-use super::{Application, Operation, root_key, sources::QUIET_TIME};
+use super::{Application, Operation, now_millis, queue, root_key};
 use crate::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobStatus},
@@ -17,6 +17,7 @@ use crate::{
     infrastructure::{
         filesystem::{
             self, FileIdentity,
+            activity::MoveBusy,
             release_archive::{self as fs, Outcome},
         },
         monitor,
@@ -55,6 +56,7 @@ impl Member {
             status,
             reason: reason.map(str::to_owned),
             media: Some(self.media),
+            updated_fields: Vec::new(),
             links: Vec::new(),
             missing: Vec::new(),
         };
@@ -100,44 +102,114 @@ impl Application {
             .next_archive_group(&job.id, after.as_deref())
             .await?
         {
-            if self
-                .store
-                .archive_group_intent(&job.id, &album)
-                .await?
-                .is_none()
-            {
-                self.plan_album_group(job, &album).await?;
+            queue::check_cancelled()?;
+            if !self.store.deferred_file(&job.id, &album).await? {
+                self.work_album_group(job, &album).await?;
             }
             after = Some(album);
         }
-        if job.origin.is_some()
-            && self
+        while let Some(due) = self.store.earliest_deferred(&job.id).await? {
+            let delay = due.saturating_sub(now_millis()?).max(0) as u64;
+            queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(delay)))
+                .await?;
+            for album in self
                 .store
-                .next_archive_group(&job.id, None)
+                .next_deferred(&job.id, None, now_millis()?, 128)
                 .await?
-                .is_some()
-        {
-            // Reobserve all nominated albums after one quiet interval, including
-            // stable siblings and companion files outside the watch event page.
-            tokio::time::sleep(QUIET_TIME).await;
-        }
-        let mut after = None;
-        while let Some(album) = self
-            .store
-            .next_archive_group(&job.id, after.as_deref())
-            .await?
-        {
-            let payload = self
-                .store
-                .archive_group_intent(&job.id, &album)
-                .await?
-                .context("album archive has no plan")?;
-            self.apply_album_group(job, &album, &payload).await?;
-            after = Some(album);
+            {
+                self.work_album_group(job, &album).await?;
+            }
         }
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await
+    }
+
+    async fn work_album_group(&self, job: &Job, album: &str) -> Result<()> {
+        let paths = self.store.archive_group_paths(&job.id, album).await?;
+        for path in &paths {
+            let track = self.telemetry.track(&job.id, path);
+            track.start().await?;
+            track.end_file_wait().await?;
+        }
+        let track = self.telemetry.track(&job.id, album);
+        let result = async {
+            let _lease = self.queue.reserve(&job.id, album, &[album])?;
+            let mut payload = self.store.archive_group_intent(&job.id, album).await?;
+            if payload.is_none() {
+                if !album.is_empty()
+                    && Path::new(album).starts_with(&job.directory)
+                    && job.origin.is_some()
+                {
+                    let _writer = self.mutation.lock().await;
+                    self.check_commit_grace(job, album, true).await?;
+                }
+                track
+                    .stage(
+                        super::telemetry::Stage::Read,
+                        self.plan_album_group(job, album),
+                    )
+                    .await?;
+                payload = self.store.archive_group_intent(&job.id, album).await?;
+            }
+            if let Some(payload) = payload {
+                track
+                    .stage(
+                        super::telemetry::Stage::Write,
+                        self.apply_album_group(job, album, &payload),
+                    )
+                    .await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            if error.is::<queue::Deferred>() {
+                let wait = error.downcast_ref::<queue::Deferred>().expect("deferred");
+                if wait.reason == "file_busy" {
+                    for path in &paths {
+                        self.telemetry
+                            .track(&job.id, path)
+                            .begin_file_wait()
+                            .await?;
+                    }
+                }
+                return self
+                    .store
+                    .defer_file(
+                        &job.id,
+                        album,
+                        wait.reason,
+                        i64::try_from(wait.delay.as_millis())?.max(100),
+                    )
+                    .await;
+            }
+            return Err(error);
+        }
+        for path in &paths {
+            self.telemetry.track(&job.id, path).finish().await?;
+        }
+        self.activity.forget_path(&job.id, album, true);
+        self.store.clear_deferred(&job.id, album).await?;
+        Ok(())
+    }
+
+    pub(super) async fn recover_album_intents(&self, job: &Job) -> Result<()> {
+        let mut cursor = None;
+        while let Some(album) = self
+            .store
+            .next_archive_group(&job.id, cursor.as_deref())
+            .await?
+        {
+            if let Some(payload) = self.store.archive_group_intent(&job.id, &album).await?
+                && let Err(err) = self.apply_album_group(job, &album, &payload).await
+                && !err.is::<queue::Deferred>()
+            {
+                tracing::warn!(job=%job.id,%album,%err,"saved album operation awaiting reconciliation");
+            }
+            cursor = Some(album);
+        }
+        Ok(())
     }
 
     async fn plan_album_group(&self, job: &Job, album: &str) -> Result<()> {
@@ -164,7 +236,9 @@ impl Application {
         }
         let prepared = if album.is_empty() {
             skip("album_archive_unsafe")
-        } else if !Path::new(album).starts_with(&job.directory) {
+        } else if !Path::new(album).starts_with(&job.directory)
+            || !self.source_path_owned(job, album).await?
+        {
             skip("album_partial_selection")
         } else if changed {
             skip("source_changed")
@@ -235,6 +309,9 @@ impl Application {
             album == saved.intent.source_path(),
             "archive source checkpoint mismatch"
         );
+        let _lease = self
+            .queue
+            .reserve(&job.id, album, &[album, saved.intent.target_path()])?;
         let _guard = self.mutation.lock().await;
         let key = root_key(&self.root)?;
         ensure!(
@@ -242,14 +319,45 @@ impl Application {
             "archive music root changed"
         );
         let root = self.root.clone();
+        let activity = self.activity.clone();
         let target = saved.intent.target_path().to_owned();
         let intent = saved.intent;
-        let outcome = spawn_blocking(move || fs::apply(&root, &intent)).await?;
+        let (intent, evidence) = spawn_blocking(move || {
+            let evidence = intent.activity(&root).ok();
+            (intent, evidence)
+        })
+        .await
+        .context("joining album activity observation")?;
+        if !job.status.is_terminal()
+            && evidence.is_some()
+            && let Err(error) = self.check_commit_grace(job, album, true).await
+        {
+            if error.is::<queue::Deferred>() {
+                self.store
+                    .clear_unpublished_album_intent(&job.id, album, payload)
+                    .await?;
+            }
+            return Err(error);
+        }
+        let root = self.root.clone();
+        let outcome = spawn_blocking(move || {
+            let outcome = fs::apply(&root, &intent)?;
+            if outcome == Outcome::Moved
+                && let Some(evidence) = evidence
+            {
+                activity.record_own(&root, evidence);
+            }
+            Ok::<_, anyhow::Error>(outcome)
+        })
+        .await?;
         let (moved, status, reason) = match outcome {
             Ok(Outcome::Moved) => (true, ItemStatus::Updated, None),
             Ok(Outcome::AtTarget(reason)) => (true, ItemStatus::Failed, Some(reason)),
             Ok(Outcome::AtSource(reason)) => (false, ItemStatus::Skipped, Some(reason)),
             Ok(Outcome::Conflict) => (false, ItemStatus::Failed, Some("album_archive_conflict")),
+            Err(error) if error.is::<MoveBusy>() => {
+                return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
+            }
             Err(error) => {
                 tracing::warn!(job=%job.id,%album,%error,"album archive awaiting reconciliation");
                 for member in saved.members {

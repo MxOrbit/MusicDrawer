@@ -1,5 +1,6 @@
-import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconEdit, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
+import { ActionIcon, Button, CloseButton, Group, Select, Stack, Text, TextInput, Title, Tooltip } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconEdit, IconFolderPlus, IconListCheck, IconSearch, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
@@ -19,6 +20,7 @@ import { useReasonCounts } from './queries';
 import { selectedCurrentPaths, selectedKnownPaths, useSelection } from './useSelection';
 
 const ALL_FILES = 'all';
+const SEARCH_DEBOUNCE_MS = 250;
 
 /** Jobs that move files, report missing tags per file and break their outcomes down by reason. */
 const REASON_COUNT_KINDS: readonly JobKind[] = ['archive_tracks', 'group_albums', 'archive_albums'];
@@ -57,6 +59,10 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   const api = useApi();
   const [reasonParam, setReasonParam] = useQueryParam('reason');
   const reason = reasonParam ?? '';
+  const [searchInput, setSearchInput] = useState('');
+  const [search] = useDebouncedValue(searchInput.trim(), SEARCH_DEBOUNCE_MS);
+  const searchPending = searchInput.trim() !== search;
+  const searchActive = search !== '' || searchPending;
   const { selection, toggle, addMany, replace, clear } = useSelection();
   const [bulk, setBulk] = useState<{ action: BulkAction; loaded: number } | null>(null);
   const [message, setMessage] = useState('');
@@ -66,9 +72,13 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   const [groupAlbumsTarget, setGroupAlbumsTarget] = useState<GroupAlbumsTarget | null>(null);
   const [archiveAlbumsTarget, setArchiveAlbumsTarget] = useState<ArchiveAlbumsTarget | null>(null);
   const [duplicatesTarget, setDuplicatesTarget] = useState<FindDuplicatesTarget | null>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const bulkController = useRef<AbortController | null>(null);
 
   useEffect(() => () => bulkController.current?.abort(), []);
+  useEffect(() => {
+    bulkController.current?.abort();
+  }, [reason, search]);
 
   const deletedByDuplicates = job.kind === 'find_duplicates' ? job.updated : 0;
   useEffect(() => {
@@ -84,22 +94,33 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   }, [deletedByDuplicates, clear]);
 
   const reasonCounts = useReasonCounts(job, REASON_COUNT_KINDS.includes(job.kind)).data;
-  const matchingCount = matchingCountFor(job, reason, reasonCounts);
-  const reportsMissingTags = job.kind === 'rename' || REASON_COUNT_KINDS.includes(job.kind);
+  const matchingCount = searchActive ? null : matchingCountFor(job, reason, reasonCounts);
+  const reportsMissingTags = !searchActive && (job.kind === 'rename' || REASON_COUNT_KINDS.includes(job.kind));
   const knownReasons = filterReasonsFor(job.kind);
   const reasonOptions = reason === '' || knownReasons.includes(reason) ? knownReasons : [...knownReasons, reason];
 
-  async function loadMatching(action: BulkAction, filterReason: string): Promise<JobItem[] | null> {
+  function updateSearch(value: string) {
+    if (value.trim() !== searchInput.trim()) {
+      bulkController.current?.abort();
+    }
+    setSearchInput(value);
+  }
+
+  async function loadMatching(action: BulkAction, filterReason: string, q?: string): Promise<JobItem[] | null> {
     bulkController.current?.abort();
     const controller = new AbortController();
     bulkController.current = controller;
     setBulk({ action, loaded: 0 });
     setMessage('');
     try {
-      return await api.fetchAllJobItems(job.id, filterReason === '' ? undefined : filterReason, {
+      const items = await api.fetchAllJobItems(job.id, filterReason || undefined, {
+        q,
         signal: controller.signal,
-        onProgress: (loaded) => setBulk({ action, loaded }),
+        onProgress: (loaded) => {
+          if (!controller.signal.aborted) setBulk({ action, loaded });
+        },
       });
+      return controller.signal.aborted ? null : items;
     } catch {
       if (!controller.signal.aborted) {
         setMessage(t('selection.failed'));
@@ -114,7 +135,7 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   }
 
   async function selectMatching(filterReason: string) {
-    const items = await loadMatching('select', filterReason);
+    const items = await loadMatching('select', filterReason, search || undefined);
     if (items !== null) {
       addMany(items);
       setMessage(t('selection.selected', { count: items.length }));
@@ -144,7 +165,7 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   }
 
   async function copyMatching() {
-    const items = await loadMatching('copy', reason);
+    const items = await loadMatching('copy', reason, search || undefined);
     if (items !== null) {
       await copyPaths(items.map(currentPath));
     }
@@ -191,28 +212,54 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
       </Title>
 
       <Stack gap="sm" className={classes.controls}>
-        <Select
-          label={t('files.filter')}
-          allowDeselect={false}
-          value={reason === '' ? ALL_FILES : reason}
-          onChange={(value) => setReasonParam(value === null || value === ALL_FILES ? null : value, { replace: true })}
-          data={[
-            { value: ALL_FILES, label: t('files.filterAll') },
-            ...reasonOptions.map((option) => ({
-              value: option,
-              label:
-                option === 'missing_tags'
-                  ? `${reasonLabel(t, option)} (${format.number(job.missing_tags)})`
-                  : reasonLabel(t, option),
-            })),
-          ]}
-          comboboxProps={{ withinPortal: true }}
+        <div className={classes.filters}>
+        <TextInput
+          ref={searchField}
+          type="search"
+          label={t('files.search')}
+          placeholder={t('files.searchPlaceholder')}
+          leftSection={<IconSearch size={16} aria-hidden />}
+          value={searchInput}
+          onChange={(event) => updateSearch(event.currentTarget.value)}
+          rightSection={searchInput === '' ? null : (
+            <CloseButton aria-label={t('files.clearSearch')} onClick={() => updateSearch('')} />
+          )}
         />
-
-        <Group gap="xs">
+          <Select
+            className={classes.filter}
+            label={t('files.filter')}
+            allowDeselect={false}
+            value={reason === '' ? ALL_FILES : reason}
+            onChange={(value) => {
+              bulkController.current?.abort();
+              setReasonParam(value === null || value === ALL_FILES ? null : value, { replace: true });
+            }}
+            data={[
+              { value: ALL_FILES, label: t('files.filterAll') },
+              ...reasonOptions.map((option) => ({
+                value: option,
+                label:
+                  option === 'missing_tags' && !searchActive
+                    ? `${reasonLabel(t, option)} (${format.number(job.missing_tags)})`
+                    : reasonLabel(t, option),
+              })),
+            ]}
+            comboboxProps={{ withinPortal: true }}
+          />
+        </div>
+        <Group gap="xs" className={classes.toolbar}>
           {reportsMissingTags && job.missing_tags > 0 ? (
             <Button
-              size="compact-md"
+              leftSection={<IconTag size={16} aria-hidden />}
+              disabled={bulkDisabled || job.status !== 'completed'}
+              onClick={() => setTagTarget({ mode: 'missing_tags', count: job.missing_tags })}
+            >
+              {t('tagging.tagMissingCount', { count: job.missing_tags })}
+            </Button>
+          ) : null}
+          {reportsMissingTags && job.missing_tags > 0 ? (
+            <Button
+              variant="default"
               leftSection={<IconTagOff size={16} aria-hidden />}
               disabled={bulkDisabled}
               onClick={() => void selectMissingTags()}
@@ -220,22 +267,10 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
               {t('selection.selectMissingCount', { count: job.missing_tags })}
             </Button>
           ) : null}
-          {reportsMissingTags && job.missing_tags > 0 ? (
-            <Button
-              size="compact-md"
-              variant="light"
-              leftSection={<IconTag size={16} aria-hidden />}
-              disabled={bulkDisabled}
-              onClick={() => setTagTarget({ mode: 'missing_tags', count: job.missing_tags })}
-            >
-              {t('tagging.tagMissingCount', { count: job.missing_tags })}
-            </Button>
-          ) : null}
           <Button
-            size="compact-md"
             variant="default"
             leftSection={<IconListCheck size={16} aria-hidden />}
-            disabled={bulkDisabled}
+            disabled={bulkDisabled || searchPending}
             onClick={() => void selectMatching(reason)}
           >
             {matchingCount === null
@@ -243,95 +278,112 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
               : t('selection.selectMatchingCount', { count: matchingCount })}
           </Button>
           <Button
-            size="compact-md"
-            variant="default"
+            variant="subtle"
+            color="gray"
+            className={classes.copyMatching}
+            aria-label={t('selection.copyMatching')}
+            title={t('selection.copyMatching')}
             leftSection={<IconClipboardCopy size={16} aria-hidden />}
-            disabled={bulkDisabled}
+            disabled={bulkDisabled || searchPending}
             onClick={() => void copyMatching()}
           >
             {t('selection.copyMatching')}
           </Button>
         </Group>
 
-        <Group gap="xs" align="center">
-          <Text size="sm" fw={500}>
+        <Group gap="xs" align="center" className={classes.selectionBar} data-active={selection.size > 0 || undefined} data-loading={busy || undefined}>
+          <Text size="sm" fw={600} className={classes.selectionCount}>
             {selection.size === 0 ? t('selection.none') : t('selection.summary', { count: selection.size })}
           </Text>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconClipboardCopy size={14} aria-hidden />}
-            disabled={busy || selection.size === 0}
-            onClick={() => void copyPaths(selectedCurrentPaths(selection))}
-          >
-            {t('selection.copySelected')}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconEdit size={14} aria-hidden />}
-            disabled={busy || selection.size === 0}
-            onClick={() => onEditFiles(selectedCurrentPaths(selection))}
-          >
-            {t('refinement.editSelected', { count: selection.size })}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconTag size={14} aria-hidden />}
-            disabled={bulkDisabled || taggableSelectionCount === 0}
-            onClick={tagSelected}
-          >
-            {t('tagging.tagSelected', { count: selection.size })}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconArchive size={14} aria-hidden />}
-            disabled={bulkDisabled || taggableSelectionCount === 0}
-            onClick={archiveSelected}
-          >
-            {t('archive.action')}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconFolderPlus size={14} aria-hidden />}
-            disabled={bulkDisabled || taggableSelectionCount === 0}
-            onClick={groupSelected}
-          >
-            {t('groupAlbums.action')}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconBox size={14} aria-hidden />}
-            disabled={bulkDisabled || taggableSelectionCount === 0}
-            onClick={archiveAlbumsSelected}
-          >
-            {t('archiveAlbums.action')}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconCopy size={14} aria-hidden />}
-            disabled={bulkDisabled || taggableSelectionCount === 0}
-            onClick={findDuplicatesInSelected}
-          >
-            {t('duplicates.action')}
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="subtle"
-            leftSection={<IconX size={14} aria-hidden />}
-            disabled={busy || selection.size === 0}
-            onClick={() => {
-              clear();
-              setMessage('');
-            }}
-          >
-            {t('selection.clear')}
-          </Button>
+          {selection.size === 0 ? null : (
+            <>
+              <Button
+                size="compact-sm"
+                leftSection={<IconEdit size={14} aria-hidden />}
+                disabled={busy}
+                onClick={() => onEditFiles(selectedCurrentPaths(selection))}
+              >
+                {t('refinement.editSelected', { count: selection.size })}
+              </Button>
+              <Button
+                size="compact-sm"
+                variant="light"
+                leftSection={<IconTag size={14} aria-hidden />}
+                disabled={bulkDisabled || taggableSelectionCount === 0}
+                onClick={tagSelected}
+              >
+                {t('tagging.tagSelected', { count: selection.size })}
+              </Button>
+              <Tooltip label={t('archive.action')} openDelay={300}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label={t('archive.action')}
+                  disabled={bulkDisabled || taggableSelectionCount === 0}
+                  onClick={archiveSelected}
+                >
+                  <IconArchive size={16} aria-hidden />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label={t('groupAlbums.action')} openDelay={300}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label={t('groupAlbums.action')}
+                  disabled={bulkDisabled || taggableSelectionCount === 0}
+                  onClick={groupSelected}
+                >
+                  <IconFolderPlus size={16} aria-hidden />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label={t('archiveAlbums.action')} openDelay={300}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label={t('archiveAlbums.action')}
+                  disabled={bulkDisabled || taggableSelectionCount === 0}
+                  onClick={archiveAlbumsSelected}
+                >
+                  <IconBox size={16} aria-hidden />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label={t('duplicates.action')} openDelay={300}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label={t('duplicates.action')}
+                  disabled={bulkDisabled || taggableSelectionCount === 0}
+                  onClick={findDuplicatesInSelected}
+                >
+                  <IconCopy size={16} aria-hidden />
+                </ActionIcon>
+              </Tooltip>
+              <Button
+                size="compact-sm"
+                variant="subtle"
+                color="gray"
+                leftSection={<IconClipboardCopy size={14} aria-hidden />}
+                disabled={busy}
+                onClick={() => void copyPaths(selectedCurrentPaths(selection))}
+              >
+                {t('selection.copySelected')}
+              </Button>
+              <Tooltip label={t('selection.clear')} openDelay={300}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label={t('selection.clear')}
+                  disabled={busy}
+                  onClick={() => {
+                    clear();
+                    setMessage('');
+                  }}
+                >
+                  <IconX size={16} aria-hidden />
+                </ActionIcon>
+              </Tooltip>
+            </>
+          )}
           {bulk === null ? null : (
             <Group gap="xs">
               <Text size="sm" c="dimmed">
@@ -343,18 +395,21 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
             </Group>
           )}
         </Group>
-        <Text size="sm" role="status" aria-live="polite" c="dimmed" mih="1.25rem">
-          {resultsStillChanging && message === '' ? t('selection.waitForJob') : message}
-        </Text>
+        {(resultsStillChanging || message) && (
+          <Text size="sm" role="status" aria-live="polite" c="dimmed">
+            {message || t('selection.waitForJob')}
+          </Text>
+        )}
       </Stack>
 
       <ItemList
         job={job}
         reason={reason}
+        search={search}
         selection={selection}
         onToggle={(item) => toggle(item)}
         onRangeSelect={addMany}
-        onEdit={(item) => onEditFiles([currentPath(item)])}
+        onFocusSearch={() => searchField.current?.focus({ preventScroll: true })}
       />
       <TagFilesModal
         source={job}

@@ -1,13 +1,13 @@
 mod links;
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 
-use super::{Application, Operation, changed_input, output_version, root_key};
+use super::{Application, Operation, changed_input, output_version, queue::Deferred, root_key};
 use crate::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind},
@@ -17,7 +17,7 @@ use crate::{
     },
     infrastructure::{
         audio,
-        filesystem::{self, Decision, FileIdentity, archive},
+        filesystem::{self, Decision, FileIdentity, activity::MoveBusy, archive},
     },
 };
 
@@ -29,6 +29,17 @@ pub(super) struct GroupPlan {
     physical: GroupFile,
     identity: FileIdentity,
     links: Vec<LinkRequest>,
+}
+
+impl GroupPlan {
+    pub(super) fn affected_paths(&self) -> Vec<String> {
+        let mut paths = match &self.physical {
+            GroupFile::Move(intent) => intent.affected_paths(),
+            GroupFile::InPlace(item) => vec![item.actual_path.clone()],
+        };
+        paths.extend(self.links.iter().map(|request| request.path.clone()));
+        paths
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,8 +58,9 @@ impl Application {
     pub(super) async fn group_albums(
         &self,
         job: &Job,
+        original: String,
         path: String,
-        expected: Option<FileIdentity>,
+        expected: FileIdentity,
     ) -> Result<()> {
         let options = job
             .group_albums
@@ -56,27 +68,34 @@ impl Application {
             .context("missing album grouping options")?;
         let root = self.root.clone();
         let source = path.clone();
-        let inspected = spawn_blocking(move || audio::read_albums(&root, &source)).await?;
+        let inspected = self
+            .telemetry
+            .track(&job.id, &original)
+            .stage(
+                super::telemetry::Stage::Read,
+                spawn_blocking(move || audio::read_albums(&root, &source)),
+            )
+            .await?;
         let (media, identity, tags) = match inspected {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::warn!(%path, %error, "could not read album tags");
                 return self
-                    .store
-                    .put_item(&job.id, &JobItem::failed(path, "read_failed"))
+                    .put_input_item(&job.id, &original, JobItem::failed(path, "read_failed"))
                     .await;
             }
         };
-        if expected.is_some_and(|expected| expected != identity) {
-            return self.store.put_item(&job.id, &changed_input(path)).await;
+        if expected != identity {
+            return self.store.put_item(&job.id, &changed_input(original)).await;
         }
         let skipped = |reason: &str, missing| JobItem {
-            path: path.clone(),
+            path: original.clone(),
             actual_path: path.clone(),
             media: Some(media.clone()),
             status: ItemStatus::Skipped,
             reason: Some(reason.to_owned()),
             missing,
+            updated_fields: Vec::new(),
             links: Vec::new(),
         };
         let (primary, placements) = match group_album_targets(&path, &media, &tags, options) {
@@ -141,12 +160,11 @@ impl Application {
             {
                 GroupFile::InPlace(Box::new(item))
             }
-            Ok(Decision::Done(item)) => return self.store.put_item(&job.id, &item).await,
+            Ok(Decision::Done(item)) => return self.put_input_item(&job.id, &original, item).await,
             Err(error) => {
                 tracing::warn!(%path, %error, "could not prepare album move");
                 return self
-                    .store
-                    .put_item(&job.id, &JobItem::failed(path, "group_failed"))
+                    .put_input_item(&job.id, &original, JobItem::failed(path, "group_failed"))
                     .await;
             }
         };
@@ -156,9 +174,9 @@ impl Application {
             links: requests,
         }));
         self.store
-            .save_intent(&job.id, &path, &serde_json::to_string(&operation)?)
+            .save_intent(&job.id, &original, &serde_json::to_string(&operation)?)
             .await?;
-        self.apply(job, path, operation).await
+        self.apply(job, original, operation).await
     }
 
     async fn same_album_folder(&self, primary: &str, alias: &str) -> Result<bool> {
@@ -245,6 +263,7 @@ impl Application {
         identity: FileIdentity,
         version: Option<String>,
     ) -> Result<()> {
+        let source_path = item.path.clone();
         self.follow_move(
             job,
             MovedFile {
@@ -252,6 +271,7 @@ impl Application {
                 identity,
                 links: vec![],
             },
+            source_path,
             version,
         )
         .await
@@ -263,7 +283,45 @@ impl Application {
         path: String,
         operation: Operation,
     ) -> Result<()> {
+        let source_path = match &operation {
+            Operation::Rename(intent) => intent.source_path(),
+            Operation::Archive(intent) => intent.source_path(),
+            Operation::Group(group) => match &group.physical {
+                GroupFile::Move(intent) => intent.source_path(),
+                GroupFile::InPlace(item) => &item.actual_path,
+            },
+            _ => anyhow::bail!("expected a file move"),
+        }
+        .to_owned();
         let root = self.root.clone();
+        let (operation, evidence) = spawn_blocking(move || {
+            let evidence = match &operation {
+                Operation::Rename(intent) => intent.activity(&root).ok(),
+                Operation::Archive(intent) => intent.activity(&root).ok(),
+                Operation::Group(group) => match &group.physical {
+                    GroupFile::Move(intent) => intent.activity(&root).ok(),
+                    GroupFile::InPlace(_) => None,
+                },
+                _ => None,
+            };
+            (operation, evidence)
+        })
+        .await
+        .context("joining move activity observation")?;
+        if let Some((_, stale)) = &evidence {
+            let ready = match self.check_commit_grace(job, &source_path, false).await {
+                Ok(()) if *stale => Err(Deferred::new("file_busy", Duration::from_secs(1)).into()),
+                result => result,
+            };
+            if let Err(error) = ready {
+                if error.is::<Deferred>() {
+                    self.store.clear_intent(&job.id, &path).await?;
+                }
+                return Err(error);
+            }
+        }
+        let root = self.root.clone();
+        let activity = self.activity.clone();
         let observed = spawn_blocking(move || {
             let moved = match operation {
                 Operation::Rename(intent) => MovedFile {
@@ -296,13 +354,22 @@ impl Application {
                 _ => anyhow::bail!("expected a file move"),
             };
             let version = output_version(&root, &moved.item, &moved.identity);
+            if moved.item.status == ItemStatus::Updated
+                && version.is_some()
+                && let Some((evidence, _)) = evidence
+            {
+                activity.record_own(&root, evidence);
+            }
             anyhow::Ok((moved, version))
         })
         .await
         .context("joining file move")
         .and_then(|r| r);
-        let (moved, version) = match observed {
+        let (mut moved, version) = match observed {
             Ok(result) => result,
+            Err(error) if error.is::<MoveBusy>() => {
+                return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+            }
             Err(error) => {
                 tracing::warn!(job=%job.id,%path,%error,"could not reconcile file move");
                 let reason = match job.kind {
@@ -315,6 +382,7 @@ impl Application {
                 return self.store.put_item(&job.id, &item).await;
             }
         };
-        self.follow_move(job, moved, version).await
+        moved.item.path = path;
+        self.follow_move(job, moved, source_path, version).await
     }
 }

@@ -33,7 +33,7 @@ impl Store {
             let mut query = sqlx::QueryBuilder::new(
                 "SELECT g.job_id, g.album_root, g.intent FROM archive_album_groups g
                  WHERE g.intent IS NOT NULL AND (SELECT j.root_key FROM jobs j
-                    WHERE j.id = g.job_id AND j.status IN ('completed', 'failed')) = ",
+                    WHERE j.id = g.job_id AND j.status IN ('completed', 'failed', 'cancelled')) = ",
             );
             query.push_bind(root_key);
             if let Some((job_id, album_root)) = after {
@@ -232,6 +232,27 @@ impl Store {
                 "album archive group is missing or unsealed"
             );
             tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// Drop a confirmed unpublished plan so the same group inputs can be replanned.
+    pub(crate) async fn clear_unpublished_album_intent(
+        &self,
+        job_id: &str,
+        album_root: &str,
+        payload: &str,
+    ) -> Result<()> {
+        with_pool!(&self.pool, pool, {
+            sqlx::query(
+                "UPDATE archive_album_groups SET intent = NULL
+                 WHERE job_id = $1 AND album_root = $2 AND intent = $3",
+            )
+            .bind(job_id)
+            .bind(album_root)
+            .bind(payload)
+            .execute(pool)
+            .await?;
             Ok(())
         })
     }

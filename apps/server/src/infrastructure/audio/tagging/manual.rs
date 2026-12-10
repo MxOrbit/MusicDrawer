@@ -89,7 +89,7 @@ fn stale_path(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-fn cover(file: &TaggedFile) -> Option<(&'static str, &[u8])> {
+pub(in crate::infrastructure::audio) fn cover(file: &TaggedFile) -> Option<(&'static str, &[u8])> {
     let pictures = tags(file).flat_map(Tag::pictures);
     pictures
         .clone()
@@ -255,6 +255,8 @@ pub fn plan_edit(root: &Path, path: &str, revision: &str, patch: &TagPatch) -> R
         phase: Phase::Planned,
         overwrite: true,
         patch: Some(Box::new(patch.clone())),
+        report: None,
+        local_sidecar: None,
     }))
 }
 

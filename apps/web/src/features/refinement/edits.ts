@@ -43,7 +43,7 @@ export function withEdit(file: RefinementFile, edits: FileEdits, field: EditFiel
   if (typeof edit.value === 'string' && edit.value.trim() === '') {
     return hasStoredValue(file, field) ? { ...next, [field]: { kind: 'clear' } } : next;
   }
-  return normalizedValue(field, edit.value) === tagValue(file.tags, field) ? next : { ...next, [field]: edit };
+  return edit.value === tagValue(file.tags, field) ? next : { ...next, [field]: edit };
 }
 
 export function isChanged(edits: FileEdits | undefined): boolean {
@@ -61,7 +61,10 @@ export function toRefinementEdit(file: RefinementFile, edits: FileEdits): Refine
   for (const field of changedFields(edits)) {
     const edit = edits[field];
     if (edit?.kind === 'set') {
-      set = withTagValue(set, field, normalizedValue(field, edit.value));
+      const value = normalizedValue(field, edit.value);
+      if (value !== tagValue(file.tags, field)) {
+        set = withTagValue(set, field, value);
+      }
     } else if (edit?.kind === 'clear') {
       clear.push(field);
     }
@@ -94,9 +97,11 @@ export function editMany(
   field: EditField,
   edit: FieldEdit | null,
 ): EditsByPath {
-  let next = edits;
+  const next: Record<string, FileEdits> = { ...edits };
   for (const file of files) {
-    next = withFileEdits(next, file.path, withEdit(file, next[file.path] ?? {}, field, edit));
+    const fields = withEdit(file, edits[file.path] ?? {}, field, edit);
+    if (isChanged(fields)) next[file.path] = fields;
+    else delete next[file.path];
   }
   return next;
 }

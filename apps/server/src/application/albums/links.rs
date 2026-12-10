@@ -33,12 +33,26 @@ struct LinkTask {
 #[derive(Serialize, Deserialize)]
 pub(in crate::application) struct LinkWork {
     item: JobItem,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
     root_key: String,
     identity: FileIdentity,
     output_version: Option<String>,
     remaining: Vec<LinkTask>,
     current: Option<Intent>,
     error: Option<String>,
+}
+
+impl LinkWork {
+    pub(in crate::application) fn affected_paths(&self) -> Vec<String> {
+        let mut paths = vec![self.source_path().to_owned(), self.item.actual_path.clone()];
+        paths.extend(self.remaining.iter().map(|task| task.path.clone()));
+        paths
+    }
+
+    fn source_path(&self) -> &str {
+        self.source_path.as_deref().unwrap_or(&self.item.path)
+    }
 }
 
 enum Progress {
@@ -125,6 +139,7 @@ impl Application {
         &self,
         job: &Job,
         moved: MovedFile,
+        source_path: String,
         version: Option<String>,
     ) -> Result<()> {
         let MovedFile {
@@ -138,8 +153,8 @@ impl Application {
             .root_key(&job.id)
             .await?
             .unwrap_or(root_key(&self.root)?);
-        if !item.actual_path.is_empty() && item.path != item.actual_path {
-            for row in self.store.managed_links(&root, &item.path).await? {
+        if !item.actual_path.is_empty() && source_path != item.actual_path {
+            for row in self.store.managed_links(&root, &source_path).await? {
                 tasks.insert(
                     row.link_path.clone(),
                     LinkTask {
@@ -166,12 +181,19 @@ impl Application {
         }
         if tasks.is_empty() {
             return self
-                .store
-                .complete_intent_observed(&job.id, &item, version.as_deref())
+                .complete_moved_input(
+                    &job.id,
+                    &item,
+                    &source_path,
+                    &identity,
+                    version.as_deref(),
+                    false,
+                )
                 .await;
         }
         // Persist the observed physical move and its dependent links before touching any alias.
         let work = LinkWork {
+            source_path: (source_path != item.path).then_some(source_path),
             root_key: root,
             item,
             identity,
@@ -231,7 +253,7 @@ impl Application {
                 .await?
             } else {
                 let task = task.clone();
-                let source = work.item.path.clone();
+                let source = work.source_path().to_owned();
                 let target = work.item.actual_path.clone();
                 let identity = work.identity.clone();
                 spawn_blocking(move || prepare(&root, &task, &source, &target, &identity)).await?
@@ -270,11 +292,13 @@ impl Application {
                     work.item.status = ItemStatus::Failed;
                     work.item.reason = Some("album_link_pending".into());
                     return self
-                        .store
-                        .put_item_observed_retaining_intent(
+                        .complete_moved_input(
                             job,
                             &work.item,
+                            work.source_path(),
+                            &work.identity,
                             work.output_version.as_deref(),
+                            true,
                         )
                         .await;
                 }
@@ -293,7 +317,7 @@ impl Application {
             work.remaining.pop();
             self.checkpoint_links(job, &work).await?;
         }
-        if let Some(reason) = work.error
+        if let Some(reason) = work.error.take()
             && matches!(
                 work.item.status,
                 ItemStatus::Updated | ItemStatus::Unchanged
@@ -307,8 +331,14 @@ impl Application {
                 };
             work.item.reason = Some(reason);
         }
-        self.store
-            .complete_intent_observed(job, &work.item, work.output_version.as_deref())
-            .await
+        self.complete_moved_input(
+            job,
+            &work.item,
+            work.source_path(),
+            &work.identity,
+            work.output_version.as_deref(),
+            false,
+        )
+        .await
     }
 }

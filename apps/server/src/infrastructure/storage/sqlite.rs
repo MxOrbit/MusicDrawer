@@ -39,6 +39,18 @@ const MIGRATIONS: &[(i64, &str)] = &[
         9,
         include_str!("../../../migrations/sqlite/0009_refine.sql"),
     ),
+    (
+        10,
+        include_str!("../../../migrations/sqlite/0010_automation.sql"),
+    ),
+    (
+        11,
+        include_str!("../../../migrations/sqlite/0011_job_statistics.sql"),
+    ),
+    (
+        12,
+        include_str!("../../../migrations/sqlite/0012_queue.sql"),
+    ),
 ];
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";

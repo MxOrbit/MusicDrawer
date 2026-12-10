@@ -142,6 +142,9 @@ async fn request<T: DeserializeOwned>(
         "{method} {path}: {status} {}",
         String::from_utf8_lossy(&bytes)
     );
+    if bytes.is_empty() {
+        return Ok(serde_json::from_value(Value::Null)?);
+    }
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -187,8 +190,8 @@ async fn completed(app: &Router, id: &str) -> Result<(Job, Vec<JobItem>)> {
     Ok((job, job_items(app, id).await?))
 }
 
-async fn source_scan(app: &Router, source: &Source) -> Result<(Job, Vec<JobItem>)> {
-    let path = format!("/api/sources/{}/scan", source.id);
+async fn source_run(app: &Router, source: &Source, operation: &str) -> Result<(Job, Vec<JobItem>)> {
+    let path = format!("/api/sources/{}/{operation}", source.id);
     let queued: Job = request(app, "POST", &path, Value::Null, StatusCode::ACCEPTED).await?;
     assert_eq!(
         queued.origin,
@@ -428,12 +431,13 @@ async fn source_sweep_moves_complete_nested_release_but_preserves_discs_outside_
         "POST",
         "/api/sources",
         json!({
-            "directory":format!("{MULTIDISC}/CD1"), "action":archive_action(),
+            "directory":format!("{MULTIDISC}/CD1"), "grace_seconds":0,
+            "actions":[{"action":archive_action()}],
         }),
         StatusCode::CREATED,
     )
     .await?;
-    let (job, rows) = source_scan(&app, &scoped).await?;
+    let (job, rows) = source_run(&app, &scoped, "run/archive_albums").await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
         (0, 1, 0),
@@ -452,12 +456,30 @@ async fn source_sweep_moves_complete_nested_release_but_preserves_discs_outside_
         "POST",
         "/api/sources",
         json!({
-            "directory":"Inbox/Imports", "action":archive_action(),
+            "directory":"Inbox/Imports", "grace_seconds":0,
+            "actions":[{"action":archive_action()}],
         }),
         StatusCode::CREATED,
     )
     .await?;
-    let (job, rows) = source_scan(&app, &full).await?;
+    let (job, rows) = source_run(&app, &full, "run/archive_albums").await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (0, 1, 0),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0].path, DISC_TWO);
+    assert_eq!(rows[0].reason.as_deref(), Some("album_partial_selection"));
+    assert!(!library.root.join(ARCHIVED).exists());
+    request::<()>(
+        &app,
+        "DELETE",
+        &format!("/api/sources/{}", scoped.id),
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    let (job, rows) = source_run(&app, &full, "run/archive_albums").await?;
     let first = format!("{ARCHIVED}/CD1/one.wav");
     let second = format!("{ARCHIVED}/Disc 2/two.wav");
     assert_updated(&job, &rows, &[(DISC_ONE, &first), (DISC_TWO, &second)]);
@@ -520,6 +542,7 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
     let original_unrelated = fs::read(&unrelated)?;
     let store = Store::connect(&library.url).await?;
     let app = library.start(&store)?;
+    fs::remove_file(library.root.join(DISC_ONE))?;
     let source: Source = request(
         &app,
         "POST",
@@ -528,14 +551,15 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
         StatusCode::CREATED,
     )
     .await?;
-    let (baseline, rows) = source_scan(&app, &source).await?;
-    assert_eq!((baseline.unchanged, baseline.failed), (3, 0), "{rows:?}");
+    let (baseline, rows) = source_run(&app, &source, "scan").await?;
+    assert_eq!((baseline.unchanged, baseline.failed), (2, 0), "{rows:?}");
     let _: Source = request(
         &app,
         "PUT",
         &format!("/api/sources/{}", source.id),
         json!({
-            "directory":"Inbox", "watch":true, "action":archive_action(),
+            "directory":"Inbox", "watch":true, "grace_seconds":0,
+            "actions":[{"action":archive_action(),"enabled":true,"on_discovery":true}],
         }),
         StatusCode::OK,
     )
@@ -545,7 +569,7 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
     let externally_revised = fs::read(library.root.join(DISC_ONE))?;
     let origin = JobOrigin {
         source_id: source.id.clone(),
-        trigger: Trigger::Watch,
+        trigger: Trigger::Discovery,
     };
     let watched = wait_for("archive job from the native watch event", async || {
         let jobs: Vec<Job> = request(&app, "GET", "/api/jobs", Value::Null, StatusCode::OK).await?;
@@ -575,7 +599,7 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let jobs: Vec<Job> = request(&app, "GET", "/api/jobs", Value::Null, StatusCode::OK).await?;
-        assert_eq!(jobs.len(), 2, "unexpected watch feedback: {jobs:?}");
+        assert_eq!(jobs.len(), 3, "unexpected watch feedback: {jobs:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Ok(())

@@ -21,8 +21,6 @@ export type DuplicatePreview = components['schemas']['DuplicatePreview'];
 export type DuplicateMatchLevel = components['schemas']['MatchLevel'];
 type ApiTaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = NonNullable<ApiTaggingOptions['match_mode']>;
-/** Tagging options with the server defaults filled in. A missing catalog means the default, MusicBrainz. */
-export type TaggingOptions = Required<Pick<ApiTaggingOptions, 'match_mode' | 'overwrite'>> & Pick<ApiTaggingOptions, 'catalog'>;
 export type CreateJobRequest = components['schemas']['CreateJob'];
 export type TagSelection = NonNullable<CreateJobRequest['selection']>;
 /** Files of a job per stable reason code. A reason that is absent from the map has no files. */

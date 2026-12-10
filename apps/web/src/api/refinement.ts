@@ -6,9 +6,7 @@ export type Catalog = Schemas['Catalog'];
 export type SearchKind = Schemas['SearchKind'];
 export type EditField = Schemas['EditField'];
 export type EditableTags = Schemas['EditableTags'];
-export type RefinementFolder = Schemas['RefinementFolder'];
 export type ReleaseSummary = Schemas['ReleaseSummary'];
-export type CreateRefinementJob = Schemas['CreateRefinementJob'];
 
 export type RefinementEdit = Schemas['RefinementEdit'];
 export type ApiRefinementFile = Schemas['RefinementFile'];

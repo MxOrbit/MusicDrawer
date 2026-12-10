@@ -1,18 +1,19 @@
-import { Alert, Button, Group, Loader, Progress, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import { isJobActive, processedCount, type Job } from '../../api/types';
+import { isJobActive, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
-import { OriginLabel } from '../sources/OriginLabel';
-import { catalogName, DEFAULT_CATALOG } from '../tagging/catalogs';
+import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
 import classes from './JobDetail.module.css';
-import { errorLabel, reasonLabel } from './labels';
+import { JobCancelButton, JobOriginText, JobProgress } from './JobRunStatus';
+import { JobStatisticsPanel } from './JobStatistics';
+import { errorLabel, reasonLabel, selectedTagFieldLabel } from './labels';
 import { useJob, useReasonCounts, useRefreshItemsOnProgress } from './queries';
 import { StatusBadge } from './StatusBadge';
 
@@ -94,7 +95,7 @@ interface JobWorkspaceProps {
 }
 
 function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFiles }: JobWorkspaceProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const format = useFormatters();
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -110,6 +111,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
   const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums').data;
   const active = isJobActive(job);
   const tagging = normalizeTagging(job.tagging);
+  const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
 
   return (
     <Stack gap="lg">
@@ -120,10 +122,13 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
               {t(`jobKind.${job.kind}`)}
             </Title>
             <Text size="sm" c="dimmed">
-              {t('detail.started', { when: format.dateTime(job.created_at) })}
+              {t('jobControl.submitted', { when: format.dateTime(job.created_at) })}
             </Text>
           </div>
-          <StatusBadge status={job.status} />
+          <Stack gap="xs" align="flex-end">
+            <StatusBadge status={job.status} />
+            <JobCancelButton job={job} />
+          </Stack>
         </Group>
 
         <dl className={classes.facts}>
@@ -131,14 +136,10 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
             <dt>{t('detail.folder')}</dt>
             <dd className={classes.path}>{job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`}</dd>
           </div>
-          {job.origin ? (
-            <div>
-              <dt>{t('detail.startedBy')}</dt>
-              <dd>
-                <OriginLabel origin={job.origin} directory={job.directory} />
-              </dd>
-            </div>
-          ) : null}
+          <div>
+            <dt>{t('detail.startedBy')}</dt>
+            <dd><JobOriginText job={job} /></dd>
+          </div>
           {job.kind === 'rename' ? (
             <>
               <div>
@@ -223,12 +224,14 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
           ) : null}
           {job.kind === 'tag' ? (
             <>
-              {tagging.catalog === undefined || tagging.catalog === null || tagging.catalog === DEFAULT_CATALOG ? null : (
-                <div>
-                  <dt>{t('detail.tagSource')}</dt>
-                  <dd>{catalogName(t, tagging.catalog)}</dd>
-                </div>
-              )}
+              <div>
+                <dt>{t('jobControl.sourceOrder')}</dt>
+                <dd>{formatList.format(tagging.catalogs.map((catalog) => catalogName(t, catalog)))}</dd>
+              </div>
+              <div>
+                <dt>{t('jobControl.selectedFields')}</dt>
+                <dd>{formatList.format(tagging.fields.map((field) => selectedTagFieldLabel(t, field)))}</dd>
+              </div>
               <div>
                 <dt>{t('detail.matchMode')}</dt>
                 <dd>{t(`tagging.matchModes.${tagging.match_mode}`)}</dd>
@@ -248,14 +251,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
         ) : null}
 
         {active ? (
-          <Stack gap={4} mt="md">
-            <Progress value={100} animated aria-label={t('detail.processing')} />
-            <Text size="sm" c="dimmed" role="status">
-              {processedCount(job) === 0
-                ? t('detail.waiting')
-                : t('detail.processedSoFar', { count: processedCount(job) })}
-            </Text>
-          </Stack>
+          <Stack mt="md"><JobProgress job={job} /></Stack>
         ) : null}
 
         <dl className={classes.tiles}>
@@ -314,6 +310,8 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFile
           )}
         </dl>
       </section>
+
+      <JobStatisticsPanel job={job} />
 
       {job.kind === 'find_duplicates' ? <DuplicatesPanel job={job} /> : null}
 

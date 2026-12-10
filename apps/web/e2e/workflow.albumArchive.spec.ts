@@ -7,7 +7,7 @@ const { source, picks, destination, picksDestination, whole, mixedFiles, complet
 
 test('archives a complete two-disc album whole and leaves a folder with mixed releases alone', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Archive albums', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Archive albums' });
   await chooseDirectory(page, source, 'Source folder');
 
   await page.getByRole('button', { name: 'Start archiving albums' }).click();

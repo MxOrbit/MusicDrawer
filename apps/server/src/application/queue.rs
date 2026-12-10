@@ -1,0 +1,563 @@
+use super::{
+    Application, Job, JobKind, JobStatus, Operation, now_millis, tagging::TagBusy, telemetry,
+};
+use crate::infrastructure::filesystem::activity::Gate;
+use anyhow::Result;
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fmt,
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::{Semaphore, mpsc, watch},
+    task::JoinSet,
+    time::{Instant, sleep_until},
+};
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Clone)]
+pub(super) struct Queue {
+    cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    scopes: Arc<Mutex<Vec<Reservation>>>,
+    scope_changed: Arc<tokio::sync::Notify>,
+    active_files: Arc<Semaphore>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            cancellations: Default::default(),
+            scopes: Default::default(),
+            scope_changed: Default::default(),
+            active_files: Arc::new(Semaphore::new(12)),
+        }
+    }
+}
+
+struct Reservation {
+    owner: (String, String),
+    paths: Vec<PathBuf>,
+}
+
+pub(super) struct Lease {
+    queue: Queue,
+    id: String,
+    path: String,
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut scopes = self.queue.scopes.lock().unwrap();
+        if let Some(index) = scopes
+            .iter()
+            .position(|s| s.owner.0 == self.id && s.owner.1 == self.path && s.paths == self.paths)
+        {
+            scopes.swap_remove(index);
+            self.queue.scope_changed.notify_waiters();
+        }
+    }
+}
+
+impl Queue {
+    pub(super) async fn wait_reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
+        loop {
+            let notified = self.scope_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.reserve(id, item, paths) {
+                Ok(lease) => return Ok(lease),
+                Err(error) if error.is::<Deferred>() => interruptible(notified).await?,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    // Reserve all operands together. Prefix conflicts cover an album and any
+    // of its descendants, including on case-insensitive mounted filesystems.
+    pub(super) fn reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
+        let paths: Vec<PathBuf> = paths
+            .iter()
+            .map(|p| {
+                p.nfkc()
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>()
+                    .into()
+            })
+            .collect();
+        let mut scopes = self.scopes.lock().unwrap();
+        if scopes.iter().any(|active| {
+            (active.owner.0 != id || active.owner.1 != item)
+                && active
+                    .paths
+                    .iter()
+                    .any(|a| paths.iter().any(|b| a.starts_with(b) || b.starts_with(a)))
+        }) {
+            return Err(Deferred::new("waiting_for_task", Duration::from_millis(250)).into());
+        }
+        scopes.push(Reservation {
+            owner: (id.into(), item.into()),
+            paths: paths.clone(),
+        });
+        Ok(Lease {
+            queue: self.clone(),
+            id: id.into(),
+            path: item.into(),
+            paths,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Cancelled;
+impl fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("run cancelled")
+    }
+}
+impl std::error::Error for Cancelled {}
+
+tokio::task_local! {
+    static CANCEL: watch::Receiver<bool>;
+    static DISPATCH_ABORT: watch::Receiver<bool>;
+}
+
+pub(super) fn check_cancelled() -> Result<()> {
+    if CANCEL.try_with(|c| *c.borrow()).unwrap_or(false)
+        || DISPATCH_ABORT.try_with(|c| *c.borrow()).unwrap_or(false)
+    {
+        return Err(Cancelled.into());
+    }
+    Ok(())
+}
+
+// Only use with reads, delays or network requests. Already-started mutation
+// futures run through their durable checkpoint even when a cancellation arrives.
+pub(super) async fn interruptible<T>(future: impl Future<Output = T>) -> Result<T> {
+    check_cancelled()?;
+    tokio::select! {
+        biased;
+        _ = stopped(CANCEL.try_with(Clone::clone).ok()) => Err(Cancelled.into()),
+        _ = stopped(DISPATCH_ABORT.try_with(Clone::clone).ok()) => Err(Cancelled.into()),
+        output = future => Ok(output),
+    }
+}
+
+async fn stopped(signal: Option<watch::Receiver<bool>>) {
+    if let Some(mut signal) = signal
+        && signal.wait_for(|stop| *stop).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+#[derive(Debug)]
+pub(super) struct Deferred {
+    pub(super) reason: &'static str,
+    pub(super) delay: Duration,
+    missing_fields: Vec<String>,
+}
+impl Deferred {
+    pub(super) fn new(reason: &'static str, delay: Duration) -> Self {
+        Self {
+            reason,
+            delay,
+            missing_fields: Vec::new(),
+        }
+    }
+
+    pub(super) fn waiting_for_tags(missing_fields: Vec<String>) -> Self {
+        Self {
+            reason: "waiting_for_tags",
+            delay: Duration::from_secs(2),
+            missing_fields,
+        }
+    }
+}
+impl fmt::Display for Deferred {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.reason)
+    }
+}
+impl std::error::Error for Deferred {}
+
+impl Application {
+    pub(crate) async fn cancel_job(&self, id: &str) -> Result<bool> {
+        let accepted = self.store.request_cancel(id).await?;
+        if accepted {
+            if let Some(stop) = self.queue.cancellations.lock().unwrap().get(id) {
+                stop.send_replace(true);
+            }
+            self.wake.notify_one();
+        }
+        Ok(accepted)
+    }
+
+    pub(super) async fn work(self) {
+        // Reconcile previously persisted changes before dispatching newly queued runs.
+        // Unavailable files retain their own checkpoint for the normal retry loop.
+        loop {
+            match self.recover_startup().boxed().await {
+                Ok(()) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read startup recovery queue");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        let mut active = HashSet::new();
+        let mut tasks = HashMap::new();
+        let mut workers = JoinSet::new();
+        let mut repair_due = tokio::time::Instant::now();
+        loop {
+            if tokio::time::Instant::now() >= repair_due {
+                if let Err(err) = self.repair_pending().await {
+                    tracing::warn!(%err, "could not reconcile pending filesystem operations");
+                }
+                repair_due = tokio::time::Instant::now() + Duration::from_secs(30);
+            }
+            match self.store.pending_ids().await {
+                Ok(ids) => {
+                    for id in ids {
+                        if active.contains(&id) {
+                            continue;
+                        }
+                        let app = self.clone();
+                        let Ok(Some(job)) = self.store.get(&id).await else {
+                            continue;
+                        };
+                        match self.source_run_ready(&job).await {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(err) => {
+                                tracing::warn!(%id,%err,"could not check run prerequisite");
+                                continue;
+                            }
+                        }
+                        active.insert(id.clone());
+                        let (stop, signal) = watch::channel(false);
+                        self.queue
+                            .cancellations
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), stop.clone());
+                        let job_id = id.clone();
+                        let handle = workers.spawn(async move {
+                            let result = CANCEL.scope(signal, async {
+                                if app.store.cancel_requested(&id).await? {stop.send_replace(true);}
+                                match app.run(&job).boxed().await {
+                                    Ok(()) => {}
+                                    Err(e) if e.is::<Cancelled>() => {
+                                        app.store.set_status(&id,JobStatus::Cancelled,None).await?;
+                                    }
+                                    Err(e) => return Err(e),
+                                }
+                                app.activity.forget_job(&id);
+                                anyhow::Ok(())
+                            }).await;
+                            app.queue.cancellations.lock().unwrap().remove(&id);
+                            if let Err(err) = result {
+                                tracing::error!(job=%id,%err,"job interrupted; retrying durable work");
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            }
+                        });
+                        tasks.insert(handle.id(), job_id);
+                    }
+                }
+                Err(err) => tracing::error!(%err,"could not poll job queue"),
+            }
+            tokio::select! {
+                _ = self.wake.notified() => {}
+                result = workers.join_next_with_id(), if !workers.is_empty() => {
+                    if let Some(result) = result {
+                        let task_id = match result {
+                            Ok((task_id, ())) => task_id,
+                            Err(err) => {tracing::error!(%err,"queue worker stopped");err.id()}
+                        };
+                        if let Some(job_id) = tasks.remove(&task_id) {
+                            active.remove(&job_id);
+                            self.queue.cancellations.lock().unwrap().remove(&job_id);
+                        }
+                    }
+                }
+                _ = tokio::time::sleep_until(repair_due) => {}
+            }
+        }
+    }
+
+    async fn recover_startup(&self) -> Result<()> {
+        let root = super::root_key(&self.root)?;
+        for id in self.store.pending_ids().await? {
+            let Some(job) = self.store.snapshot(&id).await? else {
+                continue;
+            };
+            if self
+                .store
+                .root_key(&id)
+                .await?
+                .is_some_and(|key| key != root)
+            {
+                continue;
+            }
+            if let Err(error) = self.recover_file_intents(&job).boxed().await {
+                tracing::warn!(%id,%error,"saved file operation awaiting reconciliation");
+            }
+            if job.kind == JobKind::ArchiveAlbums {
+                self.recover_album_intents(&job).boxed().await?;
+            }
+        }
+        self.repair_pending().await
+    }
+
+    async fn repair_pending(&self) -> Result<()> {
+        self.repair_album_links().await?;
+        self.repair_archived_albums().await?;
+        self.repair_duplicate_actions().await?;
+        Ok(())
+    }
+
+    /// Stream discovery across pages even when already-dispatched work has
+    /// suspended in a provider cooldown. Each file keeps its lookup future.
+    pub(super) async fn process_paths<F, Feed>(&self, job: &Job, feed: Feed) -> Result<()>
+    where
+        F: Future<Output = Result<()>> + Send,
+        Feed: FnOnce(mpsc::Sender<String>) -> F,
+    {
+        let (sender, receiver) = mpsc::channel(64);
+        let (abort, signal) = watch::channel(false);
+        let produce = async {
+            let result = feed(sender).await;
+            if result.is_err() {
+                abort.send_replace(true);
+            }
+            result
+        };
+        let (produced, processed) = tokio::join!(
+            produce,
+            DISPATCH_ABORT.scope(signal, self.finish_files(job, receiver, &abort))
+        );
+        produced.and(processed)
+    }
+
+    async fn work_file(&self, job: &Job, path: String, retry: bool) -> Result<()> {
+        let track = self.telemetry.track(&job.id, &path);
+        track.start().await?;
+        if retry {
+            track.end_file_wait().await?;
+        }
+        let result = track
+            .scope(async {
+                check_cancelled()?;
+                let _lease = self.queue.reserve(&job.id, &path, &[&path])?;
+                if self.store.has_source_item(&job.id, &path).await? {
+                    return Ok(());
+                }
+                if let Some(payload) = self.store.file_intent(&job.id, &path).await? {
+                    let op = Operation::restore(job.kind, &payload)?;
+                    return self.apply(job, path.clone(), op).await;
+                }
+                if job.origin.is_some() && !self.source_path_owned(job, &path).await? {
+                    return self
+                        .store
+                        .put_item(&job.id, &super::changed_input(path.clone()))
+                        .await;
+                }
+                if job.kind == JobKind::Refine {
+                    return self.refine(job, path.clone()).boxed().await;
+                }
+                let Some(resolved) = self.resolve_job_path(job, &path, retry).await? else {
+                    return self
+                        .store
+                        .put_item(&job.id, &super::changed_input(path.clone()))
+                        .await;
+                };
+                let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
+                if matches!(
+                    job.kind,
+                    JobKind::Rename | JobKind::GroupAlbums | JobKind::ArchiveTracks
+                ) {
+                    let _writer = self.mutation.lock().await;
+                    self.check_commit_grace(job, &resolved.path, false).await?;
+                }
+                self.process_new(job, path.clone(), resolved).boxed().await
+            })
+            .await;
+        match result {
+            Ok(()) => {
+                self.activity.forget_path(&job.id, &path, false);
+                track.finish().await?;
+                if retry {
+                    self.store.clear_deferred(&job.id, &path).await?;
+                }
+            }
+            Err(e) if e.is::<TagBusy>() || e.is::<Deferred>() => {
+                self.defer_error(job, &path, &e).await?;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_grace(&self, job: &Job, path: &str, album: bool) -> Result<()> {
+        match self.grace_status(job, path, album).await? {
+            Gate::Ready => Ok(()),
+            Gate::Busy => Err(Deferred::new("file_busy", Duration::from_secs(1)).into()),
+            Gate::Grace(remaining) => {
+                Err(Deferred::new("write_grace", remaining.min(Duration::from_secs(5))).into())
+            }
+        }
+    }
+
+    pub(super) async fn defer_error(
+        &self,
+        job: &Job,
+        path: &str,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        let (reason, delay, missing_fields) = if let Some(wait) = error.downcast_ref::<Deferred>() {
+            (wait.reason, wait.delay, wait.missing_fields.as_slice())
+        } else {
+            if matches!(error.downcast_ref::<TagBusy>(), Some(TagBusy::Changed)) {
+                self.store.clear_intent(&job.id, path).await?;
+            }
+            ("file_busy", Duration::from_secs(1), &[][..])
+        };
+        if reason == "file_busy" {
+            self.telemetry
+                .track(&job.id, path)
+                .begin_file_wait()
+                .await?;
+        }
+        self.store
+            .defer_file_with_fields(
+                &job.id,
+                path,
+                reason,
+                i64::try_from(delay.as_millis())?.max(100),
+                missing_fields,
+            )
+            .await
+    }
+
+    async fn finish_files(
+        &self,
+        job: &Job,
+        mut incoming: mpsc::Receiver<String>,
+        abort: &watch::Sender<bool>,
+    ) -> Result<()> {
+        const RETRY_PAGE: u32 = 128;
+        let parallel = matches!(job.kind, JobKind::Tag | JobKind::Scan);
+        let lanes = &self.queue.active_files;
+        let mut running = FuturesUnordered::new();
+        let mut dispatched = HashSet::new();
+        let mut next = None;
+        let mut input_open = true;
+        let mut retries = VecDeque::new();
+        let mut retry_cursor = None;
+        let mut retry_poll = Instant::now();
+        let mut retry_on_progress = false;
+        let mut error = None;
+
+        loop {
+            if error.is_some() && running.is_empty() {
+                break;
+            }
+            if !input_open && next.is_none() {
+                next = retries.pop_front().map(|path| (path, true));
+            }
+            if next
+                .as_ref()
+                .is_some_and(|(path, _)| dispatched.contains(path))
+            {
+                next = None;
+                continue;
+            }
+            // Drain every initiated syscall and its durable checkpoint even
+            // after cancellation or an error. Cooling HTTP futures are
+            // interruptible and hold no active-worker permit.
+            tokio::select! {
+                cancelled = interruptible(std::future::pending::<()>()), if error.is_none() => {
+                    error = cancelled.err();
+                    incoming.close();
+                    abort.send_replace(true);
+                }
+                path = incoming.recv(), if input_open && next.is_none() && error.is_none() => {
+                    input_open = path.is_some();
+                    next = path.map(|path| (path, false));
+                }
+                permit = lanes.clone().acquire_owned(), if next.is_some() && error.is_none() && (parallel || running.is_empty()) => {
+                    let (path, retry) = next.take().unwrap();
+                    dispatched.insert(path.clone());
+                    running.push(telemetry::dispatch_slot(lanes.clone(),
+                        permit.expect("dispatch lanes stay open"),
+                        async move {
+                            let result = async {
+                                check_cancelled()?;
+                                if !retry && self.store.deferred_file(&job.id, &path).await? {
+                                    return Ok(());
+                                }
+                                self.work_file(job, path.clone(), retry).await
+                            }.await;
+                            (path, result)
+                        }).boxed());
+                }
+                Some((path, result)) = running.next(), if !running.is_empty() => {
+                    dispatched.remove(&path);
+                    if let Err(failure) = result {
+                        error.get_or_insert(failure);
+                        incoming.close();
+                        abort.send_replace(true);
+                    }
+                    if !input_open && (retry_on_progress || running.is_empty()) {
+                        retry_poll = Instant::now();
+                        retry_on_progress = false;
+                    }
+                }
+                due = async {
+                    sleep_until(retry_poll).await;
+                    let now = now_millis()?;
+                    let ready = self.store.next_deferred(
+                        &job.id, retry_cursor.as_deref(), now, RETRY_PAGE,
+                    ).await?;
+                    let earliest = if ready.is_empty() {
+                        self.store.earliest_deferred(&job.id).await?
+                    } else {
+                        None
+                    };
+                    anyhow::Ok((ready, earliest, now))
+                }, if !input_open && next.is_none() && retries.is_empty()
+                    && !retry_on_progress && error.is_none() =>
+                {
+                    match due {
+                        Ok((ready, earliest, now)) if ready.is_empty() => {
+                            retry_cursor = None;
+                            if let Some(at) = earliest {
+                                let delay = at.saturating_sub(now).max(250);
+                                retry_poll = Instant::now() + Duration::from_millis(delay as u64);
+                            } else if running.is_empty() {
+                                break;
+                            } else {
+                                // Only a running file can create another retry.
+                                retry_on_progress = true;
+                            }
+                        }
+                        Ok((ready, _, _)) => {
+                            retry_cursor = ready.last().cloned();
+                            retries = ready.into();
+                        }
+                        Err(failure) => {
+                            error = Some(failure);
+                            incoming.close();
+                            abort.send_replace(true);
+                        }
+                    }
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+}

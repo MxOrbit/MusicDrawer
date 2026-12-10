@@ -150,6 +150,17 @@ impl Application {
         // An HTTP disconnect must not release the mutation guard while a
         // blocking filesystem step is still running.
         tokio::spawn(async move {
+            let (_, candidates, _) = app.open_duplicate_group(&job, &id).await?;
+            let names: Vec<_> = candidates
+                .files
+                .iter()
+                .flat_map(|file| {
+                    let lyric = std::path::Path::new(&file.path).with_extension("lrc");
+                    [file.path.clone(), lyric.to_string_lossy().into_owned()]
+                })
+                .collect();
+            let scope: Vec<_> = names.iter().map(String::as_str).collect();
+            let _lease = app.queue.wait_reserve(&job.id, &id, &scope).await?;
             let _guard = app.mutation.lock().await;
             let (mut group, selection, preview, disk_token) =
                 app.deletion_plan(&job, &id, &paths).await?;

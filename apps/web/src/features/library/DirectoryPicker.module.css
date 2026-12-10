@@ -26,5 +26,5 @@
 
 .entry:hover,
 .entry:focus-visible {
-  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+  background: var(--md-hover);
 }

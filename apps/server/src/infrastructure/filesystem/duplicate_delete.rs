@@ -31,13 +31,6 @@ impl Evidence {
     pub fn path(&self) -> &str {
         &self.audio.path
     }
-
-    pub fn lyrics_size(&self) -> Option<u64> {
-        match &self.lyrics {
-            Lyrics::Paired(lyric) => Some(lyric.stamp.file.size),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

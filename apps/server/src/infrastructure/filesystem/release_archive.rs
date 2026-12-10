@@ -5,13 +5,13 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 #[cfg(target_os = "linux")]
 use rustix::fs::AtFlags;
-use rustix::fs::{self, Dir, FileType, FlockOperation, Mode, RenameFlags, Stat};
+use rustix::fs::{self, Dir, FileType, Mode, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DirectoryId, FileIdentity, PinnedDirectory, archive::suffix, denied_path, open_directory,
-    relative_path, split_path, stat, valid_name,
+    DirectoryId, FileIdentity, PinnedDirectory, activity, archive::suffix, denied_path,
+    open_directory, relative_path, split_path, stat, valid_name,
 };
 use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
 use crate::infrastructure::audio::is_music;
@@ -76,6 +76,17 @@ impl Intent {
 
     pub fn target_path(&self) -> &str {
         &self.target
+    }
+
+    pub(crate) fn activity(&self, root: &Path) -> Result<activity::WriteEvidence> {
+        let music = MusicRoot::open(root)?;
+        let (parent, _) = split_path(&self.source).ok_or(Errno::INVAL)?;
+        let location = Location::new(&self.source, music.pinned(parent, &self.source_ancestors)?);
+        ensure!(
+            location.album(&music, &self.snapshot.album)?.is_some(),
+            Rejected(CONFLICT)
+        );
+        activity::WriteEvidence::album_move(root, &self.source, &self.target)
     }
 }
 
@@ -600,7 +611,7 @@ fn destination_parent(
     root: &MusicRoot<'_>,
     intent: &Intent,
     parent: &str,
-    create: bool,
+    locked_source: Option<DirectoryId>,
 ) -> Result<PinnedDirectory> {
     let mut path = intent.destination_anchor.clone();
     let mut directory = root.pinned(&path, &intent.destination_ancestors)?;
@@ -613,8 +624,11 @@ fn destination_parent(
         );
         let entry = match stat(&directory, name)? {
             Some(entry) => entry,
-            None if create => {
+            None if locked_source.is_some() => {
                 root.pinned(&path, &directory.ancestors)?;
+                if locked_source != Some(directory.id()) {
+                    activity::lock_move_directory(&directory)?;
+                }
                 match fs::mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
                     Ok(()) | Err(Errno::EXIST) => (),
                     Err(error) => return Err(error.into()),
@@ -752,6 +766,9 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
     let identity = &intent.snapshot.album;
     let original = |reason| at_source(&root, source.as_ref(), identity, reason);
     let before_move_error = |error: anyhow::Error| {
+        if error.is::<activity::MoveBusy>() {
+            return Err(error);
+        }
         let observed = original(rejected(&error, CONFLICT))?;
         if observed != Outcome::Conflict || path_conflict(&error) {
             Ok(observed)
@@ -763,7 +780,8 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
         return original(INVALID);
     }
 
-    let destination = match destination_parent(&root, intent, target_parent, false) {
+    let mut locked_album = None;
+    let destination = match destination_parent(&root, intent, target_parent, None) {
         Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
             let Some(source) = &source else {
                 return Ok(Outcome::Conflict);
@@ -774,7 +792,13 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
             if !source.matches(&root, &album, &intent.snapshot) {
                 return original(CHANGED);
             }
-            destination_parent(&root, intent, target_parent, true)
+            for directory in [&source.directory, &album] {
+                if let Err(error) = activity::lock_move_directory(directory) {
+                    return before_move_error(error);
+                }
+            }
+            locked_album = Some(album);
+            destination_parent(&root, intent, target_parent, Some(source.directory.id()))
         }
         result => result,
     };
@@ -791,8 +815,12 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
         _ => (&target.directory, other),
     };
     for directory in std::iter::once(first).chain(second) {
-        if let Err(error) = fs::flock(directory, FlockOperation::LockExclusive) {
-            return before_move_error(error.into());
+        let already_locked = locked_album.is_some()
+            && source
+                .as_ref()
+                .is_some_and(|source| source.directory.id() == directory.id());
+        if !already_locked && let Err(error) = activity::lock_move_directory(directory) {
+            return before_move_error(error);
         }
     }
 
@@ -807,6 +835,11 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
     let Some(album) = source.album(&root, identity)? else {
         return Ok(Outcome::Conflict);
     };
+    if locked_album.is_none()
+        && let Err(error) = activity::lock_move_directory(&album)
+    {
+        return before_move_error(error);
+    }
     match stat(&target.directory, target.name) {
         Ok(Some(_)) => return original(OCCUPIED),
         Ok(None) => (),

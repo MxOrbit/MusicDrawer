@@ -357,13 +357,13 @@ describe('starting a duplicate scan', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Find duplicates' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Find duplicates');
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: '', duplicates: { include_weak: false } }]));
     expect(await screen.findByRole('heading', { level: 2, name: 'Find duplicates' })).toBeInTheDocument();
     expect(screen.getByText('Strict matches only', { selector: 'dd' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: 'Find duplicates' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Job type' }), 'Find duplicates');
     await user.click(screen.getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() => expect(created.at(-1)).toEqual({ kind: 'find_duplicates', directory: '', duplicates: { include_weak: true } }));
@@ -377,7 +377,7 @@ describe('starting a duplicate scan', () => {
       createFailure: new ApiError(400, 'fingerprint_unavailable', 'unavailable'),
     });
 
-    await user.click(await screen.findByRole('radio', { name: 'Find duplicates' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Find duplicates');
     await user.click(screen.getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Similar-audio matching is not available on this server. Run a strict scan instead.');

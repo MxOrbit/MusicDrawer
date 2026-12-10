@@ -108,7 +108,10 @@ async fn run_source(fixture: &Fixture, catalog: &str) -> Result<Job> {
             "/api/sources",
             json!({
                 "directory":"Inbox",
-                "action":{"kind":"tag","tagging":{"catalog":catalog,"overwrite":true}}
+                "watch":false,
+                "grace_seconds":0,
+                "actions":[{"enabled":true,"scope":"incremental",
+                    "action":{"kind":"tag","tagging":{"catalogs":[catalog],"overwrite":true}}}]
             }),
         )
         .await?;
@@ -120,7 +123,7 @@ async fn run_source(fixture: &Fixture, catalog: &str) -> Result<Job> {
     let (status, accepted) = fixture
         .json(
             "POST",
-            &format!("/api/sources/{source_id}/scan"),
+            &format!("/api/sources/{source_id}/run/tag"),
             Value::Null,
         )
         .await?;
@@ -254,7 +257,7 @@ async fn kuwo_tags_an_exact_track_and_preserves_a_nonmatch_until_manually_select
         .submit_job(
             "/api/jobs",
             json!({"kind":"tag","directory":"Inbox",
-            "tagging":{"catalog":"kuwo","overwrite":true}}),
+            "tagging":{"catalogs":["kuwo"],"overwrite":true}}),
             JobKind::Tag,
         )
         .await?;
@@ -341,7 +344,7 @@ async fn kugou_tags_a_loose_wav_and_exposes_the_same_album_for_manual_selection(
         .submit_job(
             "/api/jobs",
             json!({"kind":"tag","directory":"Inbox",
-            "tagging":{"catalog":"kugou","overwrite":true}}),
+            "tagging":{"catalogs":["kugou"],"overwrite":true}}),
             JobKind::Tag,
         )
         .await?;

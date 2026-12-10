@@ -12,15 +12,20 @@
 
 .item {
   display: grid;
-  grid-template-columns: 2rem minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr);
-  gap: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  grid-template-columns: 2rem minmax(0, 3fr) minmax(7rem, 1.25fr) minmax(0, 2.5fr);
+  gap: 2px var(--mantine-spacing-md);
   align-items: start;
-  padding: var(--mantine-spacing-sm) var(--mantine-spacing-xs);
+  padding: 6px var(--mantine-spacing-xs);
   border-bottom: 1px solid var(--md-rule);
 }
 
+.item:hover {
+  background: var(--md-hover);
+}
+
 .item[data-selected] {
-  background: light-dark(var(--mantine-color-vermilion-0), var(--mantine-color-dark-6));
+  background: var(--md-selected);
+  box-shadow: inset 3px 0 0 var(--md-accent);
 }
 
 .check {
@@ -42,10 +47,20 @@
 }
 
 .name {
-  font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.viewName {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.viewName:hover,
+.viewName:focus-visible {
+  text-decoration: underline;
 }
 
 .directory,
@@ -87,15 +102,18 @@
 
 .missing {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px;
 }
 
 .missingField {
   padding: 0 6px;
-  border: 1px solid var(--mantine-color-yellow-7);
   border-radius: var(--mantine-radius-xs);
+  background: light-dark(var(--mantine-color-yellow-0), rgb(250 176 5 / 12%));
+  color: light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-4));
   font-size: var(--mantine-font-size-xs);
+  line-height: 1.5;
 }
 
 .mediaTitle {

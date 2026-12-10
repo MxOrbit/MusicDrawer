@@ -13,16 +13,6 @@ export type LoadedFile =
   | { status: 'ready'; file: RefinementFile }
   | { status: 'error'; error: Error };
 
-export function useRefinementFolder(path: string) {
-  const api = useApi();
-  return useQuery({
-    queryKey: ['refinement', 'folder', path],
-    queryFn: ({ signal }) => api.getRefinementFolder(path, signal),
-    retry: false,
-    staleTime: 0,
-  });
-}
-
 export function useCatalogs() {
   const api = useApi();
   return useQuery({

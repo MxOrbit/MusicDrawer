@@ -18,17 +18,105 @@ pub enum MatchMode {
     Relaxed,
 }
 
-#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TagField {
+    Title,
+    Artist,
+    Album,
+    AlbumArtist,
+    Date,
+    Track,
+    Disc,
+    RecordingId,
+    ReleaseId,
+    Lyrics,
+    Artwork,
+}
+
+impl TagField {
+    pub const ALL: [Self; 11] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::AlbumArtist,
+        Self::Date,
+        Self::Track,
+        Self::Disc,
+        Self::RecordingId,
+        Self::ReleaseId,
+        Self::Lyrics,
+        Self::Artwork,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::AlbumArtist => "album_artist",
+            Self::Date => "date",
+            Self::Track => "track",
+            Self::Disc => "disc",
+            Self::RecordingId => "recording_id",
+            Self::ReleaseId => "release_id",
+            Self::Lyrics => "lyrics",
+            Self::Artwork => "artwork",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct TaggingOptions {
+    /// Metadata sources in priority order.
+    pub catalogs: Vec<Catalog>,
+    pub fields: Vec<TagField>,
     /// Defaults to strict matching.
     #[serde(default)]
     pub match_mode: MatchMode,
     /// Defaults to filling missing tags only.
     #[serde(default)]
     pub overwrite: bool,
-    /// Metadata source. Defaults to MusicBrainz.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<Catalog>,
+}
+
+impl Default for TaggingOptions {
+    fn default() -> Self {
+        Self::defaults_for(&[])
+    }
+}
+
+impl TaggingOptions {
+    pub fn defaults_for(available: &[Catalog]) -> Self {
+        let mut catalogs = vec![Catalog::Musicbrainz];
+        if available.contains(&Catalog::Discogs) {
+            catalogs.push(Catalog::Discogs);
+        }
+        Self {
+            catalogs,
+            fields: TagField::ALL.to_vec(),
+            match_mode: MatchMode::Strict,
+            overwrite: false,
+        }
+    }
+
+    pub fn valid_for(&self, available: &[Catalog]) -> bool {
+        fn unique_nonempty<T: PartialEq>(list: &[T], max: usize) -> bool {
+            !list.is_empty()
+                && list.len() <= max
+                && list
+                    .iter()
+                    .enumerate()
+                    .all(|(i, value)| !list[..i].contains(value))
+        }
+
+        unique_nonempty(&self.catalogs, available.len())
+            && unique_nonempty(&self.fields, TagField::ALL.len())
+            && self
+                .catalogs
+                .iter()
+                .all(|catalog| available.contains(catalog))
+    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +133,75 @@ pub struct TagValues {
     pub track: Option<u32>,
     pub disc: Option<u32>,
     pub artwork: Option<Artwork>,
+}
+
+impl TagValues {
+    /// Take only usable values from this source, preserving earlier choices.
+    pub(crate) fn fill(&mut self, mut incoming: Self, pending: &mut Vec<TagField>) {
+        pending.retain(|field| match field {
+            TagField::Title => take_text(&mut self.title, &mut incoming.title),
+            TagField::Artist => take_text(&mut self.artist, &mut incoming.artist),
+            TagField::Album => take_text(&mut self.album, &mut incoming.album),
+            TagField::AlbumArtist => take_text(&mut self.album_artist, &mut incoming.album_artist),
+            TagField::Date => take_text(&mut self.date, &mut incoming.date),
+            TagField::Track => take_value(&mut self.track, incoming.track.filter(|n| *n > 0)),
+            TagField::Disc => take_value(&mut self.disc, incoming.disc.filter(|n| *n > 0)),
+            TagField::RecordingId => take_text(&mut self.recording_id, &mut incoming.recording_id),
+            TagField::ReleaseId => take_text(&mut self.release_id, &mut incoming.release_id),
+            TagField::Lyrics => take_value(
+                &mut self.lyrics,
+                incoming
+                    .lyrics
+                    .take()
+                    .filter(|value| lyrics_have_body(value)),
+            ),
+            TagField::Artwork => take_value(
+                &mut self.artwork,
+                incoming
+                    .artwork
+                    .take()
+                    .filter(|artwork| !artwork.data.is_empty()),
+            ),
+        });
+    }
+}
+
+// retain's predicate is true when the field is still pending.
+fn take_value<T>(target: &mut Option<T>, value: Option<T>) -> bool {
+    if let Some(value) = value {
+        *target = Some(value);
+        false
+    } else {
+        true
+    }
+}
+
+fn take_text(target: &mut Option<String>, value: &mut Option<String>) -> bool {
+    take_value(target, value.take().filter(|value| text(value).is_some()))
+}
+
+pub(crate) fn lyrics_have_body(lyrics: &str) -> bool {
+    lyrics.trim_start_matches('\u{feff}').lines().any(|line| {
+        let mut content = line.trim();
+        while let Some(after) = content
+            .strip_prefix('[')
+            .and_then(|value| value.split_once(']'))
+            .filter(|(label, _)| label.contains(':'))
+            .map(|(_, after)| after.trim_start())
+        {
+            content = after;
+        }
+        // Enhanced LRC can also place word timestamps inside a line.
+        while let Some(after) = content
+            .strip_prefix('<')
+            .and_then(|value| value.split_once('>'))
+            .filter(|(label, _)| label.contains(':'))
+            .map(|(_, after)| after.trim_start())
+        {
+            content = after;
+        }
+        !content.is_empty()
+    })
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,9 +432,33 @@ mod tests {
     fn tagging_defaults_are_strict_and_fill_only() {
         let options: TaggingOptions = serde_json::from_str("{}").unwrap();
         assert_eq!(options, TaggingOptions::default());
+        let encoded = serde_json::to_value(options).unwrap();
+        assert_eq!(encoded["catalogs"], serde_json::json!(["musicbrainz"]));
+        assert_eq!(encoded["fields"], serde_json::json!(TagField::ALL));
+        assert_eq!(encoded["match_mode"], "strict");
+        assert_eq!(encoded["overwrite"], false);
+    }
+
+    #[test]
+    fn defaults_follow_available_catalogs_and_reject_empty_or_duplicate_selections() {
+        let available = [Catalog::Musicbrainz, Catalog::Qqmusic, Catalog::Discogs];
+        let mut options = TaggingOptions::defaults_for(&available);
+        assert_eq!(options.catalogs, [Catalog::Musicbrainz, Catalog::Discogs]);
+        assert!(options.valid_for(&available));
+        assert!(!options.valid_for(&available[..2]));
+        options.catalogs.push(Catalog::Musicbrainz);
+        assert!(!options.valid_for(&available));
+        options.catalogs = vec![Catalog::Qqmusic, Catalog::Musicbrainz];
+        options.fields.push(TagField::Title);
+        assert!(!options.valid_for(&available));
+        options.fields.clear();
+        assert!(!options.valid_for(&available));
+        options.fields.push(TagField::Lyrics);
+        assert!(options.valid_for(&available));
+        let encoded = serde_json::to_value(&options).unwrap();
         assert_eq!(
-            serde_json::to_value(options).unwrap(),
-            serde_json::json!({"match_mode": "strict", "overwrite": false}),
+            serde_json::from_value::<TaggingOptions>(encoded).unwrap(),
+            options
         );
     }
 

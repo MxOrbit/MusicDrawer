@@ -17,6 +17,7 @@
   list-style: none;
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-sm);
+  background: var(--md-surface);
   max-height: 18rem;
   overflow-y: auto;
 }
@@ -30,8 +31,17 @@
   border-bottom: 1px solid var(--md-rule);
 }
 
+.result:last-child {
+  border-bottom: 0;
+}
+
+.result:hover {
+  background: var(--md-hover);
+}
+
 .result[data-selected] {
-  background: light-dark(var(--mantine-color-vermilion-0), var(--mantine-color-dark-6));
+  background: var(--md-selected);
+  box-shadow: inset 3px 0 0 var(--md-accent);
 }
 
 .resultText {

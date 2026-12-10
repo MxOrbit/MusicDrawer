@@ -10,6 +10,10 @@ export function tagFieldLabel(t: TFunction, field: string): string {
   return t(`tagFields.${field}`, { defaultValue: field });
 }
 
+export function selectedTagFieldLabel(t: TFunction, field: string): string {
+  return field === 'artwork' ? t('tagging.artwork') : t(`refinement.fields.${field}`, { defaultValue: field });
+}
+
 export function errorLabel(t: TFunction, error: ApiError): string {
   return error.code === null
     ? t('errors.http', { status: error.status })

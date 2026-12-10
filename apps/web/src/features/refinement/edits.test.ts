@@ -27,7 +27,9 @@ describe('normalizeFile', () => {
 describe('withEdit', () => {
   it('drops an edit that restores the stored value and one that clears an empty field', () => {
     expect(withEdit(file, {}, 'title', { kind: 'set', value: 'Old title' })).toEqual({});
-    expect(withEdit(file, {}, 'title', { kind: 'set', value: '  Old title ' })).toEqual({});
+    const typing = withEdit(file, {}, 'title', { kind: 'set', value: 'Old title ' });
+    expect(effectiveValue(file, typing, 'title')).toBe('Old title ');
+    expect(toRefinementEdit(file, typing)).toBeNull();
     expect(withEdit(file, {}, 'album', { kind: 'clear' })).toEqual({});
     expect(withEdit(file, { title: { kind: 'set', value: 'New' } }, 'title', null)).toEqual({});
   });

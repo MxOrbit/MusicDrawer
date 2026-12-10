@@ -29,8 +29,60 @@ fn valid_segment(name: &str) -> bool {
 pub fn walk(
     root: &Path,
     directory: &str,
+    visit: impl FnMut(Result<String, String>) -> bool,
+) -> Result<()> {
+    walk_from(root, directory, None, || true, |_| true, visit)
+}
+
+pub(crate) fn valid_file_cursor(directory: &str, after: &str) -> bool {
+    after.split('/').all(valid_segment)
+        && after != directory
+        && Path::new(after).starts_with(directory)
+        && is_music(Path::new(after))
+}
+
+pub(crate) fn music_page(
+    root: &Path,
+    directory: &str,
+    after: Option<&str>,
+    query: &str,
+    limit: usize,
+    running: impl Fn() -> bool,
+) -> Result<Vec<String>> {
+    let needle = query.trim().to_lowercase();
+    let mut matches = Vec::with_capacity(limit);
+    walk_from(
+        root,
+        directory,
+        after.map(Path::new),
+        running,
+        |path| {
+            needle.is_empty()
+                || path
+                    .to_str()
+                    .is_some_and(|path| path.to_lowercase().contains(&needle))
+        },
+        |entry| {
+            if let Ok(path) = entry {
+                matches.push(path);
+            }
+            matches.len() < limit
+        },
+    )?;
+    Ok(matches)
+}
+
+fn walk_from(
+    root: &Path,
+    directory: &str,
+    after: Option<&Path>,
+    running: impl Fn() -> bool,
+    accepts: impl Fn(&Path) -> bool,
     mut visit: impl FnMut(Result<String, String>) -> bool,
 ) -> Result<()> {
+    if !running() {
+        return Ok(());
+    }
     let selected = resolve_directory(root, directory)?;
     let mut walker = WalkDir::new(&selected)
         .follow_links(false)
@@ -40,7 +92,8 @@ pub fn walk(
         .into_iter();
     let mut parents = Vec::new();
 
-    while let Some(next) = walker.next() {
+    while running() {
+        let Some(next) = walker.next() else { break };
         let entry = match next {
             Ok(entry) => entry,
             Err(error) => {
@@ -66,8 +119,15 @@ pub fn walk(
         if file_type.is_symlink() {
             continue;
         }
+        // A sorted depth-first walk compares path components, including where one name prefixes another.
+        let past_cursor =
+            after.is_none_or(|after| relative.components().cmp(after.components()).is_gt());
 
         if file_type.is_dir() {
+            if !past_cursor && after.is_some_and(|after| !after.starts_with(relative)) {
+                walker.skip_current_dir();
+                continue;
+            }
             let readable = relative
                 .to_str()
                 .is_some_and(|path| open_directory(root, path).is_ok());
@@ -80,7 +140,7 @@ pub fn walk(
             }
             parents.truncate(entry.depth());
             parents.push(relative.to_owned());
-        } else if file_type.is_file() && is_music(relative) {
+        } else if past_cursor && file_type.is_file() && is_music(relative) && accepts(relative) {
             let result = readable_music(root, relative)
                 .ok_or_else(|| relative.to_string_lossy().into_owned());
             if !visit(result) {

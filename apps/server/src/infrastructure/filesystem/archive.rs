@@ -7,8 +7,8 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DirectoryId, FileIdentity, FileMove, Reasons, apply_move, denied_path, item, open_directory,
-    open_parent, plan_move, relative_path, reopen, split_path, validate_move,
+    DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path, item,
+    open_directory, open_parent, plan_move, relative_path, reopen, split_path, validate_move,
 };
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
@@ -41,8 +41,16 @@ impl Intent {
         relative_path(&self.parent, &self.movement.audio.destination)
     }
 
+    pub(crate) fn affected_paths(&self) -> Vec<String> {
+        self.movement.affected_paths(&self.parent)
+    }
+
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         self.movement.output_identity()
+    }
+
+    pub(crate) fn activity(&self, root: &Path) -> Result<(activity::WriteEvidence, bool)> {
+        self.movement.activity_at(root, &self.parent)
     }
 }
 
@@ -218,6 +226,12 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
     let Some(mut target) = reopen(root, &anchor, &intent.ancestors)? else {
         return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
     };
+    let source_for_mkdir = source.as_ref().filter(|_| at_source);
+    if anchor != intent.parent
+        && let Some(source) = source_for_mkdir
+    {
+        activity::lock_move_directory(source)?;
+    }
     for part in suffix(&intent.anchor, &intent.parent)? {
         if target.id().device != plan.audio.identity.device {
             return Ok(done(ItemStatus::Skipped, "cross_device"));
@@ -226,7 +240,10 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
             return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
         }
         // Also sync a recovered mkdir whose parent may not have reached disk.
-        if at_source {
+        if let Some(source) = source_for_mkdir {
+            if target.id() != source.id() {
+                activity::lock_move_directory(&target)?;
+            }
             match fs::mkdirat(&target, part, Mode::from_raw_mode(0o777)) {
                 Ok(()) | Err(Errno::EXIST) => (),
                 Err(_) => return Ok(done(ItemStatus::Failed, ARCHIVE.failed)),

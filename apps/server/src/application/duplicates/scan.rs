@@ -16,14 +16,14 @@ use crate::{
         audio::duplicates as audio,
         discovery,
         filesystem::{
-            self,
+            self, FileIdentity,
             duplicate_delete::{self, Evidence},
         },
     },
 };
 
 struct Scanned {
-    inode: (u64, u64),
+    identity: FileIdentity,
     candidate: Candidate,
     evidence: Evidence,
 }
@@ -33,7 +33,7 @@ fn inspect(root: &Path, path: &str, weak: bool) -> Result<Scanned> {
     let evidence = duplicate_delete::capture(root, path, &read.identity, &read.bytes)?
         .context("audio changed while collecting deletion evidence")?;
     Ok(Scanned {
-        inode: read.identity.inode_key(),
+        identity: read.identity,
         candidate: Candidate {
             file: read.file,
             bytes: read.bytes,
@@ -57,29 +57,52 @@ impl Application {
         // Scanning is read-only. An interrupted scan restarts from the same
         // selection; its comparison groups become visible together on commit.
         self.store.reset_duplicate_scan(&job.id).await?;
+        let (claimed, feed) = if job.origin.is_some() {
+            if let Err(error) = self.capture_source_versions(job).await? {
+                tracing::warn!(job=%job.id,%error,"duplicate scan scope unavailable");
+                return self
+                    .store
+                    .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                    .await;
+            }
+            let (tx, rx) = mpsc::channel(16);
+            let store = self.store.clone();
+            let id = job.id.clone();
+            let feed = tokio::spawn(async move {
+                let mut after = None;
+                loop {
+                    let paths = store
+                        .unprocessed_source_paths(&id, after.as_deref(), 256)
+                        .await?;
+                    if paths.is_empty() {
+                        return anyhow::Ok(());
+                    }
+                    after = paths.last().cloned();
+                    for path in paths {
+                        if tx.send(path).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+            });
+            (Some(rx), Some(feed))
+        } else {
+            (None, None)
+        };
         let root = self.root.clone();
         let directory = job.directory.clone();
         let selection = job.selection.clone();
         let (tx, mut rx) = mpsc::channel(16);
         let worker = spawn_blocking(move || -> Result<()> {
-            let visit = |entry: Result<String, String>| {
-                let item = match entry {
-                    Ok(path) => {
-                        let result = inspect(&root, &path, weak).map_err(|error| {
-                            tracing::debug!(%path,%error,"could not inspect duplicate candidate");
-                            // Explicit path selections may contain links; directory discovery skips them.
-                            if filesystem::is_symlink_entry(&root, &path) {
-                                "duplicate_link_skipped"
-                            } else {
-                                "read_failed"
-                            }
-                        });
-                        (path, result)
+            let visit = |entry| tx.blocking_send(entry).is_ok();
+            if let Some(mut claimed) = claimed {
+                while let Some(path) = claimed.blocking_recv() {
+                    if !visit(Ok(path)) {
+                        break;
                     }
-                    Err(path) => (path, Err("discovery_failed")),
-                };
-                tx.blocking_send(item).is_ok()
-            };
+                }
+                return Ok(());
+            }
             match selection {
                 None => discovery::walk(&root, &directory, visit),
                 Some(TagSelection::Paths { paths }) => {
@@ -98,9 +121,38 @@ impl Application {
         let mut candidates = Vec::new();
         let mut inodes = HashSet::new();
         let mut evidence = HashMap::new();
-        while let Some((path, result)) = rx.recv().await {
+        while let Some(entry) = rx.recv().await {
+            super::super::queue::check_cancelled()?;
+            let (path, discovered) = match entry {
+                Ok(path) => (path, true),
+                Err(path) => (path, false),
+            };
+            if !self.source_path_owned(job, &path).await? {
+                continue;
+            }
+            let track = self.telemetry.track(&job.id, &path);
+            track.start().await?;
+            let _lease = self.queue.wait_reserve(&job.id, &path, &[&path]).await?;
+            let mut result = if discovered {
+                let root = self.root.clone();
+                let name = path.clone();
+                track.stage(crate::application::telemetry::Stage::Read,spawn_blocking(move || {
+                    inspect(&root,&name,weak).map_err(|error| {
+                        tracing::debug!(path=%name,%error,"could not inspect duplicate candidate");
+                        if filesystem::is_symlink_entry(&root,&name) { "duplicate_link_skipped" } else { "read_failed" }
+                    })
+                })).await?
+            } else {
+                Err("discovery_failed")
+            };
+            if job.origin.is_some()
+                && let Ok(scanned) = &result
+                && self.current_claim(job, &path).await?.as_ref() != Some(&scanned.identity)
+            {
+                result = Err("source_file_changed");
+            }
             let item = match result {
-                Ok(scanned) if !inodes.insert(scanned.inode) => {
+                Ok(scanned) if !inodes.insert(scanned.identity.inode_key()) => {
                     let mut item = JobItem::failed(path, "duplicate_link_skipped");
                     item.status = ItemStatus::Skipped;
                     item.actual_path.clear();
@@ -118,6 +170,7 @@ impl Application {
                         status: ItemStatus::Unchanged,
                         reason,
                         missing: vec![],
+                        updated_fields: Vec::new(),
                         links: vec![],
                         media: Some(media),
                     }
@@ -132,6 +185,10 @@ impl Application {
                 }
             };
             self.store.put_item(&job.id, &item).await?;
+            track.finish().await?;
+        }
+        if let Some(feed) = feed {
+            feed.await.context("joining duplicate claims")??;
         }
         if let Err(error) = worker.await.context("joining duplicate scan")? {
             tracing::warn!(job=%job.id,%error,"duplicate scan scope unavailable");

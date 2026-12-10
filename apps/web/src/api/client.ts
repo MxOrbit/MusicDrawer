@@ -6,12 +6,11 @@ import {
   type Catalog,
   type RefinementEdit,
   type RefinementFile,
-  type RefinementFolder,
   type ReleaseDetail,
   type ReleaseSummary,
   type SearchKind,
 } from './refinement';
-import type { paths } from './schema';
+import type { components, paths } from './schema';
 import type {
   DuplicateGroup,
   DuplicateMatchLevel,
@@ -25,6 +24,7 @@ import type {
 } from './types';
 
 export const MAX_ITEMS_PER_REQUEST = 500;
+export type ViewerFile = components['schemas']['ViewerFile'];
 
 export function createApi(baseUrl: string = globalThis.location.origin) {
   const client = createClient<paths>({
@@ -44,6 +44,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/directories', { params: { query: { path } }, signal }));
     },
 
+    async libraryFiles(directory: string, query: { q?: string; after?: string; limit?: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/library/files', { params: { query: { directory, ...query } }, signal }));
+    },
+
     async listJobs(signal?: AbortSignal): Promise<Job[]> {
       return unwrap(await client.GET('/api/jobs', { signal }));
     },
@@ -52,13 +56,21 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}', { params: { path: { id } }, signal }));
     },
 
+    async getJobStats(id: string, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/stats', { params: { path: { id } }, signal }));
+    },
+
+    async cancelJob(id: string): Promise<Job> {
+      return unwrap(await client.POST('/api/jobs/{id}/cancel', { params: { path: { id } } }));
+    },
+
     async createJob(body: CreateJobRequest): Promise<Job> {
       return unwrap(await client.POST('/api/jobs', { body }));
     },
 
     async listJobItems(
       id: string,
-      query: { offset: number; limit: number; reason?: string },
+      query: { offset: number; limit: number; reason?: string; q?: string },
       signal?: AbortSignal,
     ): Promise<JobItem[]> {
       return unwrap(
@@ -130,8 +142,20 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.POST('/api/sources/{id}/scan', { params: { path: { id } } }));
     },
 
-    async getRefinementFolder(path: string, signal?: AbortSignal): Promise<RefinementFolder> {
-      return unwrap(await client.GET('/api/refinement/folder', { params: { query: { path } }, signal }));
+    async backfillSource(id: string): Promise<Job> {
+      return unwrap(await client.POST('/api/sources/{id}/backfill', { params: { path: { id } } }));
+    },
+
+    async getViewerFile(path: string, signal?: AbortSignal): Promise<ViewerFile> {
+      return unwrap(await client.GET('/api/viewer/file', { params: { query: { path } }, signal }));
+    },
+
+    viewerAudioUrl(path: string, revision: string): string {
+      return viewerUrl('audio', path, revision);
+    },
+
+    viewerCoverUrl(path: string, revision: string): string {
+      return viewerUrl('cover', path, revision);
     },
 
     async getRefinementFile(path: string, signal?: AbortSignal): Promise<RefinementFile> {
@@ -170,15 +194,16 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
     async fetchAllJobItems(
       id: string,
       reason: string | undefined,
-      options: { signal?: AbortSignal; onProgress?: (loaded: number) => void } = {},
+      options: { q?: string; signal?: AbortSignal; onProgress?: (loaded: number) => void } = {},
     ): Promise<JobItem[]> {
       const items: JobItem[] = [];
       for (;;) {
         const page = await api.listJobItems(
           id,
-          { offset: items.length, limit: MAX_ITEMS_PER_REQUEST, reason },
+          { offset: items.length, limit: MAX_ITEMS_PER_REQUEST, reason, q: options.q },
           options.signal,
         );
+        options.signal?.throwIfAborted();
         items.push(...page);
         options.onProgress?.(items.length);
         if (page.length < MAX_ITEMS_PER_REQUEST) {
@@ -187,6 +212,13 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       }
     },
   };
+
+  function viewerUrl(kind: 'audio' | 'cover', path: string, revision: string): string {
+    const url = new URL(`/api/viewer/${kind}`, baseUrl);
+    url.search = new URLSearchParams({ path, revision }).toString();
+    return url.toString();
+  }
+
   return api;
 }
 

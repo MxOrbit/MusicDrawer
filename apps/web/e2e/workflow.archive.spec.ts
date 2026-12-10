@@ -7,7 +7,7 @@ const { source, picks, destination, artists, picksArtists } = ARCHIVE_FIXTURE;
 
 test('archives loose tracks with their lyrics and reports every outcome', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Archive loose tracks', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Archive loose tracks' });
   await chooseDirectory(page, source, 'Source folder');
 
   await page.getByRole('button', { name: 'Start archiving' }).click();

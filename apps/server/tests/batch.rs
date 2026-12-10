@@ -13,7 +13,10 @@ use lofty::{
 };
 use musicdrawer::{
     application::Application,
-    domain::jobs::{Job, JobItem, JobKind, JobStatus},
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        media::Media,
+    },
     http::router,
     infrastructure::{audio, filesystem, providers::Providers, storage::Store},
 };
@@ -512,7 +515,7 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(
         accepted["tagging"],
-        json!({"match_mode":"strict","overwrite":false})
+        serde_json::to_value(musicdrawer::domain::tagging::TaggingOptions::default())?
     );
     let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
     assert_eq!(job.status, JobStatus::Completed);
@@ -537,3 +540,93 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 1));
     Ok(())
 }
+
+#[tokio::test]
+async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let job = Job {
+        id: "search-results".into(),
+        created_at: 1,
+        kind: JobKind::Rename,
+        directory: "Inbox".into(),
+        options: Default::default(),
+        tagging: Default::default(),
+        selection: None,
+        archive: None,
+        group_albums: None,
+        archive_albums: None,
+        duplicates: None,
+        origin: None,
+        status: JobStatus::Completed,
+        reason: None,
+        updated: 0,
+        unchanged: 0,
+        skipped: 0,
+        failed: 0,
+        missing_tags: 0,
+    };
+    let store = Store::connect("sqlite::memory:").await?;
+    store.create(&job).await?;
+    for (path, title, reason) in [
+        ("Inbox/a.wav", None, Some("missing_tags")),
+        ("Inbox/b.wav", Some("Narrow 50%_ Night"), None),
+        ("Inbox/c.wav", Some("Narrow 50%_ Day"), Some("missing_tags")),
+    ] {
+        store
+            .put_item(
+                &job.id,
+                &JobItem {
+                    path: path.into(),
+                    actual_path: path.into(),
+                    status: if reason.is_some() {
+                        ItemStatus::Skipped
+                    } else {
+                        ItemStatus::Unchanged
+                    },
+                    reason: reason.map(str::to_owned),
+                    missing: Vec::new(),
+                    updated_fields: Vec::new(),
+                    links: Vec::new(),
+                    media: title.map(|title| Media {
+                        title: Some(title.into()),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await?;
+    }
+    let app = router(
+        Application::start(root.clone(), store, Providers::new()?),
+        root.join("web"),
+    );
+    let items_path = format!("/api/jobs/{}/items", job.id);
+
+    let (status, value) = request(
+        &app,
+        "GET",
+        &format!("{items_path}?q=%20NARROW%2050%25_%20&limit=1&offset=1"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let items: Vec<JobItem> = serde_json::from_value(value)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, "Inbox/c.wav");
+
+    let (status, value) = request(
+        &app,
+        "GET",
+        &format!("{items_path}?q=Narrow&reason=missing_tags"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let items: Vec<JobItem> = serde_json::from_value(value)?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, "Inbox/c.wav");
+    Ok(())
+}
+
+#[path = "batch/cooldown.rs"]
+mod cooldown;

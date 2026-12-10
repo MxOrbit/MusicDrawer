@@ -1,0 +1,130 @@
+import { Alert, Button, Checkbox, Group, Loader, Select, Stack, Text } from '@mantine/core';
+import { useTranslation } from 'react-i18next';
+import type { SourceActionKind } from '../../api/types';
+import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
+import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
+import { ArchiveFields } from '../archive/ArchiveFields';
+import { DuplicateFields } from '../duplicates/DuplicateFields';
+import { TemplateFields } from '../organization/TemplateFields';
+import { DEFAULT_RENAME_OPTIONS } from '../organization/templates';
+import { useCatalogs } from '../refinement/queries';
+import { TaggingFields } from '../tagging/TaggingFields';
+import type { TaggingOptions } from '../tagging/options';
+import { supportsDiscovery, type SourceForm } from './form';
+import { ScheduleFields } from './ScheduleFields';
+
+interface SourceRuleFieldsProps {
+  kind: SourceActionKind;
+  form: SourceForm;
+  tagging: TaggingOptions | null;
+  timezone: string;
+  timezones: string[];
+  showErrors: boolean;
+  update: (changes: Partial<SourceForm>) => void;
+  updateRule: (kind: SourceActionKind, changes: Partial<SourceForm['rules'][SourceActionKind]>) => void;
+}
+
+export function SourceRuleFields({ kind, form, tagging, timezone, timezones, showErrors, update, updateRule }: SourceRuleFieldsProps) {
+  const { t } = useTranslation();
+  const rule = form.rules[kind];
+
+  function updateOptions(changes: Partial<SourceForm>) {
+    update(changes);
+    updateRule(kind, { editedOptions: true });
+  }
+
+  return (
+    <Stack gap="md">
+      <Checkbox
+        label={t('folderAutomation.enable', { action: t(`jobKind.${kind}`) })}
+        checked={rule.enabled}
+        onChange={(event) => updateRule(kind, { enabled: event.currentTarget.checked })}
+      />
+      {supportsDiscovery(kind) ? (
+        <Checkbox
+          label={t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}
+          description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription') : undefined}
+          checked={rule.onDiscovery}
+          onChange={(event) => updateRule(kind, { onDiscovery: event.currentTarget.checked })}
+        />
+      ) : null}
+      <ScheduleFields
+        schedules={rule.schedules}
+        timezone={timezone}
+        timezones={timezones}
+        showErrors={showErrors}
+        onChange={(schedules) => updateRule(kind, { schedules })}
+      />
+      {kind === 'tag' ? (
+        <Stack gap="sm">
+          <Select
+            label={t('folderAutomation.tagScope.label')}
+            allowDeselect={false}
+            data={[
+              { value: 'incremental', label: t('folderAutomation.tagScope.incremental') },
+              { value: 'whole_directory', label: t('folderAutomation.tagScope.whole_directory') },
+            ]}
+            value={rule.scope}
+            onChange={(scope) => {
+              if (scope === 'incremental' || scope === 'whole_directory') updateRule(kind, { scope });
+            }}
+          />
+          {tagging === null ? <PendingTaggingFields /> : (
+            <TaggingFields value={tagging} onChange={(value) => updateOptions({ tagging: value })} />
+          )}
+          <Checkbox
+            label={t('folderAutomation.includeExisting')}
+            description={t('folderAutomation.includeExistingDescription')}
+            checked={form.includeExisting}
+            onChange={(event) => update({ includeExisting: event.currentTarget.checked })}
+          />
+        </Stack>
+      ) : null}
+      {kind === 'rename' ? (
+        <Stack gap="xs">
+          <TemplateFields value={form.rename} onChange={(rename) => updateOptions({ rename })} showErrors={showErrors} />
+          <Button
+            variant="subtle"
+            size="compact-sm"
+            style={{ alignSelf: 'flex-start' }}
+            onClick={() => updateOptions({ rename: DEFAULT_RENAME_OPTIONS })}
+          >
+            {t('templates.reset')}
+          </Button>
+        </Stack>
+      ) : null}
+      {kind === 'archive_tracks' ? (
+        <ArchiveFields value={form.archive} onChange={(archive) => updateOptions({ archive })} showErrors={showErrors} />
+      ) : null}
+      {kind === 'group_albums' ? (
+        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showErrors={showErrors} />
+      ) : null}
+      {kind === 'archive_albums' ? (
+        <ArchiveAlbumsFields value={form.archiveAlbums} onChange={(archiveAlbums) => updateOptions({ archiveAlbums })} showErrors={showErrors} />
+      ) : null}
+      {kind === 'find_duplicates' ? (
+        <Stack gap="xs">
+          <Text size="sm" c="dimmed">{t('folderAutomation.duplicatesDescription')}</Text>
+          <DuplicateFields
+            includeWeak={form.duplicates.include_weak ?? false}
+            onChange={(includeWeak) => updateOptions({ duplicates: { include_weak: includeWeak } })}
+          />
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
+function PendingTaggingFields() {
+  const { t } = useTranslation();
+  const catalogs = useCatalogs();
+  if (!catalogs.isError) return <Loader size="sm" />;
+  return (
+    <Alert color="red" role="alert">
+      <Group justify="space-between" gap="xs">
+        {t('tagging.catalogLoadFailed')}
+        <Button size="compact-xs" variant="subtle" onClick={() => void catalogs.refetch()}>{t('tagging.retryCatalogs')}</Button>
+      </Group>
+    </Alert>
+  );
+}

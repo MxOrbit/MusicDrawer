@@ -122,7 +122,7 @@ fn release(id: &str, duplicate: bool, length: u64) -> Response {
 }
 
 #[tokio::test]
-async fn verifies_release_and_enriches_after_a_rate_limited_search() {
+async fn verifies_release_and_fetches_requested_artwork_and_timed_lyrics() {
     let fixture = Fixture::start(|url| match url.path() {
         "/ws/2/recording" => {
             let query = url.query_pairs().find(|(key, _)| key == "query").unwrap().1;
@@ -156,14 +156,12 @@ async fn verifies_release_and_enriches_after_a_rate_limited_search() {
     })
     .await;
 
-    let before = Instant::now();
     let tags = fixture
         .providers
-        .lookup(&hints(), MatchMode::Strict)
+        .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
         .unwrap();
-    assert!(before.elapsed() >= Duration::from_secs(2));
     assert_eq!(tags.album_artist.as_deref(), Some("Various Artists"));
     assert_eq!(tags.artist.as_deref(), Some("Artist & Guest"));
     assert_eq!(tags.recording_id.as_deref(), Some(RECORDING));
@@ -195,7 +193,7 @@ async fn identical_releases_are_ambiguous_in_relaxed_mode() {
     assert_eq!(
         fixture
             .providers
-            .lookup(&hints(), MatchMode::Relaxed)
+            .lookup_fields(&hints(), MatchMode::Relaxed, &TagField::ALL)
             .await
             .unwrap(),
         Err("ambiguous_match"),
@@ -216,7 +214,7 @@ async fn release_duration_disambiguates_even_when_search_lengths_agree() {
     .await;
     let tags = fixture
         .providers
-        .lookup(&hints(), MatchMode::Strict)
+        .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
         .unwrap();
@@ -238,7 +236,7 @@ async fn known_ids_skip_search_but_still_require_a_unique_position() {
     assert_eq!(
         fixture
             .providers
-            .lookup(&known, MatchMode::Strict)
+            .lookup_fields(&known, MatchMode::Strict, &TagField::ALL)
             .await
             .unwrap(),
         Err("ambiguous_match")
@@ -268,7 +266,7 @@ async fn optional_failure_and_oversized_chunked_image_leave_core_tags() {
     };
     let tags = fixture
         .providers
-        .lookup(&known, MatchMode::Strict)
+        .lookup_fields(&known, MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
         .unwrap();
@@ -293,7 +291,7 @@ async fn mandatory_http_failure_and_empty_search_are_distinct() {
     assert_eq!(
         fixture
             .providers
-            .lookup(&SearchHints::default(), MatchMode::Strict)
+            .lookup_fields(&SearchHints::default(), MatchMode::Strict, &TagField::ALL)
             .await
             .unwrap(),
         Err("insufficient_evidence"),
@@ -301,7 +299,7 @@ async fn mandatory_http_failure_and_empty_search_are_distinct() {
     assert!(
         fixture
             .providers
-            .lookup(&hints(), MatchMode::Strict)
+            .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
             .await
             .is_err()
     );
@@ -312,7 +310,7 @@ async fn mandatory_http_failure_and_empty_search_are_distinct() {
     assert_eq!(
         fixture
             .providers
-            .lookup(&missing, MatchMode::Strict)
+            .lookup_fields(&missing, MatchMode::Strict, &TagField::ALL)
             .await
             .unwrap(),
         Err("no_match")
@@ -335,7 +333,7 @@ async fn incomplete_release_browse_cannot_confirm_a_unique_match() {
     assert_eq!(
         fixture
             .providers
-            .lookup(&hints(), MatchMode::Strict)
+            .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
             .await
             .unwrap(),
         Err("ambiguous_match"),
@@ -343,7 +341,7 @@ async fn incomplete_release_browse_cannot_confirm_a_unique_match() {
 }
 
 #[tokio::test]
-async fn retries_musicbrainz_once_after_a_short_retry_after() {
+async fn retries_musicbrainz_once_after_a_short_503_retry_after() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let fixture = Fixture::start({
         let attempts = attempts.clone();
@@ -364,7 +362,7 @@ async fn retries_musicbrainz_once_after_a_short_retry_after() {
     assert!(
         fixture
             .providers
-            .lookup(&hints(), MatchMode::Strict)
+            .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
             .await
             .is_err()
     );
@@ -373,7 +371,7 @@ async fn retries_musicbrainz_once_after_a_short_retry_after() {
 }
 
 #[tokio::test]
-async fn long_retry_after_defers_immediate_musicbrainz_requests() {
+async fn manual_musicbrainz_calls_return_during_a_shared_429_cooldown() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let fixture = Fixture::start({
         let attempts = attempts.clone();
@@ -393,7 +391,7 @@ async fn long_retry_after_defers_immediate_musicbrainz_requests() {
         assert!(
             fixture
                 .providers
-                .lookup(&hints(), MatchMode::Strict)
+                .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
                 .await
                 .is_err()
         );

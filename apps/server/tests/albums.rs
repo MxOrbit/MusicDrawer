@@ -423,10 +423,11 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
 
     let mut config = json!({
         "directory":"Inbox",
-        "action":{
+        "grace_seconds":0,
+        "actions":[{"action":{
             "kind":"group_albums",
             "group_albums":{"destination":"Albums","additional_directory":"Extras"}
-        }
+        }}]
     });
     assert_eq!(
         fixture
@@ -437,14 +438,14 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
             json!({"code":"invalid_group_albums"})
         )
     );
-    config["action"]["group_albums"]["link_other_releases"] = json!(true);
+    config["actions"][0]["action"]["group_albums"]["link_other_releases"] = json!(true);
     let (status, source) = fixture
         .request("POST", "/api/sources", config.clone())
         .await?;
     assert_eq!(status, StatusCode::CREATED, "{source}");
     let id = source["id"].as_str().context("created source ID")?;
     let source_path = format!("/api/sources/{id}");
-    let scan_path = format!("{source_path}/scan");
+    let scan_path = format!("{source_path}/run/group_albums");
     fs::remove_dir(fixture.root.join("Extras"))?;
     assert_eq!(
         fixture.request("PUT", &source_path, config).await?,
@@ -465,14 +466,14 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
         .request(
             "PUT",
             &source_path,
-            json!({"directory":"Inbox","action":{"kind":"group_albums","group_albums":{
+            json!({"directory":"Inbox","grace_seconds":0,"actions":[{"action":{"kind":"group_albums","group_albums":{
                 "destination":"Albums","link_other_releases":true,"additional_directory":""
-            }}}),
+            }}}]}),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["config"]["action"]["group_albums"]["additional_directory"],
+        body["config"]["actions"][0]["action"]["group_albums"]["additional_directory"],
         ""
     );
     album_track(&fixture.root.join("Inbox/queued.wav"), "Queued", 1, 2)?;

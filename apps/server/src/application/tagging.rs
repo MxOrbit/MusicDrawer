@@ -1,21 +1,27 @@
-use super::{Application, Operation, changed_input};
+use super::{
+    Application, Operation,
+    queue::{check_cancelled, interruptible},
+    telemetry::Stage,
+};
 use crate::{
     domain::{
-        jobs::{ItemStatus, Job, JobItem},
+        jobs::{ItemStatus, Job, JobItem, JobKind},
         refinement::{Catalog, CatalogAccessError},
         tagging::{
-            AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagValues,
-            TaggingOptions, text,
+            AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagField, TagValues,
+            TaggingOptions, lyrics_have_body, text,
         },
     },
     infrastructure::audio::{
         duplicates::lookup_fingerprint,
-        tagging::{self, Plan},
+        tagging::{self, Inspection, Plan},
     },
-    infrastructure::filesystem::FileIdentity,
+    infrastructure::filesystem::{self, FileIdentity, activity::WriteEvidence},
 };
 use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
+
+pub(super) use tagging::TagBusy;
 
 impl Application {
     pub(super) async fn apply_tag(
@@ -24,38 +30,82 @@ impl Application {
         path: String,
         mut intent: tagging::TagIntent,
     ) -> Result<()> {
+        let track = self.telemetry.track(&job.id, &path);
+        let root = self.root.clone();
+        let source = intent.source_path().to_owned();
+        let original_identity = intent.source_identity().clone();
+        let physical_path = source.clone();
+        let mut evidence = track
+            .stage(Stage::Write, async {
+                spawn_blocking(move || WriteEvidence::replacement(&root, &source).ok())
+                    .await
+                    .context("joining tag activity capture")
+            })
+            .await?;
         loop {
             let root = self.root.clone();
-            let outcome = spawn_blocking(move || {
-                let step = tagging::advance(&root, &intent)?;
-                let version = match (&step, intent.output_identity()) {
-                    (tagging::Step::Done(item), Some(id)) => super::output_version(&root, item, id),
-                    _ => None,
-                };
-                anyhow::Ok((step, version))
-            })
-            .await
-            .context("joining tag write")
-            .and_then(|r| r);
+            let activity = self.activity.clone();
+            let outcome = track
+                .stage(Stage::Write, async {
+                    spawn_blocking(move || {
+                        let step = tagging::advance(&root, &intent)?;
+                        let (version, replacement) = match (&step, intent.output_identity()) {
+                            (tagging::Step::Done(item), Some(id))
+                                if item.status == ItemStatus::Updated =>
+                            {
+                                if let Some(evidence) = evidence.take() {
+                                    activity.record_replacement(&root, evidence, id);
+                                }
+                                let replacement =
+                                    filesystem::observe_identity(&root, &item.actual_path)
+                                        .ok()
+                                        .filter(|found| &found.identity == id);
+                                (super::output_version(&root, item, id), replacement)
+                            }
+                            _ => (None, None),
+                        };
+                        anyhow::Ok((step, version, replacement, evidence))
+                    })
+                    .await
+                    .context("joining tag write")
+                    .and_then(|r| r)
+                })
+                .await;
             match outcome {
-                Ok((tagging::Step::Checkpoint(next), _)) => {
+                Ok((tagging::Step::Checkpoint(next), _, _, before)) => {
                     self.store
                         .save_intent(&job.id, &path, &serde_json::to_string(&next)?)
                         .await?;
                     intent = next;
+                    evidence = before;
                 }
-                Ok((tagging::Step::Done(item), version)) => {
+                Ok((tagging::Step::Done(mut item), version, replacement, _)) => {
+                    item.path = path;
+                    if let Some(replacement) = replacement {
+                        return self
+                            .store
+                            .complete_intent_observed_replacement(
+                                &job.id,
+                                &item,
+                                version.as_deref(),
+                                &physical_path,
+                                &original_identity,
+                                &replacement,
+                            )
+                            .await;
+                    }
                     return self
                         .store
                         .complete_intent_observed(&job.id, &item, version.as_deref())
                         .await;
                 }
-                Err(error) => {
+                Err(error) if job.kind == JobKind::Refine => {
                     tracing::warn!(job=%job.id, %path, %error, "could not reconcile tag write");
                     let mut item = JobItem::failed(path, "tag_unverified");
                     item.actual_path.clear();
                     return self.store.put_item(&job.id, &item).await;
                 }
+                Err(error) => return Err(error.context("reconciling tag write")),
             }
         }
     }
@@ -63,88 +113,138 @@ impl Application {
     pub(super) async fn tag(
         &self,
         job: &Job,
+        original: String,
         path: String,
-        expected: Option<&FileIdentity>,
+        expected: &FileIdentity,
     ) -> Result<()> {
+        let track = self.telemetry.track(&job.id, &original);
         let root = self.root.clone();
         let source = path.clone();
-        let inspected = spawn_blocking(move || tagging::inspect(&root, &source))
-            .await
-            .context("joining tag inspection")
-            .and_then(|result| result);
-        let (hints, identity, media) = match inspected {
+        let options = job.tagging.clone();
+        let inspected = track
+            .stage(Stage::Read, async {
+                spawn_blocking(move || tagging::inspect_selected(&root, &source, &options))
+                    .await
+                    .context("joining tag inspection")
+                    .and_then(|result| result)
+            })
+            .await;
+        let inspected = match inspected {
             Ok(file) => file,
-            Err(error) => return self.tag_failure(job, path, "read_failed", error).await,
+            Err(error) if error.is::<TagBusy>() => return Err(error),
+            Err(error) => {
+                return self
+                    .tag_failure(job, &original, path, "read_failed", error)
+                    .await;
+            }
         };
-        if expected.is_some_and(|id| *id != identity) {
-            return self.store.put_item(&job.id, &changed_input(path)).await;
+        if *expected != inspected.identity {
+            return Err(TagBusy::Changed.into());
         }
 
-        let hints = hints.with_filename(&path);
-        let values = match self
-            .lookup_for_file(&path, &identity, hints, media.disc, &job.tagging)
-            .await
-        {
-            Ok(Ok(values)) => values,
-            Ok(Err(reason)) => {
-                let item = JobItem {
-                    actual_path: path.clone(),
-                    path,
-                    status: ItemStatus::Skipped,
-                    reason: Some(reason.into()),
-                    missing: Vec::new(),
-                    links: Vec::new(),
-                    media: Some(media),
-                };
-                return self.store.put_item(&job.id, &item).await;
+        let options = &job.tagging;
+        let mut pending = inspected.pending(options);
+        if pending.is_empty() {
+            let item = inspected.item(path, ItemStatus::Unchanged, None, options);
+            return self.put_input_item(&job.id, &original, item).await;
+        }
+        let hints = inspected.hints.clone().with_filename(&path);
+        let mut values = TagValues::default();
+        let mut accepted = false;
+        let mut error_reason = None;
+        let mut reason = INSUFFICIENT_EVIDENCE;
+        for &source in &options.catalogs {
+            // The current filesystem hints establish each match independently.
+            // Never substitute another provider's proposed tags as match evidence.
+            if source != Catalog::Musicbrainz
+                && pending
+                    .iter()
+                    .all(|field| matches!(field, TagField::RecordingId | TagField::ReleaseId))
+            {
+                continue;
             }
-            Err(error) => {
-                tracing::warn!(job = %job.id, %path, %error, "metadata lookup failed");
-                let reason = error
-                    .downcast_ref::<CatalogAccessError>()
-                    .map_or("provider_failed", |error| error.code());
-                let mut item = JobItem::failed(path, reason);
-                item.media = Some(media);
-                return self.store.put_item(&job.id, &item).await;
+            // Keep the provider response machinery out of the per-file scheduler future.
+            let lookup = track.scope(Box::pin(
+                self.lookup_for_file(&path, &inspected, &hints, source, options, &pending),
+            ));
+            match interruptible(lookup).await? {
+                Ok(Ok(incoming)) => {
+                    accepted = true;
+                    values.fill(incoming, &mut pending);
+                    if pending.is_empty() {
+                        break;
+                    }
+                }
+                Ok(Err(rejected)) => {
+                    if reason == INSUFFICIENT_EVIDENCE || rejected == AMBIGUOUS_MATCH {
+                        reason = rejected;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(job = %job.id, %path, ?source, %error, "metadata lookup failed");
+                    error_reason.get_or_insert_with(|| {
+                        error
+                            .downcast_ref::<CatalogAccessError>()
+                            .map_or("provider_failed", |error| error.code())
+                    });
+                }
             }
-        };
+        }
+        if !accepted {
+            let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {
+                (ItemStatus::Failed, reason)
+            });
+            let item = inspected.item(path, status, Some(reason), options);
+            return self.put_input_item(&job.id, &original, item).await;
+        }
 
+        check_cancelled()?;
         let source = path.clone();
         let root = self.root.clone();
-        let overwrite = job.tagging.overwrite;
-        let planned =
-            spawn_blocking(move || tagging::plan(&root, &source, &identity, &values, overwrite))
+        let options = options.clone();
+        let planned = track
+            .stage(Stage::Read, async {
+                spawn_blocking(move || {
+                    tagging::plan_selected(&root, &source, &inspected, &values, &options)
+                })
                 .await
                 .context("joining tag planning")
-                .and_then(|result| result);
+                .and_then(|result| result)
+            })
+            .await;
         match planned {
-            Ok(Plan::Done(item)) => self.store.put_item(&job.id, &item).await,
+            Ok(Plan::Done(item)) => self.put_input_item(&job.id, &original, item).await,
             Ok(Plan::Write(intent)) => {
+                check_cancelled()?;
                 self.store
-                    .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
+                    .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
-                self.apply(job, path, Operation::Tag(intent)).await
+                self.apply(job, original, Operation::Tag(intent)).await
             }
-            Err(error) => self.tag_failure(job, path, "tag_failed", error).await,
+            Err(error) if error.is::<TagBusy>() => Err(error),
+            Err(error) => {
+                self.tag_failure(job, &original, path, "tag_failed", error)
+                    .await
+            }
         }
     }
 
     async fn lookup_for_file(
         &self,
         path: &str,
-        identity: &FileIdentity,
-        mut hints: SearchHints,
-        disc: Option<u32>,
+        inspected: &Inspection,
+        hints: &SearchHints,
+        source: Catalog,
         options: &TaggingOptions,
+        fields: &[TagField],
     ) -> Result<Result<TagValues, &'static str>> {
         let mode = options.match_mode;
-        let source = options.catalog.unwrap_or(Catalog::Musicbrainz);
         if source != Catalog::Musicbrainz {
             return self
-                .lookup_catalog_track(source, &hints, disc, options)
+                .lookup_catalog_track(source, hints, inspected.media.disc, options, fields)
                 .await;
         }
-        let original = self.providers.lookup(&hints, mode).await?;
+        let original = self.providers.lookup_fields(hints, mode, fields).await?;
         let Some(service) = &self.providers.acoustid else {
             return Ok(original);
         };
@@ -157,7 +257,7 @@ impl Application {
         }
         let root = self.root.clone();
         let file = path.to_owned();
-        let expected = identity.clone();
+        let expected = inspected.identity.clone();
         let result = spawn_blocking(move || lookup_fingerprint(&root, &file, &expected)).await?;
         let (fingerprint, duration) = match result {
             Ok(result) => result,
@@ -169,9 +269,10 @@ impl Application {
         let Some(recording) = service.lookup(&fingerprint, duration).await? else {
             return Ok(original);
         };
+        let mut hints = hints.clone();
         hints.recording_id = Some(recording.to_string());
         hints.duration_ms.get_or_insert(u64::from(duration) * 1000);
-        self.providers.lookup(&hints, mode).await
+        self.providers.lookup_fields(&hints, mode, fields).await
     }
 
     async fn lookup_catalog_track(
@@ -180,6 +281,7 @@ impl Application {
         hints: &SearchHints,
         disc: Option<u32>,
         options: &TaggingOptions,
+        fields: &[TagField],
     ) -> Result<Result<TagValues, &'static str>> {
         if !self.catalogs().contains(&source) {
             return Ok(Err("catalog_unavailable"));
@@ -236,8 +338,20 @@ impl Application {
             return Ok(Err(NO_MATCH));
         };
         let (native_lyrics, artwork) = tokio::join!(
-            self.providers.catalog_lyrics(source, &id, &track),
-            self.providers.catalog_artwork(source, &id),
+            async {
+                if fields.contains(&TagField::Lyrics) {
+                    self.providers.catalog_lyrics(source, &id, &track).await
+                } else {
+                    Ok(None)
+                }
+            },
+            async {
+                if fields.contains(&TagField::Artwork) {
+                    self.providers.catalog_artwork(source, &id).await
+                } else {
+                    Ok(None)
+                }
+            },
         );
         let mut tags = TagValues {
             title: track.title,
@@ -250,10 +364,10 @@ impl Application {
             ..Default::default()
         };
         match native_lyrics {
-            Ok(lyrics) => tags.lyrics = lyrics,
+            Ok(lyrics) => tags.lyrics = lyrics.filter(|value| lyrics_have_body(value)),
             Err(error) => tracing::debug!(%error, "optional catalog lyrics lookup failed"),
         }
-        if tags.lyrics.is_none() {
+        if fields.contains(&TagField::Lyrics) && tags.lyrics.is_none() {
             match self.providers.lyrics(&tags, hints.duration_ms).await {
                 Ok(lyrics) => tags.lyrics = lyrics,
                 Err(error) => tracing::debug!(%error, "optional LRCLIB lookup failed"),
@@ -269,13 +383,13 @@ impl Application {
     async fn tag_failure(
         &self,
         job: &Job,
+        original: &str,
         path: String,
         reason: &str,
         error: anyhow::Error,
     ) -> Result<()> {
         tracing::warn!(job = %job.id, %path, %reason, %error, "metadata processing failed");
-        self.store
-            .put_item(&job.id, &JobItem::failed(path, reason))
+        self.put_input_item(&job.id, original, JobItem::failed(path, reason))
             .await
     }
 }

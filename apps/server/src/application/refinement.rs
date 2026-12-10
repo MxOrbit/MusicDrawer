@@ -224,9 +224,16 @@ impl Application {
         let edit: SavedEdit = serde_json::from_str(&payload)?;
         let source = path.clone();
         let root = self.root.clone();
-        let plan =
-            spawn_blocking(move || tagging::plan_edit(&root, &source, &edit.revision, &edit.patch))
-                .await?;
+        let plan = self
+            .telemetry
+            .track(&job.id, &path)
+            .stage(
+                super::telemetry::Stage::Read,
+                spawn_blocking(move || {
+                    tagging::plan_edit(&root, &source, &edit.revision, &edit.patch)
+                }),
+            )
+            .await?;
         match plan {
             Ok(tagging::Plan::Write(intent)) => {
                 self.store

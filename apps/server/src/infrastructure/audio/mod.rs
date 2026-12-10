@@ -1,6 +1,7 @@
 mod albums;
 pub mod duplicates;
 pub mod tagging;
+pub(crate) mod viewer;
 
 use std::fs::File;
 use std::io::BufReader;

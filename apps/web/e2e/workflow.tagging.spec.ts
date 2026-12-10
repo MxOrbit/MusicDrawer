@@ -89,7 +89,7 @@ test('tags only the files selected from scan results', async ({ page, request })
 
 test('tags a whole folder with the chosen match mode', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Tag files', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Tag files' });
   await expect(page.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
   await page.getByRole('radiogroup', { name: 'Match mode' }).getByText('Relaxed', { exact: true }).click();
   await chooseDirectory(page, SINGLES_DIRECTORY);
@@ -112,7 +112,7 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
 
 test('tags every missing-tag file of a rename job without listing the files', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Filename rename', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Filename rename' });
   await chooseDirectory(page, FIXTURE_DIRECTORY);
   await page.getByRole('button', { name: 'Start renaming' }).click();
   await expectCount(page, 'Missing tags', EXPECTED_RENAME.missingTags);

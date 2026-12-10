@@ -1,6 +1,8 @@
 mod duplicates;
+mod library;
 mod refinement;
 mod sources;
+mod viewer;
 
 use crate::{
     application::{Application, queued, root_key},
@@ -86,6 +88,8 @@ struct ItemsQuery {
     offset: Option<u32>,
     limit: Option<u32>,
     reason: Option<String>,
+    /// Literal substring of the original or current path, title, artist, or album.
+    q: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -167,6 +171,9 @@ async fn create_job(
     if let Some(selection) = &mut input.selection {
         validate_selection(&app, input.kind, &mut input.directory, selection).await?;
     }
+    if input.kind == JobKind::Tag && input.tagging.is_none() {
+        input.tagging = Some(TaggingOptions::defaults_for(&app.catalogs()));
+    }
     if let Some(tagging) = &input.tagging {
         validate_catalog(&app, tagging)?;
     }
@@ -213,14 +220,19 @@ async fn create_job(
 }
 
 fn validate_catalog(app: &Application, options: &TaggingOptions) -> Result<(), ApiError> {
+    let available = app.catalogs();
     if options
-        .catalog
-        .is_some_and(|catalog| !app.catalogs().contains(&catalog))
+        .catalogs
+        .iter()
+        .any(|catalog| !available.contains(catalog))
     {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "catalog_unavailable",
         ));
+    }
+    if !options.valid_for(&available) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_tagging_options"));
     }
     Ok(())
 }
@@ -352,6 +364,10 @@ async fn items(
     query: Result<Query<ItemsQuery>, QueryRejection>,
 ) -> Result<Json<Vec<JobItem>>, ApiError> {
     let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
+    let search = query.q.as_deref().unwrap_or_default();
+    if search.contains('\0') {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_query"));
+    }
     let limit = query.limit.unwrap_or(100);
     if !(1..=500).contains(&limit) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_page_size"));
@@ -359,11 +375,12 @@ async fn items(
     lookup(&app, &id).await?;
     Ok(Json(
         app.store
-            .items(
+            .search_items(
                 &id,
                 query.offset.unwrap_or_default(),
                 limit,
                 query.reason.as_deref(),
+                search,
             )
             .await
             .map_err(internal)?,
@@ -408,10 +425,38 @@ async fn events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+#[utoipa::path(get, path="/api/jobs/{id}/stats", params(("id"=String, Path)), responses(
+    (status=200,body=crate::domain::stats::JobStatistics), (status=404,body=ErrorBody)))]
+async fn stats(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::domain::stats::JobStatistics>, ApiError> {
+    app.telemetry
+        .snapshot(&id)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/cancel", params(("id"=String, Path)), responses(
+    (status=202,body=Job),(status=404,body=ErrorBody),(status=409,body=ErrorBody)))]
+async fn cancel(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    lookup(&app, &id).await?;
+    if !app.cancel_job(&id).await.map_err(internal)? {
+        return Err(ApiError(StatusCode::CONFLICT, "job_already_finished"));
+    }
+    Ok((StatusCode::ACCEPTED, Json(lookup(&app, &id).await?)))
+}
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
         directories,
+        library::files,
         create_job,
         jobs,
         job,
@@ -433,7 +478,15 @@ async fn events(
         sources::create,
         sources::update,
         sources::delete,
-        sources::scan
+        sources::scan,
+        sources::backfill,
+        sources::run,
+        viewer::file,
+        viewer::audio,
+        viewer::audio_head,
+        viewer::cover,
+        stats,
+        cancel
     ),
     components(schemas(
         CreateJob,
@@ -467,6 +520,9 @@ async fn events(
         SourceConfig,
         DailySchedule,
         SourceAction,
+        crate::domain::sources::SourceRule,
+        crate::domain::sources::SourceScope,
+        crate::domain::tagging::TagField,
         Trigger,
         JobOrigin
     )),
@@ -477,8 +533,12 @@ pub struct ApiDoc;
 pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
         .merge(duplicates::routes())
+        .merge(library::routes())
         .merge(refinement::routes())
         .merge(sources::routes())
+        .merge(viewer::routes())
+        .route("/jobs/{id}/stats", get(stats))
+        .route("/jobs/{id}/cancel", axum::routing::post(cancel))
         .route("/directories", get(directories))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))

@@ -7,6 +7,7 @@ const JOB_STATUS_COLORS: Record<JobStatus, string> = {
   running: 'blue',
   completed: 'green',
   failed: 'red',
+  cancelled: 'gray',
 };
 
 const ITEM_STATUS_COLORS: Record<ItemStatus, string> = {
@@ -20,7 +21,7 @@ export function StatusBadge({ status }: { status: JobStatus }) {
   const { t } = useTranslation();
   return (
     <Badge variant="light" color={JOB_STATUS_COLORS[status]} size="sm">
-      {t(`jobStatus.${status}`)}
+      {status === 'cancelled' ? t('jobControl.cancelled') : t(`jobStatus.${status}`)}
     </Badge>
   );
 }

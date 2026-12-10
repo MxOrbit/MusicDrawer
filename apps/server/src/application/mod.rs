@@ -1,11 +1,16 @@
+mod activity;
 mod albums;
 mod archive_albums;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
 mod refinement;
 pub(crate) use refinement::RefinementError;
+mod queue;
+mod relocation;
 mod sources;
 mod tagging;
+pub mod telemetry;
+pub(crate) mod viewer;
 
 use crate::{
     domain::{
@@ -17,11 +22,12 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use filesystem::{Decision, archive};
+use futures_util::FutureExt;
 use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{Mutex, Notify, Semaphore, mpsc, oneshot},
@@ -44,6 +50,9 @@ pub struct Application {
     pub(crate) root: Arc<PathBuf>,
     pub(crate) store: Store,
     wake: Arc<Notify>,
+    queue: queue::Queue,
+    activity: activity::Activity,
+    pub(crate) telemetry: telemetry::Telemetry,
     providers: Arc<Providers>,
     refinement_reads: Arc<Semaphore>,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
@@ -53,73 +62,31 @@ pub struct Application {
 }
 
 impl Application {
-    pub fn start(root: PathBuf, store: Store, providers: Providers) -> Self {
+    pub fn start(root: PathBuf, store: Store, mut providers: Providers) -> Self {
+        providers.use_cooldown_store(store.clone());
         let (reload_sources, reload) = mpsc::channel(8);
         let app = Self {
             root: Arc::new(root),
+            telemetry: telemetry::Telemetry::new(store.clone()),
             store,
+            activity: activity::Activity::default(),
+            queue: queue::Queue::default(),
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
             refinement_reads: Arc::new(Semaphore::new(4)),
             reload_sources,
             mutation: Arc::new(Mutex::new(())),
         };
-        tokio::spawn(app.clone().work());
+        tokio::spawn(app.clone().work().boxed());
         tokio::spawn(app.clone().monitor_sources(reload));
         app
     }
 
     pub(crate) async fn submit(&self, job: Job) -> Result<Job> {
-        self.store
-            .create_scoped(&job, &root_key(&self.root)?)
+        self.create_job_with_input_bindings(&job, &root_key(&self.root)?)
             .await?;
         self.wake.notify_one();
         Ok(job)
-    }
-
-    // A single executor per self-hosted instance orders file mutations across jobs.
-    // The durable queue is authoritative; a notification only cuts idle latency.
-    async fn work(self) {
-        loop {
-            if let Err(error) = self.repair_album_links().await {
-                tracing::warn!(%error, "could not load pending album links");
-            }
-            if let Err(error) = self.repair_archived_albums().await {
-                tracing::warn!(%error, "could not reconcile pending album archive");
-            }
-            let retry_deletions = self
-                .repair_duplicate_actions()
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "could not resume duplicate deletion");
-                    true
-                });
-            match self.store.pending().await {
-                Ok(jobs) if !jobs.is_empty() => {
-                    for job in jobs {
-                        let id = &job.id;
-                        if let Err(error) = self.run(&job).await {
-                            tracing::error!(job = id, %error, "job execution interrupted");
-                            // A failed storage write may leave an outstanding intent. Recover
-                            // against the filesystem on the next pass through the durable queue.
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            break;
-                        }
-                    }
-                }
-                Ok(_) if retry_deletions => {
-                    // A transient filesystem or checkpoint error can clear even
-                    // when nobody submits another job.
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(30), self.wake.notified()).await;
-                }
-                Ok(_) => self.wake.notified().await,
-                Err(error) => {
-                    tracing::error!(%error, "could not load queue");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            }
-        }
     }
 
     async fn run(&self, job: &Job) -> Result<()> {
@@ -135,9 +102,47 @@ impl Application {
         self.store
             .set_status(&job.id, JobStatus::Running, None)
             .await?;
-        if job.kind == JobKind::FindDuplicates {
-            return self.find_duplicates(job).await;
+
+        self.recover_file_intents(job).boxed().await?;
+        if self
+            .store
+            .snapshot(&job.id)
+            .await?
+            .is_some_and(|row| row.status.is_terminal())
+        {
+            return Ok(());
         }
+        queue::check_cancelled()?;
+        if job.kind == JobKind::FindDuplicates {
+            return self.find_duplicates(job).boxed().await;
+        }
+        if job.kind == JobKind::ArchiveAlbums {
+            return self.run_album_archive(job).boxed().await;
+        }
+        if job.origin.is_some() && job.selection.is_none() {
+            self.run_source_directory(job).boxed().await?;
+        } else if let Some(selection) = &job.selection {
+            self.run_selection(job, selection).boxed().await?;
+        } else {
+            self.run_directory(job).boxed().await?;
+        }
+        if self
+            .store
+            .snapshot(&job.id)
+            .await?
+            .is_some_and(|j| j.status.is_terminal())
+        {
+            return Ok(());
+        }
+        if job.kind == JobKind::Scan {
+            self.finish_scan_discovery(job).boxed().await?;
+        }
+        self.store
+            .set_status(&job.id, JobStatus::Completed, None)
+            .await
+    }
+
+    async fn recover_file_intents(&self, job: &Job) -> Result<()> {
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
             let operation = Operation::restore(job.kind, &payload);
@@ -152,50 +157,58 @@ impl Application {
                 }
             };
             after = Some(path.clone());
-            self.apply(job, path, operation).await?;
-        }
-        if job.kind == JobKind::ArchiveAlbums {
-            return self.run_album_archive(job).await;
-        }
-        if job.origin.is_some() && job.selection.is_none() {
-            return self.run_source_directory(job).await;
-        } else if let Some(selection) = &job.selection {
-            self.run_selection(job, selection).await?;
-        } else {
-            return self.run_directory(job).await;
-        }
-        self.store
-            .set_status(&job.id, JobStatus::Completed, None)
-            .await
-    }
-
-    async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
-        match selection {
-            TagSelection::Paths { paths } => {
-                for path in paths {
-                    self.process_new(job, path.clone()).await?;
-                }
+            // A queued tag intent has no published mutation to reconcile. If
+            // the user cancelled just before a restart, leave the file alone.
+            if matches!(&operation, Operation::Tag(intent) if intent.is_unstarted())
+                && self.store.cancel_requested(&job.id).await?
+            {
+                continue;
             }
-            TagSelection::MissingTags { job_id } => {
-                // The source job is terminal. Its paged results form a stable selection
-                // even when the browser closes before this job gets to the queue head.
-                let mut offset = 0;
-                loop {
-                    let page = self
-                        .store
-                        .items(job_id, offset, 256, Some("missing_tags"))
-                        .await?;
-                    if page.is_empty() {
-                        break;
-                    }
-                    offset += u32::try_from(page.len())?;
-                    for item in page {
-                        self.process_new(job, item.actual_path).await?;
-                    }
+            if let Err(error) = self.apply(job, path.clone(), operation).await {
+                if error.is::<tagging::TagBusy>() || error.is::<queue::Deferred>() {
+                    self.defer_error(job, &path, &error).await?;
+                } else {
+                    return Err(error);
                 }
             }
         }
         Ok(())
+    }
+
+    async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
+        self.process_paths(job, |paths| async move {
+            match selection {
+                TagSelection::Paths { paths: selected } => {
+                    for path in selected {
+                        if paths.send(path.clone()).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                TagSelection::MissingTags { job_id } => {
+                    // The source job is terminal. Its paged results form a stable
+                    // selection even when the browser closes before execution.
+                    let mut offset = 0;
+                    loop {
+                        let page = self
+                            .store
+                            .items(job_id, offset, 256, Some("missing_tags"))
+                            .await?;
+                        if page.is_empty() {
+                            break;
+                        }
+                        offset += u32::try_from(page.len())?;
+                        for item in page {
+                            if paths.send(item.actual_path).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     async fn run_directory(&self, job: &Job) -> Result<()> {
@@ -205,19 +218,26 @@ impl Application {
         let walker = spawn_blocking(move || {
             discovery::walk(&root, &directory, |entry| tx.blocking_send(entry).is_ok())
         });
-        while let Some(entry) = rx.recv().await {
-            let path = match entry {
-                Ok(path) => path,
-                Err(path) => {
-                    if !self.store.has_item(&job.id, &path).await? {
-                        let item = JobItem::failed(path, "discovery_failed");
-                        self.store.put_item(&job.id, &item).await?;
+        self.process_paths(job, |paths| async move {
+            while let Some(entry) = rx.recv().await {
+                queue::check_cancelled()?;
+                match entry {
+                    Ok(path) => {
+                        if paths.send(path).await.is_err() {
+                            break;
+                        }
                     }
-                    continue;
+                    Err(path) => {
+                        if !self.store.has_item(&job.id, &path).await? {
+                            let item = JobItem::failed(path, "discovery_failed");
+                            self.store.put_item(&job.id, &item).await?;
+                        }
+                    }
                 }
-            };
-            self.process_new(job, path).await?;
-        }
+            }
+            Ok(())
+        })
+        .await?;
         if let Err(error) = walker
             .await
             .context("joining directory walk")
@@ -229,34 +249,35 @@ impl Application {
                 .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
                 .await;
         }
-        self.store
-            .set_status(&job.id, JobStatus::Completed, None)
-            .await
+        Ok(())
     }
 
-    async fn process_new(&self, job: &Job, path: String) -> Result<()> {
-        let processed = if job.origin.is_some() {
-            self.store.has_source_item(&job.id, &path).await?
+    async fn process_new(
+        &self,
+        job: &Job,
+        original: String,
+        resolved: relocation::ResolvedInput,
+    ) -> Result<()> {
+        let relocation::ResolvedInput { path, identity } = resolved;
+        let processed = if job.origin.is_some() || job.selection.is_some() || original != path {
+            self.store.has_source_item(&job.id, &original).await?
         } else {
-            self.store.has_item(&job.id, &path).await?
+            self.store.has_item(&job.id, &original).await?
         };
         if processed {
             return Ok(());
         }
-        let expected = if job.origin.is_some() {
-            let Some(id) = self.current_claim(job, &path).await? else {
-                return self.store.put_item(&job.id, &changed_input(path)).await;
-            };
-            Some(id)
-        } else {
-            None
-        };
         let task = match job.kind {
-            JobKind::Refine => return self.refine(job, path).await,
+            JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
             JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
-            JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
-            JobKind::GroupAlbums => return self.group_albums(job, path, expected).await,
+            JobKind::Tag => return self.tag(job, original, path, &identity).boxed().await,
+            JobKind::GroupAlbums => {
+                return self
+                    .group_albums(job, original, path, identity)
+                    .boxed()
+                    .await;
+            }
             JobKind::Scan => Inspect::Scan,
             JobKind::Rename => Inspect::Rename(job.options.clone()),
             JobKind::ArchiveTracks => {
@@ -265,29 +286,74 @@ impl Application {
         };
         let root = self.root.clone();
         let source = path.clone();
-        let result = spawn_blocking(move || inspect(&root, source, task, expected.as_ref()))
+        let track = self.telemetry.track(&job.id, &original);
+        let result = track
+            .stage(
+                telemetry::Stage::Read,
+                spawn_blocking(move || inspect(&root, source, task, Some(&identity))),
+            )
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(job = %job.id, %path, %error, "inspection worker failed");
                 filesystem::Decision::Done(JobItem::failed(path.clone(), "read_failed"))
             });
+        queue::check_cancelled()?;
         match result {
-            filesystem::Decision::Done(item) => self.store.put_item(&job.id, &item).await,
+            filesystem::Decision::Done(mut item) => {
+                if job.kind == JobKind::Rename
+                    && job.origin.is_some()
+                    && item.reason.as_deref() == Some("missing_tags")
+                    && self.source_expects_tag(job, &original).await?
+                {
+                    return Err(queue::Deferred::waiting_for_tags(item.missing).into());
+                }
+                item.path = original;
+                self.store.put_item(&job.id, &item).await
+            }
             filesystem::Decision::Move(intent) => {
                 self.store
-                    .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
+                    .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
-                self.apply(job, path, intent).await
+                self.apply(job, original, intent).await
             }
         }
     }
 
     async fn apply(&self, job: &Job, path: String, operation: Operation) -> Result<()> {
+        let paths = match &operation {
+            Operation::Rename(intent) => {
+                intent.affected_paths(intent.source_path().rsplit_once('/').map_or("", |(p, _)| p))
+            }
+            Operation::Archive(intent) => intent.affected_paths(),
+            Operation::Group(plan) => plan.affected_paths(),
+            Operation::Links { album_links } => album_links.affected_paths(),
+            Operation::Tag(intent) => vec![intent.source_path().to_owned()],
+        };
+        let scope: Vec<_> = paths.iter().map(String::as_str).collect();
+        let _lease = self.queue.reserve(&job.id, &path, &scope)?;
         let _guard = self.mutation.lock().await;
+        if matches!(&operation, Operation::Tag(intent) if intent.is_unstarted()) {
+            queue::check_cancelled()?;
+        }
+        let track = self.telemetry.track(&job.id, &path);
         match operation {
-            Operation::Tag(intent) => self.apply_tag(job, path, intent).await,
-            Operation::Links { album_links } => self.apply_links(&job.id, *album_links).await,
-            physical => self.apply_physical(job, path, physical).await,
+            Operation::Tag(intent) => self.apply_tag(job, path, intent).boxed().await,
+            Operation::Links { album_links } => {
+                track
+                    .stage(
+                        telemetry::Stage::Write,
+                        self.apply_links(&job.id, *album_links).boxed(),
+                    )
+                    .await
+            }
+            physical => {
+                track
+                    .stage(
+                        telemetry::Stage::Write,
+                        self.apply_physical(job, path, physical).boxed(),
+                    )
+                    .await
+            }
         }
     }
 }
@@ -402,6 +468,7 @@ fn changed_input(path: String) -> JobItem {
         status: ItemStatus::Skipped,
         reason: Some("source_file_changed".into()),
         missing: Vec::new(),
+        updated_fields: Vec::new(),
         links: Vec::new(),
         media: None,
     }
@@ -442,6 +509,7 @@ fn inspect(
                 status: ItemStatus::Unchanged,
                 reason: None,
                 missing: Vec::new(),
+                updated_fields: Vec::new(),
                 links: Vec::new(),
                 media: Some(media),
             });

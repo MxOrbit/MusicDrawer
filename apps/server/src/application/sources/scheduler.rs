@@ -6,12 +6,16 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::super::{Application, now_millis};
-use crate::domain::sources::{Source, Trigger};
+use super::super::{Application, now_millis, root_key};
+use super::{rule_mode, source_job};
+use crate::domain::{
+    jobs::JobKind,
+    sources::{Source, SourceRule, Trigger},
+};
 
 struct ActiveSource {
     source: Source,
-    next: Option<i64>,
+    next: Vec<(JobKind, i64)>,
     watcher: Option<JoinHandle<()>>,
     watch_attempted: bool,
 }
@@ -24,23 +28,68 @@ impl Drop for ActiveSource {
     }
 }
 
-fn next_run(source: &Source, now: i64) -> Result<Option<i64>> {
-    source
-        .config
-        .schedule
-        .as_ref()
-        .filter(|schedule| schedule.enabled)
+fn next_run(rule: &SourceRule, now: i64) -> Result<Option<i64>> {
+    if !rule.enabled {
+        return Ok(None);
+    }
+    rule.schedules
+        .iter()
         .map(|schedule| schedule.next_after(now))
-        .transpose()
+        .try_fold(None, |earliest: Option<i64>, due| {
+            let due = due?;
+            Ok(Some(earliest.map_or(due, |early| early.min(due))))
+        })
+}
+
+fn next_runs(
+    source: &Source,
+    now: i64,
+    previous: Option<&ActiveSource>,
+) -> Result<Vec<(JobKind, i64)>> {
+    let mut runs = Vec::new();
+    for rule in &source.config.actions {
+        let kind = rule.action.kind();
+        let preserved = previous.and_then(|previous| {
+            let old_rule = previous.source.config.rule(kind)?;
+            if old_rule.enabled != rule.enabled || old_rule.schedules != rule.schedules {
+                return None;
+            }
+            previous
+                .next
+                .iter()
+                .find(|(existing, _)| *existing == kind)
+                .map(|(_, due)| *due)
+        });
+        let due = match preserved {
+            Some(due) => Some(due),
+            None => next_run(rule, now)?,
+        };
+        if let Some(due) = due {
+            runs.push((kind, due));
+        }
+    }
+    Ok(runs)
 }
 
 impl Application {
     async fn submit_due_schedule(&self, entry: &mut ActiveSource, now: i64) -> Result<()> {
-        if entry.next.is_some_and(|due| due <= now) {
-            let next = next_run(&entry.source, now)?;
-            self.start_source_sweep(&entry.source, Trigger::Schedule)
-                .await?;
-            entry.next = next;
+        for (kind, due) in &mut entry.next {
+            if *due > now {
+                continue;
+            }
+            let Some(rule) = entry.source.config.rule(*kind) else {
+                continue;
+            };
+            let job = source_job(&entry.source, &rule.action, Trigger::Schedule)?;
+            let settings = serde_json::to_string(&(&rule.action, rule.scope))?;
+            if self
+                .store
+                .schedule_automation(&entry.source, &job, rule_mode(rule), &settings, *due)
+                .await?
+            {
+                self.wake.notify_one();
+            }
+            *due = next_run(rule, now)?.unwrap_or(i64::MAX);
         }
         Ok(())
     }
@@ -76,13 +125,16 @@ impl Application {
                     }
                 }
                 if let Err(error) = self.submit_due_schedule(entry, now).await {
-                    tracing::warn!(source=%entry.source.id,%error,"could not submit scheduled scan");
+                    tracing::warn!(source=%entry.source.id,%error,"could not submit scheduled action");
                 }
             }
             if let Some(ack) = ack.take() {
                 let _ = ack.send(());
             }
-            let next = active.values().filter_map(|source| source.next).min();
+            let next = active
+                .values()
+                .flat_map(|source| source.next.iter().map(|(_, due)| *due))
+                .min();
             let delay = next
                 .map(|due| Duration::from_millis(due.saturating_sub(now).max(1000) as u64))
                 .unwrap_or(Duration::from_secs(60));
@@ -104,14 +156,12 @@ impl Application {
     }
 
     async fn refresh_sources(&self, active: &mut HashMap<String, ActiveSource>) -> Result<()> {
-        let sources = self.store.sources().await?;
+        let sources = self.store.sources_for_root(&root_key(&self.root)?).await?;
         let now = now_millis()?;
         let mut previous = std::mem::take(active);
         for source in sources {
             if let Some(mut entry) = previous.remove(&source.id) {
-                if entry.source.config.schedule != source.config.schedule {
-                    entry.next = next_run(&source, now)?;
-                }
+                entry.next = next_runs(&source, now, Some(&entry))?;
                 if entry.source.config.watch && !source.config.watch {
                     if let Some(watcher) = entry.watcher.take() {
                         watcher.abort();
@@ -124,7 +174,7 @@ impl Application {
                 active.insert(entry.source.id.clone(), entry);
                 continue;
             }
-            let next = next_run(&source, now)?;
+            let next = next_runs(&source, now, None)?;
             active.insert(
                 source.id.clone(),
                 ActiveSource {
@@ -143,9 +193,8 @@ impl Application {
 mod tests {
     use super::*;
     use crate::{
-        application::root_key,
         domain::{
-            jobs::{JobKind, RenameOptions},
+            jobs::RenameOptions,
             sources::{DailySchedule, JobOrigin, SourceAction, SourceConfig},
         },
         infrastructure::{providers::Providers, storage::Store},
@@ -171,23 +220,26 @@ mod tests {
             root_key: root_key(&root)?,
             revision: 1,
             config: SourceConfig {
-                directory: String::new(),
-                watch: false,
-                schedule: Some(DailySchedule {
-                    time,
-                    timezone: "UTC".into(),
+                actions: vec![SourceRule {
                     enabled: true,
-                }),
-                action: SourceAction::Rename {
-                    options: options.clone(),
-                },
+                    schedules: vec![DailySchedule {
+                        time,
+                        timezone: "UTC".into(),
+                    }],
+                    action: SourceAction::Rename {
+                        options: options.clone(),
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
             },
         };
-        store.create_source(&source).await?;
-        let due = next_run(&source, now.as_millisecond())?.unwrap();
+        assert!(store.create_folder_automation(&source).await?);
+        let next = next_runs(&source, now.as_millisecond(), None)?;
+        let due = next[0].1;
         let mut entry = ActiveSource {
             source,
-            next: Some(due),
+            next,
             watcher: None,
             watch_attempted: false,
         };
@@ -206,7 +258,147 @@ mod tests {
                 trigger: Trigger::Schedule
             })
         );
-        assert_eq!(entry.next, Some(due + 86_400_000));
+        assert_eq!(entry.next, vec![(JobKind::Rename, due + 86_400_000)]);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn overlapping_tag_ticks_coalesce_and_use_a_durable_incremental_baseline() -> Result<()> {
+        use super::super::SourceRunMode;
+        use crate::domain::jobs::{JobItem, JobStatus};
+
+        let store = Store::connect("sqlite::memory:").await?;
+        let action = SourceAction::Tag {
+            tagging: Default::default(),
+        };
+        let source = Source {
+            id: "incoming".into(),
+            root_key: "library".into(),
+            revision: 1,
+            config: SourceConfig {
+                actions: vec![SourceRule {
+                    enabled: true,
+                    action: action.clone(),
+                    scope: crate::domain::sources::SourceScope::WholeDirectory,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let first = source_job(&source, &action, Trigger::Schedule)?;
+        let followup = source_job(&source, &action, Trigger::Schedule)?;
+        let suppressed = source_job(&source, &action, Trigger::Schedule)?;
+        assert!(
+            store
+                .schedule_automation(&source, &first, SourceRunMode::WholeDirectory, "same", 1)
+                .await?
+        );
+        assert!(
+            store
+                .schedule_automation(&source, &followup, SourceRunMode::WholeDirectory, "same", 2)
+                .await?
+        );
+        assert!(
+            !store
+                .schedule_automation(
+                    &source,
+                    &suppressed,
+                    SourceRunMode::WholeDirectory,
+                    "same",
+                    3
+                )
+                .await?
+        );
+        assert!(!store.automation_ready(&followup.id).await?);
+
+        let original = vec![("a.wav".into(), "A".into()), ("b.wav".into(), "B".into())];
+        assert_eq!(
+            store
+                .claim_source_page(&first, "library", &original)
+                .await?,
+            ["a.wav", "b.wav"]
+        );
+        store.seal_automation(&first.id).await?;
+        assert!(
+            store
+                .source_tag_pending("library", &source.id, "a.wav", "A")
+                .await?
+        );
+        let item = JobItem::failed("a.wav".into(), "fixture_terminal");
+        store
+            .complete_intent_observed(&first.id, &item, Some("AppWrite"))
+            .await?;
+        assert!(
+            store
+                .source_transition_matches("library", "a.wav", "A", "AppWrite")
+                .await?
+        );
+        assert!(
+            !store
+                .source_transition_matches("library", "a.wav", "A", "ForeignWrite")
+                .await?
+        );
+        store
+            .set_status(&first.id, JobStatus::Completed, None)
+            .await?;
+        assert!(store.automation_ready(&followup.id).await?);
+        let changed = vec![
+            ("a.wav".into(), "AppWrite".into()),
+            ("b.wav".into(), "B2".into()),
+            ("c.wav".into(), "C".into()),
+        ];
+        assert_eq!(
+            store
+                .claim_source_page(&followup, "library", &changed)
+                .await?,
+            ["b.wav", "c.wav"]
+        );
+        store
+            .set_status(&followup.id, JobStatus::Completed, None)
+            .await?;
+        assert!(
+            !store
+                .schedule_automation(
+                    &source,
+                    &suppressed,
+                    SourceRunMode::WholeDirectory,
+                    "same",
+                    3
+                )
+                .await?
+        );
+
+        // The next regular tick returns to whole-folder mode. Using a changed
+        // action configuration does not reset the incremental baseline.
+        assert!(
+            store
+                .schedule_automation(
+                    &source,
+                    &suppressed,
+                    SourceRunMode::WholeDirectory,
+                    "same",
+                    4
+                )
+                .await?
+        );
+        assert_eq!(
+            store
+                .claim_source_page(&suppressed, "library", &changed)
+                .await?,
+            ["a.wav", "b.wav", "c.wav"]
+        );
+        let edited = source_job(&source, &action, Trigger::Schedule)?;
+        assert!(
+            store
+                .schedule_automation(&source, &edited, SourceRunMode::Incremental, "edited", 5)
+                .await?
+        );
+        assert!(
+            store
+                .claim_source_page(&edited, "library", &changed)
+                .await?
+                .is_empty()
+        );
         Ok(())
     }
 }

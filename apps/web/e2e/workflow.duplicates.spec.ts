@@ -8,7 +8,7 @@ const relative = (name: string) => `${directory}/${name}`;
 
 test('finds duplicates, previews the permanent deletion and deletes the chosen copies with their lyrics', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Find duplicates', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Find duplicates' });
   await chooseDirectory(page, directory);
   await page.getByRole('button', { name: 'Start duplicate scan' }).click();
 

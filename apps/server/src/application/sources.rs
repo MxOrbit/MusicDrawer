@@ -9,29 +9,28 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use super::{Application, queued, root_key};
+use super::{Application, queue::check_cancelled, queued, root_key};
 use crate::{
     domain::{
-        jobs::{Job, JobItem, JobKind, JobStatus},
-        sources::{JobOrigin, Source, SourceAction, Trigger},
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        sources::{
+            JobOrigin, Source, SourceAction, SourceRule, SourceRunMode, SourceScope, Trigger,
+            contains_path,
+        },
     },
-    infrastructure::{discovery, filesystem::FileIdentity, monitor},
+    infrastructure::{
+        discovery,
+        filesystem::{self, FileIdentity, FileObservation},
+        monitor,
+    },
 };
 
 const PAGE_SIZE: usize = 256;
 pub(super) const QUIET_TIME: Duration = Duration::from_secs(2);
 
-fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
-    let kind = match source.config.action {
-        SourceAction::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
-        SourceAction::Scan => JobKind::Scan,
-        SourceAction::GroupAlbums { .. } => JobKind::GroupAlbums,
-        SourceAction::Tag { .. } => JobKind::Tag,
-        SourceAction::Rename { .. } => JobKind::Rename,
-        SourceAction::ArchiveTracks { .. } => JobKind::ArchiveTracks,
-    };
-    let mut job = queued(kind, source.config.directory.clone())?;
-    match &source.config.action {
+fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Result<Job> {
+    let mut job = queued(action.kind(), source.config.directory.clone())?;
+    match action {
         SourceAction::ArchiveAlbums { archive_albums } => {
             job.archive_albums = Some(archive_albums.clone())
         }
@@ -40,12 +39,21 @@ fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
         SourceAction::Rename { options } => job.options = options.clone(),
         SourceAction::ArchiveTracks { archive } => job.archive = Some(archive.clone()),
+        SourceAction::FindDuplicates { duplicates } => job.duplicates = Some(duplicates.clone()),
     }
     job.origin = Some(JobOrigin {
         source_id: source.id.clone(),
         trigger,
     });
     Ok(job)
+}
+
+fn rule_mode(rule: &SourceRule) -> SourceRunMode {
+    match rule.action.kind() {
+        JobKind::FindDuplicates => SourceRunMode::WholeDirectory,
+        JobKind::Tag if rule.scope == SourceScope::WholeDirectory => SourceRunMode::WholeDirectory,
+        _ => SourceRunMode::Incremental,
+    }
 }
 
 impl Application {
@@ -57,20 +65,134 @@ impl Application {
     }
 
     pub(crate) async fn scan_source(&self, source: &Source) -> Result<Job> {
-        self.start_source_sweep(source, Trigger::Manual).await
+        self.start_source_sweep(source, &SourceAction::Scan, SourceRunMode::Incremental)
+            .await
     }
 
-    async fn start_source_sweep(&self, source: &Source, trigger: Trigger) -> Result<Job> {
+    pub(crate) async fn run_source_rule(&self, source: &Source, rule: &SourceRule) -> Result<Job> {
+        let mode = match rule.action.kind() {
+            JobKind::Scan | JobKind::Tag => rule_mode(rule),
+            _ => SourceRunMode::WholeDirectory,
+        };
+        self.start_source_sweep(source, &rule.action, mode).await
+    }
+
+    pub(crate) async fn backfill_source(&self, source: &Source, rule: &SourceRule) -> Result<Job> {
+        self.start_source_sweep(source, &rule.action, SourceRunMode::Imported)
+            .await
+    }
+
+    async fn start_source_sweep(
+        &self,
+        source: &Source,
+        action: &SourceAction,
+        mode: SourceRunMode,
+    ) -> Result<Job> {
         ensure!(
             root_key(&self.root)? == source.root_key,
             "music root changed"
         );
-        let job = source_job(source, trigger)?;
-        if !self.store.start_source_scan(source, &job).await? {
+        let job = source_job(source, action, Trigger::Manual)?;
+        if !self.store.start_automation(source, &job, mode).await? {
             return Err(super::SourceChanged.into());
         }
         self.wake.notify_one();
         Ok(job)
+    }
+
+    pub(super) async fn source_run_ready(&self, job: &Job) -> Result<bool> {
+        if job.origin.is_none() {
+            return Ok(true);
+        }
+        self.store.automation_ready(&job.id).await
+    }
+
+    pub(super) async fn source_grace_seconds(&self, job: &Job, path: &str) -> Result<Option<u64>> {
+        if job.origin.is_some()
+            && let Some(seconds) = self.store.automation_grace(&job.id).await?
+        {
+            return Ok(Some(seconds));
+        }
+        let sources = self.store.sources_for_root(&root_key(&self.root)?).await?;
+        Ok(crate::domain::sources::closest_source(&sources, path)
+            .map(|source| u64::from(source.config.grace_seconds)))
+    }
+
+    async fn source_exclusions(&self, job: &Job, key: &str) -> Result<Vec<String>> {
+        let Some(origin) = &job.origin else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .store
+            .sources_for_root(key)
+            .await?
+            .into_iter()
+            .filter(|source| {
+                source.id != origin.source_id
+                    && source.config.directory != job.directory
+                    && contains_path(&job.directory, &source.config.directory)
+            })
+            .map(|source| source.config.directory)
+            .collect())
+    }
+
+    pub(super) async fn source_path_owned(&self, job: &Job, path: &str) -> Result<bool> {
+        if job.origin.is_none() {
+            return Ok(true);
+        }
+        if !contains_path(&job.directory, path) {
+            return Ok(false);
+        }
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("source job missing root")?;
+        let exclusions = self.source_exclusions(job, &key).await?;
+        Ok(!exclusions
+            .iter()
+            .any(|dir| contains_path(dir, path) || contains_path(path, dir)))
+    }
+
+    pub(super) async fn source_expects_tag(&self, job: &Job, path: &str) -> Result<bool> {
+        let Some(origin) = &job.origin else {
+            return Ok(false);
+        };
+        let Some(version) = self.store.source_version(&job.id, path).await? else {
+            return Ok(false);
+        };
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("source job missing root")?;
+        self.store
+            .source_tag_pending(&key, &origin.source_id, path, &version)
+            .await
+    }
+
+    /// A newer version is safe for a queued organizer only if the exact
+    /// transition from its discovery claim is in a committed write receipt.
+    pub(super) async fn source_observation_matches(
+        &self,
+        job: &Job,
+        path: &str,
+        version: &str,
+    ) -> Result<bool> {
+        let Some(expected) = self.store.source_version(&job.id, path).await? else {
+            return Ok(false);
+        };
+        if version == expected {
+            return Ok(true);
+        }
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("source job missing root")?;
+        self.store
+            .source_transition_matches(&key, path, &expected, version)
+            .await
     }
 
     pub(super) async fn current_claim(
@@ -78,30 +200,69 @@ impl Application {
         job: &Job,
         path: &str,
     ) -> Result<Option<FileIdentity>> {
-        let Some(expected) = self.store.source_version(&job.id, path).await? else {
-            return Ok(None);
-        };
         let owned = path.to_owned();
         let root = self.root.clone();
         let observed = spawn_blocking(move || monitor::fingerprint(&root, &owned)).await?;
         let Ok((version, id)) = observed else {
             return Ok(None);
         };
-        if version != expected
-            || self
-                .store
-                .is_own_output(&root_key(&self.root)?, path, &version)
-                .await?
+        Ok(self
+            .source_observation_matches(job, path, &version)
+            .await?
+            .then_some(id))
+    }
+
+    /// A deferred Tag run can reevaluate an externally edited file once its
+    /// verified move chain has been tried. The caller starts fresh inspection
+    /// and may not apply a tag plan prepared for the old version.
+    pub(super) async fn retry_source_tag_observation(
+        &self,
+        job: &Job,
+        original: &str,
+        candidate: &str,
+        expected: &FileObservation,
+    ) -> Result<Option<FileIdentity>> {
+        if job.kind != JobKind::Tag || job.origin.is_none() {
+            return Ok(None);
+        }
+        let Some(previous) = self.store.source_version(&job.id, original).await? else {
+            return Ok(None);
+        };
+        let path = candidate.to_owned();
+        let root = self.root.clone();
+        let observed = spawn_blocking(move || -> Result<_> {
+            let (version, id) = monitor::fingerprint(&root, &path)?;
+            let observation = filesystem::observe_identity(&root, &path)?;
+            ensure!(
+                observation.identity == id,
+                "tag retry input changed during observation"
+            );
+            Ok((version, observation))
+        })
+        .await?;
+        let Ok((version, observed)) = observed else {
+            return Ok(None);
+        };
+        if !expected.identity.same_file(&observed.identity)
+            || expected
+                .birth
+                .is_some_and(|birth| observed.birth != Some(birth))
         {
             return Ok(None);
         }
-        Ok(Some(id))
+        let updated = self
+            .store
+            .refresh_source_tag_version(job, original, candidate, &previous, &version)
+            .await?;
+        Ok(updated.then_some(observed.identity))
     }
 
-    // Capture bounded pages of versions before running the saved action. The
-    // durable claims double as the restart cursor and the second observation
-    // happens after a single quiet period for the entire directory.
+    // Capture bounded pages before any writes. A sealed run never claims new
+    // inputs after a restart, while work already recorded can be resumed.
     pub(super) async fn capture_source_versions(&self, job: &Job) -> Result<Result<()>> {
+        if self.store.automation_sealed(&job.id).await? {
+            return Ok(Ok(()));
+        }
         let key = self
             .store
             .root_key(&job.id)
@@ -109,12 +270,16 @@ impl Application {
             .context("source job missing root")?;
         let root = self.root.clone();
         let directory = job.directory.clone();
+        let exclusions = self.source_exclusions(job, &key).await?;
         let (tx, mut rx) = mpsc::channel(PAGE_SIZE);
         let walker = spawn_blocking(move || {
-            discover_versions(&root, &directory, |entry| tx.blocking_send(entry).is_ok())
+            discover_versions(&root, &directory, &exclusions, |entry| {
+                tx.blocking_send(entry).is_ok()
+            })
         });
         let mut page = Vec::with_capacity(PAGE_SIZE);
         while let Some(entry) = rx.recv().await {
+            check_cancelled()?;
             match entry {
                 Ok(file) => page.push(file),
                 Err(path) => {
@@ -134,37 +299,128 @@ impl Application {
         if !page.is_empty() {
             self.store.claim_source_page(job, &key, &page).await?;
         }
+        if walked.is_ok() {
+            self.store.seal_automation(&job.id).await?;
+        }
         Ok(walked)
     }
 
     pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
         let walked = self.capture_source_versions(job).await?;
-        let mut after = None;
-        loop {
-            let paths = self
-                .store
-                .unprocessed_source_paths(&job.id, after.as_deref(), PAGE_SIZE as u32)
-                .await?;
-            if paths.is_empty() {
-                break;
+        self.process_paths(job, |paths| async move {
+            let mut after = None;
+            loop {
+                check_cancelled()?;
+                let page = self
+                    .store
+                    .unprocessed_source_paths(&job.id, after.as_deref(), PAGE_SIZE as u32)
+                    .await?;
+                if page.is_empty() {
+                    break;
+                }
+                after = page.last().cloned();
+                for path in page {
+                    if paths.send(path).await.is_err() {
+                        return Ok(());
+                    }
+                }
             }
-            if after.is_none() {
-                tokio::time::sleep(QUIET_TIME).await;
-            }
-            after = paths.last().cloned();
-            for path in paths {
-                self.process_new(job, path).await?;
-            }
-        }
+            Ok(())
+        })
+        .await?;
         if let Err(error) = walked {
             tracing::warn!(job=%job.id, %error, "source folder unavailable");
-            self.store
+            return self
+                .store
                 .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
-                .await
-        } else {
-            self.store
-                .set_status(&job.id, JobStatus::Completed, None)
-                .await
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Successful library reads are the only observations that count as
+    /// imports. A one-off library scan can discover files even before a folder
+    /// ever acquires an automation configuration.
+    pub(super) async fn finish_scan_discovery(&self, job: &Job) -> Result<()> {
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("scan missing root")?;
+        let mut offset = 0;
+        let exclusions = self.source_exclusions(job, &key).await?;
+        loop {
+            check_cancelled()?;
+            let items = self
+                .store
+                .items(&job.id, offset, PAGE_SIZE as u32, None)
+                .await?;
+            if items.is_empty() {
+                break;
+            }
+            offset += u32::try_from(items.len())?;
+            let mut candidates = Vec::new();
+            for item in items {
+                if item.status != ItemStatus::Unchanged
+                    || item.media.is_none()
+                    || exclusions.iter().any(|dir| contains_path(dir, &item.path))
+                {
+                    continue;
+                }
+                if item.actual_path.is_empty() {
+                    continue;
+                }
+                let identity = if job.origin.is_none() {
+                    self.store.bound_file_identity(&job.id, &item.path).await?
+                } else {
+                    None
+                };
+                candidates.push((item.path, item.actual_path, identity));
+            }
+            let root = self.root.clone();
+            let observed = spawn_blocking(move || {
+                candidates
+                    .into_iter()
+                    .filter_map(|(original, path, expected)| {
+                        let (version, id) = monitor::fingerprint(&root, &path).ok()?;
+                        expected
+                            .is_none_or(|expected| expected == id)
+                            .then_some((original, path, version))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+            let mut entries = Vec::new();
+            for (original, path, version) in observed {
+                if job.origin.is_none()
+                    || self
+                        .source_observation_matches(job, &original, &version)
+                        .await?
+                {
+                    entries.push((path, version));
+                }
+            }
+            self.store.stage_scan_entries(&job.id, &entries).await?;
+        }
+        loop {
+            check_cancelled()?;
+            let mut runs = Vec::new();
+            for source in self.store.sources_for_root(&key).await? {
+                let actions = source
+                    .config
+                    .actions
+                    .iter()
+                    .filter(|rule| {
+                        rule.enabled && rule.on_discovery && rule.action.supports_discovery()
+                    })
+                    .map(|rule| source_job(&source, &rule.action, Trigger::Discovery))
+                    .collect::<Result<Vec<_>>>()?;
+                runs.push((source, actions));
+            }
+            if self.store.publish_scan_entries(job, &key, &runs).await? {
+                self.wake.notify_one();
+                return Ok(());
+            }
         }
     }
 }
@@ -172,9 +428,16 @@ impl Application {
 fn discover_versions(
     root: &Path,
     directory: &str,
+    exclusions: &[String],
     mut visit: impl FnMut(Result<(String, String), String>) -> bool,
 ) -> Result<()> {
     discovery::walk(root, directory, |entry| {
+        let path = match &entry {
+            Ok(path) | Err(path) => path,
+        };
+        if monitor::is_staging_path(path) || exclusions.iter().any(|dir| contains_path(dir, path)) {
+            return true;
+        }
         visit(entry.and_then(|path| match monitor::version(root, &path) {
             Ok(version) => Ok((path, version)),
             Err(_) => Err(path),

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { chooseDirectory, expectCount } from './support/ui.ts';
-import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY } from './support/fixture.ts';
+import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
 
 interface ApiJobItem {
   path: string;
@@ -28,7 +28,7 @@ test('scans the library and reports read counts', async ({ page }) => {
 
 test('renames from existing tags and selects exactly the missing-tag files across pages', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByText('Filename rename', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Filename rename' });
   await chooseFixtureDirectory(page);
   await page.getByRole('button', { name: 'Start renaming' }).click();
 
@@ -70,13 +70,21 @@ test('renames from existing tags and selects exactly the missing-tag files acros
   expect([...copied].sort()).toEqual([...expected].sort());
 });
 
-test('restores the opened job after a reload and copies all matching paths', async ({ page, request }) => {
-  const jobs = (await (await request.get('/api/jobs')).json()) as { id: string; kind: string }[];
-  const rename = jobs.find((job) => job.kind === 'rename');
-  expect(rename).toBeDefined();
+test('opens a completed job from the global queue and restores its outcome filter after reload', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Job queue/ }).click();
+  const queue = page.getByRole('dialog', { name: 'Job queue' });
+  await queue.getByRole('button', { name: /Filename rename/ }).filter({ hasText: `/${FIXTURE_DIRECTORY}` }).click();
+  await expect(queue).toBeHidden();
 
-  await page.goto(`/?job=${rename?.id}&reason=destination_exists`);
+  await page.getByRole('combobox', { name: 'Filter by outcome' }).click();
+  await page.getByRole('option', { name: 'Destination exists', exact: true }).click();
+  await expect(page).toHaveURL(/reason=destination_exists/);
+  const filteredJobUrl = page.url();
+  await page.reload();
+  await expect(page).toHaveURL(filteredJobUrl);
   await expect(page.getByRole('heading', { level: 2, name: 'Filename rename' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Filter by outcome' })).toHaveValue('Destination exists');
   await expect(page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem')).not.toHaveCount(0);
 
   await page.getByRole('button', { name: 'Copy paths of all matching files' }).click();
@@ -84,6 +92,29 @@ test('restores the opened job after a reload and copies all matching paths', asy
   const copied = (await page.evaluate(() => navigator.clipboard.readText())).split('\n');
   expect(copied).toHaveLength(3);
   expect(copied.every((path) => path.startsWith(`${FIXTURE_DIRECTORY}/twin-`))).toBe(true);
+});
+
+test('finds a missing-tag file beyond the first page and bulk-copies only the matches', async ({ page, request }) => {
+  const jobs = (await (await request.get('/api/jobs')).json()) as { id: string; kind: string }[];
+  const rename = jobs.find((job) => job.kind === 'rename');
+  expect(rename).toBeDefined();
+  await page.goto(`/?job=${rename?.id}&reason=missing_tags`);
+
+  const name = `untagged-${String(UNTAGGED_FILES - 1).padStart(4, '0')}.wav`;
+  const file = page.getByRole('checkbox', { name: `Select ${name}` });
+  const results = page.getByRole('list', { name: 'Files in this job' });
+  await expect(results.getByRole('listitem').first()).toBeVisible();
+  await expect(file).toHaveCount(0);
+
+  await page.getByRole('searchbox', { name: 'Search job files' }).fill(name.toUpperCase());
+  await expect(file).toBeVisible();
+  await expect(page.getByRole('button', { name: `Tag all ${UNTAGGED_FILES} files missing tags` })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Select all matching files' }).click();
+  await expect(file).toBeChecked();
+  await expect(page.getByText('1 file selected')).toBeVisible();
+  await page.getByRole('button', { name: 'Copy paths of all matching files' }).click();
+  await expect(page.getByText('Copied 1 path.')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${FIXTURE_DIRECTORY}/${name}`);
 });
 
 test('switches the color theme from the keyboard', async ({ page }) => {

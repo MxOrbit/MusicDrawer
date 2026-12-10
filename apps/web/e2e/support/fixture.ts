@@ -69,7 +69,7 @@ export const ALBUM_ARCHIVE_FIXTURE = {
 
 /** Folders only the tag editor specs use. */
 export const EDITOR_FIXTURE = {
-  /** Four files: two with titles the catalog knows, one without a title and one the catalog does not list. */
+  /** Two tracks match by title, one by track number, and one has no release match. */
   studio: 'Studio',
   studioFiles: ['studio-1.wav', 'studio-2.wav', 'studio-3.wav', 'studio-4.wav'],
   /** Two fully tagged files for editing single fields. */

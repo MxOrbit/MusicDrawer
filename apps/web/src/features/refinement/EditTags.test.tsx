@@ -1,20 +1,12 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { ViewerFile } from '../../api/client';
+import { ApiError } from '../../api/errors';
+import type { ApiRefinementFile } from '../../api/refinement';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { createFakeApi, makeItem, makeJob, makeRefinementFile, type FakeApiState } from '../../test/fakeApi';
-
-function renderApp(path: string, state: FakeApiState) {
-  window.history.replaceState(null, '', path);
-  const fake = createFakeApi(state);
-  render(
-    <Providers api={fake.api}>
-      <App />
-    </Providers>,
-  );
-  return fake;
-}
 
 const files = {
   'Inbox/a.flac': makeRefinementFile('Inbox/a.flac', { title: 'Intro', artist: 'Band', album: 'Album', track: 1 }),
@@ -29,77 +21,109 @@ const files = {
   'Inbox/c.flac': makeRefinementFile('Inbox/c.flac', { title: 'Unrelated', artist: 'Band', album: 'Album' }),
 };
 
-const folders = {
-  '': { directories: ['Inbox'], files: [] },
-  Inbox: { directories: [], files: Object.keys(files) },
-};
 
-describe('standalone tag editor', () => {
+const libraryPaths = Object.keys(files);
+const viewerFiles: Record<string, ViewerFile> = Object.fromEntries(
+  Object.values(files).map(file => [file.path, preview(file)]),
+);
+
+function preview(file: ApiRefinementFile): ViewerFile {
+  return {
+    path: file.path,
+    revision: `view-${file.path}`,
+    format: 'FLAC',
+    size: 180_000,
+    media: { ...file.tags, has_cover: file.has_cover },
+  };
+}
+
+type User = ReturnType<typeof userEvent.setup>;
+
+function createFixture({ refinement, ...state }: Partial<FakeApiState> = {}) {
+  return createFakeApi({
+    jobs: [],
+    items: {},
+    libraryFiles: libraryPaths,
+    viewerFiles,
+    ...state,
+    refinement: { files, ...refinement },
+  });
+}
+
+function renderApp(state: Partial<FakeApiState> = {}, url = '/') {
+  window.history.replaceState(null, '', url);
+  const fake = createFixture(state);
+  const rendered = render(<Providers api={fake.api}><App /></Providers>);
+  return { ...fake, ...rendered };
+}
+
+async function editFromViewer(user: User, path: string, trigger = path) {
+  await user.click(await screen.findByRole('button', { name: `View ${trigger}` }));
+  const viewer = await screen.findByRole('dialog', { name: path.split('/').at(-1) });
+  await user.click(await within(viewer).findByRole('button', { name: 'Edit tags' }));
+  const title = await within(viewer).findByRole('textbox', { name: 'Title' });
+  expect(screen.getAllByRole('dialog')).toEqual([viewer]);
+  return { viewer, title };
+}
+
+async function selectFiles(user: User, paths: readonly string[]) {
+  for (const path of paths) {
+    await user.click(await screen.findByRole('checkbox', { name: `Select ${path}` }));
+  }
+}
+
+async function openBulk(user: User, count: number) {
+  const name = `Edit tags of ${count} files`;
+  await user.click(await screen.findByRole('button', { name }));
+  return screen.findByRole('dialog', { name });
+}
+
+describe('contextual tag editor', () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
 
-  it('opens files without a prior job, edits one tag, removes another and saves only the changes', async () => {
+  it('edits a library file in its viewer and saves only changed fields without opening a job', async () => {
     const user = userEvent.setup();
-    const { refinementJobs } = renderApp('/', { jobs: [], items: {}, refinement: { folders, files } });
-
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('button', { name: 'Open Inbox' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select all 3 files in this folder' }));
-    expect(screen.getByText('3 files selected')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 3 files' }));
-
-    expect(await screen.findByRole('heading', { level: 2, name: 'Edit tags' })).toHaveFocus();
-    const title = await screen.findByRole('textbox', { name: 'Title' });
+    const { refinementJobs } = renderApp();
+    const { viewer, title } = await editFromViewer(user, 'Inbox/a.flac');
     expect(title).toHaveValue('Intro');
     await user.clear(title);
     await user.type(title, 'Opening');
-    await user.click(screen.getByRole('button', { name: 'Clear Artist' }));
-    expect(screen.getByText('Will be removed · was Band')).toBeInTheDocument();
-    expect(screen.getByText('2 changes')).toBeInTheDocument();
+    await user.click(within(viewer).getByRole('button', { name: 'Clear Artist' }));
+    expect(within(viewer).getByText('Will be removed · was Band')).toBeInTheDocument();
+    await user.click(within(viewer).getByRole('button', { name: 'Save 1 file' }));
 
-    await user.click(screen.getByRole('button', { name: 'Review 1 changed file' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Review changes' });
-    expect(within(dialog).getByText('Intro → Opening')).toBeInTheDocument();
-    expect(within(dialog).getByText('Band → Removed')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Save 1 file' }));
-
-    await waitFor(() =>
-      expect(refinementJobs).toEqual([
-        [{ path: 'Inbox/a.flac', revision: 'rev-Inbox/a.flac', set: { title: 'Opening' }, clear: ['artist'] }],
-      ]),
-    );
-    expect(await screen.findByRole('heading', { level: 2, name: 'Manual tag edit' })).toBeInTheDocument();
-    expect(new URLSearchParams(window.location.search).get('job')).toBe('job-1');
+    await waitFor(() => expect(refinementJobs).toEqual([
+      [{ path: 'Inbox/a.flac', revision: 'rev-Inbox/a.flac', set: { title: 'Opening' }, clear: ['artist'] }],
+    ]));
+    await waitFor(() => expect(viewer).not.toBeVisible());
+    expect(await screen.findByRole('button', { name: 'View Inbox/a.flac' })).toHaveFocus();
+    expect(new URLSearchParams(window.location.search).get('job')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Job queue/ }));
+    expect(await within(await screen.findByRole('dialog', { name: 'Job queue' })).findByText('Manual tag edit')).toBeInTheDocument();
   });
 
   it('shows missing tags as empty fields, keeps hidden lyrics and shows the embedded cover', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, refinement: { folders, files } });
-
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('button', { name: 'Open Inbox' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select b.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 1 file' }));
-
-    expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('');
-    expect(screen.getByRole('textbox', { name: 'Album artist' })).toHaveValue('');
-    expect(screen.getByRole('textbox', { name: 'Track number' })).toHaveValue('');
-    expect(screen.getByPlaceholderText(/^Lyrics of .*80.* are kept\. Type to replace them\.$/)).toBeInTheDocument();
-    const cover = screen.getByRole('img', { name: 'Embedded cover of b.flac' });
-    expect(cover).toHaveAttribute('src', expect.stringContaining('/api/refinement/cover?path=Inbox%2Fb.flac&revision=rev-Inbox%2Fb.flac'));
-    expect(screen.getByRole('button', { name: 'Review changes' })).toBeDisabled();
+    renderApp();
+    const { viewer, title } = await editFromViewer(user, 'Inbox/b.flac');
+    const editor = within(viewer);
+    expect(title).toHaveValue('');
+    expect(editor.getByRole('textbox', { name: 'Album artist' })).toHaveValue('');
+    expect(editor.getByRole('textbox', { name: 'Track number' })).toHaveValue('');
+    expect(editor.getByPlaceholderText(/^Lyrics of .*80.* are kept\. Type to replace them\.$/)).toBeInTheDocument();
+    expect(editor.getByRole('img', { name: 'Embedded cover of b.flac' })).toHaveAttribute(
+      'src', expect.stringContaining('/api/refinement/cover?path=Inbox%2Fb.flac&revision=rev-Inbox%2Fb.flac'),
+    );
+    expect(editor.getByRole('button', { name: 'Save 1 file' })).toBeDisabled();
   });
 
   it('rejects a track number that is not a positive whole number', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, refinement: { folders, files } });
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('button', { name: 'Open Inbox' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 1 file' }));
-
-    const track = await screen.findByRole('textbox', { name: 'Track number' });
+    renderApp();
+    const { viewer } = await editFromViewer(user, 'Inbox/a.flac');
+    const track = within(viewer).getByRole('textbox', { name: 'Track number' });
     await user.type(track, 'x');
     expect(track).toHaveValue('1');
     await user.clear(track);
@@ -107,40 +131,78 @@ describe('standalone tag editor', () => {
     expect(track).toHaveValue('12');
   });
 
-  it('reports files that are gone and keeps editing the others', async () => {
+  it('reports an unavailable selection and keeps editing the remaining files', async () => {
     const user = userEvent.setup();
-    const { api } = renderApp('/', {
-      jobs: [],
-      items: {},
-      refinement: { folders: { '': { directories: [], files: ['gone.flac', 'Inbox/a.flac'] } }, files },
-    });
-    expect(api).toBeDefined();
-
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select all 2 files in this folder' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 2 files' }));
-
-    expect(await screen.findByText('1 file could not be opened')).toBeInTheDocument();
-    expect(screen.getByText('/gone.flac')).toBeInTheDocument();
-    expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('Intro');
-    await user.click(screen.getByRole('button', { name: 'Remove them from the editor' }));
-    expect(screen.queryByText('1 file could not be opened')).not.toBeInTheDocument();
+    const paths = ['gone.flac', 'Inbox/a.flac'];
+    renderApp({ libraryFiles: paths });
+    await selectFiles(user, paths);
+    const editor = within(await openBulk(user, paths.length));
+    expect(await editor.findByText('1 file could not be opened')).toBeInTheDocument();
+    expect(editor.getByText('/gone.flac')).toBeInTheDocument();
+    await user.click(editor.getByRole('tab', { name: 'This file' }));
+    expect(editor.getByRole('textbox', { name: 'Title' })).toHaveValue('Intro');
+    await user.click(editor.getByRole('button', { name: 'Remove them from the editor' }));
+    expect(editor.queryByText('1 file could not be opened')).not.toBeInTheDocument();
   });
 
-  it('keeps unsaved edits when going back to jobs and returning', async () => {
+  it('restores an unsaved draft when the same file is reopened and clears it after save', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, refinement: { folders, files } });
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select all 0 files in this folder' }).catch(() => screen.getByRole('button', { name: 'Open Inbox' })));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 1 file' }));
-    const title = await screen.findByRole('textbox', { name: 'Title' });
-    await user.type(title, '!');
+    const { refinementJobs } = renderApp();
+    const first = await editFromViewer(user, 'Inbox/a.flac');
+    await user.type(first.title, ' draft');
+    await user.click(within(first.viewer).getByRole('button', { name: 'Close file viewer' }));
+    await waitFor(() => expect(first.viewer).not.toBeVisible());
 
-    await user.click(screen.getByRole('button', { name: 'Back to jobs' }));
-    expect(await screen.findByRole('heading', { level: 2, name: 'New job' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Edit tags' }));
-    expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('Intro!');
+    const reopened = await editFromViewer(user, 'Inbox/a.flac');
+    expect(reopened.title).toHaveValue('Intro draft');
+    await user.click(within(reopened.viewer).getByRole('button', { name: 'Save 1 file' }));
+    await waitFor(() => expect(reopened.viewer).not.toBeVisible());
+    expect(refinementJobs).toHaveLength(1);
+
+    // The fixture's disk read remains the original revision, so an old cached draft would show here.
+    expect((await editFromViewer(user, 'Inbox/a.flac')).title).toHaveValue('Intro');
+  });
+
+  it('does not restore a draft over a new disk revision', async () => {
+    const user = userEvent.setup();
+    const current = { ...files };
+    const { refinementJobs } = renderApp({ refinement: { files: current } });
+    const first = await editFromViewer(user, 'Inbox/a.flac');
+    await user.type(first.title, ' stale draft');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(first.viewer).not.toBeVisible());
+    current['Inbox/a.flac'] = makeRefinementFile('Inbox/a.flac', { title: 'Replaced' }, { revision: 'second-revision' });
+
+    const reopened = await editFromViewer(user, 'Inbox/a.flac');
+    expect(reopened.title).toHaveValue('Replaced');
+    const save = within(reopened.viewer).getByRole('button', { name: 'Save 1 file' });
+    expect(save).toBeDisabled();
+    await user.type(reopened.title, ' manually');
+    await user.click(save);
+    await waitFor(() => expect(refinementJobs[0]).toEqual([
+      { path: 'Inbox/a.flac', revision: 'second-revision', set: { title: 'Replaced manually' } },
+    ]));
+  });
+
+  it('opens bulk edits on shared fields and saves directly without requiring review', async () => {
+    const user = userEvent.setup();
+    const { refinementJobs } = renderApp();
+    await selectFiles(user, libraryPaths.slice(0, 2));
+    const bulk = await openBulk(user, 2);
+    const editor = within(bulk);
+    expect(editor.getByRole('tab', { name: 'Album edits', selected: true })).toBeInTheDocument();
+    const album = await editor.findByRole('textbox', { name: 'Album' });
+    await user.type(album, ' (Edited)');
+    await user.click(editor.getByRole('button', { name: 'Save 2 files' }));
+
+    await waitFor(() => expect(refinementJobs[0]).toEqual([
+      { path: 'Inbox/a.flac', revision: 'rev-Inbox/a.flac', set: { album: 'Album (Edited)' } },
+      { path: 'Inbox/b.flac', revision: 'rev-Inbox/b.flac', set: { album: 'Album (Edited)' } },
+    ]));
+    await waitFor(() => expect(bulk).not.toBeVisible());
+    expect(screen.getByRole('checkbox', { name: 'Select Inbox/a.flac' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select Inbox/b.flac' })).toBeChecked();
+    expect(new URLSearchParams(window.location.search).get('job')).toBeNull();
   });
 });
 
@@ -156,30 +218,28 @@ describe('editing from job results', () => {
   const job = () => makeJob({ kind: 'refine', skipped: 1, updated: 1 });
   const library = { ...files, 'Library/b.flac': makeRefinementFile('Library/b.flac', { title: 'Moved' }) };
 
-  it('opens one file from its row with a fresh revision', async () => {
+  it('opens the current file from its job row and edits its fresh tags', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', { jobs: [job()], items: { 'job-1': items }, refinement: { files: library } });
-
-    await user.click(await screen.findByRole('button', { name: 'Edit tags of a.flac' }));
-    expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('Intro');
-    expect(screen.getByText('1 file, 0 changed')).toBeInTheDocument();
+    renderApp({
+      jobs: [job()], items: { 'job-1': items }, refinement: { files: library },
+      viewerFiles: { ...viewerFiles, 'Library/b.flac': preview(library['Library/b.flac']) },
+    }, '/?job=job-1');
+    const { title } = await editFromViewer(user, 'Library/b.flac', 'b.flac');
+    expect(title).toHaveValue('Moved');
   });
 
   it('opens the selected files at their current paths', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', { jobs: [job()], items: { 'job-1': items }, refinement: { files: library } });
-
-    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 2 files' }));
-
-    expect(await screen.findByText('2 files, 0 changed')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Edit b.flac' })).toBeInTheDocument();
-    expect(screen.getByText('/Library')).toBeInTheDocument();
+    renderApp({ jobs: [job()], items: { 'job-1': items }, refinement: { files: library } }, '/?job=job-1');
+    await selectFiles(user, ['a.flac', 'b.flac']);
+    const editor = within(await openBulk(user, 2));
+    expect(await editor.findByText('2 files, 0 changed')).toBeInTheDocument();
+    expect(editor.getByRole('button', { name: 'Edit b.flac' })).toBeInTheDocument();
+    expect(editor.getByText('/Library')).toBeInTheDocument();
   });
 
   it('labels files skipped because they changed', async () => {
-    renderApp('/?job=job-1', { jobs: [job()], items: { 'job-1': items }, refinement: { files: library } });
+    renderApp({ jobs: [job()], items: { 'job-1': items }, refinement: { files: library } }, '/?job=job-1');
     expect(await screen.findByText('File changed after it was opened in the editor')).toBeInTheDocument();
   });
 });
@@ -209,20 +269,14 @@ describe('catalog lookup', () => {
   }
 
   async function openEditor(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('button', { name: 'Open Inbox' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select all 3 files in this folder' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 3 files' }));
+    await selectFiles(user, libraryPaths);
+    await openBulk(user, libraryPaths.length);
     await user.click(await screen.findByRole('tab', { name: 'Find release' }));
   }
 
-  it('suggests tracks only from titles, shows evidence and applies only mapped files after review', async () => {
+  it('suggests the title match, leaves other files unmapped and saves only the reviewed selection', async () => {
     const user = userEvent.setup();
-    const { refinementJobs, releaseSearches } = renderApp('/', {
-      jobs: [],
-      items: {},
-      refinement: { folders, files, releases: { 'Album': [summary] }, details },
-    });
+    const { refinementJobs, releaseSearches } = renderApp({ refinement: { releases: { Album: [summary] }, details } });
     await openEditor(user);
 
     expect(await screen.findByRole('textbox', { name: 'Search terms' })).toHaveValue('Album');
@@ -242,9 +296,9 @@ describe('catalog lookup', () => {
     expect(screen.getByText('2 of 3 files mapped. 1 release tracks have no file.')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Apply to 2 mapped files' }));
-    expect(await screen.findByText('Applied to 2 files. Review and save to write the tags.')).toBeInTheDocument();
+    expect(await screen.findByText('Changes prepared for 2 files.')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Review 2 changed files' }));
+    await user.click(screen.getByRole('button', { name: 'Review changes' }));
     const dialog = await screen.findByRole('dialog', { name: 'Review changes' });
     await user.click(within(dialog).getByRole('checkbox', { name: 'Save a.flac' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save 1 file' }));
@@ -268,7 +322,7 @@ describe('catalog lookup', () => {
 
   it('blocks applying while two files share a release track', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, refinement: { folders, files, releases: { 'Album': [summary] }, details } });
+    renderApp({ refinement: { releases: { Album: [summary] }, details } });
     await openEditor(user);
     await user.click(await screen.findByRole('button', { name: 'Search' }));
     await user.click(await screen.findByRole('button', { name: 'Use Album' }));
@@ -282,7 +336,7 @@ describe('catalog lookup', () => {
 
   it('pairs the rest in list order only on request', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, refinement: { folders, files, releases: { 'Album': [summary] }, details } });
+    renderApp({ refinement: { releases: { Album: [summary] }, details } });
     await openEditor(user);
     await user.click(await screen.findByRole('button', { name: 'Search' }));
     await user.click(await screen.findByRole('button', { name: 'Use Album' }));
@@ -294,17 +348,10 @@ describe('catalog lookup', () => {
 
   it('shows why a catalog search failed', async () => {
     const user = userEvent.setup();
-    const fake = createFakeApi({ jobs: [], items: {}, refinement: { folders, files } });
-    const { ApiError } = await import('../../api/errors');
+    const fake = renderApp();
     fake.api.searchReleases = async () => {
       throw new ApiError(503, 'catalog_verification_required', 'verify');
     };
-    window.history.replaceState(null, '', '/');
-    render(
-      <Providers api={fake.api}>
-        <App />
-      </Providers>,
-    );
     await openEditor(user);
     await user.click(await screen.findByRole('button', { name: 'Search' }));
     expect(
@@ -313,49 +360,26 @@ describe('catalog lookup', () => {
   });
 });
 
+
 describe('editor lifecycle', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
-  it('opens the file picker when the page is loaded directly at the edit view', async () => {
-    renderApp('/?view=edit', { jobs: [], items: {}, refinement: { folders, files } });
-
-    expect(await screen.findByRole('heading', { level: 2, name: 'Choose files to edit' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Edit tags' })).toHaveAttribute('aria-current', 'page');
-    expect(await screen.findByRole('button', { name: 'Open Inbox' })).toBeInTheDocument();
-  });
-
-  it('stops loading files when the editor goes away', async () => {
+  it('aborts in-flight reads and drops queued ones when the bulk editor closes', async () => {
     const user = userEvent.setup();
-    const manyFiles = Array.from({ length: 20 }, (_, index) => `Inbox/${String(index).padStart(2, '0')}.flac`);
-    window.history.replaceState(null, '', '/');
-    const fake = createFakeApi({
-      jobs: [],
-      items: {},
-      refinement: { folders: { '': { directories: [], files: manyFiles } }, files },
-    });
+    const manyFiles = Array.from({ length: 8 }, (_, index) => `Inbox/${String(index).padStart(2, '0')}.flac`);
+    const { api } = renderApp({ libraryFiles: manyFiles });
     const requests: { path: string; signal: AbortSignal | undefined }[] = [];
-    fake.api.getRefinementFile = (path, signal) => {
+    api.getRefinementFile = (path, signal) => {
       requests.push({ path, signal });
       return new Promise(() => undefined);
     };
-    const { unmount } = render(
-      <Providers api={fake.api}>
-        <App />
-      </Providers>,
-    );
-
-    await user.click(await screen.findByRole('button', { name: 'Edit tags' }));
-    await user.click(await screen.findByRole('checkbox', { name: 'Select all 20 files in this folder' }));
-    await user.click(screen.getByRole('button', { name: 'Edit tags of 20 files' }));
+    await selectFiles(user, manyFiles);
+    const bulk = await openBulk(user, manyFiles.length);
     await waitFor(() => expect(requests.length).toBeGreaterThan(0));
-    expect(requests.length).toBeLessThan(20);
+    expect(requests.length).toBeLessThan(manyFiles.length);
 
-    const startedBeforeLeaving = requests.length;
-    unmount();
+    const startedBeforeClose = requests.length;
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(bulk).not.toBeVisible());
     expect(requests.every((request) => request.signal?.aborted)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(requests).toHaveLength(startedBeforeLeaving);
+    expect(requests).toHaveLength(startedBeforeClose);
   });
 });

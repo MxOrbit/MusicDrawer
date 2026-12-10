@@ -1,41 +1,56 @@
-import type { Job, MatchMode, TaggingOptions } from '../../api/types';
-import { isDefaultCatalog, isKnownCatalog } from './catalogs';
+import type { Catalog } from '../../api/refinement';
+import type { MatchMode } from '../../api/types';
+import { DEFAULT_CATALOG, isKnownCatalog } from './catalogs';
 
-export const TAGGING_STORAGE_KEY = 'musicdrawer.tagging-options';
-
+export const TAGGING_CATALOGS_STORAGE_KEY = 'musicdrawer.tagging-catalogs';
 export const MATCH_MODES: readonly MatchMode[] = ['strict', 'relaxed'];
+export const TAG_FIELDS = ['title', 'artist', 'album', 'album_artist', 'date', 'track', 'disc', 'recording_id', 'release_id', 'lyrics', 'artwork'] as const;
+export type TagField = (typeof TAG_FIELDS)[number];
 
-export const DEFAULT_TAGGING_OPTIONS: TaggingOptions = { match_mode: 'strict', overwrite: false };
+export interface TaggingOptions {
+  match_mode: MatchMode;
+  overwrite: boolean;
+  catalogs: Catalog[];
+  fields: TagField[];
+}
 
-/** Fills in the server defaults of options that were saved without them. */
-export function normalizeTagging(options: Job['tagging'] | null | undefined): TaggingOptions {
-  const { catalog, match_mode, overwrite } = options ?? {};
+export function defaultTaggingOptions(available: readonly Catalog[] = []): TaggingOptions {
   return {
-    match_mode: match_mode ?? DEFAULT_TAGGING_OPTIONS.match_mode,
-    overwrite: overwrite ?? DEFAULT_TAGGING_OPTIONS.overwrite,
-    ...(isDefaultCatalog(catalog) ? {} : { catalog }),
+    match_mode: 'strict',
+    overwrite: false,
+    catalogs: available.includes('discogs') ? [DEFAULT_CATALOG, 'discogs'] : [DEFAULT_CATALOG],
+    fields: [...TAG_FIELDS],
   };
 }
 
-/** Selects a catalog. The default catalog is never written, so default options keep their original shape. */
-export function withCatalog(options: TaggingOptions, catalog: string): TaggingOptions {
-  const { catalog: _previous, ...rest } = options;
-  return isKnownCatalog(catalog) && !isDefaultCatalog(catalog) ? { ...rest, catalog } : rest;
+export function normalizeTagging(
+  options: Partial<TaggingOptions> | null | undefined,
+  available?: readonly Catalog[],
+): TaggingOptions {
+  const defaults = defaultTaggingOptions(available);
+  return {
+    match_mode: options?.match_mode ?? defaults.match_mode,
+    overwrite: options?.overwrite ?? defaults.overwrite,
+    catalogs: options?.catalogs ?? defaults.catalogs,
+    fields: options?.fields ?? defaults.fields,
+  };
 }
 
-export function parseStoredTaggingOptions(raw: string | undefined): TaggingOptions {
+export function isTaggingValid({ catalogs, fields }: TaggingOptions, available?: readonly Catalog[]): boolean {
+  return catalogs.length > 0 && fields.length > 0
+    && new Set(catalogs).size === catalogs.length && new Set(fields).size === fields.length
+    && (available === undefined || catalogs.every((catalog) => available.includes(catalog)));
+}
+
+export function parseStoredCatalogs(raw: string | undefined): Catalog[] | undefined {
+  if (raw === undefined) return undefined;
   try {
-    const parsed: unknown = raw === undefined ? null : JSON.parse(raw);
-    if (typeof parsed === 'object' && parsed !== null) {
-      const { match_mode, overwrite, catalog } = parsed as Record<string, unknown>;
-      const options: TaggingOptions = {
-        match_mode: MATCH_MODES.find((mode) => mode === match_mode) ?? DEFAULT_TAGGING_OPTIONS.match_mode,
-        overwrite: typeof overwrite === 'boolean' ? overwrite : DEFAULT_TAGGING_OPTIONS.overwrite,
-      };
-      return isKnownCatalog(catalog) && !isDefaultCatalog(catalog) ? { ...options, catalog } : options;
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every(isKnownCatalog)) {
+      return [...new Set(parsed)];
     }
   } catch {
-    // Fall through to defaults when the stored value is not valid JSON.
+    // An unreadable preference falls back to the initial source order.
   }
-  return DEFAULT_TAGGING_OPTIONS;
+  return undefined;
 }

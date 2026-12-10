@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, path::Path, time::Duration};
 use super::{PAGE_SIZE, QUIET_TIME, discover_versions, source_job};
 use crate::{
     application::{Application, root_key},
-    domain::sources::{Source, Trigger},
+    domain::sources::{Source, SourceAction, Trigger, contains_path},
     infrastructure::{
         discovery,
         filesystem::{DirectoryId, open_directory},
@@ -83,6 +83,18 @@ impl Application {
         self.check_attachment(source, ancestors).await?;
         let root = self.root.clone();
         let directory = source.config.directory.clone();
+        let exclusions = self
+            .store
+            .sources_for_root(&source.root_key)
+            .await?
+            .into_iter()
+            .filter(|other| {
+                other.id != source.id
+                    && other.config.directory != directory
+                    && contains_path(&directory, &other.config.directory)
+            })
+            .map(|other| other.config.directory)
+            .collect::<Vec<_>>();
         let (tx, mut rx) = mpsc::channel(PAGE_SIZE);
         let walker = spawn_blocking(move || {
             let mut subtrees = BTreeSet::new();
@@ -90,6 +102,7 @@ impl Application {
                 let relative = Path::new(&path);
                 if !relative.starts_with(&directory)
                     || relative.ancestors().any(|p| subtrees.contains(p))
+                    || exclusions.iter().any(|dir| contains_path(dir, &path))
                 {
                     continue;
                 }
@@ -98,7 +111,7 @@ impl Application {
                         break;
                     }
                 } else if discovery::resolve_directory(&root, &path).is_ok() {
-                    discover_versions(&root, &path, |entry| match entry {
+                    discover_versions(&root, &path, &exclusions, |entry| match entry {
                         Ok(candidate) => tx.blocking_send(candidate).is_ok(),
                         Err(path) => {
                             tracing::debug!(%path, "unreadable watch entry");
@@ -167,18 +180,13 @@ impl Application {
     async fn submit_watch_batch(&self, id: &str, stable: &[(String, String)]) -> Result<()> {
         let mut current = self.store.source(id).await?;
         while let Some(source) = current.filter(|source| source.config.watch) {
-            let job = source_job(&source, Trigger::Watch)?;
-            if self
-                .store
-                .enqueue_source(&source, &job, stable, false)
-                .await?
-                .is_some()
-            {
+            let job = source_job(&source, &SourceAction::Scan, Trigger::Watch)?;
+            if self.store.enqueue_watch_scan(&source, &job, stable).await? {
                 self.wake.notify_one();
                 break;
             }
             // An edit between the read and submission invalidates the revision.
-            // Retry with the new action. Already-claimed versions need no work.
+            // Retry with the current folder settings if watching remains enabled.
             current = self
                 .store
                 .source(id)

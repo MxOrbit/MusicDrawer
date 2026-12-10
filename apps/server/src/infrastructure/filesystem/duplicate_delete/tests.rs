@@ -117,7 +117,6 @@ fn unselected_audio_and_audio_symlinks_protect_shared_lyrics() -> Result<()> {
         }
         let selected = &[library.chosen()?];
         let keepers = &[library.keeper()?];
-        assert_eq!(selected[0].lyrics_size(), Some(5));
         let preview = preview(&library.root, selected, keepers)?.context("preview")?;
         assert!(preview.lyrics.is_empty());
         let (step, _) = library.finish(library.intent(selected, keepers)?)?;

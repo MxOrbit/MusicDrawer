@@ -1,14 +1,18 @@
-import { Container, Group, Title } from '@mantine/core';
-import { useCallback, useEffect, useState } from 'react';
+import { Anchor, Container, Group, Text, Title } from '@mantine/core';
+import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useJob } from '../features/jobs/queries';
 import { JobDetail } from '../features/jobs/JobDetail';
 import { JobStream } from '../features/jobs/JobStreams';
+import { JobQueue } from '../features/jobs/JobQueue';
 import { NewJobPanel } from '../features/jobs/NewJobPanel';
-import { RecentJobs } from '../features/jobs/RecentJobs';
-import { EditTagsPage, type EditorRequest } from '../features/refinement/EditTagsPage';
+import { BulkEditModal } from '../features/refinement/SelectionEditor';
+import { EditSubmitted } from '../features/refinement/submitted';
+import { LibraryFiles } from '../features/library/LibraryFiles';
+import { ViewerModal } from '../features/viewer/ViewerModal';
 import { SourcesPanel } from '../features/sources/SourcesPanel';
-import { isJobActive, type Job } from '../api/types';
+import { isJobActive } from '../api/types';
 import classes from './App.module.css';
 import { LanguageSwitch } from './LanguageSwitch';
 import { ThemeSwitch } from './ThemeSwitch';
@@ -20,7 +24,6 @@ function SelectedJobStream({ jobId }: { jobId: string }) {
 }
 
 const SOURCES_VIEW = 'sources';
-const EDIT_VIEW = 'edit';
 
 export function App() {
   const { t } = useTranslation();
@@ -30,100 +33,98 @@ export function App() {
   const [focusJobId, setFocusJobId] = useState<string | null>(null);
   const clearFocusRequest = useCallback(() => setFocusJobId(null), []);
   const showingSources = view === SOURCES_VIEW;
-  const showingEditor = view === EDIT_VIEW;
-  const [editor, setEditor] = useState<{ key: number; request: EditorRequest } | null>(() =>
-    view === EDIT_VIEW ? { key: 1, request: { nonce: 1, paths: [] } } : null,
-  );
-
-  useEffect(() => {
-    if (showingEditor) {
-      setEditor((current) => current ?? { key: 1, request: { nonce: 1, paths: [] } });
-    }
-  }, [showingEditor]);
-
+  const [directory, setDirectory] = useState('');
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [editing, setEditing] = useState<readonly string[]>([]);
+  const [justSaved, setJustSaved] = useState<string | null>(null);
+  function openLibrary() {
+    updateParams({ job: null, reason: null, view: null });
+  }
   function openJob(id: string) {
+    setComposerOpen(false);
     setFocusJobId(id);
-    updateParams({ job: id, view: null });
-  }
-
-  function openEditor(paths: readonly string[]) {
-    setEditor((current) => ({
-      key: current?.key ?? 1,
-      request: { nonce: (current?.request.nonce ?? 0) + 1, paths },
-    }));
-    setView(EDIT_VIEW);
-  }
-
-  function finishEditing(job: Job) {
-    setEditor(null);
-    openJob(job.id);
+    updateParams({ job: id, view: null, ...(jobId !== id ? { reason: null } : {}) });
   }
 
   return (
-    <>
+    <EditSubmitted.Provider value={setJustSaved}>
       <a className="skip-link" href="#main">
         {t('app.skipToContent')}
       </a>
       <header className={classes.header}>
         <Container size="xl">
-          <Group justify="space-between" py="md">
-            <Title order={1} className={classes.wordmark}>
-              {t('app.name')}
-            </Title>
-            <nav aria-label={t('nav.label')} className={classes.nav}>
-              <button
-                type="button"
-                className={classes.navLink}
-                aria-current={showingSources || showingEditor ? undefined : 'page'}
-                onClick={() => setView(null)}
-              >
-                {t('nav.jobs')}
-              </button>
-              <button
-                type="button"
-                className={classes.navLink}
-                aria-current={showingSources ? 'page' : undefined}
-                onClick={() => setView(SOURCES_VIEW)}
-              >
-                {t('nav.sources')}
-              </button>
-              <button
-                type="button"
-                className={classes.navLink}
-                aria-current={showingEditor ? 'page' : undefined}
-                onClick={() => (editor === null ? openEditor([]) : setView(EDIT_VIEW))}
-              >
-                {t('nav.edit')}
-              </button>
-            </nav>
-            <Group gap="xs">
-              <LanguageSwitch />
-              <ThemeSwitch />
-            </Group>
-          </Group>
+          <div className={classes.bar}>
+            <div className={classes.barTop}>
+              <Title order={1} className={classes.wordmark}>
+                {t('app.name')}
+              </Title>
+              <div className={classes.queue}>
+                <JobQueue selectedId={jobId} onSelect={openJob} />
+              </div>
+              <div className={classes.language}>
+                <LanguageSwitch />
+              </div>
+            </div>
+            <div className={classes.barBottom}>
+              <nav aria-label={t('nav.label')} className={classes.nav}>
+                <button
+                  type="button"
+                  className={classes.navLink}
+                  aria-current={showingSources ? undefined : 'page'}
+                  onClick={() => setView(null)}
+                >
+                  {t('nav.jobs')}
+                </button>
+                <button
+                  type="button"
+                  className={classes.navLink}
+                  aria-current={showingSources ? 'page' : undefined}
+                  onClick={() => setView(SOURCES_VIEW)}
+                >
+                  {t('nav.sources')}
+                </button>
+              </nav>
+              <div className={classes.theme}>
+                <ThemeSwitch />
+              </div>
+            </div>
+          </div>
         </Container>
       </header>
       <Container size="xl" component="main" id="main" className={classes.main} tabIndex={-1}>
-        {editor === null ? null : (
-          <div hidden={!showingEditor}>
-            <EditTagsPage
-              key={editor.key}
-              request={editor.request}
-              onBack={() => setView(null)}
-              onSaved={finishEditing}
-            />
-          </div>
-        )}
-        {showingEditor ? null : showingSources ? (
+        {justSaved && <Group gap="sm" role="status" mb="sm">
+          <Text size="sm">{t('refinement.submitted')}</Text>
+          <Anchor component="button" size="sm" onClick={() => {openJob(justSaved);setJustSaved(null);}}>{t('refinement.viewJob')}</Anchor>
+        </Group>}
+        {showingSources ? (
           <SourcesPanel onJobStarted={(job) => openJob(job.id)} />
         ) : (
           <div className={classes.layout}>
-            <div className={classes.newJob}>
-              <NewJobPanel onCreated={(job) => openJob(job.id)} />
+            <div className={classes.newJob} data-collapsible={jobId ? true : undefined} data-expanded={composerOpen || undefined}>
+              {jobId && (
+                <button
+                  type="button"
+                  className={classes.composerToggle}
+                  aria-expanded={composerOpen}
+                  aria-controls="job-composer"
+                  onClick={() => setComposerOpen(open => !open)}
+                >
+                  {composerOpen ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+                  {t('newJob.heading')}
+                </button>
+              )}
+              <div id="job-composer" className={classes.composerBody}>
+                <NewJobPanel
+                  onCreated={job => openJob(job.id)}
+                  directory={directory}
+                  onDirectoryChange={setDirectory}
+                  onShowFiles={jobId ? openLibrary : undefined}
+                />
+              </div>
             </div>
             <div className={classes.detail}>
               {jobId === null ? (
-                <p className={classes.placeholder}>{t('detail.empty')}</p>
+                <LibraryFiles directory={directory} onEditFiles={setEditing} />
               ) : (
                 <>
                   <SelectedJobStream jobId={jobId} />
@@ -132,17 +133,16 @@ export function App() {
                     focusRequested={focusJobId === jobId}
                     onFocused={clearFocusRequest}
                     onJobCreated={(job) => openJob(job.id)}
-                    onEditFiles={openEditor}
+                    onEditFiles={setEditing}
                   />
                 </>
               )}
             </div>
-            <div className={classes.recent}>
-              <RecentJobs selectedId={jobId} onSelect={(job) => openJob(job.id)} />
-            </div>
           </div>
         )}
+        {editing.length === 1 && <ViewerModal path={editing[0] ?? null} initialMode="edit" onClose={() => setEditing([])} />}
+        {editing.length > 1 && <BulkEditModal paths={editing} onClose={() => setEditing([])} />}
       </Container>
-    </>
+    </EditSubmitted.Provider>
   );
 }

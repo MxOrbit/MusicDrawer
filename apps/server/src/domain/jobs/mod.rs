@@ -1,6 +1,6 @@
 use crate::domain::media::Media;
 use crate::domain::organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions};
-use crate::domain::tagging::TaggingOptions;
+use crate::domain::tagging::{TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -31,11 +31,12 @@ pub enum JobStatus {
     Running,
     Completed,
     Failed,
+    Cancelled,
 }
 
 impl JobStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed)
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
 }
 
@@ -106,6 +107,8 @@ pub struct JobItem {
     pub status: ItemStatus,
     pub reason: Option<String>,
     pub missing: Vec<String>,
+    #[serde(default)]
+    pub updated_fields: Vec<TagField>,
     /// Root-relative paths of verified album links at the end of this operation.
     #[serde(default)]
     pub links: Vec<String>,
@@ -120,6 +123,7 @@ impl JobItem {
             status: ItemStatus::Failed,
             reason: Some(reason.into()),
             missing: Vec::new(),
+            updated_fields: Vec::new(),
             links: Vec::new(),
             media: None,
         }

@@ -61,7 +61,7 @@ describe('archive albums', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Shelf'] } });
 
-    await user.click(await screen.findByRole('radio', { name: 'Archive albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
     expect(screen.getByLabelText('Album artist / Album')).toBeChecked();
     expect(screen.getByText('Example: the album folder is moved to /[destination]/Example Artist/Example Album. Its files, disc folders, lyrics, covers and booklets keep their names.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
@@ -85,7 +85,7 @@ describe('archive albums', () => {
     window.localStorage.setItem('musicdrawer.archive-albums-options', JSON.stringify({ destination: 'Shelf' }));
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Archive albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
     await user.click(screen.getByRole('radio', { name: 'Custom' }));
     const template = screen.getByRole('textbox', { name: 'Album folder template' });
     await user.clear(template);
@@ -147,7 +147,7 @@ describe('archive albums', () => {
     window.localStorage.setItem('musicdrawer.archive-albums-options', JSON.stringify({ destination: 'Shelf' }));
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Archive albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
     expect(screen.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('/Shelf');
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
     await waitFor(() => expect(created.at(-1)).toMatchObject({ kind: 'archive_albums', archive_albums: { destination: 'Shelf' } }));

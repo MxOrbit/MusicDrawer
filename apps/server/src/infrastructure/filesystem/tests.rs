@@ -35,7 +35,8 @@ fn renames_pair_and_replays_serialized_intent() -> Result<()> {
     fs::write(root.join("album/old.LrC"), b"lyrics")?;
     let plan = intent(&root, "album/old.FLAC")?;
     assert!(root.join("album/old.FLAC").exists());
-    let plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+    let plan: Intent = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+    assert!(plan.activity(&root).is_ok());
 
     for _ in 0..2 {
         let item = apply(&root, &plan)?;
@@ -47,6 +48,7 @@ fn renames_pair_and_replays_serialized_intent() -> Result<()> {
     assert_eq!(fs::read(root.join("album/Artist - Title.lrc"))?, b"lyrics");
     assert!(!root.join("album/old.FLAC").exists());
     assert!(!root.join("album/old.LrC").exists());
+    assert!(plan.activity(&root).is_err());
     assert_eq!(
         done(prepare(
             &root,
@@ -307,5 +309,41 @@ fn renames_one_entry_of_an_existing_hard_link() -> Result<()> {
     assert_eq!(identity(&root, &item.actual_path)?, original);
     assert!(!root.join("old.mp3").exists());
     assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
+fn rename_yields_without_moving_audio_or_lyrics_when_directory_is_locked() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("album"))?;
+    fs::write(root.join("album/old.flac"), b"audio")?;
+    fs::write(root.join("album/old.lrc"), b"lyrics")?;
+    let plan = intent(&root, "album/old.flac")?;
+    for path in ["album", "album/old.flac", "album/old.lrc"] {
+        let locker = File::open(root.join(path))?;
+        rustix::fs::flock(&locker, rustix::fs::FlockOperation::LockExclusive)?;
+        assert!(apply(&root, &plan).unwrap_err().is::<activity::MoveBusy>());
+        assert_eq!(fs::read(root.join("album/old.flac"))?, b"audio");
+        assert_eq!(fs::read(root.join("album/old.lrc"))?, b"lyrics");
+    }
+    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
+fn move_can_request_a_new_plan_for_an_in_place_edit_but_not_a_replaced_source() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let track = root.join("old.flac");
+    fs::write(&track, b"audio")?;
+    let plan = intent(&root, "old.flac")?;
+    assert!(!plan.activity(&root)?.1);
+    fs::write(&track, b"edited in place")?;
+    assert!(plan.activity(&root)?.1);
+    fs::write(root.join("replacement"), b"different file")?;
+    fs::rename(root.join("replacement"), track)?;
+    assert!(plan.activity(&root).is_err());
     Ok(())
 }

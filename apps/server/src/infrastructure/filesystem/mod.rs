@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod archive;
 mod directory;
 pub mod duplicate_delete;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use rustix::fd::AsFd;
-use rustix::fs::{self, FileType, FlockOperation, RenameFlags, Stat};
+use rustix::fs::{self, FileType, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -61,8 +62,58 @@ impl Intent {
         relative_path(parent, &self.audio.destination)
     }
 
+    /// Paths actually moved by this operation, including any paired lyric.
+    pub(crate) fn affected_paths(&self, destination_parent: &str) -> Vec<String> {
+        let source_parent = self.path.rsplit_once('/').map_or("", |(p, _)| p);
+        let mut paths = vec![
+            self.path.clone(),
+            relative_path(destination_parent, &self.audio.destination),
+        ];
+        if let Some(lyric) = &self.lyrics {
+            paths.push(relative_path(source_parent, &lyric.source));
+            paths.push(relative_path(destination_parent, &lyric.destination));
+        }
+        paths
+    }
+
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         &self.audio.identity
+    }
+
+    /// Observe an unpublished move and report whether its input needs replanning.
+    pub(crate) fn activity(&self, root: &Path) -> Result<(activity::WriteEvidence, bool)> {
+        let (parent, _) = split_path(&self.path).context("invalid rename source")?;
+        self.activity_at(root, parent)
+    }
+
+    fn activity_at(
+        &self,
+        root: &Path,
+        target_parent: &str,
+    ) -> Result<(activity::WriteEvidence, bool)> {
+        let (source_parent, _) = split_path(&self.path).context("invalid move source")?;
+        let directory = reopen(root, source_parent, &self.ancestors)?
+            .context("move source directory changed")?;
+        let mut stale = false;
+        let paths = std::iter::once(&self.audio)
+            .chain(&self.lyrics)
+            .map(|entry| {
+                let observed = stat(&directory, &entry.source)?
+                    .as_ref()
+                    .and_then(FileIdentity::of)
+                    .context("move source file unavailable")?;
+                ensure!(
+                    entry.identity.same_file(&observed),
+                    "move source file replaced"
+                );
+                stale |= entry.identity != observed;
+                Ok((
+                    relative_path(source_parent, &entry.source),
+                    relative_path(target_parent, &entry.destination),
+                ))
+            })
+            .collect::<Result<_>>()?;
+        Ok((activity::WriteEvidence::track_move(root, paths)?, stale))
     }
 }
 
@@ -87,6 +138,17 @@ pub struct FileIdentity {
 impl FileIdentity {
     pub(crate) fn inode_key(&self) -> (u64, u64) {
         (self.device, self.inode)
+    }
+
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        if self.inode_key() != other.inode_key() {
+            return false;
+        }
+        #[cfg(target_vendor = "apple")]
+        if self.created != other.created {
+            return false;
+        }
+        true
     }
 
     /// Capture the identity of the open audio file that supplied the tags.
@@ -165,6 +227,7 @@ fn item(
         status,
         reason: reason.map(str::to_owned),
         missing: Vec::new(),
+        updated_fields: Vec::new(),
         links: Vec::new(),
         media: Some(media.clone()),
     }
@@ -198,6 +261,21 @@ pub fn identity(root: &Path, path: &str) -> Result<FileIdentity> {
         .as_ref()
         .and_then(FileIdentity::of)
         .context("expected a regular music file")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileObservation {
+    pub identity: FileIdentity,
+    pub birth: Option<std::time::SystemTime>,
+}
+
+pub fn observe_identity(root: &Path, path: &str) -> Result<FileObservation> {
+    let (parent, name) = open_parent(root, path)?;
+    let file = crate::infrastructure::audio::open_regular_file(&parent, name)?;
+    Ok(FileObservation {
+        identity: FileIdentity::from_file(&file)?,
+        birth: file.metadata()?.created().ok(),
+    })
 }
 
 pub fn prepare(
@@ -435,9 +513,9 @@ fn apply_move(
     } else {
         (target, directory)
     };
-    fs::flock(first, FlockOperation::LockExclusive)?;
+    activity::lock_move_directory(first)?;
     if !same_dir {
-        fs::flock(second, FlockOperation::LockExclusive)?;
+        activity::lock_move_directory(second)?;
     }
     let sync = || -> Result<()> {
         fs::fsync(target)?;
@@ -484,6 +562,7 @@ fn apply_move(
     };
 
     let mut operation_error = None;
+    let mut input_guards = Vec::new();
     for step in 0..=2 {
         if let Some(conflict) = directory_conflict()? {
             return Ok(conflict);
@@ -609,6 +688,26 @@ fn apply_move(
         if plan.observe(directory, target)?.position != Position::Ready {
             // Reconcile again after a concurrent change to the entries.
             continue;
+        }
+        if all_at_source && input_guards.is_empty() {
+            for file in std::iter::once(&intent.audio).chain(&intent.lyrics) {
+                let path = relative_path(source_parent, &file.source);
+                match activity::try_guard(root, &path, Some(&file.identity))? {
+                    activity::GuardResult::Ready(guard) => input_guards.push(guard),
+                    activity::GuardResult::Busy => return Err(activity::MoveBusy.into()),
+                    activity::GuardResult::Changed => {
+                        return Ok(result(ItemStatus::Failed, Some(reasons.conflict)));
+                    }
+                }
+            }
+        }
+        if let Some(guard) = input_guards.get(usize::from(audio.position == Position::Moved))
+            && !guard.recheck()?
+        {
+            return Ok(blocked(reasons.conflict));
+        }
+        if let Some(conflict) = directory_conflict()? {
+            return Ok(conflict);
         }
 
         match fs::renameat_with(

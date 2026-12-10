@@ -23,11 +23,20 @@ use serde::{Deserialize, Serialize};
 use super::{lrc_bytes, open_regular_file, read_with_identity, supported_types};
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
-use crate::domain::tagging::{SearchHints, TagValues};
-use crate::infrastructure::filesystem::{DirectoryId, FileIdentity, PinnedDirectory, open_parent};
+use crate::domain::tagging::{SearchHints, TagField, TagValues, TaggingOptions, lyrics_have_body};
+use crate::infrastructure::filesystem::{
+    DirectoryId, FileIdentity, PinnedDirectory,
+    activity::{self, GuardResult},
+    open_parent,
+};
 
 mod manual;
+pub(super) use manual::cover as supported_cover;
 pub use manual::{inspect_edit, plan_edit, read_cover};
+mod selection;
+pub use selection::TagBusy;
+pub(crate) use selection::{Inspection, inspect as inspect_selected};
+use selection::{Report, front_cover, has_embedded_lyrics, has_sidecar, present_fields};
 
 const COVER_BYTES: usize = 5 * 1024 * 1024;
 
@@ -52,6 +61,8 @@ enum Phase {
         change_time: (i64, i64),
         sidecar: Option<bool>,
     },
+    // Record non-publication before removing any recognizable stage.
+    Retry(Option<(FileIdentity, (i64, i64))>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,18 +99,41 @@ pub struct TagIntent {
     overwrite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     patch: Option<Box<crate::domain::refinement::TagPatch>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_sidecar: Option<bool>,
 }
 
 impl TagIntent {
+    pub(crate) fn is_unstarted(&self) -> bool {
+        matches!(self.phase, Phase::Planned)
+    }
+
+    pub(crate) fn source_path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) fn source_identity(&self) -> &FileIdentity {
+        &self.source
+    }
+
     pub(crate) fn output_identity(&self) -> Option<&FileIdentity> {
         match &self.phase {
             Phase::Ready { replacement, .. } => Some(replacement),
             _ => None,
         }
     }
+
+    fn report(&self, mut item: JobItem) -> JobItem {
+        if let Some(report) = &self.report {
+            report.apply(&mut item);
+        }
+        item
+    }
 }
 
-fn parse(file: &File, path: &str) -> Result<TaggedFile> {
+pub(super) fn parse(file: &File, path: &str) -> Result<TaggedFile> {
     let mut reader = BufReader::new(file);
     reader.rewind()?;
     let probe = Probe::new(reader)
@@ -165,22 +199,27 @@ pub fn inspect(root: &Path, path: &str) -> Result<(SearchHints, FileIdentity, Me
     let identity = FileIdentity::from_file(&file)?;
     let tagged = parse(&file, path)?;
     let media = super::media_snapshot(&tagged, lrc_bytes(&directory, name)?);
-    let hints = SearchHints {
-        title: local(&tagged, &[ItemKey::TrackTitle]),
-        artist: local(&tagged, &[ItemKey::TrackArtist]),
-        album: local(&tagged, &[ItemKey::AlbumTitle]),
-        track: tags(&tagged).find_map(Accessor::track),
-        duration_ms: u64::try_from(tagged.properties().duration().as_millis())
-            .ok()
-            .filter(|&v| v > 0),
-        recording_id: local(&tagged, &[ItemKey::MusicBrainzRecordingId]),
-        release_id: local(&tagged, &[ItemKey::MusicBrainzReleaseId]),
-    };
     ensure!(
         identity == FileIdentity::from_file(&open_regular_file(&directory, name)?)?,
         "music file changed"
     );
-    Ok((hints, identity, media))
+    Ok((search_hints(&tagged), identity, media))
+}
+
+fn search_hints(tagged: &TaggedFile) -> SearchHints {
+    SearchHints {
+        title: local(tagged, &[ItemKey::TrackTitle]),
+        artist: local(tagged, &[ItemKey::TrackArtist]),
+        album: local(tagged, &[ItemKey::AlbumTitle]),
+        track: tags(tagged)
+            .filter_map(Accessor::track)
+            .find(|&value| value > 0),
+        duration_ms: u64::try_from(tagged.properties().duration().as_millis())
+            .ok()
+            .filter(|&v| v > 0),
+        recording_id: local(tagged, &[ItemKey::MusicBrainzRecordingId]),
+        release_id: local(tagged, &[ItemKey::MusicBrainzReleaseId]),
+    }
 }
 
 fn result(
@@ -198,6 +237,7 @@ fn result(
         status,
         reason: reason.map(str::to_owned),
         missing: Vec::new(),
+        updated_fields: Vec::new(),
         links: Vec::new(),
         media: Some(media),
     })
@@ -255,7 +295,6 @@ pub(super) fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
     let Frame::Binary(frame) = id3.get(&sync_id())? else {
         return None;
     };
-    // Even an unfamiliar SYLT encoding counts as local lyrics in fill mode.
     Some(
         SynchronizedTextFrame::parse(&frame.data, frame.flags())
             .ok()
@@ -266,7 +305,7 @@ pub(super) fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
 
 struct Edit {
     tag: Tag,
-    changed: bool,
+    changed: Vec<TagField>,
     sync: Option<Vec<(u32, String)>>,
     replace_sync: bool,
 }
@@ -277,15 +316,27 @@ impl Edit {
             .primary_tag()
             .cloned()
             .unwrap_or_else(|| Tag::new(file.primary_tag_type()));
-        let mut changed = false;
-        for (key, provider) in [
-            (ItemKey::TrackTitle, &values.title),
-            (ItemKey::TrackArtist, &values.artist),
-            (ItemKey::AlbumTitle, &values.album),
-            (ItemKey::AlbumArtist, &values.album_artist),
-            (ItemKey::RecordingDate, &values.date),
-            (ItemKey::MusicBrainzRecordingId, &values.recording_id),
-            (ItemKey::MusicBrainzReleaseId, &values.release_id),
+        let mut changed = Vec::new();
+        for (field, key, provider) in [
+            (TagField::Title, ItemKey::TrackTitle, &values.title),
+            (TagField::Artist, ItemKey::TrackArtist, &values.artist),
+            (TagField::Album, ItemKey::AlbumTitle, &values.album),
+            (
+                TagField::AlbumArtist,
+                ItemKey::AlbumArtist,
+                &values.album_artist,
+            ),
+            (TagField::Date, ItemKey::RecordingDate, &values.date),
+            (
+                TagField::RecordingId,
+                ItemKey::MusicBrainzRecordingId,
+                &values.recording_id,
+            ),
+            (
+                TagField::ReleaseId,
+                ItemKey::MusicBrainzReleaseId,
+                &values.release_id,
+            ),
         ] {
             let Some(value) = provider.as_deref().filter(|s| !s.trim().is_empty()) else {
                 continue;
@@ -301,35 +352,37 @@ impl Edit {
             // Lofty's ID3 writer maps the recording ID to a MusicBrainz UFID.
             if key == ItemKey::MusicBrainzRecordingId && tag.tag_type() == TagType::Id3v2 {
                 tag.insert_unchecked(TagItem::new(key, ItemValue::Text(value.into())));
-                changed = true;
-            } else {
-                changed |= tag.insert_text(key, value.into());
+                changed.push(field);
+            } else if tag.insert_text(key, value.into()) {
+                changed.push(field);
             }
         }
-        for (key, value) in [
-            (ItemKey::TrackNumber, values.track),
-            (ItemKey::DiscNumber, values.disc),
+        for (field, old, value) in [
+            (
+                TagField::Track,
+                tags(file).filter_map(Accessor::track).find(|&n| n > 0),
+                values.track,
+            ),
+            (
+                TagField::Disc,
+                tags(file).filter_map(Accessor::disk).find(|&n| n > 0),
+                values.disc,
+            ),
         ] {
             let Some(number) = value.filter(|&n| n > 0) else {
                 continue;
             };
-            let old = local(file, &[key]);
-            if (overwrite || old.is_none())
-                && old.as_deref().and_then(|v| v.parse().ok()) != Some(number)
-            {
-                if key == ItemKey::TrackNumber {
+            if (overwrite || old.is_none()) && old != Some(number) {
+                if field == TagField::Track {
                     tag.set_track(number)
                 } else {
                     tag.set_disk(number)
                 }
-                changed = true;
+                changed.push(field);
             }
         }
         if let Some(art) = values.artwork.as_ref().filter(|art| !art.data.is_empty()) {
-            // MP4 covr does not distinguish front and back covers.
-            let front = tags(file).flat_map(Tag::pictures).find(|pic| {
-                pic.pic_type() == PictureType::CoverFront || tag.tag_type() == TagType::Mp4Ilst
-            });
+            let front = front_cover(file);
             if (front.is_none() || overwrite) && front.is_none_or(|pic| pic.data() != art.data) {
                 if tag.tag_type() == TagType::Mp4Ilst {
                     tag.remove_picture_type(PictureType::Other);
@@ -341,15 +394,15 @@ impl Edit {
                         .pic_type(PictureType::CoverFront)
                         .build(),
                 );
-                changed = true;
+                changed.push(TagField::Artwork);
             }
         }
         let mut sync = None;
         let mut replace_sync = false;
-        if let Some(lyrics) = values.lyrics.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(lyrics) = values.lyrics.as_deref().filter(|s| lyrics_have_body(s)) {
             let old = local(file, &[ItemKey::Lyrics, ItemKey::UnsyncLyrics]);
             let old_sync = sync_lyrics(&tag);
-            if overwrite || (!sidecar && old.is_none() && old_sync.is_none()) {
+            if overwrite || (!sidecar && !has_embedded_lyrics(file)) {
                 let id3 = tag.tag_type() == TagType::Id3v2;
                 sync = if id3 { timed_lyrics(lyrics) } else { None };
                 let plain = sync.as_ref().map(|lines| {
@@ -368,7 +421,9 @@ impl Edit {
                     } else {
                         ItemKey::Lyrics
                     };
-                    changed |= tag.insert_text(key, value.into());
+                    if tag.insert_text(key, value.into()) {
+                        changed.push(TagField::Lyrics);
+                    }
                     replace_sync = id3;
                 }
             }
@@ -471,7 +526,7 @@ impl Edit {
     }
 }
 
-fn change_time(file: &File) -> Result<(i64, i64)> {
+pub(super) fn change_time(file: &File) -> Result<(i64, i64)> {
     let meta = file.metadata()?;
     Ok((meta.ctime(), meta.ctime_nsec()))
 }
@@ -483,9 +538,49 @@ pub fn plan(
     values: &TagValues,
     overwrite: bool,
 ) -> Result<Plan> {
+    plan_inner(root, path, expected_identity, values, overwrite, None)
+}
+
+pub(crate) fn plan_selected(
+    root: &Path,
+    path: &str,
+    inspected: &Inspection,
+    values: &TagValues,
+    options: &TaggingOptions,
+) -> Result<Plan> {
+    plan_inner(
+        root,
+        path,
+        &inspected.identity,
+        values,
+        options.overwrite,
+        Some((inspected, options)),
+    )
+}
+
+fn plan_inner(
+    root: &Path,
+    path: &str,
+    expected_identity: &FileIdentity,
+    values: &TagValues,
+    overwrite: bool,
+    selection: Option<(&Inspection, &TaggingOptions)>,
+) -> Result<Plan> {
     let (directory, name) = open_parent(root, path)?;
+    let guard = if selection.is_some() {
+        match activity::try_guard(root, path, Some(expected_identity))? {
+            GuardResult::Ready(guard) => Some(guard),
+            GuardResult::Busy => return Err(TagBusy::Locked.into()),
+            GuardResult::Changed => return Err(TagBusy::Changed.into()),
+        }
+    } else {
+        None
+    };
     let source = open_regular_file(&directory, name)?;
     if FileIdentity::from_file(&source)? != *expected_identity {
+        if selection.is_some() {
+            return Err(TagBusy::Changed.into());
+        }
         return Ok(Plan::Done(JobItem::failed(path.into(), "tag_conflict")));
     }
     ensure!(
@@ -496,16 +591,40 @@ pub fn plan(
         "cover exceeds 5 MiB"
     );
     let timestamp = change_time(&source)?;
-    let tagged = parse(&source, path)?;
-    let done =
-        |status, reason| result(root, path, expected_identity, status, reason).map(Plan::Done);
-    let edit = Edit::build(
-        &tagged,
-        values,
-        overwrite,
-        lrc_bytes(&directory, name)?.is_some(),
-    );
-    if !edit.changed {
+    let sidecar_selected = selection.is_some_and(|(file, _)| file.sidecar.is_some());
+    let sidecar = (sidecar_selected || !overwrite && values.lyrics.is_some())
+        && has_sidecar(&directory, name)?;
+    if selection.is_some_and(|(inspected, _)| {
+        inspected.time != timestamp
+            || inspected.ancestors != directory.ancestors
+            || inspected
+                .sidecar
+                .is_some_and(|previous| previous != sidecar)
+    }) {
+        return Err(TagBusy::Changed.into());
+    }
+    let parsed = parse(&source, path);
+    if let Some(guard) = &guard
+        && !guard.recheck()?
+    {
+        return Err(TagBusy::Changed.into());
+    }
+    let tagged = parsed?;
+    let report = selection.map(|(_, options)| {
+        Report::new(
+            &options.fields,
+            &present_fields(&tagged, sidecar, &options.fields),
+        )
+    });
+    let done = |status, reason| {
+        let mut item = result(root, path, expected_identity, status, reason)?;
+        if let Some(report) = &report {
+            report.apply(&mut item);
+        }
+        Ok(Plan::Done(item))
+    };
+    let edit = Edit::build(&tagged, values, overwrite, sidecar);
+    if edit.changed.is_empty() {
         return done(ItemStatus::Unchanged, None);
     }
     let metadata = source.metadata()?;
@@ -515,12 +634,14 @@ pub fn plan(
     if metadata.mode() & 0o222 == 0 {
         return done(ItemStatus::Skipped, Some("tag_read_only"));
     }
-    ensure!(
-        timestamp == change_time(&source)?
-            && FileIdentity::from_file(&open_regular_file(&directory, name)?)?
-                == *expected_identity,
-        "music file changed during planning"
-    );
+    if timestamp != change_time(&source)?
+        || FileIdentity::from_file(&open_regular_file(&directory, name)?)? != *expected_identity
+    {
+        if selection.is_some() {
+            return Err(TagBusy::Changed.into());
+        }
+        anyhow::bail!("music file changed during planning");
+    }
     let mut values = values.clone();
     if tagged.primary_tag().map_or(&[][..], Tag::pictures) == edit.tag.pictures() {
         values.artwork = None;
@@ -535,6 +656,8 @@ pub fn plan(
         phase: Phase::Planned,
         overwrite,
         patch: None,
+        report,
+        local_sidecar: sidecar_selected.then_some(sidecar),
     }))
 }
 
@@ -631,17 +754,18 @@ fn stage_provider(
     temp: &mut File,
     intent: &TagIntent,
     sidecar: bool,
-) -> Result<bool> {
+) -> Result<Vec<TagField>> {
     let tagged = parse(source, &intent.path)?;
     let edit = Edit::build(&tagged, &intent.values, intent.overwrite, sidecar);
-    if !edit.changed {
-        return Ok(false);
+    if edit.changed.is_empty() {
+        return Ok(Vec::new());
     }
     // Lofty may normalize a representation or drop an unrepresentable value.
     // Compare provider fields on the reread primary tag *before* installation.
     let expected = edit.tag.clone();
     let sync = edit.sync.clone();
     let check_sync = edit.replace_sync;
+    let changed = edit.changed.clone();
     source.rewind()?;
     std::io::copy(source, temp)?;
     edit.save(temp, &tagged)?;
@@ -689,16 +813,24 @@ fn stage_provider(
                     && (actual.tag_type() == TagType::Mp4Ilst || p.pic_type() == q.pic_type()))),
         "pictures did not round-trip"
     );
-    Ok(true)
+    Ok(changed)
 }
 
-fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) -> Result<bool> {
+fn stage(
+    source: &mut File,
+    temp: &mut File,
+    intent: &TagIntent,
+    sidecar: bool,
+) -> Result<Option<Vec<TagField>>> {
     let changed = match &intent.patch {
-        Some(patch) => manual::stage(source, temp, &intent.path, patch)?,
-        None => stage_provider(source, temp, intent, sidecar)?,
+        Some(patch) => manual::stage(source, temp, &intent.path, patch)?.then(Vec::new),
+        None => {
+            let fields = stage_provider(source, temp, intent, sidecar)?;
+            (!fields.is_empty()).then_some(fields)
+        }
     };
-    if !changed {
-        return Ok(false);
+    if changed.is_none() {
+        return Ok(None);
     }
     copy_permissions(source, temp)?;
     copy_security(source, temp)?;
@@ -709,7 +841,7 @@ fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) 
         "cannot preserve music file permissions"
     );
     temp.sync_all()?;
-    Ok(true)
+    Ok(changed)
 }
 
 fn unlink_checked(dir: &PinnedDirectory, name: &str, expected: &FileIdentity) -> Result<()> {
@@ -730,6 +862,40 @@ fn existing(dir: &PinnedDirectory, name: &str) -> Result<Option<File>> {
     }
 }
 
+fn would_block(error: Errno) -> bool {
+    error == Errno::AGAIN || error == Errno::WOULDBLOCK
+}
+
+fn retry_from_source(dir: &PinnedDirectory, temp: &str, intent: &TagIntent) -> Result<Step> {
+    let staged = match &intent.phase {
+        Phase::Planned => None,
+        Phase::Reserved(reservation) => match existing(dir, temp)? {
+            Some(file) if reservation.owns(&file)? => {
+                Some((FileIdentity::from_file(&file)?, change_time(&file)?))
+            }
+            _ => None,
+        },
+        Phase::Ready {
+            replacement,
+            change_time: time,
+            ..
+        } => {
+            let file =
+                open_regular_file(dir, temp).context("reconciling possibly published tags")?;
+            ensure!(
+                FileIdentity::from_file(&file)? == *replacement && change_time(&file)? == *time,
+                "cannot prove tag write has not published"
+            );
+            Some((replacement.clone(), *time))
+        }
+        Phase::Retry(_) => unreachable!("retry checkpoint already recorded"),
+    };
+    let mut retry = intent.clone();
+    retry.phase = Phase::Retry(staged);
+    retry.values = Box::default();
+    Ok(Step::Checkpoint(retry))
+}
+
 /// Each checkpoint must be durable before the next call, including on restart.
 pub fn advance(root: &Path, intent: &TagIntent) -> Result<Step> {
     advance_with(root, intent, |dir, temp, name| {
@@ -743,7 +909,15 @@ fn advance_with(
     exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
 ) -> Result<Step> {
     let (dir, name) = open_parent(root, &intent.path)?;
-    if let Err(error) = fs::flock(&dir, FlockOperation::LockExclusive) {
+    let lock = if intent.report.is_some() {
+        FlockOperation::NonBlockingLockExclusive
+    } else {
+        FlockOperation::LockExclusive
+    };
+    if let Err(error) = fs::flock(&dir, lock) {
+        if intent.report.is_some() && would_block(error) {
+            return Err(TagBusy::Locked.into());
+        }
         if matches!(intent.phase, Phase::Planned) && dir.ancestors == intent.ancestors {
             return result(
                 root,
@@ -766,15 +940,48 @@ fn advance_with(
     };
     current_parent()?;
     let temp_name = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&intent.token)?);
+    if let Phase::Retry(staged) = &intent.phase {
+        if let Some((identity, time)) = staged
+            && let Some(file) = existing(&dir, &temp_name)?
+            && FileIdentity::from_file(&file)? == *identity
+            && change_time(&file)? == *time
+        {
+            unlink_checked(&dir, &temp_name, identity)?;
+        }
+        fs::fsync(&dir)?;
+        return Err(TagBusy::Changed.into());
+    }
     let run = || -> Result<Step> {
-        let mut source = open_regular_file(&dir, name)?;
+        let retry = || retry_from_source(&dir, &temp_name, intent);
+        let mut source = match open_regular_file(&dir, name) {
+            Err(error)
+                if intent.report.is_some()
+                    && error
+                        .downcast_ref::<Errno>()
+                        .is_some_and(|e| matches!(*e, Errno::LOOP | Errno::NOENT)) =>
+            {
+                return retry();
+            }
+            other => other?,
+        };
         let source_id = FileIdentity::from_file(&source)?;
         let conflict = || Step::Done(JobItem::failed(intent.path.clone(), "tag_conflict"));
-        let finished =
-            |id| result(root, &intent.path, id, ItemStatus::Updated, None).map(Step::Done);
+        let finished = |id| {
+            result(root, &intent.path, id, ItemStatus::Updated, None)
+                .map(|item| Step::Done(intent.report(item)))
+        };
         if let Phase::Ready { replacement, .. } = &intent.phase
             && source_id == *replacement
         {
+            let _published = if intent.report.is_some() {
+                match activity::try_guard(root, &intent.path, Some(replacement))? {
+                    GuardResult::Ready(guard) => Some(guard),
+                    GuardResult::Busy => return Err(TagBusy::Locked.into()),
+                    GuardResult::Changed => anyhow::bail!("published tag replacement changed"),
+                }
+            } else {
+                None
+            };
             if let Some(old) = existing(&dir, &temp_name)? {
                 if FileIdentity::from_file(&old)? != intent.source {
                     return Ok(conflict());
@@ -788,6 +995,9 @@ fn advance_with(
             || source.metadata()?.nlink() != 1
             || change_time(&source)? != intent.change_time
         {
+            if intent.report.is_some() {
+                return retry();
+            }
             // Only a fully verified, unpublished replacement can be removed here.
             if let Phase::Ready { replacement, .. } = &intent.phase
                 && existing(&dir, &temp_name)?
@@ -796,6 +1006,20 @@ fn advance_with(
                 unlink_checked(&dir, &temp_name, replacement)?;
             }
             return Ok(conflict());
+        }
+        let guard = if intent.report.is_some() {
+            match activity::try_guard(root, &intent.path, Some(&source_id))? {
+                GuardResult::Ready(guard) => Some(guard),
+                GuardResult::Busy => return Err(TagBusy::Locked.into()),
+                GuardResult::Changed => return retry(),
+            }
+        } else {
+            None
+        };
+        if let Some(previous) = intent.local_sidecar
+            && previous != has_sidecar(&dir, name)?
+        {
+            return retry();
         }
         let permission = fs::openat(
             &dir,
@@ -854,17 +1078,30 @@ fn advance_with(
                     }
                     return Ok(conflict());
                 }
-                let sidecar = intent.patch.is_none() && lrc_bytes(&dir, name)?.is_some();
+                let sidecar = match intent.local_sidecar {
+                    Some(sidecar) => sidecar,
+                    None => {
+                        !intent.overwrite
+                            && intent.values.lyrics.is_some()
+                            && has_sidecar(&dir, name)?
+                    }
+                };
                 temp.set_len(0)?;
-                match stage(&mut source, &mut temp, intent, sidecar) {
-                    Ok(true) => {}
+                let staged = stage(&mut source, &mut temp, intent, sidecar);
+                if let Some(guard) = &guard
+                    && !guard.recheck()?
+                {
+                    return retry();
+                }
+                let changed = match staged {
+                    Ok(Some(changed)) => changed,
                     other => {
                         unlink_checked(&dir, &temp_name, &FileIdentity::from_file(&temp)?)?;
                         other?;
                         return result(root, &intent.path, &source_id, ItemStatus::Unchanged, None)
-                            .map(Step::Done);
+                            .map(|item| Step::Done(intent.report(item)));
                     }
-                }
+                };
                 current_parent()?;
                 let replacement = FileIdentity::from_file(&temp)?;
                 ensure!(
@@ -872,6 +1109,9 @@ fn advance_with(
                     "staged file replaced"
                 );
                 let mut next = intent.clone();
+                if let Some(report) = &mut next.report {
+                    report.apply_updated(changed);
+                }
                 next.phase = Phase::Ready {
                     replacement,
                     change_time: change_time(&temp)?,
@@ -894,19 +1134,52 @@ fn advance_with(
                 {
                     return Ok(conflict());
                 }
-                if sidecar
-                    .is_some_and(|was| Some(was) != lrc_bytes(&dir, name).ok().map(|s| s.is_some()))
-                {
+                let _replacement_guard = if intent.report.is_some() {
+                    let staged_path = intent.path.rsplit_once('/').map_or_else(
+                        || temp_name.clone(),
+                        |(parent, _)| format!("{parent}/{temp_name}"),
+                    );
+                    match activity::try_guard(root, &staged_path, Some(replacement))? {
+                        GuardResult::Ready(guard) if change_time(guard.file())? == *staged_time => {
+                            Some(guard)
+                        }
+                        GuardResult::Busy => return Err(TagBusy::Locked.into()),
+                        GuardResult::Ready(_) | GuardResult::Changed => return Ok(conflict()),
+                    }
+                } else {
+                    None
+                };
+                if sidecar.is_some_and(|was| Some(was) != has_sidecar(&dir, name).ok()) {
+                    if intent.report.is_some() {
+                        return retry();
+                    }
                     unlink_checked(&dir, &temp_name, replacement)?;
                     return Ok(conflict());
                 }
                 current_parent()?;
-                ensure!(
-                    FileIdentity::from_file(&open_regular_file(&dir, name)?)? == source_id
-                        && change_time(&source)? == intent.change_time,
-                    "music file changed before exchange"
-                );
-                exchange(&dir, &temp_name, name)?;
+                if let Some(guard) = &guard
+                    && (!guard.recheck()? || change_time(guard.file())? != intent.change_time)
+                {
+                    return retry();
+                }
+                let current = existing(&dir, name)?
+                    .as_ref()
+                    .map(FileIdentity::from_file)
+                    .transpose()?;
+                if current.as_ref() != Some(&source_id)
+                    || change_time(&source)? != intent.change_time
+                {
+                    if intent.report.is_some() {
+                        return retry();
+                    }
+                    anyhow::bail!("music file changed before exchange");
+                }
+                if let Err(error) = exchange(&dir, &temp_name, name) {
+                    if intent.report.is_some() && (error == Errno::BUSY || would_block(error)) {
+                        return Err(TagBusy::Locked.into());
+                    }
+                    return Err(error.into());
+                }
                 fs::fsync(&dir)?;
                 let installed = FileIdentity::from_file(&open_regular_file(&dir, name)?)?;
                 let displaced = FileIdentity::from_file(&open_regular_file(&dir, &temp_name)?)?;
@@ -916,18 +1189,37 @@ fn advance_with(
                     if installed == *replacement {
                         exchange(&dir, &temp_name, name)?;
                         fs::fsync(&dir)?;
+                        if intent.report.is_some() {
+                            let staged = open_regular_file(&dir, &temp_name)?;
+                            ensure!(
+                                FileIdentity::from_file(&staged)? == *replacement
+                                    && FileIdentity::from_file(&open_regular_file(&dir, name)?)?
+                                        == displaced,
+                                "music file changed while reverting tag exchange"
+                            );
+                            let mut next = intent.clone();
+                            next.phase =
+                                Phase::Retry(Some((replacement.clone(), change_time(&staged)?)));
+                            return Ok(Step::Checkpoint(next));
+                        }
                         unlink_checked(&dir, &temp_name, replacement)?;
                     }
+                    ensure!(
+                        intent.report.is_none(),
+                        "cannot reconcile raced tag exchange"
+                    );
                     return Ok(conflict());
                 }
                 current_parent()?;
                 unlink_checked(&dir, &temp_name, &source_id)?;
                 finished(replacement)
             }
+            Phase::Retry(_) => unreachable!("retry handled before opening the source"),
         }
     };
     match run() {
         Ok(step) => Ok(step),
+        Err(error) if error.is::<TagBusy>() => Err(error),
         Err(error) => {
             // A codec, ACL, disk capacity, or unsupported-exchange error before
             // installation is terminal once the unchanged source is verified.
@@ -950,6 +1242,7 @@ fn advance_with(
                         ..
                     } => id == *replacement && change_time(&staged)? == *timestamp,
                     Phase::Planned => false,
+                    Phase::Retry(_) => unreachable!("retry handled before opening the source"),
                 };
                 if !ours {
                     return Err(error);
@@ -965,7 +1258,7 @@ fn advance_with(
                 ItemStatus::Failed,
                 Some(reason),
             )
-            .map(Step::Done)
+            .map(|item| Step::Done(intent.report(item)))
         }
     }
 }

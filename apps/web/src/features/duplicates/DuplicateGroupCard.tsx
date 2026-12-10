@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Checkbox, Group, Stack, Text, Title } from '@mantine/core';
+import { Alert, Badge, Button, Checkbox, Group, Stack, Text, Title, UnstyledButton } from '@mantine/core';
 import { IconTrash } from '@tabler/icons-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { hasMetadata } from '../../api/types';
 import { useFormatters, type Formatters } from '../../i18n/format';
 import { errorLabel } from '../jobs/labels';
 import { splitFilePath } from '../library/paths';
+import { ViewerModal } from '../viewer/ViewerModal';
 import { DeleteDuplicatesModal } from './DeleteDuplicatesModal';
 import classes from './Duplicates.module.css';
 import { activeFiles, defaultDeletion, levelOf, matchesOf, unprotectedCopies, visibleFiles } from './groups';
@@ -32,6 +33,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const format = useFormatters();
   const keep = useKeepDuplicates(job.id, group.id);
   const [reviewing, setReviewing] = useState<string[] | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
 
   const files = visibleFiles(group, filter);
   const deleted = new Set(group.deleted);
@@ -112,9 +114,20 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
                           </Badge>
                         ) : null}
                       </Group>
-                      <span className={classes.fileName} dir="auto">
-                        {splitFilePath(file.path).name}
-                      </span>
+                      {isDeleted ? (
+                        <span className={classes.fileName} dir="auto">{splitFilePath(file.path).name}</span>
+                      ) : (
+                        <UnstyledButton
+                          type="button"
+                          className={classes.fileName + ' ' + classes.viewName}
+                          dir="auto"
+                          title={file.path}
+                          aria-label={t('viewer.open', { name: splitFilePath(file.path).name })}
+                          onClick={() => setViewing(file.path)}
+                        >
+                          {splitFilePath(file.path).name}
+                        </UnstyledButton>
+                      )}
                       <Checkbox
                         size="xs"
                         label={t('duplicates.group.deleteThis')}
@@ -213,6 +226,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
       </Group>
 
       <DeleteDuplicatesModal jobId={job.id} groupId={group.id} paths={canAct ? reviewing : null} onClose={() => setReviewing(null)} />
+      <ViewerModal path={viewing} onClose={() => setViewing(null)} />
     </article>
   );
 }

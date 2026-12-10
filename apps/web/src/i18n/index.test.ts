@@ -1,3 +1,4 @@
+import { createInstance } from 'i18next';
 import { describe, expect, it } from 'vitest';
 import { en } from './en';
 import { languageNames, preferredLanguage } from './index';
@@ -32,7 +33,11 @@ function flatten(messages: Record<string, unknown>, prefix = ''): Record<string,
 
 const files = import.meta.glob<Record<string, unknown>>('./locales/*.json', { import: 'default' });
 const source = flatten(en);
-const tokens = (message: string) => (message.match(/\{\{[^{}]+\}\}|\{[a-z_]+\}/g) ?? []).sort();
+const tokens = (message: string) => (message.match(/\{\{[^{}]+\}\}|\{[a-zA-Z_]\w*\}/g) ?? []).sort();
+const catalogs = [
+  ['en', async () => en],
+  ...Object.entries(files).map(([path, load]) => [path.split('/').pop()!.replace('.json', ''), load] as const),
+] as const;
 
 describe('translation catalogs', () => {
   it('ships precisely the locales in the language menu', () => {
@@ -55,5 +60,43 @@ describe('translation catalogs', () => {
       expect(message.trim(), key).not.toBe('');
       expect(tokens(message), key).toEqual(tokens(expected[key]!));
     }
+  });
+
+  it.each(catalogs)('%s renders interpolated text and locale-formatted counts', async (locale, load) => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: locale,
+      fallbackLng: false,
+      resources: { [locale]: { translation: await load() } },
+      interpolation: { escapeValue: false },
+    });
+
+    for (const [key, name] of [
+      ['tagging.removeCatalog', 'Music & Brainz'],
+      ['viewer.open', 'Artist & Band.flac'],
+    ] as const) {
+      const label = i18n.t(key, { name });
+      expect(label, key).toContain(name);
+      expect(label, key).not.toContain('{{');
+    }
+    const folder = 'Incoming/Jazz';
+    const parent = 'Incoming & Archive';
+    const scope = i18n.t('folderAutomation.scope.parentPreview', { folder, parent });
+    expect(scope).toContain(folder);
+    expect(scope).toContain(parent);
+    expect(scope).not.toContain('{{');
+
+    const count = 1234;
+    const formatted = new Intl.NumberFormat(locale).format(count);
+    const result = i18n.t('jobControl.providerWait', { provider: 'Discogs', time: '14:30', count });
+    const workWait = i18n.t('jobControl.waitingForFields', { fields: 'Album & title', count });
+    const grace = i18n.t('folderAutomation.graceSummary', { seconds: count });
+    expect(result).toContain('Discogs');
+    expect(result).toContain('14:30');
+    expect(result).toContain(formatted);
+    expect(workWait).toContain('Album & title');
+    expect(workWait).toContain(formatted);
+    expect(grace).toContain(formatted);
+    expect(result + workWait + grace).not.toContain('{{');
   });
 });

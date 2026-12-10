@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
@@ -10,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     application::{Application, SourceChanged, root_key},
     domain::{
-        jobs::Job,
+        jobs::{Job, JobKind},
         sources::{Source, SourceAction, SourceConfig},
     },
 };
@@ -25,15 +27,22 @@ pub(super) fn routes() -> Router<Application> {
         .route("/sources", get(list).post(create))
         .route("/sources/{id}", put(update).delete(delete))
         .route("/sources/{id}/scan", post(scan))
+        .route("/sources/{id}/backfill", post(backfill))
+        .route("/sources/{id}/run/{kind}", post(run))
 }
 
 #[utoipa::path(get, path="/api/sources", responses((status=200, body=Vec<Source>)))]
 pub(super) async fn list(State(app): State<Application>) -> Result<Json<Vec<Source>>, ApiError> {
-    Ok(Json(app.store.sources().await.map_err(internal)?))
+    let Some(root) = current_root(&app).await? else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(
+        app.store.sources_for_root(&root).await.map_err(internal)?,
+    ))
 }
 
 #[utoipa::path(post, path="/api/sources", request_body=SourceConfig, responses(
-    (status=201, body=Source), (status=400, body=ErrorBody), (status=503, body=ErrorBody)))]
+    (status=201, body=Source), (status=400, body=ErrorBody), (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn create(
     State(app): State<Application>,
     input: Result<Json<SourceConfig>, JsonRejection>,
@@ -49,7 +58,14 @@ pub(super) async fn create(
         revision: 1,
         root_key,
     };
-    app.store.create_source(&source).await.map_err(internal)?;
+    if !app
+        .store
+        .create_folder_automation(&source)
+        .await
+        .map_err(internal)?
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "source_directory_in_use"));
+    }
     app.sources_changed().await;
     Ok((StatusCode::CREATED, Json(source)))
 }
@@ -100,15 +116,63 @@ pub(super) async fn scan(
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let source = lookup(&app, &id).await?;
     require_source_root(&app, &source).await?;
-    validate_directories_and_action(&app, &source.config).await?;
-    let job = app.scan_source(&source).await.map_err(|error| {
-        if error.downcast_ref::<SourceChanged>().is_some() {
-            ApiError(StatusCode::CONFLICT, "source_conflict")
-        } else {
-            internal(error)
-        }
-    })?;
+    require_directory(&app, &source.config.directory).await?;
+    let job = app.scan_source(&source).await.map_err(submit_error)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[utoipa::path(post, path="/api/sources/{id}/backfill", params(("id"=String, Path)), responses(
+    (status=202, body=Job), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn backfill(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let source = lookup(&app, &id).await?;
+    require_source_root(&app, &source).await?;
+    require_directory(&app, &source.config.directory).await?;
+    let rule = source.config.rule(JobKind::Tag).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "source_action_unavailable",
+    ))?;
+    validate_action(&app, &rule.action).await?;
+    let job = app
+        .backfill_source(&source, rule)
+        .await
+        .map_err(submit_error)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[utoipa::path(post, path="/api/sources/{id}/run/{kind}", params(("id"=String, Path), ("kind"=JobKind, Path)), responses(
+    (status=202, body=Job), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn run(
+    State(app): State<Application>,
+    path: Result<Path<(String, JobKind)>, axum::extract::rejection::PathRejection>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let Path((id, kind)) =
+        path.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "source_action_unavailable"))?;
+    let source = lookup(&app, &id).await?;
+    require_source_root(&app, &source).await?;
+    require_directory(&app, &source.config.directory).await?;
+    let rule = source.config.rule(kind).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "source_action_unavailable",
+    ))?;
+    validate_action(&app, &rule.action).await?;
+    let job = app
+        .run_source_rule(&source, rule)
+        .await
+        .map_err(submit_error)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn submit_error(error: anyhow::Error) -> ApiError {
+    if error.downcast_ref::<SourceChanged>().is_some() {
+        ApiError(StatusCode::CONFLICT, "source_conflict")
+    } else {
+        internal(error)
+    }
 }
 
 fn source_not_found() -> ApiError {
@@ -146,21 +210,32 @@ async fn require_source_root(app: &Application, source: &Source) -> Result<(), A
 }
 
 async fn validate(app: &Application, config: &SourceConfig) -> Result<(), ApiError> {
-    if let Some(schedule) = &config.schedule {
-        schedule
-            .next_after(jiff::Timestamp::now().as_millisecond())
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"))?;
+    require_directory(app, &config.directory).await?;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut kinds = Vec::new();
+    for rule in &config.actions {
+        let kind = rule.action.kind();
+        if kinds.contains(&kind) || (rule.on_discovery && !rule.action.supports_discovery()) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_source"));
+        }
+        kinds.push(kind);
+        let mut times = HashSet::new();
+        for schedule in &rule.schedules {
+            if !times.insert((&schedule.time, &schedule.timezone)) {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"));
+            }
+            schedule
+                .next_after(now)
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"))?;
+        }
+        validate_action(app, &rule.action).await?;
     }
-    validate_directories_and_action(app, config).await
+    Ok(())
 }
 
-async fn validate_directories_and_action(
-    app: &Application,
-    config: &SourceConfig,
-) -> Result<(), ApiError> {
-    require_directory(app, &config.directory).await?;
-    match &config.action {
-        SourceAction::Scan => Ok(()),
+async fn validate_action(app: &Application, action: &SourceAction) -> Result<(), ApiError> {
+    match action {
+        SourceAction::Scan | SourceAction::FindDuplicates { .. } => Ok(()),
         SourceAction::Tag { tagging } => super::validate_catalog(app, tagging),
         SourceAction::Rename { options } => validate_rename_options(options),
         SourceAction::ArchiveTracks { archive } => validate_archive(app, archive).await,

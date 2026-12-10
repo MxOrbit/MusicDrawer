@@ -47,7 +47,7 @@ describe('group into albums', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
 
-    await user.click(await screen.findByRole('radio', { name: 'Group into albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
     expect(screen.queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
     expect(await screen.findByText('Choose an albums folder.')).toBeInTheDocument();
@@ -77,7 +77,7 @@ describe('group into albums', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums', 'Mixes'] } });
 
-    await user.click(await screen.findByRole('radio', { name: 'Group into albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
     expect(screen.queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Choose albums folder…' }));
     const destination = await screen.findByRole('dialog', { name: 'Choose the albums folder' });
@@ -112,7 +112,7 @@ describe('group into albums', () => {
     window.localStorage.setItem('musicdrawer.group-albums-options', JSON.stringify({ destination: 'Albums' }));
     const { created } = renderApp('/', { jobs: [], items: {}, directories: {} });
 
-    await user.click(await screen.findByRole('radio', { name: 'Group into albums' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
     expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('/Albums');
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
     await waitFor(() =>

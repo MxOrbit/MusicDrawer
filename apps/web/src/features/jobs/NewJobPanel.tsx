@@ -1,4 +1,4 @@
-import { Alert, Button, Group, SegmentedControl, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Button, Group, NativeSelect, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useDisclosure, useLocalStorage } from '@mantine/hooks';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,11 +25,27 @@ import classes from './NewJobPanel.module.css';
 
 const TEMPLATE_STORAGE_KEY = 'musicdrawer.rename-templates';
 
-export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
+const JOB_KINDS: readonly JobKind[] = [
+  'scan',
+  'find_duplicates',
+  'rename',
+  'tag',
+  'archive_tracks',
+  'group_albums',
+  'archive_albums',
+];
+
+interface NewJobPanelProps {
+  onCreated: (job: Job) => void;
+  directory: string;
+  onDirectoryChange: (path: string) => void;
+  onShowFiles?: () => void;
+}
+
+export function NewJobPanel({ onCreated, directory, onDirectoryChange, onShowFiles }: NewJobPanelProps) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const [kind, setKind] = useState<JobKind>('scan');
-  const [directory, setDirectory] = useState('');
   const [attempted, setAttempted] = useState(false);
   const [includeWeak, setIncludeWeak] = useState(false);
   const [templates, setTemplates] = useLocalStorage({
@@ -39,7 +55,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     deserialize: parseStoredOptions,
     getInitialValueInEffect: false,
   });
-  const [taggingOptions, setTaggingOptions] = useTaggingOptions();
+  const tagging = useTaggingOptions();
   const [archiveForm, setArchiveForm] = useArchiveForm();
   const [archiveAlbumsForm, setArchiveAlbumsForm] = useArchiveAlbumsForm();
   const [groupAlbumsForm, setGroupAlbumsForm, forgetAdditionalDirectory] = useGroupAlbumsForm();
@@ -57,6 +73,9 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
     if (kind === 'rename' && !templatesValid) {
       return;
     }
+    if (kind === 'tag' && !tagging.isValid) {
+      return;
+    }
     if (kind === 'archive_tracks' && (archiveForm.destination === null || !isArchiveFormValid(archiveForm))) {
       return;
     }
@@ -70,7 +89,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
       kind,
       directory,
       options: kind === 'rename' ? templates : undefined,
-      tagging: kind === 'tag' ? taggingOptions : undefined,
+      tagging: kind === 'tag' ? tagging.value : undefined,
       duplicates: kind === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       archive:
         kind === 'archive_tracks' && archiveForm.destination !== null
@@ -97,24 +116,11 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
       <form onSubmit={submit} noValidate>
         <Stack gap="md">
           <Stack gap={6}>
-            <Text size="sm" fw={500} id="job-kind-label">
-              {t('newJob.kind')}
-            </Text>
-            <SegmentedControl
-              fullWidth
-              orientation="vertical"
-              aria-labelledby="job-kind-label"
+            <NativeSelect
+              label={t('newJob.kind')}
               value={kind}
-              onChange={(value) => setKind(value as JobKind)}
-              data={[
-                { value: 'scan', label: t('jobKind.scan') },
-                { value: 'find_duplicates', label: t('jobKind.find_duplicates') },
-                { value: 'rename', label: t('jobKind.rename') },
-                { value: 'tag', label: t('jobKind.tag') },
-                { value: 'archive_tracks', label: t('jobKind.archive_tracks') },
-                { value: 'group_albums', label: t('jobKind.group_albums') },
-                { value: 'archive_albums', label: t('jobKind.archive_albums') },
-              ]}
+              onChange={({ currentTarget: { value } }) => setKind(value as JobKind)}
+              data={JOB_KINDS.map((jobKind) => ({ value: jobKind, label: t(`jobKind.${jobKind}`) }))}
             />
             <Text size="xs" c="dimmed">
               {t(`newJob.kindDescription.${kind}`)}
@@ -134,6 +140,9 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
             </Button>
           </Group>
 
+          {onShowFiles && <Button variant="subtle" size="compact-sm" style={{alignSelf:'flex-start'}} onClick={onShowFiles}>
+            {t('refinement.showFiles')}
+          </Button>}
           {kind === 'rename' ? (
             <Stack gap="xs">
               <TemplateFields value={templates} onChange={setTemplates} showErrors={attempted} />
@@ -148,7 +157,7 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
             </Stack>
           ) : null}
 
-          {kind === 'tag' ? <TaggingFields value={taggingOptions} onChange={setTaggingOptions} /> : null}
+          {kind === 'tag' ? <TaggingFields {...tagging} /> : null}
 
           {kind === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
 
@@ -174,13 +183,13 @@ export function NewJobPanel({ onCreated }: { onCreated: (job: Job) => void }) {
             </Alert>
           ) : null}
 
-          <Button type="submit" loading={createJob.isPending}>
+          <Button type="submit" loading={createJob.isPending} disabled={kind === 'tag' && !tagging.isValid}>
             {t(`newJob.submit.${kind}`)}
           </Button>
         </Stack>
       </form>
 
-      <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />
+      <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={path => {onDirectoryChange(path);onShowFiles?.();}} />
     </section>
   );
 }

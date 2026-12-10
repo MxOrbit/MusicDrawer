@@ -305,6 +305,81 @@ fn unsupported_exchange_and_stage_errors_return_original_and_release_intent() ->
 }
 
 #[test]
+fn selected_lyrics_require_body_in_the_audio_or_adjacent_lrc() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    write_wav(&root.join("song.wav"))?;
+    let options = TaggingOptions {
+        fields: vec![TagField::Lyrics, TagField::Artwork],
+        ..Default::default()
+    };
+    for lyrics in ["", "[ar:Artist]\n[00:00.00]\n[00:01.23][00:05.67]  "] {
+        disk::write(root.join("song.lRc"), lyrics)?;
+        let song = inspect_selected(&root, "song.wav", &options)?;
+        assert_eq!(song.pending(&options), options.fields);
+    }
+    disk::write(root.join("song.lRc"), "[00:02.34] Local words\n")?;
+    let song = inspect_selected(&root, "song.wav", &options)?;
+    assert_eq!(song.pending(&options), [TagField::Artwork]);
+    let options = TaggingOptions {
+        overwrite: true,
+        ..options
+    };
+    let song = inspect_selected(&root, "song.wav", &options)?;
+    assert_eq!(song.pending(&options), options.fields);
+    Ok(())
+}
+
+#[test]
+fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let options = TaggingOptions {
+        fields: vec![TagField::Artist, TagField::Lyrics],
+        ..Default::default()
+    };
+    let values = TagValues {
+        artist: Some("From provider".into()),
+        ..Default::default()
+    };
+    let song = inspect_selected(&root, "song.wav", &options)?;
+    let Plan::Write(intent) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
+        panic!("expected write intent");
+    };
+    let reserved = checkpoint(&root, &intent)?;
+    let ready = checkpoint(&root, &reserved)?;
+    let lock = File::open(&path)?;
+    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let error = advance(&root, &ready).unwrap_err();
+    assert_eq!(error.downcast_ref::<TagBusy>(), Some(&TagBusy::Locked));
+    drop(lock);
+    disk::write(root.join("song.lrc"), "[00:02] Newly provided lyrics")?;
+    let retry = checkpoint(&root, &ready)?;
+    let retry = serde_json::from_str(&serde_json::to_string(&retry)?)?;
+    for _ in 0..2 {
+        let error = advance(&root, &retry).unwrap_err();
+        assert_eq!(error.downcast_ref::<TagBusy>(), Some(&TagBusy::Changed));
+    }
+    assert_eq!(disk::read_dir(&root)?.count(), 2);
+    assert!(inspect(&root, "song.wav")?.0.artist.is_none());
+    let song = inspect_selected(&root, "song.wav", &options)?;
+    let Plan::Write(fresh) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
+        panic!("expected write intent");
+    };
+    let ready = checkpoint(&root, &checkpoint(&root, &fresh)?)?;
+    let item = done(&root, &ready)?;
+    assert_eq!(item.updated_fields, [TagField::Artist]);
+    assert!(item.missing.is_empty());
+    assert_eq!(
+        disk::read_to_string(root.join("song.lrc"))?,
+        "[00:02] Newly provided lyrics"
+    );
+    Ok(())
+}
+
+#[test]
 fn readonly_and_extended_attributes_survive_replacement_policy() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

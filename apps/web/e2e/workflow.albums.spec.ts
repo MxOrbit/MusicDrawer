@@ -7,7 +7,7 @@ const { source, picks, destination, extraFolder, batchAlbum, picksAlbum } = GROU
 
 test('groups every tagged track of a folder into album folders, links them and retags the rest', async ({ page, request }) => {
   await page.goto('/');
-  await page.getByRole('radiogroup', { name: 'Job type' }).getByText('Group into albums', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Group into albums' });
   await chooseDirectory(page, source, 'Source folder');
 
   await page.getByRole('button', { name: 'Start grouping' }).click();

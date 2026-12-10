@@ -44,7 +44,7 @@ impl Sidecars {
     }
 }
 
-fn lyric_names(directory: &PinnedDirectory, audio: &str) -> Result<Vec<String>> {
+pub(super) fn lyric_names(directory: &PinnedDirectory, audio: &str) -> Result<Vec<String>> {
     let stem = stem(audio);
     let mut names = Vec::new();
     let mut found = Vec::new();

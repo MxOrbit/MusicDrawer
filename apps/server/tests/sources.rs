@@ -203,7 +203,7 @@ async fn sources_are_manual_by_default_and_scan_their_nested_directory() -> Resu
         json!({
             "id": id,
             "revision": 1,
-            "config": {"directory":"Inbox","watch":false,"schedule":null,"action":{"kind":"scan"}}
+            "config": {"directory":"Inbox","watch":false,"grace_seconds":300,"actions":[]}
         })
     );
     assert_job_count_stays(&app, 0).await?;
@@ -232,20 +232,20 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
         (json!({"directory":"../"}), "directory_unavailable"),
         (json!({"directory":"Link"}), "directory_unavailable"),
         (
-            json!({"directory":"Inbox","schedule":{"time":"25:00","enabled":false}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan"},"schedules":[{"time":"25:00"}]}]}),
             "invalid_schedule",
         ),
         (
-            json!({"directory":"Inbox","schedule":{"time":"09:30","timezone":"Mars/Olympus_Mons","enabled":false}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan"},"schedules":[{"time":"09:30","timezone":"Mars/Olympus_Mons"}]}]}),
             "invalid_schedule",
         ),
         (
-            json!({"directory":"Inbox","action":{"kind":"rename","options":{
-                "album_template":"{bogus}","loose_template":"{title}"}}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"rename","options":{
+                "album_template":"{bogus}","loose_template":"{title}"}}}]}),
             "invalid_template",
         ),
         (
-            json!({"directory":"Inbox","action":{"kind":"archive_tracks","archive":{"destination":"Link"}}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"archive_tracks","archive":{"destination":"Link"}}}]}),
             "directory_unavailable",
         ),
     ] {
@@ -268,8 +268,11 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     let config = json!({
         "directory":"Inbox",
         "watch":false,
-        "schedule":{"time":"09:30","timezone":"UTC","enabled":false},
-        "action":{"kind":"tag","tagging":{"match_mode":"relaxed","overwrite":true}}
+        "grace_seconds":0,
+        "actions":[{"action":{"kind":"tag","tagging":{
+            "catalogs":["musicbrainz"],"fields":["lyrics","artwork"],"match_mode":"relaxed","overwrite":true
+        }},"enabled":false,"schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,
+            "scope":"incremental"}]
     });
     let (status, updated) = request(&primary, "PUT", &path, config.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{updated}");
@@ -330,7 +333,11 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
         ),
         root.join("web"),
     );
-    let source = create_source(&app, json!({"directory":"Inbox","watch":true})).await?;
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+    )
+    .await?;
     let id = source["id"].as_str().unwrap();
 
     let relative = "Inbox/Concert/Disc/track.wav";
@@ -411,7 +418,11 @@ async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> 
     fs::create_dir(root.join("Inbox"))?;
     write_wav(&root.join("Inbox/preexisting.wav"), None)?;
     let app = app(&root, Store::connect("sqlite::memory:").await?)?;
-    let source = create_source(&app, json!({"directory":"Inbox","watch":true})).await?;
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+    )
+    .await?;
     let id = source["id"].as_str().unwrap();
 
     let growing = "Inbox/growing.wav";
@@ -435,7 +446,8 @@ async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> 
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(jobs(&app).await?.is_empty());
         let mut config = source["config"].clone();
-        config["schedule"] = json!({"time":"09:30","timezone":"UTC","enabled":false});
+        config["actions"] = json!([{"action":{"kind":"scan"},"enabled":false,
+            "schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,"scope":"incremental"}]);
         let path = format!("/api/sources/{id}");
         let (status, updated) = request(&app, "PUT", &path, config.clone()).await?;
         assert_eq!(status, StatusCode::OK, "{updated}");
@@ -497,7 +509,8 @@ fn reopening_an_enabled_schedule_does_not_run_elapsed_occurrences() -> Result<()
         let app = app(&root, Store::connect(&url).await?)?;
         create_source(
             &app,
-            json!({"directory":"Inbox","schedule":{"time":time,"enabled":true,"timezone":"UTC"}}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan"},"enabled":true,
+                "schedules":[{"time":time,"timezone":"UTC"}]}]}),
         )
         .await
     })?;
@@ -517,4 +530,309 @@ fn reopening_an_enabled_schedule_does_not_run_elapsed_occurrences() -> Result<()
         assert_eq!(rows[0].path, "Inbox/offline.wav");
         Ok(())
     })
+}
+
+#[tokio::test]
+async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Result<()> {
+    use musicdrawer::domain::jobs::JobKind;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("Inbox/Child"))?;
+    write_wav(&root.join("Inbox/old.wav"), Some("Old"))?;
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let (status, initial) = request(&app, "POST", "/api/jobs", json!({"kind":"scan"})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{initial}");
+    finish(&app, initial["id"].as_str().unwrap()).await?;
+
+    let source = create_source(&app, json!({
+        "directory":"Inbox",
+        "grace_seconds":0,
+        "actions":[{"action":{"kind":"tag","tagging":{"fields":["title"]}}, "enabled":true, "on_discovery":true}]
+    })).await?;
+    let id = source["id"].as_str().unwrap();
+    let child = create_source(&app, json!({"directory":"Inbox/Child"})).await?;
+    assert_eq!(jobs(&app).await?.len(), 1);
+    assert_eq!(
+        request(&app, "POST", "/api/sources", json!({"directory":"Inbox"})).await?,
+        (
+            StatusCode::CONFLICT,
+            json!({"code":"source_directory_in_use"})
+        ),
+    );
+
+    let (_, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{id}/backfill"),
+        Value::Null,
+    )
+    .await?;
+    let backfill = finish(&app, queued["id"].as_str().unwrap()).await?;
+    assert_eq!(backfill.kind, JobKind::Tag);
+    assert_eq!(backfill.unchanged, 1);
+    assert_eq!(items(&app, &backfill).await?[0].path, "Inbox/old.wav");
+
+    write_wav(&root.join("Inbox/new.wav"), Some("New"))?;
+    write_wav(&root.join("Inbox/Child/child.wav"), Some("Child"))?;
+    let scan_job = scan(&app, id).await?;
+    let scan_rows = items(&app, &scan_job).await?;
+    assert_eq!(
+        scan_rows
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Inbox/new.wav", "Inbox/old.wav"]
+    );
+
+    let discovered = jobs(&app)
+        .await?
+        .into_iter()
+        .filter(|job| {
+            job.origin
+                .as_ref()
+                .is_some_and(|origin| origin.trigger == Trigger::Discovery)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(discovered.len(), 1, "{discovered:?}");
+    assert_eq!(discovered[0].origin.as_ref().unwrap().source_id, id);
+    let tag = finish(&app, &discovered[0].id).await?;
+    assert_eq!(items(&app, &tag).await?[0].path, "Inbox/new.wav");
+
+    let child_scan = scan(&app, child["id"].as_str().unwrap()).await?;
+    assert_eq!(
+        items(&app, &child_scan).await?[0].path,
+        "Inbox/Child/child.wav"
+    );
+    write_wav(&root.join("Inbox/manually discovered.wav"), Some("Manual"))?;
+    let (_, manual) = request(&app, "POST", "/api/jobs", json!({"kind":"scan"})).await?;
+    finish(&app, manual["id"].as_str().unwrap()).await?;
+    let discovered = jobs(&app)
+        .await?
+        .into_iter()
+        .filter(|job| {
+            job.origin
+                .as_ref()
+                .is_some_and(|origin| origin.trigger == Trigger::Discovery)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(discovered.len(), 2, "{discovered:?}");
+    let manual_tag = discovered.into_iter().find(|job| job.id != tag.id).unwrap();
+    let manual_tag = finish(&app, &manual_tag.id).await?;
+    assert_eq!(
+        items(&app, &manual_tag).await?[0].path,
+        "Inbox/manually discovered.wav"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("Inbox/Child"))?;
+    write_wav(&root.join("Inbox/one.wav"), None)?;
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let source = create_source(
+        &app,
+        json!({
+            "directory":"Inbox",
+            "actions":[{"action":{"kind":"find_duplicates","duplicates":{}}, "scope":"incremental"}]
+        }),
+    )
+    .await?;
+    create_source(&app, json!({"directory":"Inbox/Child"})).await?;
+    let path = format!(
+        "/api/sources/{}/run/find_duplicates",
+        source["id"].as_str().unwrap()
+    );
+    let (status, queued) = request(&app, "POST", &path, Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    finish(&app, queued["id"].as_str().unwrap()).await?;
+
+    write_wav(&root.join("Inbox/two.wav"), None)?;
+    write_wav(&root.join("Inbox/Child/excluded.wav"), None)?;
+    let (status, queued) = request(&app, "POST", &path, Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let job = finish(&app, queued["id"].as_str().unwrap()).await?;
+    let rows = items(&app, &job).await?;
+    assert_eq!(
+        rows.iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Inbox/one.wav", "Inbox/two.wav"]
+    );
+    let (status, groups) = request(
+        &app,
+        "GET",
+        &format!("/api/jobs/{}/duplicates", job.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{groups}");
+    assert_eq!(groups.as_array().unwrap().len(), 1);
+    assert_eq!(groups[0]["files"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() -> Result<()> {
+    use musicdrawer::domain::jobs::JobKind;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
+    let fixtures = Router::new().fallback(|uri: Uri| async {
+        if uri.path() == "/ws/2/recording" {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        tag_metadata(uri).await
+    });
+    let server = tokio::spawn(async { axum::serve(listener, fixtures).await });
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            providers,
+        ),
+        root.join("web"),
+    );
+    let source = create_source(&app, json!({
+        "directory":"Inbox",
+        "grace_seconds":0,
+        "actions":[
+            {"enabled":true, "on_discovery":true, "action":{"kind":"tag","tagging":{"fields":["album"]}}},
+            {"enabled":true, "on_discovery":true, "action":{"kind":"rename","options":{
+                "loose_template":"{album} - {title}",
+                "album_template":"{album} - {title}"
+            }}}
+        ]
+    })).await?;
+    let before = "Inbox/song.wav";
+    let after = "Inbox/Fixture Album - Revised externally.wav";
+    write_wav(&root.join(before), Some("Revised externally"))?;
+    scan(&app, source["id"].as_str().unwrap()).await?;
+    let runs = jobs(&app).await?;
+    let tag = runs.iter().find(|job| job.kind == JobKind::Tag).unwrap();
+    let rename = runs.iter().find(|job| job.kind == JobKind::Rename).unwrap();
+    let tagged = finish(&app, &tag.id).await?;
+    let renamed = finish(&app, &rename.id).await?;
+    assert_eq!(tagged.updated, 1, "{:?}", items(&app, &tagged).await?);
+    assert_eq!(renamed.updated, 1, "{:?}", items(&app, &renamed).await?);
+    let results = items(&app, &renamed).await?;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].path, before);
+    assert_eq!(results[0].actual_path, after);
+    assert!(!root.join(before).exists());
+    assert!(root.join(after).is_file());
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_tag_retry_reinspects_in_place_edits_and_leaves_replacements_alone() -> Result<()> {
+    use lofty::prelude::TaggedFileExt;
+    use musicdrawer::domain::jobs::ItemStatus;
+    use std::os::unix::fs::MetadataExt;
+    use tokio::sync::Notify;
+
+    for in_place in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::create_dir(root.join("Inbox"))?;
+        let path = root.join("Inbox/song.wav");
+        write_wav(&path, Some("Revised externally"))?;
+        let original_inode = fs::metadata(&path)?.ino();
+
+        let started = std::sync::Arc::new(Notify::new());
+        let resume = std::sync::Arc::new(Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
+        let fixtures = Router::new().fallback({
+            let started = started.clone();
+            let resume = resume.clone();
+            move |uri: Uri| {
+                let started = started.clone();
+                let resume = resume.clone();
+                async move {
+                    if uri.path() == "/ws/2/recording" {
+                        started.notify_one();
+                        resume.notified().await;
+                    }
+                    tag_metadata(uri).await
+                }
+            }
+        });
+        let server = tokio::spawn(async { axum::serve(listener, fixtures).await });
+        let app = router(
+            Application::start(
+                root.clone(),
+                Store::connect("sqlite::memory:").await?,
+                providers,
+            ),
+            root.join("web"),
+        );
+        let source = create_source(
+            &app,
+            json!({"directory":"Inbox", "actions":[
+                {"action":{"kind":"tag","tagging":{"fields":["album"]}}}
+            ]}),
+        )
+        .await?;
+        let (status, queued) = request(
+            &app,
+            "POST",
+            &format!("/api/sources/{}/run/tag", source["id"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+        tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
+
+        let changed = root.join("external.wav");
+        write_wav(&changed, Some("Externally edited title"))?;
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Externally edited title".into());
+        tag.set_artist("Artist".into());
+        tag.set_album("External album".into());
+        tag.save_to_path(&changed, WriteOptions::default())?;
+        let external_bytes = fs::read(&changed)?;
+        if in_place {
+            fs::write(&path, &external_bytes)?;
+            assert_eq!(fs::metadata(&path)?.ino(), original_inode);
+        } else {
+            fs::rename(&changed, &path)?;
+            assert_ne!(fs::metadata(&path)?.ino(), original_inode);
+        }
+        resume.notify_one();
+
+        let job = finish(&app, queued["id"].as_str().unwrap()).await?;
+        let rows = items(&app, &job).await?;
+        assert_eq!(rows.len(), 1);
+        if in_place {
+            assert_eq!(rows[0].status, ItemStatus::Unchanged, "{rows:?}");
+            assert_eq!(
+                rows[0].media.as_ref().unwrap().album.as_deref(),
+                Some("External album")
+            );
+        } else {
+            assert_eq!(
+                rows[0].reason.as_deref(),
+                Some("source_file_changed"),
+                "{rows:?}"
+            );
+        }
+        assert_eq!(fs::read(&path)?, external_bytes, "in_place={in_place}");
+        let tagged = lofty::read_from_path(&path)?;
+        assert_eq!(
+            tagged.primary_tag().unwrap().album().as_deref(),
+            Some("External album")
+        );
+        server.abort();
+    }
+    Ok(())
 }

@@ -27,7 +27,13 @@ impl Application {
         match &job.selection {
             Some(TagSelection::Paths { paths }) => {
                 for page in paths.chunks(PAGE) {
-                    self.stage_album_paths(job, page).await?;
+                    let mut included = Vec::new();
+                    for path in page {
+                        if self.source_path_owned(job, path).await? {
+                            included.push(path.clone());
+                        }
+                    }
+                    self.stage_album_paths(job, &included).await?;
                 }
             }
             Some(TagSelection::MissingTags { .. }) => {

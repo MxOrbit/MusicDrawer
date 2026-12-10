@@ -488,10 +488,11 @@ async fn validates_job_payload_and_persists_source_action_on_create_and_update()
 
     let mut config = json!({
         "directory":"Inbox",
-        "action":{"kind":"archive_albums","archive_albums":{"destination":"Library"}}
+        "grace_seconds":0,
+        "actions":[{"action":{"kind":"archive_albums","archive_albums":{"destination":"Library"}}}]
     });
     let mut malformed = config.clone();
-    malformed["action"] = json!({"kind":"archive_albums"});
+    malformed["actions"][0]["action"] = json!({"kind":"archive_albums"});
     assert_eq!(
         fixture.request("POST", "/api/sources", malformed).await?,
         (StatusCode::BAD_REQUEST, json!({"code":"invalid_source"}))
@@ -500,25 +501,28 @@ async fn validates_job_payload_and_persists_source_action_on_create_and_update()
         .request("POST", "/api/sources", config.clone())
         .await?;
     assert_eq!(status, StatusCode::CREATED, "{source}");
-    assert_eq!(source["config"]["action"]["kind"], "archive_albums");
     assert_eq!(
-        source["config"]["action"]["archive_albums"]["directory_template"],
+        source["config"]["actions"][0]["action"]["kind"],
+        "archive_albums"
+    );
+    assert_eq!(
+        source["config"]["actions"][0]["action"]["archive_albums"]["directory_template"],
         "{album_artist}/{album}"
     );
     let id = source["id"].as_str().context("source id")?;
     let path = format!("/api/sources/{id}");
-    let scan = format!("{path}/scan");
+    let scan = format!("{path}/run/archive_albums");
 
-    config["action"]["archive_albums"]["directory_template"] = json!("../{album}");
+    config["actions"][0]["action"]["archive_albums"]["directory_template"] = json!("../{album}");
     assert_eq!(
         fixture.request("PUT", &path, config.clone()).await?,
         (StatusCode::BAD_REQUEST, json!({"code":"invalid_template"}))
     );
-    config["action"]["archive_albums"]["directory_template"] = json!("Saved/{album}");
+    config["actions"][0]["action"]["archive_albums"]["directory_template"] = json!("Saved/{album}");
     let (status, source) = fixture.request("PUT", &path, config).await?;
     assert_eq!(status, StatusCode::OK, "{source}");
     assert_eq!(
-        source["config"]["action"]["archive_albums"]["directory_template"],
+        source["config"]["actions"][0]["action"]["archive_albums"]["directory_template"],
         "Saved/{album}"
     );
 

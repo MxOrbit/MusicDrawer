@@ -7,8 +7,11 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use std::path::Path;
+
 use super::{
-    jobs::RenameOptions,
+    duplicates::DuplicateOptions,
+    jobs::{JobKind, RenameOptions},
     organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
     tagging::TaggingOptions,
 };
@@ -30,10 +33,54 @@ pub struct SourceConfig {
     pub directory: String,
     #[serde(default)]
     pub watch: bool,
+    #[serde(default = "default_grace_seconds")]
+    #[schema(default = 300)]
+    pub grace_seconds: u32,
     #[serde(default)]
-    pub schedule: Option<DailySchedule>,
-    #[serde(default)]
+    pub actions: Vec<SourceRule>,
+}
+
+const fn default_grace_seconds() -> u32 {
+    300
+}
+
+impl Default for SourceConfig {
+    fn default() -> Self {
+        Self {
+            directory: String::new(),
+            watch: false,
+            grace_seconds: default_grace_seconds(),
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl SourceConfig {
+    pub fn rule(&self, kind: JobKind) -> Option<&SourceRule> {
+        self.actions.iter().find(|rule| rule.action.kind() == kind)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRule {
     pub action: SourceAction,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub schedules: Vec<DailySchedule>,
+    #[serde(default)]
+    pub on_discovery: bool,
+    #[serde(default)]
+    pub scope: SourceScope,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceScope {
+    #[default]
+    Incremental,
+    WholeDirectory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -44,7 +91,6 @@ pub struct DailySchedule {
     /// IANA time zone. Defaults to UTC.
     #[serde(default = "utc")]
     pub timezone: String,
-    pub enabled: bool,
 }
 
 fn utc() -> String {
@@ -76,7 +122,6 @@ impl DailySchedule {
 
     /// Compute the first scheduled instant strictly after the supplied UTC epoch
     /// milliseconds. A gap skips the day and a fold uses the first occurrence.
-    /// The caller decides whether to run the schedule using `enabled`.
     pub fn next_after(&self, epoch_millis: i64) -> Result<i64> {
         let (time, zone) = self.clock()?;
         let after = Timestamp::from_millisecond(epoch_millis)?;
@@ -114,6 +159,38 @@ pub enum SourceAction {
     ArchiveTracks {
         archive: ArchiveOptions,
     },
+    FindDuplicates {
+        duplicates: DuplicateOptions,
+    },
+}
+
+impl SourceAction {
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Scan => JobKind::Scan,
+            Self::Tag { .. } => JobKind::Tag,
+            Self::Rename { .. } => JobKind::Rename,
+            Self::GroupAlbums { .. } => JobKind::GroupAlbums,
+            Self::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
+            Self::ArchiveTracks { .. } => JobKind::ArchiveTracks,
+            Self::FindDuplicates { .. } => JobKind::FindDuplicates,
+        }
+    }
+
+    pub fn supports_discovery(&self) -> bool {
+        !matches!(self, Self::Scan | Self::FindDuplicates { .. })
+    }
+}
+
+pub fn contains_path(directory: &str, path: &str) -> bool {
+    Path::new(path).starts_with(directory)
+}
+
+pub fn closest_source<'a>(sources: &'a [Source], path: &str) -> Option<&'a Source> {
+    sources
+        .iter()
+        .filter(|source| contains_path(&source.config.directory, path))
+        .max_by_key(|source| source.config.directory.len())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -122,6 +199,7 @@ pub enum Trigger {
     Manual,
     Watch,
     Schedule,
+    Discovery,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -142,18 +220,16 @@ mod tests {
         DailySchedule {
             time: time.into(),
             timezone: "America/New_York".into(),
-            enabled: true,
         }
     }
 
     #[test]
-    fn defaults_and_disabled_validation() -> Result<()> {
-        let config: SourceConfig = serde_json::from_str(
-            r#"{"directory":"","schedule":{"time":"05:00","enabled":false}}"#,
-        )?;
+    fn defaults_and_schedule_validation() -> Result<()> {
+        let config: SourceConfig = serde_json::from_str(r#"{"directory":""}"#)?;
         assert!(!config.watch);
-        assert_eq!(config.action, SourceAction::Scan);
-        let mut schedule = config.schedule.unwrap();
+        assert!(config.actions.is_empty());
+        assert_eq!(config.grace_seconds, 300);
+        let mut schedule: DailySchedule = serde_json::from_str(r#"{"time":"05:00"}"#)?;
         assert_eq!(schedule.timezone, "UTC");
         assert_eq!(
             schedule.next_after(millis("2026-01-01T05:00:00Z"))?,
@@ -194,5 +270,22 @@ mod tests {
             millis("2026-11-02T06:30:00Z")
         );
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceRunMode {
+    Incremental,
+    WholeDirectory,
+    Imported,
+}
+
+impl SourceRunMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Incremental => "incremental",
+            Self::WholeDirectory => "whole_directory",
+            Self::Imported => "imported",
+        }
     }
 }

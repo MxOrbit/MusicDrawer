@@ -32,6 +32,7 @@ pub(super) fn skipped(path: &str, reason: &str) -> JobItem {
         reason: Some(reason.into()),
         media: None,
         missing: vec![],
+        updated_fields: Vec::new(),
         links: vec![],
     }
 }

@@ -14,7 +14,9 @@ use reqwest::Url;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::domain::tagging::{Artwork, MatchCriteria, MatchMode, SearchHints, TagValues, text};
+use crate::domain::tagging::{
+    Artwork, MatchCriteria, MatchMode, SearchHints, TagField, TagValues, lyrics_have_body,
+};
 
 use self::http::{Http, Service, endpoint};
 pub use self::kugou::DEFAULT_KUGOU;
@@ -50,6 +52,13 @@ pub struct Providers {
 }
 
 impl Providers {
+    pub(crate) fn use_cooldown_store(&mut self, store: crate::infrastructure::storage::Store) {
+        self.http.use_cooldown_store(store);
+        if let Some(acoustid) = &mut self.acoustid {
+            acoustid.use_http(self.http.clone());
+        }
+    }
+
     pub fn new() -> Result<Self> {
         Self::with_endpoints(DEFAULT_MUSICBRAINZ, DEFAULT_COVER_ART, DEFAULT_LRCLIB)
     }
@@ -113,10 +122,11 @@ impl Providers {
         Ok(self)
     }
 
-    pub async fn lookup(
+    pub(crate) async fn lookup_fields(
         &self,
         hints: &SearchHints,
         mode: MatchMode,
+        fields: &[TagField],
     ) -> Result<Result<TagValues, &'static str>> {
         let criteria = match MatchCriteria::new(hints, mode) {
             Ok(criteria) => criteria,
@@ -129,8 +139,20 @@ impl Providers {
 
         let duration_ms = criteria.duration_ms.or(track.duration_ms);
         let (artwork, lyrics) = tokio::join!(
-            self.artwork(track.release_id),
-            self.lyrics(&track.tags, duration_ms),
+            async {
+                if fields.contains(&TagField::Artwork) {
+                    self.artwork(track.release_id).await
+                } else {
+                    Ok(None)
+                }
+            },
+            async {
+                if fields.contains(&TagField::Lyrics) {
+                    self.lyrics(&track.tags, duration_ms).await
+                } else {
+                    Ok(None)
+                }
+            },
         );
         track.tags.artwork = optional_result("Cover Art Archive", track.release_id, artwork);
         track.tags.lyrics = optional_result("LRCLIB", track.release_id, lyrics);
@@ -200,9 +222,14 @@ impl Providers {
         Ok(lyrics
             .synced_lyrics
             .as_deref()
-            .and_then(text)
-            .or_else(|| lyrics.plain_lyrics.as_deref().and_then(text))
-            .map(str::to_owned))
+            .filter(|value| lyrics_have_body(value))
+            .or_else(|| {
+                lyrics
+                    .plain_lyrics
+                    .as_deref()
+                    .filter(|value| lyrics_have_body(value))
+            })
+            .map(|value| value.trim().to_owned()))
     }
 }
 

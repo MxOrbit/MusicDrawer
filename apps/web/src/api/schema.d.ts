@@ -53,6 +53,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/duplicates": {
         parameters: {
             query?: never;
@@ -157,6 +173,39 @@ export interface paths {
             cookie?: never;
         };
         get: operations["reason_counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/library/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse audio paths recursively without reading tags or creating a job. */
+        get: operations["files"];
         put?: never;
         post?: never;
         delete?: never;
@@ -311,6 +360,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/{id}/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["backfill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{id}/run/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{id}/scan": {
         parameters: {
             query?: never;
@@ -321,6 +402,55 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/viewer/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream audio from the exact file version inspected by the viewer. */
+        get: operations["get_viewer_audio"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: operations["head_viewer_audio"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/viewer/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_viewer_cover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/viewer/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_viewer_file"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -366,7 +496,6 @@ export interface components {
             files: components["schemas"]["RefinementEdit"][];
         };
         DailySchedule: {
-            enabled: boolean;
             /** @description Local wall time, in HH:MM. */
             time: string;
             /** @description IANA time zone. Defaults to UTC. */
@@ -450,6 +579,12 @@ export interface components {
         ErrorBody: {
             code: string;
         };
+        FileWaiting: {
+            /** Format: int64 */
+            count: number;
+            /** @description First 20 currently waiting paths. */
+            paths: string[];
+        };
         GroupAlbumsOptions: {
             /** @description An existing root-relative album folder for extra links. Empty selects the root. */
             additional_directory?: string | null;
@@ -498,6 +633,7 @@ export interface components {
             path: string;
             reason?: string | null;
             status: components["schemas"]["ItemStatus"];
+            updated_fields?: components["schemas"]["TagField"][];
         };
         /** @enum {string} */
         JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums";
@@ -505,8 +641,43 @@ export interface components {
             source_id: string;
             trigger: components["schemas"]["Trigger"];
         };
+        /** @description Times ending in `_at` are Unix milliseconds. Durations are milliseconds. */
+        JobStatistics: {
+            /** Format: double */
+            average_file_ms?: number | null;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            file_waiting: components["schemas"]["FileWaiting"];
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** Format: int64 */
+            partial_tag_files: number;
+            provider_waiting: components["schemas"]["ProviderWaiting"][];
+            providers: components["schemas"]["ProviderStatistics"][];
+            /** Format: int64 */
+            queued_ms?: number | null;
+            remaining_fields: {
+                [key: string]: number;
+            };
+            stages: components["schemas"]["StageTimings"];
+            /** Format: int64 */
+            started_at?: number | null;
+            /** Format: int64 */
+            timed_files: number;
+            totals: components["schemas"]["ResultTotals"];
+            updated_fields: {
+                [key: string]: number;
+            };
+            work_waiting: components["schemas"]["WorkWaiting"][];
+        };
         /** @enum {string} */
-        JobStatus: "queued" | "running" | "completed" | "failed";
+        JobStatus: "queued" | "running" | "completed" | "failed" | "cancelled";
+        LibraryFilesPage: {
+            /** @description Audio file paths relative to the music root in component-wise filename order. */
+            files: string[];
+            has_more: boolean;
+            next_cursor: string | null;
+        };
         /** @enum {string} */
         MatchLevel: "all" | "strict" | "weak";
         /** @enum {string} */
@@ -530,6 +701,55 @@ export interface components {
         };
         PreviewSelection: {
             paths: string[];
+        };
+        /**
+         * @description External HTTP service, including artwork and lyric services that support a
+         *     metadata lookup. These identifiers are independent of the chosen catalog.
+         * @enum {string}
+         */
+        Provider: "musicbrainz" | "cover_art" | "lrclib" | "discogs" | "qqmusic" | "netease" | "kugou" | "migu" | "kuwo" | "acoustid";
+        ProviderFailure: {
+            /** Format: int64 */
+            at: number;
+            path: string;
+            reason: string;
+        };
+        ProviderStatistics: {
+            /** Format: double */
+            average_request_ms?: number | null;
+            /** Format: int64 */
+            consecutive_failures: number;
+            /** Format: int64 */
+            failure_path_count: number;
+            /** @description First 20 paths with an ordinary failure in this task. */
+            failure_paths: string[];
+            /**
+             * Format: int64
+             * @description Ordinary HTTP and transport failures. Mandated cooldowns are counted separately.
+             */
+            failures: number;
+            last_failure?: null | components["schemas"]["ProviderFailure"];
+            provider: components["schemas"]["Provider"];
+            /** Format: int64 */
+            rate_limited: number;
+            /** Format: int64 */
+            rate_wait_ms: number;
+            /** Format: int64 */
+            request_ms: number;
+            /**
+             * Format: int64
+             * @description Requests sent, including redirects, retries, and responses with Retry-After.
+             */
+            requests: number;
+        };
+        ProviderWaiting: {
+            /** Format: int64 */
+            count: number;
+            /** @description First 20 currently waiting paths. */
+            paths: string[];
+            provider: components["schemas"]["Provider"];
+            /** Format: int64 */
+            resume_at: number;
         };
         RefinementEdit: {
             clear?: components["schemas"]["EditField"][];
@@ -568,6 +788,18 @@ export interface components {
             album_template: string;
             loose_template: string;
         };
+        ResultTotals: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            missing_tags: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            unchanged: number;
+            /** Format: int64 */
+            updated: number;
+        };
         /** @enum {string} */
         SearchKind: "album" | "track";
         Source: {
@@ -599,14 +831,42 @@ export interface components {
             archive: components["schemas"]["ArchiveOptions"];
             /** @enum {string} */
             kind: "archive_tracks";
+        } | {
+            duplicates: components["schemas"]["DuplicateOptions"];
+            /** @enum {string} */
+            kind: "find_duplicates";
         };
         SourceConfig: {
-            action?: components["schemas"]["SourceAction"];
+            actions?: components["schemas"]["SourceRule"][];
             /** @description Directory relative to the library root. Empty selects the root. */
             directory: string;
-            schedule?: null | components["schemas"]["DailySchedule"];
+            /**
+             * Format: int32
+             * @default 300
+             */
+            grace_seconds: number;
             watch?: boolean;
         };
+        SourceRule: {
+            action: components["schemas"]["SourceAction"];
+            enabled?: boolean;
+            on_discovery?: boolean;
+            schedules?: components["schemas"]["DailySchedule"][];
+            scope?: components["schemas"]["SourceScope"];
+        };
+        /** @enum {string} */
+        SourceScope: "incremental" | "whole_directory";
+        /** @description Cumulative across files. Several files may be in a stage simultaneously. */
+        StageTimings: {
+            /** Format: int64 */
+            file_wait_ms: number;
+            /** Format: int64 */
+            read_ms: number;
+            /** Format: int64 */
+            write_ms: number;
+        };
+        /** @enum {string} */
+        TagField: "title" | "artist" | "album" | "album_artist" | "date" | "track" | "disc" | "recording_id" | "release_id" | "lyrics" | "artwork";
         TagSelection: {
             /** @enum {string} */
             mode: "paths";
@@ -617,14 +877,77 @@ export interface components {
             mode: "missing_tags";
         };
         TaggingOptions: {
-            catalog?: null | components["schemas"]["Catalog"];
-            /** @description Defaults to strict matching. */
-            match_mode?: components["schemas"]["MatchMode"];
-            /** @description Defaults to filling missing tags only. */
-            overwrite?: boolean;
+            /**
+             * @description Metadata sources in priority order.
+             * @default [
+             *       "musicbrainz"
+             *     ]
+             */
+            catalogs: components["schemas"]["Catalog"][];
+            /**
+             * @default [
+             *       "title",
+             *       "artist",
+             *       "album",
+             *       "album_artist",
+             *       "date",
+             *       "track",
+             *       "disc",
+             *       "recording_id",
+             *       "release_id",
+             *       "lyrics",
+             *       "artwork"
+             *     ]
+             */
+            fields: components["schemas"]["TagField"][];
+            /** @default strict */
+            match_mode: components["schemas"]["MatchMode"];
+            /**
+             * @description Defaults to filling missing tags only.
+             * @default false
+             */
+            overwrite: boolean;
         };
         /** @enum {string} */
-        Trigger: "manual" | "watch" | "schedule";
+        Trigger: "manual" | "watch" | "schedule" | "discovery";
+        ViewerFile: {
+            /** Format: int32 */
+            bit_depth?: number | null;
+            /** Format: int32 */
+            bitrate_kbps?: number | null;
+            /** Format: int32 */
+            channels?: number | null;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            /** @description Audio container or format identified from the file. */
+            format: string;
+            media: components["schemas"]["Media"];
+            /** @description Path relative to the configured music root. */
+            path: string;
+            /** @description Opaque version of this file, passed to the audio and cover endpoints. */
+            revision: string;
+            /** Format: int32 */
+            sample_rate?: number | null;
+            /** Format: int64 */
+            size: number;
+        };
+        /** @enum {string} */
+        WorkWaitReason: "waiting_for_tags" | "write_grace" | "waiting_for_task";
+        WorkWaiting: {
+            /**
+             * Format: int64
+             * @description Number of deferred paths for this reason, including unsampled paths.
+             */
+            count: number;
+            /** @description First 20 currently deferred paths, including album folders when applicable. */
+            paths: components["schemas"]["WorkWaitingPath"][];
+            reason: components["schemas"]["WorkWaitReason"];
+        };
+        WorkWaitingPath: {
+            /** @description Required tag fields at the most recent check, if waiting for tags. */
+            missing_fields: string[];
+            path: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -741,6 +1064,43 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -982,6 +1342,8 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 reason?: string;
+                /** @description Literal substring of the original or current path, title, artist, or album. */
+                q?: string;
             };
             header?: never;
             path: {
@@ -1039,6 +1401,71 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    stats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobStatistics"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    files: {
+        parameters: {
+            query?: {
+                /** @description Directory relative to the music root. Empty selects the root. */
+                directory?: string;
+                /** @description Case-insensitive substring of the root-relative path. */
+                q?: string;
+                /** @description Exclusive cursor returned by the previous page for this directory and query. */
+                after?: string;
+                /** @description Page size from 1 through 200. Defaults to 100. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryFilesPage"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1397,6 +1824,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1492,6 +1927,113 @@ export interface operations {
             };
         };
     };
+    backfill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                kind: components["schemas"]["JobKind"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     scan: {
         parameters: {
             query?: never;
@@ -1536,6 +2078,221 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_viewer_audio: {
+        parameters: {
+            query: {
+                /** @description Path relative to the music root. */
+                path: string;
+                /** @description Opaque revision from the file endpoint. */
+                revision: string;
+            };
+            header?: {
+                /** @description A single byte range */
+                Range?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audio file */
+            200: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    "Content-Length"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/*": string;
+                };
+            };
+            /** @description Audio byte range */
+            206: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    "Content-Length"?: number;
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/*": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsatisfiable or unsupported range */
+            416: {
+                headers: {
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    head_viewer_audio: {
+        parameters: {
+            query: {
+                /** @description Path relative to the music root. */
+                path: string;
+                /** @description Opaque revision from the file endpoint. */
+                revision: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audio headers */
+            200: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    "Content-Length"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_viewer_cover: {
+        parameters: {
+            query: {
+                /** @description Path relative to the music root. */
+                path: string;
+                /** @description Opaque revision from the file endpoint. */
+                revision: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supported embedded cover */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_viewer_file: {
+        parameters: {
+            query: {
+                /** @description Path relative to the music root. */
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ViewerFile"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

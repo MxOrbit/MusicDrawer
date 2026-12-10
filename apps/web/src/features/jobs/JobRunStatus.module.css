@@ -1,0 +1,23 @@
+.progress {
+  width: 100%;
+  height: 0.45rem;
+  accent-color: var(--mantine-primary-color-filled);
+}
+
+.paths {
+  margin-top: var(--mantine-spacing-xs);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.paths summary {
+  cursor: pointer;
+}
+
+.paths ul {
+  margin-block: var(--mantine-spacing-xs);
+  padding-inline-start: 1.25rem;
+}
+
+.paths code {
+  overflow-wrap: anywhere;
+}

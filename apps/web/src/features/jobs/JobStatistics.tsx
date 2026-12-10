@@ -1,0 +1,182 @@
+import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
+import { Alert, Button, Group, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { components } from '../../api/schema';
+import { isJobActive, type Job } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { JobWaits, PathSamples, useProviderName } from './JobRunStatus';
+import { selectedTagFieldLabel } from './labels';
+import { useJobStats } from './queries';
+import classes from './JobStatistics.module.css';
+
+type Statistics = components['schemas']['JobStatistics'];
+type ProviderStatistics = components['schemas']['ProviderStatistics'];
+
+function useDuration() {
+  const { i18n } = useTranslation();
+  const format = useFormatters();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const seconds = useMemo(() => new Intl.NumberFormat(locale, {
+    style: 'unit',
+    unit: 'second',
+    maximumFractionDigits: 2,
+  }), [locale]);
+  return (ms: number | null | undefined) => ms == null ? '—' : ms < 60_000 ? seconds.format(ms / 1000) : format.duration(ms);
+}
+
+function Metric({ name, value }: { name: string; value: ReactNode }) {
+  return <div><dt>{name}</dt><dd>{value}</dd></div>;
+}
+
+function ProviderDetails({ provider }: { provider: ProviderStatistics }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const duration = useDuration();
+  const providerName = useProviderName();
+  const failure = provider.last_failure;
+
+  function failureReason(reason: string) {
+    const status = /^http_(\d+)$/.exec(reason)?.[1];
+    return status === undefined
+      ? t(`jobControl.providerErrors.${reason}`, { defaultValue: reason })
+      : t('errors.http', { status });
+  }
+
+  return (
+    <details className={classes.provider}>
+      <summary>
+        <span>{providerName(provider.provider)}</span>
+        <Text component="span" size="sm" c="dimmed">
+          {t('jobControl.providerSummary', {
+            requests: format.number(provider.requests),
+            failures: format.number(provider.failures),
+          })}
+        </Text>
+      </summary>
+      <dl className={classes.metrics}>
+        <Metric name={t('jobControl.consecutiveFailures')} value={format.number(provider.consecutive_failures)} />
+        <Metric name={t('jobControl.rateLimited')} value={format.number(provider.rate_limited)} />
+        <Metric name={t('jobControl.requestTime')} value={duration(provider.request_ms)} />
+        <Metric name={t('jobControl.limiterTime')} value={duration(provider.rate_wait_ms)} />
+        <Metric name={t('jobControl.averageRequest')} value={duration(provider.average_request_ms)} />
+      </dl>
+      {failure ? (
+        <Text size="sm" mt="xs" className={classes.failure}>
+          {t('jobControl.lastFailure', { error: failureReason(failure.reason), time: format.dateTime(failure.at) })}
+          {' · '}<code>{failure.path}</code>
+        </Text>
+      ) : null}
+      <PathSamples paths={provider.failure_paths} count={provider.failure_path_count} />
+    </details>
+  );
+}
+
+function TagFieldCounts({ counts, heading }: { counts: Record<string, number | undefined>; heading: string }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  return (
+    <div>
+      <Text size="sm" fw={600}>{heading}</Text>
+      <dl className={classes.metrics}>
+        {Object.entries(counts).map(([field, count]) => count ? (
+          <Metric key={field} name={selectedTagFieldLabel(t, field)} value={format.number(count)} />
+        ) : null)}
+      </dl>
+    </div>
+  );
+}
+
+function TagFieldSummary({ stats }: { stats: Statistics }) {
+  const { t } = useTranslation();
+  const updated = Object.values(stats.updated_fields).some((count) => count && count > 0);
+  const missing = Object.values(stats.remaining_fields).some((count) => count && count > 0);
+  if (!updated && !missing) return null;
+
+  return (
+    <Stack gap="xs">
+      <Title order={4} size="h6">{t('jobControl.tagFieldsHeading')}</Title>
+      {stats.partial_tag_files > 0 ? (
+        <Text size="sm" c="dimmed">{t('jobControl.partialFiles', { count: stats.partial_tag_files })}</Text>
+      ) : null}
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        {updated ? <TagFieldCounts counts={stats.updated_fields} heading={t('jobControl.updatedFields')} /> : null}
+        {missing ? <TagFieldCounts counts={stats.remaining_fields} heading={t('jobControl.remainingFields')} /> : null}
+      </SimpleGrid>
+    </Stack>
+  );
+}
+
+export function JobStatisticsPanel({ job }: { job: Job }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const duration = useDuration();
+  const query = useJobStats(job);
+  const stats = query.data;
+  const active = isJobActive(job);
+  const [preference, setPreference] = useState<boolean | null>(null);
+  const expanded = preference ?? active;
+  const detailsId = useId();
+
+  return (
+    <section aria-labelledby="job-stats-heading" className={classes.panel}>
+      <Stack gap="md">
+        <div className={classes.summary}>
+          <Title order={3} size="h5" id="job-stats-heading">
+            <button className={classes.toggle} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setPreference(!expanded)}>
+              {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+              {t('jobControl.statistics')}
+            </button>
+          </Title>
+          {stats && !expanded && (
+            <dl className={classes.headlineMetrics}>
+              <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
+              <Metric name={t('jobControl.averageFile')} value={duration(stats.average_file_ms)} />
+            </dl>
+          )}
+        </div>
+        {query.isPending ? <Text size="sm" c="dimmed" role="status">{t('jobControl.loadingStatistics')}</Text> : null}
+        {query.isError ? (
+          <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{t('jobControl.statisticsFailed')}</Text>
+              <Button size="compact-sm" variant="default" onClick={() => void query.refetch()}>{t('detail.retry')}</Button>
+            </Group>
+          </Alert>
+        ) : null}
+        {stats && expanded ? (
+          <Stack gap="md" id={detailsId}>
+            {active ? <JobWaits stats={stats} /> : null}
+            <dl className={classes.metrics}>
+              <Metric name={t('jobControl.queuedTime')} value={duration(stats.queued_ms)} />
+              <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
+              <Metric name={t('jobControl.averageFile')} value={
+                stats.average_file_ms == null || stats.timed_files === 0
+                  ? '—'
+                  : t('jobControl.averageFileSample', { duration: duration(stats.average_file_ms), count: stats.timed_files })
+              } />
+              {stats.started_at != null ? <Metric name={t('jobControl.startedAt')} value={format.dateTime(stats.started_at)} /> : null}
+              {stats.finished_at != null ? <Metric name={t('jobControl.finishedAt')} value={format.dateTime(stats.finished_at)} /> : null}
+            </dl>
+            {job.kind === 'tag' ? <TagFieldSummary stats={stats} /> : null}
+            <Stack gap={4}>
+              <Title order={4} size="h6">{t('jobControl.cumulativeTime')}</Title>
+              <Text size="xs" c="dimmed">{t('jobControl.cumulativeHint')}</Text>
+              <dl className={classes.metrics}>
+                <Metric name={t('jobControl.readTime')} value={duration(stats.stages.read_ms)} />
+                <Metric name={t('jobControl.fileWaitTime')} value={duration(stats.stages.file_wait_ms)} />
+                <Metric name={t('jobControl.writeTime')} value={duration(stats.stages.write_ms)} />
+              </dl>
+            </Stack>
+            {stats.providers.length > 0 ? (
+              <Stack gap="xs">
+                <Title order={4} size="h6">{t('jobControl.providers')}</Title>
+                {stats.providers.map((provider) => <ProviderDetails key={provider.provider} provider={provider} />)}
+              </Stack>
+            ) : null}
+          </Stack>
+        ) : null}
+      </Stack>
+    </section>
+  );
+}

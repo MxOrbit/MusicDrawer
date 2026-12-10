@@ -20,8 +20,8 @@
 }
 
 .row[data-active] {
-  border-left-color: var(--mantine-primary-color-filled);
-  background: light-dark(var(--mantine-color-vermilion-0), var(--mantine-color-dark-6));
+  border-left-color: var(--md-accent);
+  background: var(--md-selected);
 }
 
 .main {
@@ -34,9 +34,8 @@
 
 .name {
   overflow: hidden;
-  font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);
-  font-weight: 600;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -82,8 +82,10 @@ fn inventories_multidisc_album_and_recovers_after_publication() -> Result<()> {
     let intent = ready(&root, target)?;
     let persisted = serde_json::to_vec(&intent)?;
     assert!(!root.join("out/Artist").exists());
+    assert!(intent.activity(&root).is_ok());
 
     assert_eq!(apply(&root, &intent)?, Outcome::Moved);
+    assert!(intent.activity(&root).is_err());
     assert_eq!(
         apply(&root, &serde_json::from_slice(&persisted)?)?,
         Outcome::Moved
@@ -326,5 +328,32 @@ fn detects_same_device_bind_mount_when_proc_sys_is_a_bind() -> Result<()> {
             Inspection::Skipped(CROSS_DEVICE)
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn locked_album_or_destination_defers_before_moving_and_replays() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fixture(&root)?;
+    let intent = ready(&root, "out/Artist/Album")?;
+
+    for path in ["in/Album", "out"] {
+        let lock = fs::File::open(root.join(path))?;
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+        assert!(
+            apply(&root, &intent)
+                .unwrap_err()
+                .is::<activity::MoveBusy>()
+        );
+        assert!(!root.join("out/Artist").exists());
+        assert_eq!(
+            fs::read(root.join("in/Album/Disc 1/01.WAV"))?,
+            b"first track"
+        );
+    }
+
+    assert_eq!(apply(&root, &intent)?, Outcome::Moved);
+    assert_eq!(apply(&root, &intent)?, Outcome::Moved);
     Ok(())
 }

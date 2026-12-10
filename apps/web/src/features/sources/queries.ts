@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../../api/ApiProvider';
-import type { Job, SourceConfig } from '../../api/types';
+import type { Job, Source, SourceConfig } from '../../api/types';
 import { applyJobSnapshot, jobKeys } from '../jobs/queries';
 
 export const sourceKeys = {
@@ -15,14 +15,18 @@ export function useSources() {
   });
 }
 
-export function useSaveSource(sourceId: string | null, onSaved: () => void) {
+export function useSaveSource(sourceId: string | null, onSaved: (source: Source, includeExisting: boolean) => void) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (config: SourceConfig) => (sourceId === null ? api.createSource(config) : api.updateSource(sourceId, config)),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: sourceKeys.list });
-      onSaved();
+    mutationFn: ({ config }: { config: SourceConfig; includeExisting: boolean }) =>
+      sourceId === null ? api.createSource(config) : api.updateSource(sourceId, config),
+    onSuccess: (source, { includeExisting }) => {
+      queryClient.setQueryData<Source[]>(sourceKeys.list, (current = []) =>
+        [...current.filter(({ id }) => id !== source.id), source],
+      );
+      void queryClient.invalidateQueries({ queryKey: sourceKeys.list });
+      onSaved(source, includeExisting);
     },
   });
 }
@@ -39,12 +43,11 @@ export function useDeleteSource(onDeleted: () => void) {
   });
 }
 
-/** Runs the saved action of a source once and returns the job it created. The server endpoint is named scan for every action. */
-export function useRunSource(onStarted: (job: Job) => void) {
+export function useRunSource(kind: 'scan' | 'backfill', onStarted: (job: Job) => void) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.scanSource(id),
+    mutationFn: (id: string) => kind === 'scan' ? api.scanSource(id) : api.backfillSource(id),
     onSuccess: (job) => {
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });

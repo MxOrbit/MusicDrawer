@@ -131,12 +131,6 @@ impl Monitor {
         self.shared.wake.notify_one();
         Ok(())
     }
-
-    pub fn unregister(&mut self, source_id: &str) {
-        let removed = self.shared.sources.lock().unwrap().remove(source_id);
-        drop(removed);
-        self.shared.wake.notify_one();
-    }
 }
 
 impl Drop for Monitor {
@@ -354,11 +348,7 @@ impl WatchQueue {
             return None;
         }
         let relative = path.strip_prefix(&self.root).ok()?.to_str()?;
-        let staging = path.file_name().is_some_and(|name| {
-            let name = name.as_encoded_bytes();
-            name.starts_with(b".musicdrawer-") && name.ends_with(b".tmp")
-        });
-        (valid_relative(relative) && !staging).then_some(relative)
+        (valid_relative(relative) && !is_staging_path(relative)).then_some(relative)
     }
 
     fn collect(&self) -> Vec<Option<String>> {
@@ -425,6 +415,19 @@ fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
 fn valid_relative(path: &str) -> bool {
     path.split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0']))
+}
+
+pub(crate) fn is_staging_path(path: &str) -> bool {
+    path.split('/').any(|component| {
+        (component.starts_with(".musicdrawer-") && component.ends_with(".tmp"))
+            || [".musicdrawer-link-", ".musicdrawer-delete-"]
+                .iter()
+                .any(|prefix| {
+                    component
+                        .strip_prefix(prefix)
+                        .is_some_and(|token| uuid::Uuid::parse_str(token).is_ok())
+                })
+    })
 }
 
 fn is_lyrics(path: &Path) -> bool {
