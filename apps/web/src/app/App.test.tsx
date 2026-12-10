@@ -8,8 +8,6 @@ import { createFakeApi, makeItem, makeJob } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
 
-const MISSING_COUNT = 450;
-
 function renderApp(path: string, state: Parameters<typeof createFakeApi>[0]) {
   window.history.replaceState(null, '', path);
   const fake = createFakeApi(state);
@@ -242,15 +240,18 @@ describe('batch workflow', () => {
     it('tags every missing-tag file through a server-side reference to the job', async () => {
       const user = userEvent.setup();
       window.localStorage.setItem('musicdrawer.tagging-options', JSON.stringify({ match_mode: 'relaxed', overwrite: false }));
-      const items = Array.from({ length: MISSING_COUNT }, (_, index) => makeItem(index));
-      const { created, itemRequests } = renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: MISSING_COUNT, missing_tags: MISSING_COUNT })],
-        items: { 'job-1': items },
+      const count = MAX_ITEMS_PER_REQUEST + 1;
+      const missing = Array.from({ length: count }, (_, index) => makeItem(index));
+      const { created, itemRequests } = renderApp('/?job=job-1&reason=destination_exists', {
+        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: count, missing_tags: count })],
+        items: { 'job-1': missing },
       });
 
-      await user.click(await screen.findByRole('button', { name: `Tag all ${MISSING_COUNT} files missing tags` }));
+      const files = within(await screen.findByRole('region', { name: 'Files' }));
+      expect(await files.findByText('No files match this filter.')).toBeInTheDocument();
+      await user.click(files.getByRole('button', { name: `Tag all ${count} files missing tags` }));
       const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      expect(within(dialog).getByText(`Tag the ${MISSING_COUNT} files missing tags in /Inbox.`)).toBeInTheDocument();
+      expect(within(dialog).getByText(`Tag the ${count} files missing tags in /Inbox.`)).toBeInTheDocument();
       expect(within(dialog).getByRole('radio', { name: 'Relaxed' })).toBeChecked();
       await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
 
@@ -264,9 +265,10 @@ describe('batch workflow', () => {
           },
         ]),
       );
-      expect(itemRequests.some((request) => request.limit === 500)).toBe(false);
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
       expect(await screen.findByRole('heading', { level: 2, name: 'Tag files' })).toBeInTheDocument();
+      expect(itemRequests).not.toContainEqual(expect.objectContaining({ reason: 'missing_tags' }));
+      expect(itemRequests).not.toContainEqual(expect.objectContaining({ limit: MAX_ITEMS_PER_REQUEST }));
     });
 
     it('tags the selected subset by actual path and leaves out files at an unknown location', async () => {
