@@ -95,9 +95,16 @@ jobs:
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
           cid=$(docker run --detach --platform "linux/$ARCH" --volume /data --publish 127.0.0.1::3000 "$IMAGE@$DIGEST")
-          trap 'rc=$?; if (( rc )); then docker logs "$cid"; fi; docker rm -fv "$cid" >/dev/null' EXIT
+          cleanup() {
+            if (( $? != 0 )); then
+              docker inspect --format '{{json .State}}' "$cid" || true
+              docker logs "$cid" || true
+            fi
+            docker rm -fv "$cid" >/dev/null
+          }
+          trap cleanup EXIT
           address=$(docker port "$cid" 3000/tcp)
-          curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
+          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 \
             --max-time 5 "http://$address/" -o "$RUNNER_TEMP/index.html"
           python3 scripts/ci-runtime.py "$cid" "$RUNNER_TEMP/index.html"
           printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest-${ARCH//\//-}"
