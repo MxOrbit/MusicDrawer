@@ -102,9 +102,7 @@ jobs:
           address=$(docker port "$container" 3000/tcp)
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
             "http://$address/" -o "$RUNNER_TEMP/musicdrawer.html"
-          docker exec "$container" cat /app/web/index.html | cmp "$RUNNER_TEMP/musicdrawer.html" -
-          docker exec "$container" sh -ec 'test "$(id -u)" -eq 10001 && test -w /data && test -s /data/musicdrawer.db'
-          docker exec "$container" fpcalc -version
+          python3 scripts/ci-runtime.py "$container" "$RUNNER_TEMP/musicdrawer.html"
           python3 scripts/ci-duplicates.py verify "http://$address"
       - name: Verify packaged AcoustID tagging
         run: python3 scripts/ci-acoustid.py musicdrawer:ci "$RUNNER_TEMP/musicdrawer-music/original.wav"

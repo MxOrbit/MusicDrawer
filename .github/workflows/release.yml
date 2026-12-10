@@ -1,0 +1,318 @@
+name: Release Draft
+
+on:
+  push:
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  web:
+    if: github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm web:build
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-web
+          path: apps/web/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  package:
+    name: Package (${{ matrix.target }})
+    needs: web
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Use Ubuntu 22.04's glibc and cross sysroots where available.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            native: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            native: true
+          - target: armv5te-unknown-linux-gnueabi
+            runner: ubuntu-22.04
+            gcc: arm-linux-gnueabi
+            sysroot: armel
+          - target: armv7-unknown-linux-gnueabihf
+            runner: ubuntu-22.04
+            gcc: arm-linux-gnueabihf
+            sysroot: armhf
+          - target: i686-unknown-linux-gnu
+            runner: ubuntu-22.04
+            gcc: i686-linux-gnu
+            sysroot: i386
+          - target: riscv64gc-unknown-linux-gnu
+            runner: ubuntu-22.04
+            gcc: riscv64-linux-gnu
+            sysroot: riscv64
+          - target: powerpc64le-unknown-linux-gnu
+            runner: ubuntu-22.04
+            gcc: powerpc64le-linux-gnu
+            sysroot: ppc64el
+          - target: s390x-unknown-linux-gnu
+            runner: ubuntu-22.04
+            gcc: s390x-linux-gnu
+            sysroot: s390x
+          - target: loongarch64-unknown-linux-gnu
+            runner: ubuntu-26.04
+            gcc: loongarch64-linux-gnu
+            sysroot: loong64
+          # Rust 1.100.0 distributes musl std for these targets. Its s390x musl target is Tier 3.
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            native: true
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            native: true
+          # Ubuntu's GNU armhf sysroot assumes ARMv7. Zig supplies an ARMv6 musl sysroot.
+          - target: arm-unknown-linux-musleabihf
+            runner: ubuntu-24.04
+            armv6: true
+          - target: armv7-unknown-linux-musleabihf
+            runner: ubuntu-24.04
+          - target: i686-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: riscv64gc-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: powerpc64le-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: loongarch64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            native: true
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            native: true
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-web
+          path: apps/web/dist
+
+      - name: Add target to the repository's pinned Rust toolchain
+        run: |
+          rustc --version
+          rustup target add "$TARGET"
+
+      - name: Install GNU cross compiler and target headers
+        if: matrix.gcc != ''
+        env:
+          GNU_TRIPLE: ${{ matrix.gcc }}
+          SYSROOT_ARCH: ${{ matrix.sysroot }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "gcc-$GNU_TRIPLE" "libc6-dev-$SYSROOT_ARCH-cross"
+          target_key=${TARGET//-/_}
+          linker_key=$(printf '%s' "$target_key" | tr '[:lower:]' '[:upper:]')
+          # ring, SQLite and BLAKE3 build target C code as well as Rust.
+          {
+            printf 'CC_%s=%s-gcc\n' "$target_key" "$GNU_TRIPLE"
+            printf 'CARGO_TARGET_%s_LINKER=%s-gcc\n' "$linker_key" "$GNU_TRIPLE"
+          } >> "$GITHUB_ENV"
+
+      - uses: mlugg/setup-zig@v2
+        if: contains(matrix.target, 'musl')
+        with:
+          version: '0.15.2'
+          cache-key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        if: contains(matrix.target, 'musl')
+        with:
+          tool: cargo-zigbuild@0.24.0
+          fallback: none
+      - name: Build static musl server
+        if: contains(matrix.target, 'musl')
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo zigbuild --locked --release --target "$TARGET" -p musicdrawer --bin musicdrawer
+          binary="target/$TARGET/release/musicdrawer"
+          program_headers=$(readelf -lW "$binary")
+          dynamic_section=$(readelf -dW "$binary")
+          if [[ $program_headers == *' INTERP '* || $dynamic_section == *'(NEEDED)'* ]]; then
+            echo "Expected a static musl binary" >&2
+            exit 1
+          fi
+
+      - name: Build GNU or macOS server
+        if: ${{ !contains(matrix.target, 'musl') }}
+        run: cargo build --locked --release --target "$TARGET" -p musicdrawer --bin musicdrawer
+
+      - name: Package server and web app
+        run: |
+          package="musicdrawer-$TARGET"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          test -s apps/web/dist/index.html
+          mkdir -p "$stage/$package/apps/web" release-assets
+          install -m 755 "target/$TARGET/release/musicdrawer" "$stage/$package/musicdrawer"
+          cp -R apps/web/dist "$stage/$package/apps/web/"
+          tar -czf "release-assets/$package.tar.gz" -C "$stage" "$package"
+
+      - name: Install ARMv6 user-mode emulator
+        if: matrix.armv6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+
+      - name: Smoke test the extracted package
+        if: matrix.native || matrix.armv6
+        env:
+          EMULATE_ARMV6: ${{ matrix.armv6 }}
+        run: |
+          package="musicdrawer-$TARGET"
+          work=$(mktemp -d)
+          mkdir "$work/music"
+          tar -xzf "release-assets/$package.tar.gz" -C "$work"
+          cd "$work/$package"
+          command=(./musicdrawer)
+          if [[ $EMULATE_ARMV6 == true ]]; then
+            command=(qemu-arm -cpu arm1176 "${command[@]}")
+          fi
+          MUSIC_ROOT="$work/music" BIND_ADDR=127.0.0.1:39300 "${command[@]}" > server.log 2>&1 &
+          pid=$!
+          trap 'rc=$?; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; if (( rc )); then cat server.log; fi; rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
+            --max-time 5 http://127.0.0.1:39300/ -o "$work/index.html"
+          cmp apps/web/dist/index.html "$work/index.html"
+          test -s musicdrawer.db
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-tarball-${{ matrix.target }}
+          path: release-assets/musicdrawer-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  draft:
+    name: Update draft release
+    needs: package
+    # Create a draft even when there are no successful packages, including when web failed.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-tarball-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update draft for the exact tag
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { createHash } = require('node:crypto');
+            const { existsSync, readdirSync, readFileSync } = require('node:fs');
+            const directory = 'release-assets';
+            const isPackage = name => /^musicdrawer-[a-z0-9_-]+\.tar\.gz$/.test(name);
+            const packages = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
+              .filter(file => file.isFile() && isPackage(file.name))
+              .map(file => file.name).sort() : [];
+            const { git, repos } = github.rest;
+            const repo = context.repo;
+            const ref = context.ref.slice('refs/'.length);
+            const tag = ref.slice('tags/'.length);
+            const matching = (await github.paginate(repos.listReleases, { ...repo, per_page: 100 }))
+              .filter(release => release.tag_name === tag);
+            if (matching.some(release => !release.draft)) {
+              core.notice('The release is already published.');
+              return;
+            }
+
+            // Guard against a tag deleted or moved after this run's push event.
+            let object;
+            try {
+              ({ object } = (await git.getRef({ ...repo, ref })).data);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.notice('The tag no longer exists.');
+              return;
+            }
+            let matchesEvent = object.sha === context.sha;
+            while (object.type === 'tag') {
+              ({ object } = (await git.getTag({ ...repo, tag_sha: object.sha })).data);
+              matchesEvent ||= object.sha === context.sha;
+            }
+            if (object.type !== 'commit' || !matchesEvent) {
+              core.notice('The tag moved after this run was queued.');
+              return;
+            }
+            const commit = object.sha;
+            const release = matching[0] ?? (await repos.createRelease({
+              ...repo, tag_name: tag, draft: true, generate_release_notes: true,
+              body: [
+                'Each tarball contains the server and web app for the named target and ABI.',
+                'Extract it, change to the extracted folder, and run `MUSIC_ROOT=/absolute/path/to/music ./musicdrawer`. Open <http://127.0.0.1:3000>. By default, SQLite stores its database in this folder.',
+                'The i686 builds require SSE2. LoongArch64 builds require LP64D and LSX.',
+                'Weak duplicate matching and AcoustID fingerprint lookup require a compatible Chromaprint `fpcalc` on `PATH`. AcoustID also requires `ACOUSTID_API_KEY`. The tarballs omit `fpcalc`.',
+                'Container images are available from [the MusicDrawer GHCR package](https://github.com/orgs/MxOrbit/packages/container/package/musicdrawer).',
+              ].join('\n\n'),
+            })).data;
+
+            const readDraft = async () => {
+              const { data } = await repos.getRelease({ ...repo, release_id: release.id });
+              return data.draft && data.tag_name === tag ? data : null;
+            };
+            const labelFor = name => `${name} (commit ${commit})`;
+            const draft = await readDraft();
+            if (!draft) return;
+            // Retire our packages from a previous tag commit even if this run built none.
+            for (const asset of draft.assets) {
+              if (isPackage(asset.name) && asset.label?.startsWith(asset.name) &&
+                  /^ \(commit [a-f0-9]{40}\)$/.test(asset.label.slice(asset.name.length)) &&
+                  asset.label !== labelFor(asset.name)) {
+                if (!await readDraft()) return;
+                await repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
+              }
+            }
+
+            if (packages.length === 0) core.notice('No successful packages to attach.');
+            for (const name of packages) {
+              const data = readFileSync(`${directory}/${name}`);
+              const digest = `sha256:${createHash('sha256').update(data).digest('hex')}`;
+              const current = await readDraft();
+              if (!current) return;
+              const asset = current.assets.find(asset => asset.name === name);
+              if (asset?.state === 'uploaded' && asset.digest === digest && asset.label === labelFor(name)) continue;
+              if (asset) {
+                await repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
+                if (!await readDraft()) return;
+              }
+              await repos.uploadReleaseAsset({
+                url: current.upload_url, name, label: labelFor(name), data,
+                headers: { 'content-type': 'application/gzip', 'content-length': data.length },
+              });
+            }

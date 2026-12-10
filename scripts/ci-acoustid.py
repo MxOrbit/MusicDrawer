@@ -3,11 +3,13 @@
 import base64
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import tarfile
 from threading import Thread
 from time import monotonic, sleep
 from urllib.error import URLError
@@ -138,8 +140,26 @@ def verify_tags(before, after):
     assert b"Second line\0" + (1100).to_bytes(4, "big") in lyrics
 
 
-def docker(*args):
-    return subprocess.check_output(["docker", *args], timeout=40)
+def docker(*args, input=None):
+    return subprocess.check_output(["docker", *args], input=input, timeout=40)
+
+
+def copy_fixture(container, target, original):
+    # Preserve numeric ownership so the runtime user can stage and replace the fixture.
+    entry = tarfile.TarInfo(target.name)
+    entry.uid = entry.gid = 10001
+    entry.size = len(original)
+    data = BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        archive.addfile(entry, BytesIO(original))
+    docker("cp", "-a", "-", f"{container}:{target.parent}", input=data.getvalue())
+
+
+def read_fixture(container, target):
+    data = docker("cp", f"{container}:{target}", "-")
+    with tarfile.open(fileobj=BytesIO(data)) as archive:
+        with archive.extractfile(target.name) as file:
+            return file.read()
 
 
 def verify_job(app_origin):
@@ -192,11 +212,11 @@ def smoke(image, original):
                 "-e", f"COVER_ART_BASE_URL={fixture_origin}", "-e", f"LRCLIB_BASE_URL={fixture_origin}",
                 image,
             ).decode().strip()
-            target = "/music/original.wav"
-            docker("cp", str(original), f"{container}:{target}")
-            docker("exec", "--user", "0", container, "chown", "10001:10001", target)
+            target = Path("/music/original.wav")
+            original_bytes = original.read_bytes()
+            copy_fixture(container, target, original_bytes)
             reference = json.loads(docker(
-                "exec", container, "fpcalc", "-json", "-algorithm", "2", "-length", "120", target,
+                "exec", container, "/usr/bin/fpcalc", "-json", "-algorithm", "2", "-length", "120", str(target),
             ))
             assert reference["duration"] == 150, reference["duration"]
             providers.expected_fingerprint = reference["fingerprint"]
@@ -204,7 +224,7 @@ def smoke(image, original):
             verify_job(f"http://{app_address}")
             assert providers.events[:4] == ["acoustid", "recording", "browse", "release"], providers.events
             assert Counter(providers.events[4:]) == Counter(["art", "lyrics"]), providers.events
-            verify_tags(original.read_bytes(), docker("exec", container, "cat", target))
+            verify_tags(original_bytes, read_fixture(container, target))
         finally:
             providers.shutdown()
             server.join()
