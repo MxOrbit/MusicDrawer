@@ -141,14 +141,11 @@ impl FileIdentity {
     }
 
     pub(crate) fn same_file(&self, other: &Self) -> bool {
-        if self.inode_key() != other.inode_key() {
-            return false;
-        }
         #[cfg(target_vendor = "apple")]
         if self.created != other.created {
             return false;
         }
-        true
+        self.inode_key() == other.inode_key()
     }
 
     /// Capture the identity of the open audio file that supplied the tags.
