@@ -925,7 +925,7 @@
     "queuedTime": "Время в очереди",
     "runTime": "Время выполнения",
     "averageFile": "Среднее время на файл",
-    "averageFileSample": "{{duration}} (измерено файлов: {{count, number}})",
+    "timedFiles": "Измерено файлов: {{count, number}}",
     "startedAt": "Начало",
     "finishedAt": "Окончание",
     "cumulativeTime": "Суммарное время",

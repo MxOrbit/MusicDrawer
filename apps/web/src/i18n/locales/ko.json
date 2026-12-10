@@ -853,7 +853,7 @@
     "queuedTime": "대기열에서 기다린 시간",
     "runTime": "실행 시간",
     "averageFile": "파일당 평균 시간",
-    "averageFileSample": "{{duration}} ({{count, number}}개 측정)",
+    "timedFiles": "{{count, number}}개 측정",
     "startedAt": "시작",
     "finishedAt": "종료",
     "cumulativeTime": "누적 시간",

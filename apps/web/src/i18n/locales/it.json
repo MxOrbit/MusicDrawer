@@ -889,7 +889,7 @@
     "queuedTime": "Tempo in coda",
     "runTime": "Tempo di esecuzione",
     "averageFile": "Tempo medio per file",
-    "averageFileSample": "{{duration}} ({{count, number}} misurati)",
+    "timedFiles": "File misurati: {{count, number}}",
     "startedAt": "Inizio",
     "finishedAt": "Fine",
     "cumulativeTime": "Tempo cumulativo",

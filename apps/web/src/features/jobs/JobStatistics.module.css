@@ -1,4 +1,5 @@
 .panel {
+  container: job-statistics / inline-size;
   padding: var(--md-panel-padding);
   background: var(--md-surface);
   border: 1px solid var(--md-rule);
@@ -17,10 +18,99 @@
   font-size: var(--mantine-font-size-xs);
 }
 
+.metrics > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .metrics dd {
   margin: 0;
   font-size: var(--mantine-font-size-sm);
   font-variant-numeric: tabular-nums;
+}
+
+.timing {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+}
+
+.timingMetrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .125rem var(--mantine-spacing-sm);
+}
+
+.timingMetrics > div {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+}
+
+.durations dd {
+  font-size: var(--mantine-font-size-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.metricNote {
+  display: block;
+  margin-top: .125rem;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 400;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.timestamps {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.timestamps > div {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+
+.cumulative {
+  padding-block-start: var(--mantine-spacing-sm);
+  border-block-start: 1px solid var(--md-rule);
+}
+
+@container job-statistics (width < 22rem) {
+  .durations {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: var(--mantine-spacing-xs);
+  }
+
+  .durations > div {
+    row-gap: .125rem;
+  }
+
+  .durations > div:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container job-statistics (width >= 42rem) {
+  .timing:has(.timestamps) {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .timestamps {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-content: start;
+    column-gap: var(--mantine-spacing-sm);
+    padding-inline-start: var(--mantine-spacing-md);
+    border-inline-start: 1px solid var(--md-rule);
+  }
+
+  .timestamps > div {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+  }
 }
 
 .provider {

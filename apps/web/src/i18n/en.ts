@@ -860,7 +860,7 @@ export const en = {
     queuedTime: 'Time in queue',
     runTime: 'Run time',
     averageFile: 'Average time per file',
-    averageFileSample: '{{duration}} ({{count, number}} measured)',
+    timedFiles: 'Files measured: {{count, number}}',
     startedAt: 'Started',
     finishedAt: 'Finished',
     cumulativeTime: 'Cumulative time',

@@ -25,8 +25,51 @@ function useDuration() {
   return (ms: number | null | undefined) => ms == null ? '—' : ms < 60_000 ? seconds.format(ms / 1000) : format.duration(ms);
 }
 
-function Metric({ name, value }: { name: string; value: ReactNode }) {
-  return <div><dt>{name}</dt><dd>{value}</dd></div>;
+function Metric({ name, value, note }: { name: string; value: ReactNode; note?: string }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd>
+        {value}
+        {note ? <span className={classes.metricNote}>{note}</span> : null}
+      </dd>
+    </div>
+  );
+}
+
+function RunTiming({ stats }: { stats: Statistics }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const duration = useDuration();
+  const hasAverage = stats.average_file_ms != null && stats.timed_files > 0;
+
+  return (
+    <div className={classes.timing}>
+      <dl className={`${classes.metrics} ${classes.timingMetrics} ${classes.durations}`}>
+        <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
+        <Metric name={t('jobControl.queuedTime')} value={duration(stats.queued_ms)} />
+        <Metric
+          name={t('jobControl.averageFile')}
+          value={hasAverage ? duration(stats.average_file_ms) : '—'}
+          note={hasAverage ? t('jobControl.timedFiles', { count: stats.timed_files }) : undefined}
+        />
+      </dl>
+      {stats.started_at != null || stats.finished_at != null ? (
+        <dl className={`${classes.metrics} ${classes.timestamps}`}>
+          {stats.started_at != null ? (
+            <Metric name={t('jobControl.startedAt')} value={
+              <time dateTime={new Date(stats.started_at).toISOString()}>{format.dateTime(stats.started_at)}</time>
+            } />
+          ) : null}
+          {stats.finished_at != null ? (
+            <Metric name={t('jobControl.finishedAt')} value={
+              <time dateTime={new Date(stats.finished_at).toISOString()}>{format.dateTime(stats.finished_at)}</time>
+            } />
+          ) : null}
+        </dl>
+      ) : null}
+    </div>
+  );
 }
 
 function ProviderDetails({ provider }: { provider: ProviderStatistics }) {
@@ -109,7 +152,6 @@ function TagFieldSummary({ stats }: { stats: Statistics }) {
 
 export function JobStatisticsPanel({ job }: { job: Job }) {
   const { t } = useTranslation();
-  const format = useFormatters();
   const duration = useDuration();
   const query = useJobStats(job);
   const stats = query.data;
@@ -123,7 +165,7 @@ export function JobStatisticsPanel({ job }: { job: Job }) {
       <Stack gap="md">
         <div className={classes.summary}>
           <Title order={3} size="h5" id="job-stats-heading">
-            <button className={classes.toggle} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setPreference(!expanded)}>
+            <button type="button" className={classes.toggle} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setPreference(!expanded)}>
               {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
               {t('jobControl.statistics')}
             </button>
@@ -144,25 +186,15 @@ export function JobStatisticsPanel({ job }: { job: Job }) {
             </Group>
           </Alert>
         ) : null}
-        {stats && expanded ? (
-          <Stack gap="md" id={detailsId}>
+        <div id={detailsId} hidden={!stats || !expanded}>
+          {stats && expanded ? <Stack gap="md">
             {active ? <JobWaits stats={stats} /> : null}
-            <dl className={classes.metrics}>
-              <Metric name={t('jobControl.queuedTime')} value={duration(stats.queued_ms)} />
-              <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
-              <Metric name={t('jobControl.averageFile')} value={
-                stats.average_file_ms == null || stats.timed_files === 0
-                  ? '—'
-                  : t('jobControl.averageFileSample', { duration: duration(stats.average_file_ms), count: stats.timed_files })
-              } />
-              {stats.started_at != null ? <Metric name={t('jobControl.startedAt')} value={format.dateTime(stats.started_at)} /> : null}
-              {stats.finished_at != null ? <Metric name={t('jobControl.finishedAt')} value={format.dateTime(stats.finished_at)} /> : null}
-            </dl>
+            <RunTiming stats={stats} />
             {job.kind === 'tag' ? <TagFieldSummary stats={stats} /> : null}
-            <Stack gap={4}>
+            <Stack gap={4} className={classes.cumulative}>
               <Title order={4} size="h6">{t('jobControl.cumulativeTime')}</Title>
               <Text size="xs" c="dimmed">{t('jobControl.cumulativeHint')}</Text>
-              <dl className={classes.metrics}>
+              <dl className={`${classes.metrics} ${classes.timingMetrics}`}>
                 <Metric name={t('jobControl.readTime')} value={duration(stats.stages.read_ms)} />
                 <Metric name={t('jobControl.fileWaitTime')} value={duration(stats.stages.file_wait_ms)} />
                 <Metric name={t('jobControl.writeTime')} value={duration(stats.stages.write_ms)} />
@@ -174,8 +206,8 @@ export function JobStatisticsPanel({ job }: { job: Job }) {
                 {stats.providers.map((provider) => <ProviderDetails key={provider.provider} provider={provider} />)}
               </Stack>
             ) : null}
-          </Stack>
-        ) : null}
+          </Stack> : null}
+        </div>
       </Stack>
     </section>
   );

@@ -853,7 +853,7 @@
     "queuedTime": "Waktu dalam antrean",
     "runTime": "Waktu pelaksanaan",
     "averageFile": "Waktu rata-rata per berkas",
-    "averageFileSample": "{{duration}} ({{count, number}} diukur)",
+    "timedFiles": "{{count, number}} berkas diukur",
     "startedAt": "Mulai",
     "finishedAt": "Selesai",
     "cumulativeTime": "Waktu kumulatif",

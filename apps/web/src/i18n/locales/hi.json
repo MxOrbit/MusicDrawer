@@ -853,7 +853,7 @@
     "queuedTime": "कतार में समय",
     "runTime": "कार्य चलने का समय",
     "averageFile": "प्रति फ़ाइल औसत समय",
-    "averageFileSample": "{{duration}} ({{count, number}} फ़ाइलों पर मापा गया)",
+    "timedFiles": "मापी गई फ़ाइलों की संख्या: {{count, number}}",
     "startedAt": "शुरू हुआ",
     "finishedAt": "समाप्त हुआ",
     "cumulativeTime": "संचयी समय",

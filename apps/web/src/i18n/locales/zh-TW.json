@@ -853,7 +853,7 @@
     "queuedTime": "排隊時間",
     "runTime": "執行時間",
     "averageFile": "每個檔案的平均時間",
-    "averageFileSample": "{{duration}}（統計 {{count, number}} 個檔案）",
+    "timedFiles": "統計 {{count, number}} 個檔案",
     "startedAt": "開始時間",
     "finishedAt": "結束時間",
     "cumulativeTime": "累計時間",

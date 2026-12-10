@@ -853,7 +853,7 @@
     "queuedTime": "排队用时",
     "runTime": "执行用时",
     "averageFile": "每个文件平均用时",
-    "averageFileSample": "{{duration}}（统计 {{count, number}} 个文件）",
+    "timedFiles": "统计 {{count, number}} 个文件",
     "startedAt": "开始时间",
     "finishedAt": "结束时间",
     "cumulativeTime": "累计耗时",

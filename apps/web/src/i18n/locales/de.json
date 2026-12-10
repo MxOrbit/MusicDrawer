@@ -853,7 +853,7 @@
     "queuedTime": "Zeit in der Warteschlange",
     "runTime": "Laufzeit",
     "averageFile": "Durchschnittliche Zeit pro Datei",
-    "averageFileSample": "{{duration}} ({{count, number}} gemessen)",
+    "timedFiles": "Gemessene Dateien: {{count, number}}",
     "startedAt": "Beginn",
     "finishedAt": "Ende",
     "cumulativeTime": "Kumulierte Zeit",
