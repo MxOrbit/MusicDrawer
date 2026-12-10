@@ -264,8 +264,8 @@ describe('batch workflow', () => {
         ]),
       );
       expect(itemRequests.some((request) => request.limit === 500)).toBe(false);
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
       expect(await screen.findByRole('heading', { level: 2, name: 'Tag files' })).toBeInTheDocument();
-      expect(screen.queryByRole('dialog', { name: 'Tag files' })).not.toBeInTheDocument();
     });
 
     it('tags the selected subset by actual path and leaves out files at an unknown location', async () => {
