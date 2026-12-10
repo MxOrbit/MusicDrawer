@@ -2,6 +2,8 @@ mod albums;
 mod archive_albums;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
+mod refinement;
+pub(crate) use refinement::RefinementError;
 mod sources;
 mod tagging;
 
@@ -22,7 +24,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{Mutex, Notify, mpsc, oneshot},
+    sync::{Mutex, Notify, Semaphore, mpsc, oneshot},
     task::spawn_blocking,
 };
 use uuid::Uuid;
@@ -43,6 +45,7 @@ pub struct Application {
     pub(crate) store: Store,
     wake: Arc<Notify>,
     providers: Arc<Providers>,
+    refinement_reads: Arc<Semaphore>,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     // An event from a move or tag replacement may arrive before the result is
     // committed. Serialize watch submissions with the filesystem+receipt step.
@@ -57,6 +60,7 @@ impl Application {
             store,
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
+            refinement_reads: Arc::new(Semaphore::new(4)),
             reload_sources,
             mutation: Arc::new(Mutex::new(())),
         };
@@ -248,6 +252,7 @@ impl Application {
             None
         };
         let task = match job.kind {
+            JobKind::Refine => return self.refine(job, path).await,
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
             JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
             JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
@@ -331,7 +336,7 @@ impl Operation {
             }
             JobKind::GroupAlbums => decode(payload, Self::Group),
             JobKind::ArchiveTracks => decode(payload, Self::Archive),
-            JobKind::Tag => serde_json::from_str(payload).map(Self::Tag),
+            JobKind::Tag | JobKind::Refine => serde_json::from_str(payload).map(Self::Tag),
             JobKind::Rename | JobKind::Scan => decode(payload, Self::Rename),
         }
     }

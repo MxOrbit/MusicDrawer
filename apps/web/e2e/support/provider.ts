@@ -57,6 +57,24 @@ function releaseBrowseJson(recording: string) {
   };
 }
 
+function releaseSearchJson(query: string) {
+  const matches = query.includes(FIXTURE_ALBUM);
+  const releases = matches
+    ? [
+        {
+          id: RELEASE_ID,
+          title: FIXTURE_ALBUM,
+          date: '2020-01-01',
+          country: 'XW',
+          'artist-credit': artistCredit(),
+          'label-info': [{ 'catalog-number': 'FX-1' }],
+          media: [{ position: 1, format: 'CD' }],
+        },
+      ]
+    : [];
+  return { count: releases.length, offset: 0, releases };
+}
+
 function searchResults(query: string) {
   const matches = knownSongs.filter((song) => query.includes(song.title) || query.includes(song.id));
   return { count: matches.length, recordings: matches.map(recordingJson) };
@@ -73,6 +91,8 @@ export function startProviderFixture(): Promise<{ origin: string; server: Server
 
     if (url.pathname === '/ws/2/recording') {
       sendJson(searchResults(url.searchParams.get('query') ?? ''));
+    } else if (url.pathname === '/ws/2/release' && url.searchParams.has('query')) {
+      sendJson(releaseSearchJson(url.searchParams.get('query') ?? ''));
     } else if (url.pathname === '/ws/2/release') {
       sendJson(releaseBrowseJson(url.searchParams.get('recording') ?? ''));
     } else if (url.pathname === `/ws/2/release/${RELEASE_ID}`) {

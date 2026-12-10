@@ -79,6 +79,7 @@ macro_rules! insert_job {
             JobKind::GroupAlbums => "group_albums",
             JobKind::ArchiveAlbums => "archive_albums",
             JobKind::FindDuplicates => "find_duplicates",
+            JobKind::Refine => "refine",
         })
         .bind(&job.directory)
         .bind(serde_json::to_string(&job.options)?)
@@ -137,6 +138,7 @@ mod album_directories;
 mod archive_albums;
 mod duplicates;
 mod managed_links;
+mod refinement;
 mod sources;
 
 impl Store {
@@ -245,6 +247,21 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             ensure!(result.rows_affected() == 1, "job {id} does not exist");
+            if status == JobStatus::Completed {
+                // Only discard an edit once its original path has a durable result
+                // and no checkpoint still needs reconciliation.
+                sqlx::query(
+                    "DELETE FROM refinement_inputs WHERE job_id = $1
+                     AND EXISTS (
+                         SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = refinement_inputs.path
+                     ) AND NOT EXISTS (
+                         SELECT 1 FROM file_intents f WHERE f.job_id = $1 AND f.path = refinement_inputs.path
+                     )",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
             Ok(())
         })

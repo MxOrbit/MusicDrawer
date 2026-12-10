@@ -1,0 +1,43 @@
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-sm) 0;
+  border-bottom: 1px solid var(--md-rule);
+}
+
+.name {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.changes {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.changes > div {
+  display: flex;
+  gap: var(--mantine-spacing-xs);
+}
+
+.changes dt {
+  flex: none;
+  min-width: 6rem;
+  color: var(--md-ink-muted);
+}
+
+.changes dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

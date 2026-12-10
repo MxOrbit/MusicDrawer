@@ -153,10 +153,14 @@ fn group_request(path: &str) -> Value {
 }
 
 async fn submit(app: &Router, body: Value) -> Result<String> {
+    submit_at(app, "/api/jobs", body).await
+}
+
+async fn submit_at(app: &Router, endpoint: &str, body: Value) -> Result<String> {
     let response = app
         .clone()
         .oneshot(
-            Request::post("/api/jobs")
+            Request::post(endpoint)
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))?,
         )
@@ -200,6 +204,51 @@ async fn completed(store: &Store, id: &str) -> Result<(Job, JobItem)> {
     ensure!(rows.len() == 1, "expected one terminal result: {rows:?}");
     assert_eq!(store.next_intent(id, None).await?, None);
     Ok((job, rows.into_iter().next().unwrap()))
+}
+
+#[test]
+fn restart_acknowledges_published_manual_edits_without_rewriting_the_album_track() -> Result<()> {
+    let library = Library::new()?;
+    let track = library.group_track()?;
+    let primary = library.root.join(&track.primary);
+    let alias = library.root.join(&track.alias);
+    let alias_inode = fs::symlink_metadata(&alias)?.ino();
+    let (id, inode) = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        let app = library.start(&store)?;
+        let before = tagging::inspect_edit(&library.root, &track.primary)?;
+        library.sql("CREATE TRIGGER interrupt_edit_ack BEFORE INSERT ON job_items
+            WHEN (SELECT kind FROM jobs WHERE id = NEW.job_id) = 'refine'
+            BEGIN SELECT RAISE(ABORT, 'interrupt after tag replacement'); END").await?;
+        let id = submit_at(&app, "/api/refinement/jobs", json!({"files":[{
+            "path": track.primary, "revision": before.revision, "set":{"title":"Edited title"}, "clear":["artist"]
+        }]})).await?;
+        let inode = wait_for("published tag replacement", async || {
+            let live = tagging::inspect_edit(&library.root, &track.primary)?;
+            Ok((live.tags.title.as_deref() == Some("Edited title") && live.tags.artist.is_none())
+                .then_some(fs::metadata(&primary)?.ino()))
+        }).await?;
+        assert!(store.file_intent(&id, &track.primary).await?.is_some());
+        assert!(store.items(&id, 0, 10, None).await?.is_empty());
+        Ok((id, inode))
+    })?;
+    library.run(async {
+        library.sql("DROP TRIGGER interrupt_edit_ack").await?;
+        let store = Store::connect(&library.url).await?;
+        let _app = library.start(&store)?;
+        let (job, item) = completed(&store, &id).await?;
+        assert_eq!(
+            (job.updated, job.failed, job.skipped),
+            (1, 0, 0),
+            "{item:?}"
+        );
+        assert_eq!(item.actual_path, track.primary);
+        assert_eq!(fs::metadata(&alias)?.ino(), inode);
+        assert_eq!(fs::symlink_metadata(&alias)?.ino(), alias_inode);
+        assert_eq!(fs::read(primary.with_extension("lrc"))?, LYRICS);
+        assert!(store.refinement_input(&id, &track.primary).await?.is_none());
+        Ok(())
+    })
 }
 
 #[test]

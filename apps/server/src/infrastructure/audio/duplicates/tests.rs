@@ -180,6 +180,79 @@ fn validates_full_track_fingerprint_coverage() -> Result<()> {
 }
 
 #[test]
+fn lookup_requires_compact_algorithm_two_and_keeps_full_duration() -> Result<()> {
+    let words: u32 = (120 * 11_025 - 28_666) / 1_365;
+    let mut binary = words.to_be_bytes().to_vec();
+    binary[0] = 1;
+    binary.resize(binary.len() + (words as usize * 3).div_ceil(8), 0);
+    let result = |binary: &[u8], duration| Fingerprint {
+        duration,
+        fingerprint: URL_SAFE_NO_PAD.encode(binary),
+    };
+    let compact = URL_SAFE_NO_PAD.encode(&binary);
+    assert_eq!(result(&binary, 150.6).for_lookup(150_600)?, (compact, 150));
+    assert!(result(&binary, 120.0).for_lookup(150_600).is_err());
+    assert!(result(&binary, 150.6).for_lookup(50_000).is_err());
+    assert!(result(&binary[..4], 150.6).for_lookup(150_600).is_err());
+    binary[0] = 0;
+    assert!(result(&binary, 150.6).for_lookup(150_600).is_err());
+    Ok(())
+}
+
+#[test]
+fn lookup_fingerprints_the_pinned_file_and_rejects_a_swapped_path() -> Result<()> {
+    const COMPACT: &str = "AQAAE0mUaEkSZSoAAAAAAAAA";
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "track.WAV";
+    write_wave(&root.join(path), 8_000, 1, 16, 1, &vec![0; 80_000])?;
+    let expected = filesystem::identity(&root, path)?;
+    let run = |mut file: &File, requested: &str| {
+        assert_eq!(requested, path);
+        assert_eq!(FileIdentity::from_file(&file)?, expected);
+        let mut header = [0; 4];
+        file.read_exact(&mut header)?;
+        assert_eq!(&header, b"RIFF");
+        Ok(serde_json::to_vec(
+            &serde_json::json!({"duration": 5.0, "fingerprint": COMPACT}),
+        )?)
+    };
+    assert_eq!(
+        lookup_fingerprint_with(&root, path, &expected, run)?,
+        (COMPACT.into(), 5)
+    );
+
+    let moved = root.join("moved.wav");
+    let swapped = lookup_fingerprint_with(&root, path, &expected, |file, path| {
+        fs::rename(root.join(path), &moved)?;
+        fs::copy(&moved, root.join(path))?;
+        run(file, path)
+    });
+    assert!(
+        swapped
+            .unwrap_err()
+            .to_string()
+            .contains("changed while fingerprinting")
+    );
+    assert!(
+        lookup_fingerprint_with(&root, path, &expected, |_, _| panic!(
+            "stale input reached fpcalc"
+        ))
+        .is_err()
+    );
+
+    fs::remove_file(root.join(path))?;
+    symlink(&moved, root.join(path))?;
+    assert!(
+        lookup_fingerprint_with(&root, path, &expected, |_, _| panic!(
+            "symlink input reached fpcalc"
+        ))
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn bounds_fpcalc_process_and_rejects_nonzero_exit() -> Result<()> {
     let error = fpcalc(Command::new("sleep").arg("60"), Duration::from_millis(30)).unwrap_err();
     assert!(error.to_string().contains("timed out"));

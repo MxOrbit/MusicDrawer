@@ -1,10 +1,12 @@
-import { Alert, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Badge, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, Source } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
+import { useCatalogs } from '../refinement/queries';
+import { catalogName, isDefaultCatalog } from '../tagging/catalogs';
 import { resolveSourceConfig } from './form';
 import { SourceFormModal } from './SourceFormModal';
 import { sourceFolderLabel } from './labels';
@@ -98,6 +100,9 @@ function SourceEntry({ source, running, onRun, onEdit, onDelete }: SourceEntryPr
   const { t } = useTranslation();
   const { directory, watch, schedule, action } = resolveSourceConfig(source.config);
   const folder = sourceFolderLabel(t, directory);
+  const catalogs = useCatalogs();
+  const tagCatalog = action.kind === 'tag' && !isDefaultCatalog(action.tagging.catalog) ? action.tagging.catalog : null;
+  const tagCatalogMissing = tagCatalog !== null && tagCatalog !== undefined && catalogs.isSuccess && !catalogs.data.includes(tagCatalog);
 
   return (
     <li className={classes.entry}>
@@ -109,7 +114,15 @@ function SourceEntry({ source, running, onRun, onEdit, onDelete }: SourceEntryPr
           <dl className={classes.facts}>
             <div>
               <dt>{t('sources.fact.action')}</dt>
-              <dd>{t(`jobKind.${action.kind}`)}</dd>
+              <dd>
+                {t(`jobKind.${action.kind}`)}
+                {tagCatalog === null || tagCatalog === undefined ? null : ` · ${catalogName(tagCatalog)}`}
+                {tagCatalogMissing ? (
+                  <Badge color="yellow" variant="light" size="sm" ml={6}>
+                    {t('sources.catalogMissing')}
+                  </Badge>
+                ) : null}
+              </dd>
             </div>
             <div>
               <dt>{t('sources.fact.watch')}</dt>

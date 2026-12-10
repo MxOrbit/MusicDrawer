@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/errors';
+import { createApi, MAX_ITEMS_PER_REQUEST } from '../api/client';
+import { FilesPanel } from '../features/jobs/FilesPanel';
 import { createFakeApi, makeItem, makeJob } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
@@ -26,29 +28,28 @@ describe('batch workflow', () => {
 
   it('selects every missing-tag file across pages and copies their actual paths', async () => {
     const user = userEvent.setup();
-    const items = [
-      ...Array.from({ length: MISSING_COUNT }, (_, index) => makeItem(index)),
-      ...Array.from({ length: 30 }, (_, index) => makeItem(1000 + index, { status: 'unchanged', reason: null, missing: [] })),
-    ];
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    const { itemRequests } = renderApp('/?job=job-1', {
-      jobs: [makeJob({ kind: 'rename', skipped: MISSING_COUNT, unchanged: 30, missing_tags: MISSING_COUNT })],
-      items: { 'job-1': items },
-    });
-
-    const selectMissing = await screen.findByRole('button', { name: `Select all ${MISSING_COUNT} files missing tags` });
-    await user.click(selectMissing);
-
-    expect(await screen.findByText(`${MISSING_COUNT} files selected`)).toBeInTheDocument();
-    expect(itemRequests.some((request) => request.limit === 500 && request.offset === 0 && request.reason === 'missing_tags')).toBe(true);
+    const count = MAX_ITEMS_PER_REQUEST + 1;
+    const missing = Array.from({ length: count }, (_, i) => makeItem(i, { actual_path: `Library/${i}.flac` }));
+    const other = makeItem(count, { status: 'unchanged', reason: null, missing: [] });
+    const job = makeJob({ kind: 'rename', skipped: count, unchanged: 1, missing_tags: count });
+    const { api, itemRequests } = createFakeApi({ jobs: [job], items: { [job.id]: [...missing, other] } });
+    const client = createApi();
+    client.listJobItems = api.listJobItems;
+    window.history.replaceState(null, '', '/?job=job-1');
+    render(
+      <Providers api={{ ...api, fetchAllJobItems: client.fetchAllJobItems }}>
+        <FilesPanel job={job} onJobCreated={vi.fn()} onEditFiles={vi.fn()} />
+      </Providers>,
+    );
+    await user.click(screen.getByText(`Select all ${count} files missing tags`));
+    expect(await screen.findByText(`${count} files selected`)).toBeInTheDocument();
+    const pages = itemRequests.filter((request) => request.limit === MAX_ITEMS_PER_REQUEST && request.reason === 'missing_tags');
+    expect(pages.map((request) => request.offset)).toEqual([0, MAX_ITEMS_PER_REQUEST]);
     expect(new URLSearchParams(window.location.search).get('reason')).toBe('missing_tags');
 
-    await user.click(screen.getByRole('button', { name: 'Copy selected paths' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    const copied = writeText.mock.calls[0]?.[0] as string;
-    expect(copied.split('\n')).toEqual(items.slice(0, MISSING_COUNT).map((item) => item.actual_path));
-  });
+    await user.click(screen.getByText('Copy selected paths'));
+    expect((await navigator.clipboard.readText()).split('\n')).toEqual(missing.map((item) => item.actual_path));
+  }, 15_000);
 
   it('copies all matching paths for a filter without selecting', async () => {
     const user = userEvent.setup();

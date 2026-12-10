@@ -1,0 +1,37 @@
+.panel {
+  padding: var(--mantine-spacing-md);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  background: var(--md-surface);
+}
+
+.folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.folder:hover,
+.folder:focus-visible {
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+}
+
+.fileRow {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--mantine-spacing-sm);
+}

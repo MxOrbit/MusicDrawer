@@ -1,10 +1,22 @@
 import createClient from 'openapi-fetch';
 import { apiErrorFrom } from './errors';
+import {
+  normalizeDetail,
+  normalizeFile,
+  type Catalog,
+  type RefinementEdit,
+  type RefinementFile,
+  type RefinementFolder,
+  type ReleaseDetail,
+  type ReleaseSummary,
+  type SearchKind,
+} from './refinement';
 import type { paths } from './schema';
 import type {
   DuplicateGroup,
   DuplicateMatchLevel,
   DuplicatePreview,
+  CreateJobRequest,
   Job,
   JobItem,
   ReasonCounts,
@@ -40,7 +52,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}', { params: { path: { id } }, signal }));
     },
 
-    async createJob(body: NonNullable<paths['/api/jobs']['post']['requestBody']>['content']['application/json']): Promise<Job> {
+    async createJob(body: CreateJobRequest): Promise<Job> {
       return unwrap(await client.POST('/api/jobs', { body }));
     },
 
@@ -116,6 +128,43 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async scanSource(id: string): Promise<Job> {
       return unwrap(await client.POST('/api/sources/{id}/scan', { params: { path: { id } } }));
+    },
+
+    async getRefinementFolder(path: string, signal?: AbortSignal): Promise<RefinementFolder> {
+      return unwrap(await client.GET('/api/refinement/folder', { params: { query: { path } }, signal }));
+    },
+
+    async getRefinementFile(path: string, signal?: AbortSignal): Promise<RefinementFile> {
+      return normalizeFile(unwrap(await client.GET('/api/refinement/files', { params: { query: { path } }, signal })));
+    },
+
+    /** The URL of the cover embedded in a file. It answers 404 without a cover and 409 for an outdated revision. */
+    refinementCoverUrl(path: string, revision: string): string {
+      const url = new URL('/api/refinement/cover', baseUrl);
+      url.searchParams.set('path', path);
+      url.searchParams.set('revision', revision);
+      return url.toString();
+    },
+
+    async listCatalogs(signal?: AbortSignal): Promise<Catalog[]> {
+      return unwrap(await client.GET('/api/refinement/catalogs', { signal }));
+    },
+
+    async searchReleases(
+      query: { source: Catalog; q: string; kind: SearchKind },
+      signal?: AbortSignal,
+    ): Promise<ReleaseSummary[]> {
+      return unwrap(await client.GET('/api/refinement/releases', { params: { query }, signal }));
+    },
+
+    async getRelease(source: Catalog, id: string, signal?: AbortSignal): Promise<ReleaseDetail> {
+      return normalizeDetail(
+        unwrap(await client.GET('/api/refinement/releases/{source}/{id}', { params: { path: { source, id } }, signal })),
+      );
+    },
+
+    async createRefinementJob(files: RefinementEdit[]): Promise<Job> {
+      return unwrap(await client.POST('/api/refinement/jobs', { body: { files } }));
     },
 
     async fetchAllJobItems(

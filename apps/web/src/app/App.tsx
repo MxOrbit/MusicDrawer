@@ -1,13 +1,14 @@
 import { Container, Group, Title } from '@mantine/core';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useJob } from '../features/jobs/queries';
 import { JobDetail } from '../features/jobs/JobDetail';
 import { JobStream } from '../features/jobs/JobStreams';
 import { NewJobPanel } from '../features/jobs/NewJobPanel';
 import { RecentJobs } from '../features/jobs/RecentJobs';
+import { EditTagsPage, type EditorRequest } from '../features/refinement/EditTagsPage';
 import { SourcesPanel } from '../features/sources/SourcesPanel';
-import { isJobActive } from '../api/types';
+import { isJobActive, type Job } from '../api/types';
 import classes from './App.module.css';
 import { ThemeSwitch } from './ThemeSwitch';
 import { useQueryParam, useQueryParamsUpdater } from './useQueryParam';
@@ -18,6 +19,7 @@ function SelectedJobStream({ jobId }: { jobId: string }) {
 }
 
 const SOURCES_VIEW = 'sources';
+const EDIT_VIEW = 'edit';
 
 export function App() {
   const { t } = useTranslation();
@@ -27,10 +29,33 @@ export function App() {
   const [focusJobId, setFocusJobId] = useState<string | null>(null);
   const clearFocusRequest = useCallback(() => setFocusJobId(null), []);
   const showingSources = view === SOURCES_VIEW;
+  const showingEditor = view === EDIT_VIEW;
+  const [editor, setEditor] = useState<{ key: number; request: EditorRequest } | null>(() =>
+    view === EDIT_VIEW ? { key: 1, request: { nonce: 1, paths: [] } } : null,
+  );
+
+  useEffect(() => {
+    if (showingEditor) {
+      setEditor((current) => current ?? { key: 1, request: { nonce: 1, paths: [] } });
+    }
+  }, [showingEditor]);
 
   function openJob(id: string) {
     setFocusJobId(id);
     updateParams({ job: id, view: null });
+  }
+
+  function openEditor(paths: readonly string[]) {
+    setEditor((current) => ({
+      key: current?.key ?? 1,
+      request: { nonce: (current?.request.nonce ?? 0) + 1, paths },
+    }));
+    setView(EDIT_VIEW);
+  }
+
+  function finishEditing(job: Job) {
+    setEditor(null);
+    openJob(job.id);
   }
 
   return (
@@ -48,7 +73,7 @@ export function App() {
               <button
                 type="button"
                 className={classes.navLink}
-                aria-current={showingSources ? undefined : 'page'}
+                aria-current={showingSources || showingEditor ? undefined : 'page'}
                 onClick={() => setView(null)}
               >
                 {t('nav.jobs')}
@@ -61,13 +86,31 @@ export function App() {
               >
                 {t('nav.sources')}
               </button>
+              <button
+                type="button"
+                className={classes.navLink}
+                aria-current={showingEditor ? 'page' : undefined}
+                onClick={() => (editor === null ? openEditor([]) : setView(EDIT_VIEW))}
+              >
+                {t('nav.edit')}
+              </button>
             </nav>
             <ThemeSwitch />
           </Group>
         </Container>
       </header>
       <Container size="xl" component="main" id="main" className={classes.main} tabIndex={-1}>
-        {showingSources ? (
+        {editor === null ? null : (
+          <div hidden={!showingEditor}>
+            <EditTagsPage
+              key={editor.key}
+              request={editor.request}
+              onBack={() => setView(null)}
+              onSaved={finishEditing}
+            />
+          </div>
+        )}
+        {showingEditor ? null : showingSources ? (
           <SourcesPanel onJobStarted={(job) => openJob(job.id)} />
         ) : (
           <div className={classes.layout}>
@@ -85,6 +128,7 @@ export function App() {
                     focusRequested={focusJobId === jobId}
                     onFocused={clearFocusRequest}
                     onJobCreated={(job) => openJob(job.id)}
+                    onEditFiles={openEditor}
                   />
                 </>
               )}

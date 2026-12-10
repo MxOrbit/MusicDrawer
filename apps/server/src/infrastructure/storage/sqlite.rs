@@ -35,6 +35,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         8,
         include_str!("../../../migrations/sqlite/0008_find_duplicates.sql"),
     ),
+    (
+        9,
+        include_str!("../../../migrations/sqlite/0009_refine.sql"),
+    ),
 ];
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";

@@ -106,3 +106,5 @@ jobs:
           docker exec "$container" sh -ec 'test "$(id -u)" -eq 10001 && test -w /data && test -s /data/musicdrawer.db'
           docker exec "$container" fpcalc -version
           python3 scripts/ci-duplicates.py verify "http://$address"
+      - name: Verify packaged AcoustID tagging
+        run: python3 scripts/ci-acoustid.py musicdrawer:ci "$RUNNER_TEMP/musicdrawer-music/original.wav"

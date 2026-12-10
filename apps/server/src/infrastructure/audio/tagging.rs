@@ -26,6 +26,11 @@ use crate::domain::media::Media;
 use crate::domain::tagging::{SearchHints, TagValues};
 use crate::infrastructure::filesystem::{DirectoryId, FileIdentity, PinnedDirectory, open_parent};
 
+mod manual;
+pub use manual::{inspect_edit, plan_edit, read_cover};
+
+const COVER_BYTES: usize = 5 * 1024 * 1024;
+
 #[derive(Debug)]
 pub enum Plan {
     Done(JobItem),
@@ -81,6 +86,8 @@ pub struct TagIntent {
     values: Box<TagValues>,
     phase: Phase,
     overwrite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<Box<crate::domain::refinement::TagPatch>>,
 }
 
 impl TagIntent {
@@ -105,6 +112,34 @@ fn parse(file: &File, path: &str) -> Result<TaggedFile> {
         "unsupported music format"
     );
     Ok(probe.read()?)
+}
+
+fn read_id3(file: &File, container: FileType) -> Result<Id3v2Tag> {
+    let mut file = file;
+    file.rewind()?;
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+    Ok(match container {
+        FileType::Mpeg => lofty::mpeg::MpegFile::read_from(&mut file, options)?.remove_id3v2(),
+        FileType::Wav => lofty::iff::wav::WavFile::read_from(&mut file, options)?.remove_id3v2(),
+        _ => anyhow::bail!("unexpected ID3 container"),
+    }
+    .unwrap_or_default())
+}
+
+fn read_vorbis(file: &File, container: FileType) -> Result<lofty::ogg::VorbisComments> {
+    use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
+    let mut file = file;
+    file.rewind()?;
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+    Ok(match container {
+        FileType::Flac => lofty::flac::FlacFile::read_from(&mut file, options)?
+            .remove_vorbis_comments()
+            .unwrap_or_default(),
+        FileType::Vorbis => VorbisFile::read_from(&mut file, options)?.remove_vorbis_comments(),
+        FileType::Opus => OpusFile::read_from(&mut file, options)?.remove_vorbis_comments(),
+        FileType::Speex => SpeexFile::read_from(&mut file, options)?.remove_vorbis_comments(),
+        _ => anyhow::bail!("unexpected Vorbis comments container"),
+    })
 }
 
 fn tags(file: &TaggedFile) -> impl Iterator<Item = &Tag> + Clone {
@@ -352,17 +387,7 @@ impl Edit {
         if self.tag.tag_type() == TagType::Id3v2 {
             // Patch native frames so frames with no generic round-trip (including
             // unrecognized TXXX keys) survive other edits.
-            let options_read = ParseOptions::new().parsing_mode(ParsingMode::Strict);
-            let mut native = match original.file_type() {
-                FileType::Mpeg => {
-                    lofty::mpeg::MpegFile::read_from(file, options_read)?.remove_id3v2()
-                }
-                FileType::Wav => {
-                    lofty::iff::wav::WavFile::read_from(file, options_read)?.remove_id3v2()
-                }
-                _ => anyhow::bail!("unexpected ID3 container"),
-            }
-            .unwrap_or_default();
+            let mut native = read_id3(file, original.file_type())?;
             let old = original.primary_tag();
             let changed = |key| {
                 old.into_iter()
@@ -434,18 +459,8 @@ impl Edit {
             file.rewind()?;
             native.save_to(file, options)?;
         } else if self.tag.tag_type() == TagType::VorbisComments {
-            use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
             use lofty::tag::{MergeTag, SplitTag};
-            let opts = ParseOptions::new().parsing_mode(ParsingMode::Strict);
-            let comments = match original.file_type() {
-                FileType::Flac => lofty::flac::FlacFile::read_from(file, opts)?
-                    .remove_vorbis_comments()
-                    .unwrap_or_default(),
-                FileType::Vorbis => VorbisFile::read_from(file, opts)?.remove_vorbis_comments(),
-                FileType::Opus => OpusFile::read_from(file, opts)?.remove_vorbis_comments(),
-                FileType::Speex => SpeexFile::read_from(file, opts)?.remove_vorbis_comments(),
-                _ => anyhow::bail!("unexpected Vorbis comments container"),
-            };
+            let comments = read_vorbis(file, original.file_type())?;
             let (remainder, _) = comments.split_tag();
             file.rewind()?;
             remainder.merge_tag(self.tag).save_to(file, options)?;
@@ -477,7 +492,7 @@ pub fn plan(
         values
             .artwork
             .as_ref()
-            .is_none_or(|a| a.data.len() <= 5 * 1024 * 1024),
+            .is_none_or(|a| a.data.len() <= COVER_BYTES),
         "cover exceeds 5 MiB"
     );
     let timestamp = change_time(&source)?;
@@ -519,6 +534,7 @@ pub fn plan(
         values: Box::new(values),
         phase: Phase::Planned,
         overwrite,
+        patch: None,
     }))
 }
 
@@ -610,7 +626,12 @@ fn copy_security(source: &File, temp: &File) -> Result<()> {
     Ok(())
 }
 
-fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) -> Result<bool> {
+fn stage_provider(
+    source: &mut File,
+    temp: &mut File,
+    intent: &TagIntent,
+    sidecar: bool,
+) -> Result<bool> {
     let tagged = parse(source, &intent.path)?;
     let edit = Edit::build(&tagged, &intent.values, intent.overwrite, sidecar);
     if !edit.changed {
@@ -668,6 +689,17 @@ fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) 
                     && (actual.tag_type() == TagType::Mp4Ilst || p.pic_type() == q.pic_type()))),
         "pictures did not round-trip"
     );
+    Ok(true)
+}
+
+fn stage(source: &mut File, temp: &mut File, intent: &TagIntent, sidecar: bool) -> Result<bool> {
+    let changed = match &intent.patch {
+        Some(patch) => manual::stage(source, temp, &intent.path, patch)?,
+        None => stage_provider(source, temp, intent, sidecar)?,
+    };
+    if !changed {
+        return Ok(false);
+    }
     copy_permissions(source, temp)?;
     copy_security(source, temp)?;
     let a = source.metadata()?;
@@ -822,7 +854,7 @@ fn advance_with(
                     }
                     return Ok(conflict());
                 }
-                let sidecar = lrc_bytes(&dir, name)?.is_some();
+                let sidecar = intent.patch.is_none() && lrc_bytes(&dir, name)?.is_some();
                 temp.set_len(0)?;
                 match stage(&mut source, &mut temp, intent, sidecar) {
                     Ok(true) => {}
@@ -847,6 +879,7 @@ fn advance_with(
                         .then_some(sidecar),
                 };
                 next.values = Box::default();
+                next.patch = None;
                 Ok(Step::Checkpoint(next))
             }
             Phase::Ready {

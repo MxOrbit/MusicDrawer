@@ -1,5 +1,5 @@
 import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
+import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconEdit, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
@@ -48,9 +48,10 @@ function matchingCountFor(job: Job, reason: string, reasonCounts: ReasonCounts |
 interface FilesPanelProps {
   job: Job;
   onJobCreated: (job: Job) => void;
+  onEditFiles: (paths: string[]) => void;
 }
 
-export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
+export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const api = useApi();
@@ -268,6 +269,15 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
           <Button
             size="compact-sm"
             variant="light"
+            leftSection={<IconEdit size={14} aria-hidden />}
+            disabled={busy || selection.size === 0}
+            onClick={() => onEditFiles(selectedCurrentPaths(selection))}
+          >
+            {t('refinement.editSelected', { count: selection.size })}
+          </Button>
+          <Button
+            size="compact-sm"
+            variant="light"
             leftSection={<IconTag size={14} aria-hidden />}
             disabled={bulkDisabled || taggableSelectionCount === 0}
             onClick={tagSelected}
@@ -344,6 +354,7 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
         selection={selection}
         onToggle={(item) => toggle(item)}
         onRangeSelect={addMany}
+        onEdit={(item) => onEditFiles([currentPath(item)])}
       />
       <TagFilesModal
         source={job}

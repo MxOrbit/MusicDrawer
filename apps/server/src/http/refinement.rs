@@ -1,0 +1,214 @@
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
+    http::{StatusCode, header},
+    response::IntoResponse,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use utoipa::{IntoParams, ToSchema};
+
+use crate::{
+    application::{Application, RefinementError},
+    domain::{
+        jobs::Job,
+        refinement::{
+            Catalog, CatalogAccessError, RefinementEdit, RefinementFile, RefinementFolder,
+            ReleaseDetail, ReleaseSummary, SearchKind,
+        },
+    },
+};
+
+use super::{ApiError, DirectoryQuery, ErrorBody, internal};
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct FileQuery {
+    /// Path relative to the configured music root.
+    path: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct CoverQuery {
+    /// Path relative to the configured music root.
+    path: String,
+    /// Opaque revision returned by the file endpoint.
+    revision: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct SearchQuery {
+    source: Catalog,
+    q: String,
+    kind: SearchKind,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateRefinementJob {
+    #[schema(min_items = 1)]
+    files: Vec<RefinementEdit>,
+}
+
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+struct CoverImage(Vec<u8>);
+
+impl IntoResponse for CoverImage {
+    fn into_response(self) -> axum::response::Response {
+        self.0.into_response()
+    }
+}
+
+pub(super) fn routes() -> Router<Application> {
+    Router::new()
+        .route("/refinement/folder", get(folder))
+        .route("/refinement/files", get(file))
+        .route("/refinement/cover", get(cover))
+        .route("/refinement/catalogs", get(catalogs))
+        .route("/refinement/releases", get(search_releases))
+        .route("/refinement/releases/{source}/{id}", get(release_detail))
+        .route("/refinement/jobs", post(create_job))
+}
+
+/// List immediate children of a music folder. An empty path selects the music root.
+#[utoipa::path(get, path="/api/refinement/folder", operation_id="get_refinement_folder",
+    params(DirectoryQuery), responses(
+    (status=200, body=RefinementFolder), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody)))]
+pub(super) async fn folder(
+    State(app): State<Application>,
+    query: Result<Query<DirectoryQuery>, QueryRejection>,
+) -> Result<Json<RefinementFolder>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid())?;
+    app.refinement_folder(&query.path)
+        .await
+        .map(Json)
+        .map_err(error)
+}
+
+#[utoipa::path(get, path="/api/refinement/files", operation_id="get_refinement_file",
+    params(FileQuery), responses(
+    (status=200, body=RefinementFile), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn file(
+    State(app): State<Application>,
+    query: Result<Query<FileQuery>, QueryRejection>,
+) -> Result<Json<RefinementFile>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid())?;
+    app.refinement_file(&query.path)
+        .await
+        .map(Json)
+        .map_err(error)
+}
+
+#[utoipa::path(get, path="/api/refinement/cover", operation_id="get_refinement_cover",
+    params(CoverQuery), responses(
+    (status=200, description="Embedded cover image bytes", body=inline(CoverImage),
+        content_type="image/*", headers(("Cache-Control" = String), ("X-Content-Type-Options" = String))),
+    (status=400, body=ErrorBody), (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn cover(
+    State(app): State<Application>,
+    query: Result<Query<CoverQuery>, QueryRejection>,
+) -> impl IntoResponse {
+    let response: Result<_, ApiError> = async {
+        let Query(query) = query.map_err(|_| invalid())?;
+        let cover = app
+            .refinement_cover(&query.path, &query.revision)
+            .await
+            .map_err(error)?;
+        Ok(([(header::CONTENT_TYPE, cover.mime)], CoverImage(cover.data)))
+    }
+    .await;
+    (
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        response,
+    )
+}
+
+#[utoipa::path(get, path="/api/refinement/catalogs", operation_id="list_refinement_catalogs",
+    responses((status=200, body=Vec<Catalog>)))]
+pub(super) async fn catalogs(State(app): State<Application>) -> Json<Vec<Catalog>> {
+    Json(app.catalogs())
+}
+
+#[utoipa::path(get, path="/api/refinement/releases", operation_id="search_refinement_releases",
+    params(SearchQuery), responses(
+    (status=200, body=Vec<ReleaseSummary>), (status=400, body=ErrorBody),
+    (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn search_releases(
+    State(app): State<Application>,
+    query: Result<Query<SearchQuery>, QueryRejection>,
+) -> Result<Json<Vec<ReleaseSummary>>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid())?;
+    app.search_releases(query.source, query.kind, &query.q)
+        .await
+        .map(Json)
+        .map_err(error)
+}
+
+#[utoipa::path(get, path="/api/refinement/releases/{source}/{id}", operation_id="get_refinement_release",
+    params(("source"=Catalog, Path), ("id"=String, Path)), responses(
+    (status=200, body=ReleaseDetail), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn release_detail(
+    State(app): State<Application>,
+    path: Result<Path<(Catalog, String)>, PathRejection>,
+) -> Result<Json<ReleaseDetail>, ApiError> {
+    let Path((source, id)) = path.map_err(|_| invalid())?;
+    app.release_detail(source, &id)
+        .await
+        .map(Json)
+        .map_err(error)
+}
+
+/// Submit a durable refinement job. Revisions are checked for each file during execution.
+#[utoipa::path(post, path="/api/refinement/jobs", operation_id="create_refinement_job",
+    request_body=CreateRefinementJob, responses(
+    (status=202, body=Job), (status=400, body=ErrorBody)))]
+pub(super) async fn create_job(
+    State(app): State<Application>,
+    input: Result<Json<CreateRefinementJob>, JsonRejection>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let Json(input) = input.map_err(|_| invalid())?;
+    let job = app.submit_refinement(input.files).await.map_err(error)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn invalid() -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, "invalid_refinement")
+}
+
+fn error(err: anyhow::Error) -> ApiError {
+    match err.downcast_ref::<RefinementError>() {
+        Some(RefinementError::Invalid) => invalid(),
+        Some(RefinementError::FileUnavailable) => {
+            ApiError(StatusCode::NOT_FOUND, "refinement_file_unavailable")
+        }
+        Some(RefinementError::Changed) => ApiError(StatusCode::CONFLICT, "refinement_changed"),
+        Some(RefinementError::CatalogUnavailable) => {
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
+        }
+        Some(RefinementError::CatalogFailed) => ApiError(StatusCode::BAD_GATEWAY, "catalog_failed"),
+        Some(RefinementError::CatalogAccess(error)) => ApiError(
+            match error {
+                CatalogAccessError::VerificationRequired => StatusCode::SERVICE_UNAVAILABLE,
+                CatalogAccessError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            },
+            error.code(),
+        ),
+        Some(RefinementError::ReleaseNotFound) => {
+            ApiError(StatusCode::NOT_FOUND, "release_not_found")
+        }
+        Some(RefinementError::CoverNotFound) => ApiError(StatusCode::NOT_FOUND, "cover_not_found"),
+        None => internal(err),
+    }
+}

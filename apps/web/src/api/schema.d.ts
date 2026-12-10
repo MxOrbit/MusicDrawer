@@ -29,6 +29,7 @@ export interface paths {
         };
         get: operations["jobs"];
         put?: never;
+        /** Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`. */
         post: operations["create_job"];
         delete?: never;
         options?: never;
@@ -164,6 +165,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/refinement/catalogs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_refinement_catalogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_refinement_cover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_refinement_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List immediate children of a music folder. An empty path selects the music root. */
+        get: operations["get_refinement_folder"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit a durable refinement job. Revisions are checked for each file during execution. */
+        post: operations["create_refinement_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["search_refinement_releases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/releases/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_refinement_release"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources": {
         parameters: {
             query?: never;
@@ -234,6 +349,8 @@ export interface components {
             filename_template?: string | null;
             include_album_tracks?: boolean;
         };
+        /** @enum {string} */
+        Catalog: "musicbrainz" | "discogs" | "qqmusic" | "netease" | "kugou" | "migu" | "kuwo";
         CreateJob: {
             archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
@@ -244,6 +361,9 @@ export interface components {
             options?: components["schemas"]["RenameOptions"];
             selection?: null | components["schemas"]["TagSelection"];
             tagging?: null | components["schemas"]["TaggingOptions"];
+        };
+        CreateRefinementJob: {
+            files: components["schemas"]["RefinementEdit"][];
         };
         DailySchedule: {
             enabled: boolean;
@@ -310,6 +430,23 @@ export interface components {
         };
         /** @enum {string} */
         DuplicateState: "open" | "kept" | "deleting" | "resolved" | "conflict";
+        /** @enum {string} */
+        EditField: "title" | "artist" | "album" | "album_artist" | "date" | "recording_id" | "release_id" | "lyrics" | "track" | "disc";
+        EditableTags: {
+            album?: string | null;
+            album_artist?: string | null;
+            artist?: string | null;
+            date?: string | null;
+            /** Format: int32 */
+            disc?: number | null;
+            /** @description Embedded lyrics. An adjacent LRC is a separate file. */
+            lyrics?: string | null;
+            recording_id?: string | null;
+            release_id?: string | null;
+            title?: string | null;
+            /** Format: int32 */
+            track?: number | null;
+        };
         ErrorBody: {
             code: string;
         };
@@ -363,7 +500,7 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "archive_tracks" | "archive_albums" | "group_albums";
+        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums";
         JobOrigin: {
             source_id: string;
             trigger: components["schemas"]["Trigger"];
@@ -394,10 +531,45 @@ export interface components {
         PreviewSelection: {
             paths: string[];
         };
+        RefinementEdit: {
+            clear?: components["schemas"]["EditField"][];
+            path: string;
+            revision: string;
+            set?: components["schemas"]["EditableTags"];
+        };
+        RefinementFile: {
+            has_cover: boolean;
+            /** Format: int64 */
+            lyrics_bytes?: number | null;
+            path: string;
+            /** @description Opaque version of the inspected local file. Submit it with an edit. */
+            revision: string;
+            tags: components["schemas"]["EditableTags"];
+        };
+        RefinementFolder: {
+            directories: string[];
+            files: string[];
+        };
+        ReleaseDetail: {
+            release: components["schemas"]["ReleaseSummary"];
+            tracks: components["schemas"]["EditableTags"][];
+        };
+        ReleaseSummary: {
+            artist?: string | null;
+            catalog_number?: string | null;
+            country?: string | null;
+            date?: string | null;
+            format?: string | null;
+            id: string;
+            source: components["schemas"]["Catalog"];
+            title: string;
+        };
         RenameOptions: {
             album_template: string;
             loose_template: string;
         };
+        /** @enum {string} */
+        SearchKind: "album" | "track";
         Source: {
             config: components["schemas"]["SourceConfig"];
             id: string;
@@ -445,10 +617,11 @@ export interface components {
             mode: "missing_tags";
         };
         TaggingOptions: {
-            /** @default strict */
-            match_mode: components["schemas"]["MatchMode"];
-            /** @default false */
-            overwrite: boolean;
+            catalog?: null | components["schemas"]["Catalog"];
+            /** @description Defaults to strict matching. */
+            match_mode?: components["schemas"]["MatchMode"];
+            /** @description Defaults to filling missing tags only. */
+            overwrite?: boolean;
         };
         /** @enum {string} */
         Trigger: "manual" | "watch" | "schedule";
@@ -531,6 +704,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -867,6 +1048,307 @@ export interface operations {
             };
         };
     };
+    list_refinement_catalogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"][];
+                };
+            };
+        };
+    };
+    get_refinement_cover: {
+        parameters: {
+            query: {
+                /** @description Path relative to the configured music root. */
+                path: string;
+                /** @description Opaque revision returned by the file endpoint. */
+                revision: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Embedded cover image bytes */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_refinement_file: {
+        parameters: {
+            query: {
+                /** @description Path relative to the configured music root. */
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefinementFile"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_refinement_folder: {
+        parameters: {
+            query?: {
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefinementFolder"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_refinement_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRefinementJob"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    search_refinement_releases: {
+        parameters: {
+            query: {
+                source: components["schemas"]["Catalog"];
+                q: string;
+                kind: components["schemas"]["SearchKind"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseSummary"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_refinement_release: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source: components["schemas"]["Catalog"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseDetail"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: never;
@@ -908,6 +1390,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -957,6 +1447,14 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1030,6 +1528,14 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

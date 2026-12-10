@@ -33,7 +33,7 @@ pub(super) async fn list(State(app): State<Application>) -> Result<Json<Vec<Sour
 }
 
 #[utoipa::path(post, path="/api/sources", request_body=SourceConfig, responses(
-    (status=201, body=Source), (status=400, body=ErrorBody)))]
+    (status=201, body=Source), (status=400, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn create(
     State(app): State<Application>,
     input: Result<Json<SourceConfig>, JsonRejection>,
@@ -56,7 +56,7 @@ pub(super) async fn create(
 
 #[utoipa::path(put, path="/api/sources/{id}", params(("id"=String, Path)), request_body=SourceConfig, responses(
     (status=200, body=Source), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
-    (status=409, body=ErrorBody)))]
+    (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn update(
     State(app): State<Application>,
     Path(id): Path<String>,
@@ -93,7 +93,7 @@ pub(super) async fn delete(
 
 #[utoipa::path(post, path="/api/sources/{id}/scan", params(("id"=String, Path)), responses(
     (status=202, body=Job), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
-    (status=409, body=ErrorBody)))]
+    (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn scan(
     State(app): State<Application>,
     Path(id): Path<String>,
@@ -160,7 +160,8 @@ async fn validate_directories_and_action(
 ) -> Result<(), ApiError> {
     require_directory(app, &config.directory).await?;
     match &config.action {
-        SourceAction::Scan | SourceAction::Tag { .. } => Ok(()),
+        SourceAction::Scan => Ok(()),
+        SourceAction::Tag { tagging } => super::validate_catalog(app, tagging),
         SourceAction::Rename { options } => validate_rename_options(options),
         SourceAction::ArchiveTracks { archive } => validate_archive(app, archive).await,
         SourceAction::GroupAlbums { group_albums } => {

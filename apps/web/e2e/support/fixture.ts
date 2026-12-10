@@ -67,6 +67,18 @@ export const ALBUM_ARCHIVE_FIXTURE = {
   companions: ['cover.jpg', 'booklet.pdf'],
 } as const;
 
+/** Folders only the tag editor specs use. */
+export const EDITOR_FIXTURE = {
+  /** Four files: two with titles the catalog knows, one without a title and one the catalog does not list. */
+  studio: 'Studio',
+  studioFiles: ['studio-1.wav', 'studio-2.wav', 'studio-3.wav', 'studio-4.wav'],
+  /** Two fully tagged files for editing single fields. */
+  bench: 'Workbench',
+  benchFiles: ['bench-a.wav', 'bench-b.wav'],
+  benchArtist: 'Bench Artist',
+  benchAlbum: 'Bench Album',
+} as const;
+
 /** A folder only the duplicates spec uses. It holds three copies of one recording and an unrelated track. */
 export const DUPLICATE_FIXTURE = {
   directory: 'Echoes',
@@ -113,7 +125,7 @@ function syncsafe(value: number): Buffer {
 
 export interface WavTags {
   artist: string;
-  title: string;
+  title?: string;
   album?: string;
   albumArtist?: string;
   track?: number;
@@ -123,7 +135,7 @@ export interface WavTags {
 function id3Chunk(tags: WavTags): Buffer {
   const frames = Buffer.concat([
     id3TextFrame('TPE1', tags.artist),
-    id3TextFrame('TIT2', tags.title),
+    ...(tags.title === undefined ? [] : [id3TextFrame('TIT2', tags.title)]),
     ...(tags.album === undefined ? [] : [id3TextFrame('TALB', tags.album)]),
     ...(tags.albumArtist === undefined ? [] : [id3TextFrame('TPE2', tags.albumArtist)]),
     ...(tags.track === undefined ? [] : [id3TextFrame('TRCK', String(tags.track))]),
@@ -185,6 +197,7 @@ export function writeFixtureLibrary(musicRoot: string): void {
   writeGroupAlbumsFixture(musicRoot);
   writeAlbumArchiveFixture(musicRoot);
   writeDuplicateFixture(musicRoot);
+  writeEditorFixture(musicRoot);
   const intake = join(musicRoot, SOURCE_FIXTURE.directory);
   mkdirSync(intake, { recursive: true });
   for (let index = 0; index < SOURCE_FIXTURE.files; index += 1) {
@@ -193,6 +206,26 @@ export function writeFixtureLibrary(musicRoot: string): void {
   for (let index = 0; index < BROKEN_FILES; index += 1) {
     writeFileSync(join(inbox, `broken-${index}.mp3`), 'not audio');
   }
+}
+
+function writeEditorFixture(musicRoot: string): void {
+  const { studio, studioFiles, bench, benchFiles, benchArtist, benchAlbum } = EDITOR_FIXTURE;
+  const studioFolder = join(musicRoot, studio);
+  mkdirSync(studioFolder, { recursive: true });
+  const [first, second, third, fourth] = studioFiles;
+  writeFileSync(join(studioFolder, first), wavFile({ artist: FIXTURE_ARTIST, title: 'Alpha', album: FIXTURE_ALBUM }, SINGLE_DURATION_MS));
+  writeFileSync(join(studioFolder, second), wavFile({ artist: FIXTURE_ARTIST, title: 'Beta' }, SINGLE_DURATION_MS));
+  writeFileSync(join(studioFolder, third), wavFile({ artist: FIXTURE_ARTIST, track: 3 }, SINGLE_DURATION_MS));
+  writeFileSync(join(studioFolder, fourth), wavFile({ artist: FIXTURE_ARTIST, title: 'Unlisted' }, SINGLE_DURATION_MS));
+
+  const benchFolder = join(musicRoot, bench);
+  mkdirSync(benchFolder, { recursive: true });
+  benchFiles.forEach((file, index) => {
+    writeFileSync(
+      join(benchFolder, file),
+      wavFile({ artist: benchArtist, title: `Bench ${index + 1}`, album: benchAlbum, track: index + 1 }),
+    );
+  });
 }
 
 function writeDuplicateFixture(musicRoot: string): void {

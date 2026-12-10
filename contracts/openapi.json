@@ -69,6 +69,7 @@
       },
       "post": {
         "tags": [],
+        "summary": "Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.",
         "operationId": "create_job",
         "requestBody": {
           "content": {
@@ -92,6 +93,16 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -628,6 +639,442 @@
         }
       }
     },
+    "/api/refinement/catalogs": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "list_refinement_catalogs",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Catalog"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/cover": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "get_refinement_cover",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the configured music root.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "description": "Opaque revision returned by the file endpoint.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Embedded cover image bytes",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/files": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "get_refinement_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path relative to the configured music root.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefinementFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/folder": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "summary": "List immediate children of a music folder. An empty path selects the music root.",
+        "operationId": "get_refinement_folder",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefinementFolder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/jobs": {
+      "post": {
+        "tags": [
+          "refinement"
+        ],
+        "summary": "Submit a durable refinement job. Revisions are checked for each file during execution.",
+        "operationId": "create_refinement_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRefinementJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/releases": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "search_refinement_releases",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Catalog"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SearchKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseSummary"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/releases/{source}/{id}": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "get_refinement_release",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Catalog"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sources": {
       "get": {
         "tags": [
@@ -677,6 +1124,16 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -747,6 +1204,16 @@
             }
           },
           "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -846,6 +1313,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -897,6 +1374,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "Catalog": {
+        "type": "string",
+        "enum": [
+          "musicbrainz",
+          "discogs",
+          "qqmusic",
+          "netease",
+          "kugou",
+          "migu",
+          "kuwo"
+        ]
       },
       "CreateJob": {
         "type": "object",
@@ -975,6 +1464,22 @@
                 "$ref": "#/components/schemas/TaggingOptions"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRefinementJob": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefinementEdit"
+            },
+            "minItems": 1
           }
         },
         "additionalProperties": false
@@ -1237,6 +1742,92 @@
           "conflict"
         ]
       },
+      "EditField": {
+        "type": "string",
+        "enum": [
+          "title",
+          "artist",
+          "album",
+          "album_artist",
+          "date",
+          "recording_id",
+          "release_id",
+          "lyrics",
+          "track",
+          "disc"
+        ]
+      },
+      "EditableTags": {
+        "type": "object",
+        "properties": {
+          "album": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disc": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "lyrics": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Embedded lyrics. An adjacent LRC is a separate file."
+          },
+          "recording_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -1454,6 +2045,7 @@
           "find_duplicates",
           "rename",
           "tag",
+          "refine",
           "archive_tracks",
           "archive_albums",
           "group_albums"
@@ -1579,6 +2171,151 @@
         },
         "additionalProperties": false
       },
+      "RefinementEdit": {
+        "type": "object",
+        "required": [
+          "path",
+          "revision"
+        ],
+        "properties": {
+          "clear": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditField"
+            }
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "set": {
+            "$ref": "#/components/schemas/EditableTags"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RefinementFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "revision",
+          "tags",
+          "has_cover"
+        ],
+        "properties": {
+          "has_cover": {
+            "type": "boolean"
+          },
+          "lyrics_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Opaque version of the inspected local file. Submit it with an edit."
+          },
+          "tags": {
+            "$ref": "#/components/schemas/EditableTags"
+          }
+        }
+      },
+      "RefinementFolder": {
+        "type": "object",
+        "required": [
+          "directories",
+          "files"
+        ],
+        "properties": {
+          "directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ReleaseDetail": {
+        "type": "object",
+        "required": [
+          "release",
+          "tracks"
+        ],
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/ReleaseSummary"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditableTags"
+            }
+          }
+        }
+      },
+      "ReleaseSummary": {
+        "type": "object",
+        "required": [
+          "source",
+          "id",
+          "title"
+        ],
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Catalog"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "RenameOptions": {
         "type": "object",
         "required": [
@@ -1594,6 +2331,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "SearchKind": {
+        "type": "string",
+        "enum": [
+          "album",
+          "track"
+        ]
       },
       "Source": {
         "type": "object",
@@ -1798,17 +2542,24 @@
       "TaggingOptions": {
         "type": "object",
         "properties": {
-          "match_mode": {
+          "catalog": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/MatchMode"
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Catalog",
+                "description": "Metadata source. Defaults to MusicBrainz."
               }
-            ],
-            "default": "strict"
+            ]
+          },
+          "match_mode": {
+            "$ref": "#/components/schemas/MatchMode",
+            "description": "Defaults to strict matching."
           },
           "overwrite": {
             "type": "boolean",
-            "default": false
+            "description": "Defaults to filling missing tags only."
           }
         }
       },

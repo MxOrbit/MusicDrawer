@@ -1,0 +1,22 @@
+.scroller {
+  overflow-y: auto;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-surface);
+}
+
+.list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--md-rule);
+}

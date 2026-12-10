@@ -1,0 +1,44 @@
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--mantine-spacing-sm);
+  align-items: end;
+}
+
+.query {
+  grid-column: 1 / -1;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--md-rule);
+}
+
+.result[data-selected] {
+  background: light-dark(var(--mantine-color-vermilion-0), var(--mantine-color-dark-6));
+}
+
+.resultText {
+  min-width: 0;
+}
+
+.detail {
+  padding-top: var(--mantine-spacing-sm);
+  border-top: 1px solid var(--md-rule);
+}

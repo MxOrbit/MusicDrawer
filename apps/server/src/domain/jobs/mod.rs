@@ -11,6 +11,7 @@ pub enum JobKind {
     FindDuplicates,
     Rename,
     Tag,
+    Refine,
     ArchiveTracks,
     ArchiveAlbums,
     GroupAlbums,

@@ -1,5 +1,5 @@
-import { Alert, Button, Checkbox, Group, Loader, Text } from '@mantine/core';
-import { IconArrowBackUp } from '@tabler/icons-react';
+import { ActionIcon, Alert, Button, Checkbox, Group, Loader, Text } from '@mantine/core';
+import { IconArrowBackUp, IconEdit } from '@tabler/icons-react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -21,9 +21,10 @@ interface ItemListProps {
   selection: Selection;
   onToggle: (item: JobItem) => void;
   onRangeSelect: (items: JobItem[]) => void;
+  onEdit: (item: JobItem) => void;
 }
 
-export function ItemList({ job, reason, selection, onToggle, onRangeSelect }: ItemListProps) {
+export function ItemList({ job, reason, selection, onToggle, onRangeSelect, onEdit }: ItemListProps) {
   const { t } = useTranslation();
   const query = useJobItems(job.id, reason);
   const items = useMemo(() => (query.data?.pages ?? []).flat(), [query.data]);
@@ -117,6 +118,7 @@ export function ItemList({ job, reason, selection, onToggle, onRangeSelect }: It
                 kind={job.kind}
                 selected={selection.has(item.path)}
                 onToggle={(shiftKey) => handleToggle(virtualRow.index, shiftKey)}
+                onEdit={() => onEdit(item)}
               />
             </div>
           );
@@ -138,9 +140,10 @@ interface ItemRowProps {
   kind: JobKind;
   selected: boolean;
   onToggle: (shiftKey: boolean) => void;
+  onEdit: () => void;
 }
 
-function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
+function ItemRow({ item, kind, selected, onToggle, onEdit }: ItemRowProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const original = splitFilePath(item.path);
@@ -205,7 +208,19 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
         ))}
       </div>
       <div className={classes.outcome}>
-        <ItemStatusBadge status={item.status} kind={kind} />
+        <Group gap={4} wrap="nowrap">
+          <ItemStatusBadge status={item.status} kind={kind} />
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            onClick={onEdit}
+            aria-label={t('refinement.editFile', { name: current.name })}
+            title={t('refinement.editFile', { name: current.name })}
+          >
+            <IconEdit size={14} aria-hidden />
+          </ActionIcon>
+        </Group>
         {item.reason ? <span className={classes.reason}>{reasonLabel(t, item.reason)}</span> : null}
         {item.missing.length > 0 ? (
           <span className={classes.missing}>

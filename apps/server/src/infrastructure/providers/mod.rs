@@ -1,5 +1,13 @@
+pub mod acoustid;
+mod catalog;
+mod discogs;
 mod http;
+mod kugou;
+mod kuwo;
+mod migu;
 mod musicbrainz;
+mod netease;
+mod qqmusic;
 
 use anyhow::{Context, Result};
 use reqwest::Url;
@@ -9,13 +17,21 @@ use uuid::Uuid;
 use crate::domain::tagging::{Artwork, MatchCriteria, MatchMode, SearchHints, TagValues, text};
 
 use self::http::{Http, Service, endpoint};
+pub use self::kugou::DEFAULT_KUGOU;
+pub use self::kuwo::DEFAULT_KUWO;
+pub use self::migu::DEFAULT_MIGU;
+pub use self::netease::DEFAULT_NETEASE as NETEASE;
+pub use self::qqmusic::DEFAULT_QQMUSIC;
 
 pub const DEFAULT_MUSICBRAINZ: &str = "https://musicbrainz.org";
 pub const DEFAULT_COVER_ART: &str = "https://coverartarchive.org";
 pub const DEFAULT_LRCLIB: &str = "https://lrclib.net";
+pub const DEFAULT_DISCOGS: &str = "https://api.discogs.com";
+pub const DEFAULT_ACOUSTID: &str = "https://api.acoustid.org";
 
 const ART_BYTES: usize = 5 * 1024 * 1024;
 const LYRICS_BYTES: usize = 256 * 1024;
+const QQMUSIC_COVER_ORIGIN: &str = "https://y.gtimg.cn";
 
 #[derive(Clone)]
 pub struct Providers {
@@ -23,6 +39,14 @@ pub struct Providers {
     musicbrainz: Url,
     cover_art: Url,
     lrclib: Url,
+    discogs: Option<discogs::Discogs>,
+    qqmusic: qqmusic::QqMusic,
+    qqmusic_cover_origin: Url,
+    netease: netease::NetEase,
+    kugou: kugou::Kugou,
+    migu: migu::Migu,
+    kuwo: kuwo::Kuwo,
+    pub(crate) acoustid: Option<acoustid::AcoustId>,
 }
 
 impl Providers {
@@ -37,7 +61,56 @@ impl Providers {
             musicbrainz: endpoint(musicbrainz).context("invalid MusicBrainz origin")?,
             cover_art: endpoint(cover_art).context("invalid Cover Art Archive origin")?,
             lrclib: endpoint(lrclib).context("invalid LRCLIB origin")?,
+            discogs: None,
+            qqmusic: qqmusic::QqMusic::new(DEFAULT_QQMUSIC)?,
+            qqmusic_cover_origin: endpoint(QQMUSIC_COVER_ORIGIN)?,
+            netease: netease::NetEase::new(NETEASE)?,
+            kugou: kugou::Kugou::new(DEFAULT_KUGOU)?,
+            migu: migu::Migu::new(DEFAULT_MIGU)?,
+            kuwo: kuwo::Kuwo::new(DEFAULT_KUWO)?,
+            acoustid: None,
         })
+    }
+
+    pub fn with_discogs(mut self, base: &str, token: String) -> Result<Self> {
+        self.discogs = Some(discogs::Discogs::new(base, token)?);
+        Ok(self)
+    }
+
+    pub fn with_acoustid(mut self, base: &str, key: String) -> Result<Self> {
+        self.acoustid = Some(acoustid::AcoustId::new(base, key)?);
+        Ok(self)
+    }
+
+    pub fn with_qqmusic(mut self, base: &str) -> Result<Self> {
+        self.qqmusic = qqmusic::QqMusic::new(base)?;
+        let origin = endpoint(base)?;
+        self.qqmusic_cover_origin = if origin == endpoint(DEFAULT_QQMUSIC)? {
+            endpoint(QQMUSIC_COVER_ORIGIN)?
+        } else {
+            origin
+        };
+        Ok(self)
+    }
+
+    pub fn with_netease(mut self, base: &str) -> Result<Self> {
+        self.netease = netease::NetEase::new(base)?;
+        Ok(self)
+    }
+
+    pub fn with_kugou(mut self, base: &str) -> Result<Self> {
+        self.kugou = kugou::Kugou::new(base)?;
+        Ok(self)
+    }
+
+    pub fn with_migu(mut self, base: &str) -> Result<Self> {
+        self.migu = migu::Migu::new(base)?;
+        Ok(self)
+    }
+
+    pub fn with_kuwo(mut self, base: &str) -> Result<Self> {
+        self.kuwo = kuwo::Kuwo::new(base)?;
+        Ok(self)
     }
 
     pub async fn lookup(
@@ -68,7 +141,17 @@ impl Providers {
         let url = self
             .cover_art
             .join(&format!("/release/{release_id}/front-500"))?;
-        let Some(data) = self.http.get(url, ART_BYTES, Service::CoverArt).await? else {
+        self.fetch_artwork(url, Service::CoverArt, "Cover Art Archive")
+            .await
+    }
+
+    async fn fetch_artwork(
+        &self,
+        url: Url,
+        service: Service<'_>,
+        provider: &str,
+    ) -> Result<Option<Artwork>> {
+        let Some(data) = self.http.get(url, ART_BYTES, service).await? else {
             return Ok(None);
         };
         let mime = if data.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -76,7 +159,7 @@ impl Providers {
         } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
             "image/png"
         } else {
-            anyhow::bail!("Cover Art Archive returned an unsupported image");
+            anyhow::bail!("{provider} returned an unsupported image");
         };
         Ok(Some(Artwork {
             mime: mime.to_owned(),
@@ -84,7 +167,11 @@ impl Providers {
         }))
     }
 
-    async fn lyrics(&self, tags: &TagValues, duration_ms: Option<u64>) -> Result<Option<String>> {
+    pub(crate) async fn lyrics(
+        &self,
+        tags: &TagValues,
+        duration_ms: Option<u64>,
+    ) -> Result<Option<String>> {
         let (Some(title), Some(artist), Some(album), Some(duration_ms)) = (
             tags.title.as_deref(),
             tags.artist.as_deref(),

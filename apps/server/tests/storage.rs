@@ -212,7 +212,8 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(
-            "DROP TABLE duplicate_groups;
+            "DROP TABLE refinement_inputs;
+             DROP TABLE duplicate_groups;
              DROP TABLE archive_album_inputs;
              DROP TABLE archive_album_groups;
              DROP TABLE file_intents;
@@ -280,6 +281,7 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     tagged.tagging = TaggingOptions {
         match_mode: MatchMode::Relaxed,
         overwrite: true,
+        catalog: None,
     };
     tagged.selection = Some(TagSelection::Paths {
         paths: vec!["现场'录音.flac".into()],
@@ -537,7 +539,61 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
         .execute("DROP INDEX duplicate_groups_actions")
         .await?;
 
+    let v8 = if pg {
+        include_str!("../migrations/postgres/0008_find_duplicates.sql")
+    } else {
+        include_str!("../migrations/sqlite/0008_find_duplicates.sql")
+    };
+    let (legacy_group, legacy_evidence) =
+        duplicate_group("legacy-group", &[DuplicateEvidence::IdenticalFile]);
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = OFF").await?;
+    }
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 8, v8).await?;
+        sqlx::raw_sql(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status, root_key, duplicates)
+             SELECT 'legacy-duplicates', 'find_duplicates', 'Inbox', options, -5, 'completed', root_key,
+                '{\"include_weak\":true}' FROM jobs WHERE id = 'legacy'",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO duplicate_groups (job_id, group_id, state, has_strict, has_weak, group_json, evidence)
+             VALUES ('legacy-duplicates', $1, 'open', 1, 0, $2, $3)",
+        )
+        .bind(&legacy_group.id)
+        .bind(serde_json::to_string(&legacy_group)?)
+        .bind(&legacy_evidence)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
+    if !pg {
+        fixture.execute("PRAGMA foreign_keys = ON").await?;
+    }
+    fixture
+        .execute("CREATE TABLE refinement_inputs (obstruction TEXT)")
+        .await?;
+    assert_migration_rollback(url, fixture, 9, "refine").await?;
+    fixture.execute("DROP TABLE refinement_inputs").await?;
+
     let store = competing_starters(url).await?;
+    assert_eq!(
+        store
+            .snapshot("legacy-duplicates")
+            .await?
+            .unwrap()
+            .duplicates,
+        Some(DuplicateOptions { include_weak: true })
+    );
+    assert_eq!(
+        store
+            .duplicate_group("legacy-duplicates", &legacy_group.id)
+            .await?,
+        Some((legacy_group, legacy_evidence))
+    );
     assert_eq!(
         store.get("legacy-archive").await?.unwrap().archive_albums,
         Some(ArchiveAlbumsOptions {
@@ -636,6 +692,7 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
     by_path.tagging = TaggingOptions {
         match_mode: MatchMode::Relaxed,
         overwrite: true,
+        catalog: Some(musicdrawer::domain::refinement::Catalog::Qqmusic),
     };
     by_path.selection = Some(TagSelection::Paths {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
@@ -688,6 +745,107 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
             .await
             .is_err()
     );
+    Ok(())
+}
+
+async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    let mut refine = job("refine-'現場", 51);
+    refine.kind = JobKind::Refine;
+    let edit = candidate("live/音楽.flac", "{\"lyrics\":\"[00:01]L'été 现场\"}\n");
+    let interrupted = candidate("live/pending.mp3", "second edit");
+    let other = candidate("live/next.wav", "third edit");
+    let inputs = [edit.clone(), interrupted.clone(), other.clone()];
+    refine.selection = Some(TagSelection::Paths {
+        paths: inputs.iter().map(|(path, _)| path.clone()).collect(),
+    });
+    let id = refine.id.as_str();
+    let root = "refine-root";
+    assert!(
+        store
+            .create_refinement(&refine, root, &[edit.clone(), edit.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(store.get(id).await?, None);
+    assert_eq!(store.refinement_input(id, &edit.0).await?, None);
+
+    store.create_refinement(&refine, root, &inputs).await?;
+    let reopened = Store::connect(url).await?;
+    assert!(reopened.pending().await?.contains(&refine));
+    assert_eq!(reopened.root_key(id).await?.as_deref(), Some(root));
+    assert_eq!(reopened.refinement_input("legacy", &edit.0).await?, None);
+    assert_eq!(reopened.refinement_input(id, "Live/音楽.flac").await?, None);
+
+    store.set_status(id, JobStatus::Running, None).await?;
+    let mut finished = item(&edit.0);
+    finished.actual_path = other.0.clone();
+    store.save_intent(id, &edit.0, "applied checkpoint").await?;
+    store.complete_intent(id, &finished).await?;
+    store
+        .save_intent(id, &interrupted.0, "pending checkpoint")
+        .await?;
+    store.put_item(id, &item(&interrupted.0)).await?;
+
+    let (block_cleanup, unblock_cleanup) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER block_refinement_cleanup BEFORE DELETE ON refinement_inputs
+             BEGIN SELECT RAISE(ABORT, 'refinement cleanup blocked'); END;",
+            "DROP TRIGGER block_refinement_cleanup",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION block_refinement_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'refinement cleanup blocked'; END;
+             $$;
+             CREATE TRIGGER block_refinement_cleanup BEFORE DELETE ON refinement_inputs
+             FOR EACH ROW EXECUTE FUNCTION block_refinement_cleanup();",
+            "DROP TRIGGER block_refinement_cleanup ON refinement_inputs;
+             DROP FUNCTION block_refinement_cleanup()",
+        ),
+    };
+    fixture.execute(block_cleanup).await?;
+    assert!(
+        store
+            .set_status(id, JobStatus::Completed, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reopened.snapshot(id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    for (path, payload) in &inputs {
+        assert_eq!(
+            reopened.refinement_input(id, path).await?,
+            Some(payload.clone())
+        );
+    }
+    fixture.execute(unblock_cleanup).await?;
+
+    store.set_status(id, JobStatus::Completed, None).await?;
+    assert_eq!(
+        reopened.snapshot(id).await?.unwrap().status,
+        JobStatus::Completed
+    );
+    assert_eq!(reopened.refinement_input(id, &edit.0).await?, None);
+    for (path, payload) in [&interrupted, &other] {
+        assert_eq!(
+            reopened.refinement_input(id, path).await?,
+            Some(payload.clone())
+        );
+    }
+    assert_eq!(
+        reopened.file_intent(id, &interrupted.0).await?.as_deref(),
+        Some("pending checkpoint")
+    );
+
+    reopened.complete_intent(id, &item(&interrupted.0)).await?;
+    reopened.put_item(id, &item(&other.0)).await?;
+    reopened.set_status(id, JobStatus::Completed, None).await?;
+    for (path, _) in &inputs {
+        assert_eq!(store.refinement_input(id, path).await?, None);
+    }
+    assert_eq!(store.get(id).await?.unwrap().selection, refine.selection);
+    assert_eq!(store.items(id, 0, 10, None).await?.len(), inputs.len());
     Ok(())
 }
 
@@ -2394,6 +2552,7 @@ async fn storage_contract() -> Result<()> {
         assert_eq!(mode, "wal");
     }
     tag_contract(url, &store, &mut fixture).await?;
+    refinement_contract(url, &store, &mut fixture).await?;
     archive_contract(url, &store).await?;
     group_albums_contract(url, &store).await?;
     archive_albums_contract(url, &store).await?;

@@ -14,7 +14,16 @@ export interface ApiItem {
   status: string;
   reason?: string | null;
   links?: string[];
-  media?: { lyrics_bytes?: number | null } | null;
+  media?: {
+    title?: string | null;
+    artist?: string | null;
+    album?: string | null;
+    album_artist?: string | null;
+    date?: string | null;
+    track?: number | null;
+    disc?: number | null;
+    lyrics_bytes?: number | null;
+  } | null;
 }
 
 const ITEMS_PER_REQUEST = 500;

@@ -7,6 +7,7 @@ use walkdir::WalkDir;
 
 use super::audio::{is_music, open_regular_file};
 use super::filesystem::{open_directory, open_parent};
+use crate::domain::refinement::RefinementFolder;
 
 const MAX_OPEN_DIRECTORIES: usize = 16;
 
@@ -98,8 +99,16 @@ fn readable_music(root: &Path, relative: &Path) -> Option<String> {
 }
 
 pub fn directories(root: &Path, directory: &str) -> Result<Vec<String>> {
+    Ok(list_children(root, directory, false)?.directories)
+}
+
+pub fn music_folder(root: &Path, directory: &str) -> Result<RefinementFolder> {
+    list_children(root, directory, true)
+}
+
+fn list_children(root: &Path, directory: &str, include_music: bool) -> Result<RefinementFolder> {
     let selected = open_directory(root, directory)?;
-    let mut children = Vec::new();
+    let mut children = RefinementFolder::default();
     for entry in Dir::read_from(&selected)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
@@ -108,20 +117,25 @@ pub fn directories(root: &Path, directory: &str) -> Result<Vec<String>> {
         if !valid_segment(name) {
             continue;
         }
-        let is_directory = match statat(&selected, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
-            Err(Errno::NOENT) => false,
+        let entries = match statat(&selected, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => &mut children.directories,
+                FileType::RegularFile if include_music && is_music(Path::new(name)) => {
+                    &mut children.files
+                }
+                _ => continue,
+            },
+            Err(Errno::NOENT) => continue,
             Err(error) => return Err(error.into()),
         };
-        if is_directory {
-            children.push(if directory.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{directory}/{name}")
-            });
-        }
+        entries.push(if directory.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{directory}/{name}")
+        });
     }
-    children.sort_unstable();
+    children.directories.sort_unstable();
+    children.files.sort_unstable();
     Ok(children)
 }
 

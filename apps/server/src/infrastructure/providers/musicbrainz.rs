@@ -14,6 +14,8 @@ use crate::domain::tagging::{
 
 use super::{Providers, http::Service};
 
+mod catalog;
+
 const METADATA_BYTES: usize = 4 * 1024 * 1024;
 const SEARCH_PAGE_SIZE: usize = 100;
 const MAX_SEARCH_PAGES: usize = 3;

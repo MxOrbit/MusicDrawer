@@ -1,7 +1,17 @@
 use super::{Application, Operation, changed_input};
 use crate::{
-    domain::jobs::{ItemStatus, Job, JobItem},
-    infrastructure::audio::tagging::{self, Plan},
+    domain::{
+        jobs::{ItemStatus, Job, JobItem},
+        refinement::{Catalog, CatalogAccessError},
+        tagging::{
+            AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagValues,
+            TaggingOptions, text,
+        },
+    },
+    infrastructure::audio::{
+        duplicates::lookup_fingerprint,
+        tagging::{self, Plan},
+    },
     infrastructure::filesystem::FileIdentity,
 };
 use anyhow::{Context, Result};
@@ -71,7 +81,10 @@ impl Application {
         }
 
         let hints = hints.with_filename(&path);
-        let values = match self.providers.lookup(&hints, job.tagging.match_mode).await {
+        let values = match self
+            .lookup_for_file(&path, &identity, hints, media.disc, &job.tagging)
+            .await
+        {
             Ok(Ok(values)) => values,
             Ok(Err(reason)) => {
                 let item = JobItem {
@@ -87,7 +100,10 @@ impl Application {
             }
             Err(error) => {
                 tracing::warn!(job = %job.id, %path, %error, "metadata lookup failed");
-                let mut item = JobItem::failed(path, "provider_failed");
+                let reason = error
+                    .downcast_ref::<CatalogAccessError>()
+                    .map_or("provider_failed", |error| error.code());
+                let mut item = JobItem::failed(path, reason);
                 item.media = Some(media);
                 return self.store.put_item(&job.id, &item).await;
             }
@@ -111,6 +127,143 @@ impl Application {
             }
             Err(error) => self.tag_failure(job, path, "tag_failed", error).await,
         }
+    }
+
+    async fn lookup_for_file(
+        &self,
+        path: &str,
+        identity: &FileIdentity,
+        mut hints: SearchHints,
+        disc: Option<u32>,
+        options: &TaggingOptions,
+    ) -> Result<Result<TagValues, &'static str>> {
+        let mode = options.match_mode;
+        let source = options.catalog.unwrap_or(Catalog::Musicbrainz);
+        if source != Catalog::Musicbrainz {
+            return self
+                .lookup_catalog_track(source, &hints, disc, options)
+                .await;
+        }
+        let original = self.providers.lookup(&hints, mode).await?;
+        let Some(service) = &self.providers.acoustid else {
+            return Ok(original);
+        };
+        // A fingerprint identifies a recording. It cannot choose between releases
+        // or replace an explicit recording identifier supplied by the user.
+        if hints.recording_id.is_some()
+            || !matches!(original, Err(INSUFFICIENT_EVIDENCE | NO_MATCH))
+        {
+            return Ok(original);
+        }
+        let root = self.root.clone();
+        let file = path.to_owned();
+        let expected = identity.clone();
+        let result = spawn_blocking(move || lookup_fingerprint(&root, &file, &expected)).await?;
+        let (fingerprint, duration) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::debug!(%path, %error, "could not fingerprint file for metadata lookup");
+                return Ok(original);
+            }
+        };
+        let Some(recording) = service.lookup(&fingerprint, duration).await? else {
+            return Ok(original);
+        };
+        hints.recording_id = Some(recording.to_string());
+        hints.duration_ms.get_or_insert(u64::from(duration) * 1000);
+        self.providers.lookup(&hints, mode).await
+    }
+
+    async fn lookup_catalog_track(
+        &self,
+        source: Catalog,
+        hints: &SearchHints,
+        disc: Option<u32>,
+        options: &TaggingOptions,
+    ) -> Result<Result<TagValues, &'static str>> {
+        if !self.catalogs().contains(&source) {
+            return Ok(Err("catalog_unavailable"));
+        }
+        let (Some(title), Some(artist)) = (
+            hints.title.as_deref().and_then(text),
+            hints.artist.as_deref().and_then(text),
+        ) else {
+            return Ok(Err(INSUFFICIENT_EVIDENCE));
+        };
+        let album = hints.album.as_deref().and_then(text);
+        let releases = match album {
+            Some(album) => self.providers.complete_album_search(source, album).await?,
+            None => {
+                self.providers
+                    .complete_track_search(source, title, artist)
+                    .await?
+            }
+        };
+        let Some(releases) = releases else {
+            return Ok(Err(AMBIGUOUS_MATCH));
+        };
+        let mode = options.match_mode;
+        let editions: Vec<_> = releases
+            .into_iter()
+            .filter(|r| album.is_none_or(|album| mode.same_text(album, &r.title)))
+            .collect();
+        // Manual search can show partial pages; automatic writes need a complete,
+        // bounded set of plausible releases to establish a unique position.
+        if editions.len() > 8 {
+            return Ok(Err(AMBIGUOUS_MATCH));
+        }
+        let mut matched = None;
+        for edition in editions {
+            let Some(detail) = self.providers.release_detail(source, &edition.id).await? else {
+                return Ok(Err(AMBIGUOUS_MATCH));
+            };
+            if detail.release.id != edition.id
+                || detail.release.source != source
+                || album.is_some_and(|album| !mode.same_text(album, &detail.release.title))
+            {
+                return Ok(Err(AMBIGUOUS_MATCH));
+            }
+            for track in detail.tracks {
+                if !mode.matches_catalog_track(&track, title, artist, disc, hints.track) {
+                    continue;
+                }
+                if matched.replace((edition.id.clone(), track)).is_some() {
+                    return Ok(Err(AMBIGUOUS_MATCH));
+                }
+            }
+        }
+        let Some((id, track)) = matched else {
+            return Ok(Err(NO_MATCH));
+        };
+        let (native_lyrics, artwork) = tokio::join!(
+            self.providers.catalog_lyrics(source, &id, &track),
+            self.providers.catalog_artwork(source, &id),
+        );
+        let mut tags = TagValues {
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            album_artist: track.album_artist,
+            date: track.date,
+            track: track.track,
+            disc: track.disc,
+            ..Default::default()
+        };
+        match native_lyrics {
+            Ok(lyrics) => tags.lyrics = lyrics,
+            Err(error) => tracing::debug!(%error, "optional catalog lyrics lookup failed"),
+        }
+        if tags.lyrics.is_none() {
+            match self.providers.lyrics(&tags, hints.duration_ms).await {
+                Ok(lyrics) => tags.lyrics = lyrics,
+                Err(error) => tracing::debug!(%error, "optional LRCLIB lookup failed"),
+            }
+        }
+        match artwork {
+            Ok(artwork) => tags.artwork = artwork,
+            Err(error) => tracing::debug!(%error, "optional catalog artwork lookup failed"),
+        }
+        Ok(Ok(tags))
     }
 
     async fn tag_failure(

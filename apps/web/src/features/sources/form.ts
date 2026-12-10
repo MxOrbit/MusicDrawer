@@ -15,7 +15,7 @@ import {
 } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FORM, isArchiveFormValid, toArchiveForm, toArchiveOptions, type ArchiveForm } from '../archive/options';
 import { DEFAULT_RENAME_OPTIONS, validateTemplate } from '../organization/templates';
-import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
+import { DEFAULT_TAGGING_OPTIONS, normalizeTagging } from '../tagging/options';
 
 export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = ['scan', 'tag', 'rename', 'archive_tracks', 'group_albums', 'archive_albums'];
 
@@ -92,7 +92,7 @@ export function sourceToForm(source: Source, fallbackTimezone: string): SourceFo
     time: schedule?.time ?? form.time,
     timezone: schedule?.timezone ?? form.timezone,
     kind: action.kind,
-    tagging: action.kind === 'tag' ? action.tagging : form.tagging,
+    tagging: action.kind === 'tag' ? normalizeTagging(action.tagging) : form.tagging,
     rename: action.kind === 'rename' ? action.options : form.rename,
     archive: action.kind === 'archive_tracks' ? toArchiveForm(action.archive) : form.archive,
     groupAlbums: action.kind === 'group_albums' ? toGroupAlbumsForm(action.group_albums) : form.groupAlbums,

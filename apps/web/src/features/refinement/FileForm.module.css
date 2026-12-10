@@ -1,0 +1,27 @@
+.heading {
+  min-width: 0;
+}
+
+.name,
+.path {
+  overflow-wrap: anywhere;
+}
+
+.layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-lg);
+  align-items: flex-start;
+}
+
+.fields {
+  display: grid;
+  flex: 1 1 18rem;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  min-width: 0;
+}
+
+.fields > :last-child {
+  grid-column: 1 / -1;
+}

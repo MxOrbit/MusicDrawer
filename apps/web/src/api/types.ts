@@ -19,8 +19,10 @@ export type DuplicateEvidence = components['schemas']['DuplicateEvidence'];
 export type DuplicateState = components['schemas']['DuplicateState'];
 export type DuplicatePreview = components['schemas']['DuplicatePreview'];
 export type DuplicateMatchLevel = components['schemas']['MatchLevel'];
-export type TaggingOptions = NonNullable<Job['tagging']>;
-export type MatchMode = TaggingOptions['match_mode'];
+type ApiTaggingOptions = NonNullable<Job['tagging']>;
+export type MatchMode = NonNullable<ApiTaggingOptions['match_mode']>;
+/** Tagging options with the server defaults filled in. A missing catalog means the default, MusicBrainz. */
+export type TaggingOptions = Required<Pick<ApiTaggingOptions, 'match_mode' | 'overwrite'>> & Pick<ApiTaggingOptions, 'catalog'>;
 export type CreateJobRequest = components['schemas']['CreateJob'];
 export type TagSelection = NonNullable<CreateJobRequest['selection']>;
 /** Files of a job per stable reason code. A reason that is absent from the map has no files. */
@@ -51,8 +53,8 @@ export function processedCount(job: Job): number {
   return job.updated + job.unchanged + job.skipped + job.failed;
 }
 
+export type SourceSchedule = components['schemas']['DailySchedule'];
 export type Source = components['schemas']['Source'];
 export type SourceConfig = components['schemas']['SourceConfig'];
-export type SourceSchedule = components['schemas']['DailySchedule'];
 export type SourceAction = components['schemas']['SourceAction'];
 export type SourceActionKind = SourceAction['kind'];

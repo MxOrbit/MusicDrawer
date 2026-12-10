@@ -106,12 +106,28 @@ const TAG_REASONS = [
   'no_match',
   'ambiguous_match',
   'provider_failed',
+  'catalog_verification_required',
+  'catalog_rate_limited',
   'tag_failed',
   'tag_unverified',
   'tag_conflict',
   'tag_hard_link',
   'tag_read_only',
   'tag_fs_unsupported',
+  ...SCAN_REASONS,
+];
+
+const REFINE_REASONS = [
+  'refinement_changed',
+  'tag_failed',
+  'tag_unverified',
+  'tag_conflict',
+  'tag_hard_link',
+  'tag_read_only',
+  'tag_fs_unsupported',
+  'source_missing',
+  'invalid_path',
+  'not_regular_file',
   ...SCAN_REASONS,
 ];
 
@@ -123,6 +139,7 @@ const REASONS_BY_KIND: Record<JobKind, string[]> = {
   archive_tracks: ARCHIVE_REASONS,
   group_albums: GROUP_ALBUMS_REASONS,
   archive_albums: ARCHIVE_ALBUMS_REASONS,
+  refine: REFINE_REASONS,
 };
 
 export function filterReasonsFor(kind: JobKind): string[] {

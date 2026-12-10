@@ -1,8 +1,10 @@
-import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Checkbox, SegmentedControl, Select, Stack, Text } from '@mantine/core';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MatchMode, TaggingOptions } from '../../api/types';
-import { MATCH_MODES } from './options';
+import { useCatalogs } from '../refinement/queries';
+import { catalogName, DEFAULT_CATALOG, isDefaultCatalog } from './catalogs';
+import { MATCH_MODES, withCatalog } from './options';
 
 interface TaggingFieldsProps {
   value: TaggingOptions;
@@ -12,9 +14,40 @@ interface TaggingFieldsProps {
 export function TaggingFields({ value, onChange }: TaggingFieldsProps) {
   const { t } = useTranslation();
   const labelId = useId();
+  const catalogs = useCatalogs();
+  const selectedCatalog = value.catalog ?? DEFAULT_CATALOG;
+  const available = catalogs.data ?? [];
+  const missing = catalogs.isSuccess && !available.includes(selectedCatalog);
+  const choices = available.includes(selectedCatalog) || catalogs.isSuccess === false ? available : [...available, selectedCatalog];
+  const showCatalog = catalogs.isSuccess ? available.length > 1 || !isDefaultCatalog(selectedCatalog) : !isDefaultCatalog(selectedCatalog);
 
   return (
     <Stack gap="sm">
+      {showCatalog ? (
+        <Stack gap={6}>
+          <Select
+            label={t('tagging.catalog')}
+            allowDeselect={false}
+            value={selectedCatalog}
+            onChange={(catalog) => catalog !== null && onChange(withCatalog(value, catalog))}
+            data={(choices.includes(selectedCatalog) ? choices : [selectedCatalog, ...choices]).map((catalog) => ({
+              value: catalog,
+              label: missing && catalog === selectedCatalog ? t('tagging.catalogMissing', { name: catalogName(catalog) }) : catalogName(catalog),
+            }))}
+            comboboxProps={{ withinPortal: true }}
+          />
+          {missing ? (
+            <Alert color="yellow" role="alert">
+              {t('tagging.catalogMissingNotice', { name: catalogName(selectedCatalog) })}
+            </Alert>
+          ) : null}
+          {isDefaultCatalog(selectedCatalog) ? null : (
+            <Text size="xs" c="dimmed">
+              {t('tagging.catalogMatching', { name: catalogName(selectedCatalog) })}
+            </Text>
+          )}
+        </Stack>
+      ) : null}
       <Stack gap={6}>
         <Text size="sm" fw={500} id={labelId}>
           {t('tagging.matchMode')}

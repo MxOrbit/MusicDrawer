@@ -1,0 +1,20 @@
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 2px var(--mantine-spacing-xs);
+  padding-left: var(--mantine-spacing-xs);
+  border-left: 3px solid transparent;
+}
+
+.field[data-changed] {
+  border-left-color: var(--mantine-primary-color-filled);
+}
+
+.actions {
+  padding-bottom: 4px;
+}
+
+.note {
+  grid-column: 1 / -1;
+}

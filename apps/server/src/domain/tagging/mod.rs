@@ -5,6 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::refinement::{Catalog, EditableTags};
 pub(crate) const INSUFFICIENT_EVIDENCE: &str = "insufficient_evidence";
 pub(crate) const NO_MATCH: &str = "no_match";
 pub(crate) const AMBIGUOUS_MATCH: &str = "ambiguous_match";
@@ -18,10 +19,16 @@ pub enum MatchMode {
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
 pub struct TaggingOptions {
+    /// Defaults to strict matching.
+    #[serde(default)]
     pub match_mode: MatchMode,
+    /// Defaults to filling missing tags only.
+    #[serde(default)]
     pub overwrite: bool,
+    /// Metadata source. Defaults to MusicBrainz.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Catalog>,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,14 +163,18 @@ impl<'a> MatchCriteria<'a> {
         if let Some(expected) = self.recording_id {
             return expected == id;
         }
-        self.title.is_some_and(|hint| self.same_text(hint, title))
+        self.title
+            .is_some_and(|hint| self.mode.same_text(hint, title))
             && self
                 .artist
-                .is_none_or(|hint| artist.is_some_and(|actual| self.same_text(hint, actual)))
+                .is_none_or(|hint| artist.is_some_and(|actual| self.mode.same_text(hint, actual)))
     }
 
     pub fn matches_album(&self, album: &str) -> bool {
-        self.release_id.is_some() || self.album.is_none_or(|hint| self.same_text(hint, album))
+        self.release_id.is_some()
+            || self
+                .album
+                .is_none_or(|hint| self.mode.same_text(hint, album))
     }
 
     pub fn matches_duration(&self, duration_ms: Option<u64>) -> bool {
@@ -184,11 +195,33 @@ impl<'a> MatchCriteria<'a> {
         self.recording_id.is_some() && self.release_id.is_some()
             || self.track.is_none_or(|track| track == position)
     }
+}
 
-    fn same_text(&self, left: &str, right: &str) -> bool {
+impl MatchMode {
+    pub(crate) fn matches_catalog_track(
+        self,
+        candidate: &EditableTags,
+        title: &str,
+        artist: &str,
+        disc: Option<u32>,
+        track: Option<u32>,
+    ) -> bool {
+        track.is_none_or(|n| candidate.track == Some(n))
+            && disc.is_none_or(|n| candidate.disc == Some(n))
+            && candidate
+                .title
+                .as_deref()
+                .is_some_and(|s| self.same_text(title, s))
+            && candidate
+                .artist
+                .as_deref()
+                .is_some_and(|s| self.same_text(artist, s))
+    }
+
+    pub(crate) fn same_text(self, left: &str, right: &str) -> bool {
         let left = normalize(left);
         let right = normalize(right);
-        if self.mode == MatchMode::Strict || left == right {
+        if self == MatchMode::Strict || left == right {
             return !left.is_empty() && left == right;
         }
         // Retain accents, symbols, and word boundaries. Only fold common variants.

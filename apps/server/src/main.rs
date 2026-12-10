@@ -3,7 +3,10 @@ use musicdrawer::{
     application::Application,
     http,
     infrastructure::{
-        providers::{DEFAULT_COVER_ART, DEFAULT_LRCLIB, DEFAULT_MUSICBRAINZ, Providers},
+        providers::{
+            DEFAULT_ACOUSTID, DEFAULT_COVER_ART, DEFAULT_DISCOGS, DEFAULT_KUGOU, DEFAULT_KUWO,
+            DEFAULT_LRCLIB, DEFAULT_MIGU, DEFAULT_MUSICBRAINZ, DEFAULT_QQMUSIC, NETEASE, Providers,
+        },
         storage::Store,
     },
 };
@@ -28,11 +31,24 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(&address).await?;
     let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://musicdrawer.db".into());
     let store = Store::connect(&url).await?;
-    let providers = Providers::with_endpoints(
+    let mut providers = Providers::with_endpoints(
         &env::var("MUSICBRAINZ_BASE_URL").unwrap_or_else(|_| DEFAULT_MUSICBRAINZ.into()),
         &env::var("COVER_ART_BASE_URL").unwrap_or_else(|_| DEFAULT_COVER_ART.into()),
         &env::var("LRCLIB_BASE_URL").unwrap_or_else(|_| DEFAULT_LRCLIB.into()),
-    )?;
+    )?
+    .with_qqmusic(&service_origin("QQMUSIC_BASE_URL", DEFAULT_QQMUSIC)?)?
+    .with_netease(&service_origin("NETEASE_BASE_URL", NETEASE)?)?
+    .with_kugou(&service_origin("KUGOU_BASE_URL", DEFAULT_KUGOU)?)?
+    .with_migu(&service_origin("MIGU_BASE_URL", DEFAULT_MIGU)?)?
+    .with_kuwo(&service_origin("KUWO_BASE_URL", DEFAULT_KUWO)?)?;
+    if let Some(token) = optional_credential("DISCOGS_TOKEN")? {
+        providers =
+            providers.with_discogs(&service_origin("DISCOGS_BASE_URL", DEFAULT_DISCOGS)?, token)?;
+    }
+    if let Some(key) = optional_credential("ACOUSTID_API_KEY")? {
+        providers = providers
+            .with_acoustid(&service_origin("ACOUSTID_BASE_URL", DEFAULT_ACOUSTID)?, key)?;
+    }
     let app = Application::start(root, store, providers);
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)
@@ -40,4 +56,20 @@ async fn main() -> Result<()> {
     tracing::info!(address = %listener.local_addr()?, "serving MusicDrawer");
     axum::serve(listener, http::router(app, assets)).await?;
     Ok(())
+}
+
+fn optional_credential(name: &str) -> Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid UTF-8"),
+    }
+}
+
+fn service_origin(name: &str, default: &str) -> Result<String> {
+    match env::var(name) {
+        Ok(value) => Ok(value),
+        Err(env::VarError::NotPresent) => Ok(default.into()),
+        Err(env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid UTF-8"),
+    }
 }

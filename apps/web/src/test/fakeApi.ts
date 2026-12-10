@@ -1,5 +1,17 @@
 import { MAX_ITEMS_PER_REQUEST, type Api } from '../api/client';
 import { pairQualifies } from '../features/duplicates/groups';
+import {
+  normalizeDetail,
+  normalizeFile,
+  type Catalog,
+  type EditableTags,
+  type RefinementEdit,
+  type RefinementFolder,
+  type ReleaseSummary,
+  type ApiRefinementFile,
+  type ApiReleaseDetail,
+} from '../api/refinement';
+import { ApiError } from '../api/errors';
 import type { DuplicateGroup, Job, JobItem, Source, SourceConfig } from '../api/types';
 import { resolveSourceConfig } from '../features/sources/form';
 
@@ -35,7 +47,41 @@ export function makeSource(overrides: Partial<SourceConfig> = {}, id = 'source-1
   return { id, revision: 1, config: { directory: 'Inbox', watch: false, schedule: null, action: { kind: 'scan' }, ...overrides } };
 }
 
+/** A file as the server sends it. Tags it does not know are left out, and unreadable ones are null. */
+export function makeRefinementFile(path: string, tags: EditableTags = {}, overrides: Partial<ApiRefinementFile> = {}): ApiRefinementFile {
+  return { path, revision: `rev-${path}`, tags, has_cover: false, ...overrides };
+}
+
+/** Mirrors the server's validation of a refinement request, which rejects empty values and empty patches. */
+function validateRefinementRequest(files: readonly RefinementEdit[]): void {
+  const reject = () => new ApiError(400, 'invalid_refinement', 'invalid');
+  const paths = new Set(files.map((file) => file.path));
+  if (files.length === 0 || paths.size !== files.length) {
+    throw reject();
+  }
+  for (const { set = {}, clear = [] } of files) {
+    const values = Object.values(set);
+    const sendsBlank = values.some((value) => value === null || value === '' || value === 0);
+    if (sendsBlank || (values.length === 0 && clear.length === 0)) {
+      throw reject();
+    }
+  }
+}
+
+export interface FakeRefinementState {
+  /** Immediate children per folder path. */
+  folders?: Record<string, RefinementFolder>;
+  files?: Record<string, ApiRefinementFile>;
+  /** Catalog names as the server reports them. */
+  catalogs?: string[];
+  /** Search results per query text. */
+  releases?: Record<string, ReleaseSummary[]>;
+  details?: Record<string, ApiReleaseDetail>;
+  jobFailure?: Error;
+}
+
 export interface FakeApiState {
+  refinement?: FakeRefinementState;
   jobs: Job[];
   items: Record<string, JobItem[]>;
   directories?: Record<string, string[]>;
@@ -63,6 +109,8 @@ export function createFakeApi(state: FakeApiState) {
   const previews: { groupId: string; paths: string[] }[] = [];
   const deletions: { groupId: string; paths: string[]; token: string }[] = [];
   const kept: string[] = [];
+  const refinementJobs: RefinementEdit[][] = [];
+  const releaseSearches: { source: Catalog; q: string; kind: string }[] = [];
   let previewCount = 0;
   let sources = state.sources ?? [];
 
@@ -225,6 +273,43 @@ export function createFakeApi(state: FakeApiState) {
       }
       return startSourceJob(source);
     },
+    async getRefinementFolder(path) {
+      return state.refinement?.folders?.[path] ?? { directories: [], files: [] };
+    },
+    async getRefinementFile(path) {
+      const file = state.refinement?.files?.[path];
+      if (file === undefined) {
+        throw new ApiError(404, 'refinement_file_unavailable', 'unavailable');
+      }
+      return normalizeFile(file);
+    },
+    refinementCoverUrl(path, revision) {
+      return `http://localhost/api/refinement/cover?path=${encodeURIComponent(path)}&revision=${encodeURIComponent(revision)}`;
+    },
+    async listCatalogs() {
+      return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];
+    },
+    async searchReleases(query) {
+      releaseSearches.push(query);
+      return state.refinement?.releases?.[query.q] ?? [];
+    },
+    async getRelease(source, id) {
+      const detail = state.refinement?.details?.[`${source}:${id}`];
+      if (detail === undefined) {
+        throw new ApiError(404, 'release_not_found', 'missing');
+      }
+      return normalizeDetail(detail);
+    },
+    async createRefinementJob(files) {
+      refinementJobs.push(files);
+      validateRefinementRequest(files);
+      if (state.refinement?.jobFailure !== undefined) {
+        throw state.refinement.jobFailure;
+      }
+      const job = makeJob({ id: `job-${state.jobs.length + 1}`, kind: 'refine', status: 'queued' });
+      state.jobs = [job, ...state.jobs];
+      return job;
+    },
     async fetchAllJobItems(id, reason, options = {}) {
       const items: JobItem[] = [];
       for (;;) {
@@ -238,5 +323,5 @@ export function createFakeApi(state: FakeApiState) {
     },
   };
 
-  return { api, itemRequests, created, reasonCountRequests, sourceRequests, duplicateRequests, previews, deletions, kept };
+  return { api, itemRequests, created, reasonCountRequests, sourceRequests, duplicateRequests, previews, deletions, kept, refinementJobs, releaseSearches };
 }

@@ -1,4 +1,5 @@
 mod duplicates;
+mod refinement;
 mod sources;
 
 use crate::{
@@ -138,14 +139,16 @@ async fn directories(
     }))
 }
 
+/// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
 #[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
-    (status=202, body=Job), (status=400, body=ErrorBody)))]
+    (status=202, body=Job), (status=400, body=ErrorBody), (status=503, body=ErrorBody)))]
 async fn create_job(
     State(app): State<Application>,
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
-    if input.kind != JobKind::Tag && input.tagging.is_some()
+    if input.kind == JobKind::Refine
+        || input.kind != JobKind::Tag && input.tagging.is_some()
         || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
         || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
@@ -163,6 +166,9 @@ async fn create_job(
     }
     if let Some(selection) = &mut input.selection {
         validate_selection(&app, input.kind, &mut input.directory, selection).await?;
+    }
+    if let Some(tagging) = &input.tagging {
+        validate_catalog(&app, tagging)?;
     }
     if input.kind == JobKind::Rename {
         validate_rename_options(&input.options)?;
@@ -204,6 +210,19 @@ async fn create_job(
         .await
         .map_err(duplicates::error)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn validate_catalog(app: &Application, options: &TaggingOptions) -> Result<(), ApiError> {
+    if options
+        .catalog
+        .is_some_and(|catalog| !app.catalogs().contains(&catalog))
+    {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_rename_options(options: &RenameOptions) -> Result<(), ApiError> {
@@ -403,6 +422,13 @@ async fn events(
         duplicates::preview,
         duplicates::delete,
         duplicates::keep,
+        refinement::folder,
+        refinement::file,
+        refinement::cover,
+        refinement::catalogs,
+        refinement::search_releases,
+        refinement::release_detail,
+        refinement::create_job,
         sources::list,
         sources::create,
         sources::update,
@@ -433,6 +459,7 @@ async fn events(
         duplicates::MatchLevel,
         duplicates::PreviewSelection,
         duplicates::DeleteSelection,
+        crate::domain::refinement::SearchKind,
         TagSelection,
         TaggingOptions,
         MatchMode,
@@ -450,6 +477,7 @@ pub struct ApiDoc;
 pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
         .merge(duplicates::routes())
+        .merge(refinement::routes())
         .merge(sources::routes())
         .route("/directories", get(directories))
         .route("/jobs", get(jobs).post(create_job))

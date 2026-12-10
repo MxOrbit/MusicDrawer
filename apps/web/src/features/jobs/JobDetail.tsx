@@ -8,7 +8,8 @@ import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { OriginLabel } from '../sources/OriginLabel';
-import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
+import { catalogName, DEFAULT_CATALOG } from '../tagging/catalogs';
+import { normalizeTagging } from '../tagging/options';
 import { FilesPanel } from './FilesPanel';
 import classes from './JobDetail.module.css';
 import { errorLabel, reasonLabel } from './labels';
@@ -20,9 +21,10 @@ interface JobDetailProps {
   focusRequested: boolean;
   onFocused: () => void;
   onJobCreated: (job: Job) => void;
+  onEditFiles: (paths: string[]) => void;
 }
 
-export function JobDetail({ jobId, focusRequested, onFocused, onJobCreated }: JobDetailProps) {
+export function JobDetail({ jobId, focusRequested, onFocused, onJobCreated, onEditFiles }: JobDetailProps) {
   const { t } = useTranslation();
   const job = useJob(jobId);
 
@@ -34,6 +36,7 @@ export function JobDetail({ jobId, focusRequested, onFocused, onJobCreated }: Jo
         focusRequested={focusRequested}
         onFocused={onFocused}
         onJobCreated={onJobCreated}
+        onEditFiles={onEditFiles}
       />
     );
   }
@@ -87,9 +90,10 @@ interface JobWorkspaceProps {
   focusRequested: boolean;
   onFocused: () => void;
   onJobCreated: (job: Job) => void;
+  onEditFiles: (paths: string[]) => void;
 }
 
-function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorkspaceProps) {
+function JobWorkspace({ job, focusRequested, onFocused, onJobCreated, onEditFiles }: JobWorkspaceProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -105,7 +109,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
   useRefreshItemsOnProgress(job);
   const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums').data;
   const active = isJobActive(job);
-  const tagging = job.tagging ?? DEFAULT_TAGGING_OPTIONS;
+  const tagging = normalizeTagging(job.tagging);
 
   return (
     <Stack gap="lg">
@@ -219,6 +223,12 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
           ) : null}
           {job.kind === 'tag' ? (
             <>
+              {tagging.catalog === undefined || tagging.catalog === null || tagging.catalog === DEFAULT_CATALOG ? null : (
+                <div>
+                  <dt>{t('detail.tagSource')}</dt>
+                  <dd>{catalogName(tagging.catalog)}</dd>
+                </div>
+              )}
               <div>
                 <dt>{t('detail.matchMode')}</dt>
                 <dd>{t(`tagging.matchModes.${tagging.match_mode}`)}</dd>
@@ -307,7 +317,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
 
       {job.kind === 'find_duplicates' ? <DuplicatesPanel job={job} /> : null}
 
-      <FilesPanel job={job} onJobCreated={onJobCreated} />
+      <FilesPanel job={job} onJobCreated={onJobCreated} onEditFiles={onEditFiles} />
     </Stack>
   );
 }

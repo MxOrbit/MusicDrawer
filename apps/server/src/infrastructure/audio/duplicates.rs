@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use lofty::{
     config::ParseOptions,
     file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
@@ -69,7 +70,7 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     let bytes = hash.finalize().to_hex().to_string();
 
     file.rewind()?;
-    let tagged = read_tags(&file, supported).unwrap_or_else(|error| {
+    let tagged = read_tags(&file, supported, ParseOptions::new()).unwrap_or_else(|error| {
         tracing::debug!(%path, %error, "duplicate scan could not read tags");
         None
     });
@@ -137,9 +138,13 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     })
 }
 
-fn read_tags(file: &File, supported: &[FileType]) -> Result<Option<TaggedFile>> {
+fn read_tags(
+    file: &File,
+    supported: &[FileType],
+    options: ParseOptions,
+) -> Result<Option<TaggedFile>> {
     let probe = Probe::new(BufReader::new(file))
-        .options(ParseOptions::new().read_cover_art(true))
+        .options(options)
         .guess_file_type()?;
     match probe.file_type() {
         Some(kind) if supported.contains(&kind) => Ok(Some(probe.read()?)),
@@ -369,6 +374,7 @@ impl Pcm {
 }
 
 const MAX_FPCALC_OUTPUT: usize = 8 * 1024 * 1024;
+const LOOKUP_WINDOW_SECS: u64 = 120;
 
 /// Checks that fpcalc is executable and its libraries are available on this host.
 pub fn weak_available() -> bool {
@@ -380,36 +386,129 @@ pub fn weak_available() -> bool {
 }
 
 #[derive(Deserialize)]
-struct Fingerprint {
+struct Fingerprint<T> {
     duration: f64,
-    fingerprint: Vec<u32>,
+    fingerprint: T,
 }
 
-impl Fingerprint {
+impl Fingerprint<Vec<u32>> {
     fn complete(self, duration_ms: u64) -> Result<Vec<u32>> {
-        // Algorithm 2 consumes 11,025 samples/sec with one 1,365-sample step
-        // per word after its 28,666-sample analysis window and startup delay.
-        // The reported duration is container metadata, so check the number
-        // of words too. Allow for codec delay, EOF flushing and rounding.
-        const TOLERANCE_MS: u64 = 500;
-        let reported = self.duration * 1_000.0;
-        let samples = self.fingerprint.len() as u64 * 1_365 + 28_666;
-        let measured = samples * 1_000 / 11_025;
-        ensure!(
-            reported.is_finite()
-                && reported > 0.0
-                && (reported.round() as u64).abs_diff(duration_ms) <= TOLERANCE_MS
-                && measured.abs_diff(duration_ms) <= TOLERANCE_MS
-                && !self.fingerprint.is_empty(),
-            "fingerprint does not cover the known track duration"
-        );
+        verify_coverage(
+            self.duration,
+            self.fingerprint.len() as u64,
+            duration_ms,
+            duration_ms,
+        )?;
         Ok(self.fingerprint)
+    }
+}
+
+fn verify_coverage(
+    reported_secs: f64,
+    words: u64,
+    duration_ms: u64,
+    coverage_ms: u64,
+) -> Result<()> {
+    // Algorithm 2 consumes 11,025 samples/sec with one 1,365-sample step
+    // per word after its 28,666-sample analysis window and startup delay.
+    // The reported duration is container metadata, so check the number
+    // of words too. Allow for codec delay, EOF flushing and rounding.
+    const TOLERANCE_MS: u64 = 500;
+    let samples = words * 1_365 + 28_666;
+    let measured = samples * 1_000 / 11_025;
+    ensure!(
+        reported_secs.is_finite()
+            && reported_secs > 0.0
+            && ((reported_secs * 1_000.0).round() as u64).abs_diff(duration_ms) <= TOLERANCE_MS
+            && measured.abs_diff(coverage_ms) <= TOLERANCE_MS
+            && words != 0,
+        "fingerprint does not cover the expected audio duration"
+    );
+    Ok(())
+}
+
+/// Computes a compact Chromaprint for AcoustID on a blocking worker.
+pub fn lookup_fingerprint(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+) -> Result<(String, u32)> {
+    lookup_fingerprint_with(root, path, expected, |file, path| {
+        let length = LOOKUP_WINDOW_SECS.to_string();
+        fpcalc_audio(file, path, Duration::from_secs(25), &["-length", &length])
+    })
+}
+
+fn lookup_fingerprint_with(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    run: impl FnOnce(&File, &str) -> Result<Vec<u8>>,
+) -> Result<(String, u32)> {
+    let supported = supported_types(Path::new(path));
+    ensure!(!supported.is_empty(), "unsupported music extension");
+    let (parent, name) = open_parent(root, path)?;
+    let mut file = open_regular_file(&parent, name)?;
+    let before = file.metadata()?;
+    ensure!(
+        &FileIdentity::from_file(&file)? == expected,
+        "music file changed"
+    );
+    let options = ParseOptions::new().read_tags(false).read_cover_art(false);
+    let tagged = read_tags(&file, supported, options)?.context("unknown audio container")?;
+    let duration_ms = u64::try_from(tagged.properties().duration().as_millis())?;
+    ensure!(
+        duration_ms >= 3_000,
+        "audio is too short for fingerprint lookup"
+    );
+
+    file.rewind()?;
+    let output = run(&file, path)?;
+    let after = file.metadata()?;
+    ensure!(
+        (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
+            && &FileIdentity::from_file(&file)? == expected
+            && &filesystem::identity(root, path)? == expected,
+        "music file changed while fingerprinting"
+    );
+    let result: Fingerprint<String> = serde_json::from_slice(&output)
+        .map_err(|_| anyhow::anyhow!("invalid compact fpcalc output"))?;
+    result.for_lookup(duration_ms)
+}
+
+impl Fingerprint<String> {
+    fn for_lookup(self, duration_ms: u64) -> Result<(String, u32)> {
+        let binary = URL_SAFE_NO_PAD.decode(&self.fingerprint)?;
+        // The compact header stores the zero-based algorithm and a 24-bit word count.
+        let [1, high, mid, low, payload @ ..] = binary.as_slice() else {
+            bail!("invalid compact algorithm 2 fingerprint");
+        };
+        let words = u64::from(u32::from_be_bytes([0, *high, *mid, *low]));
+        ensure!(
+            words * 3 <= payload.len() as u64 * 8,
+            "truncated compact fingerprint"
+        );
+        verify_coverage(
+            self.duration,
+            words,
+            duration_ms,
+            duration_ms.min(LOOKUP_WINDOW_SECS * 1_000),
+        )?;
+        // Use the full track duration, even when the fingerprint was clipped to 120 seconds.
+        Ok((self.fingerprint, u32::try_from(duration_ms / 1_000)?))
     }
 }
 
 fn fingerprint(file: &File, path: &str, duration_ms: Option<u64>) -> Result<Vec<u32>> {
     let duration_ms =
         duration_ms.context("track duration unavailable for fingerprint verification")?;
+    let timeout = Duration::from_secs((10 + duration_ms / 10_000).min(180));
+    let output = fpcalc_audio(file, path, timeout, &["-raw", "-length", "0"])?;
+    let fingerprint: Fingerprint<Vec<u32>> = serde_json::from_slice(&output)?;
+    fingerprint.complete(duration_ms)
+}
+
+fn fpcalc_audio(file: &File, path: &str, timeout: Duration, options: &[&str]) -> Result<Vec<u8>> {
     let extension = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -429,25 +528,14 @@ fn fingerprint(file: &File, path: &str, duration_ms: Option<u64>) -> Result<Vec<
     } else {
         "/dev/fd/0"
     };
-    let timeout = Duration::from_secs((10 + duration_ms / 10_000).min(180));
-    let output = fpcalc(
+    fpcalc(
         Command::new("fpcalc")
-            .args([
-                "-raw",
-                "-json",
-                "-algorithm",
-                "2",
-                "-length",
-                "0",
-                "-format",
-                demuxer,
-                input,
-            ])
+            .args(["-json", "-algorithm", "2", "-format", demuxer])
+            .args(options)
+            .arg(input)
             .stdin(Stdio::from(file.try_clone()?)),
         timeout,
-    )?;
-    let fingerprint: Fingerprint = serde_json::from_slice(&output)?;
-    fingerprint.complete(duration_ms)
+    )
 }
 
 fn fpcalc(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
