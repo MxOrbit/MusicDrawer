@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "メインナビゲーション",
-    "jobs": "ジョブ",
+    "jobs": "コンソール",
     "sources": "フォルダーの自動化"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "設定を保存",
     "empty": "自動化が設定されたフォルダーはありません。",
     "allFolders": "すべてのフォルダー",
-    "enabled": "有効",
+    "scheduleCount": "有効なスケジュール：{{count, number}} 件",
     "disabled": "無効",
     "enable": "「{{action}}」を有効にする",
+    "automaticTriggers": "オフにすると自動実行が一時停止し、実行条件の設定は保持されます。",
     "watch": "ファイルの変更を監視する",
-    "watchDescription": "ファイルへの書き込みが落ち着いたらライブラリをスキャンします。",
+    "watchDescription": "ライブラリの自動スキャンが有効な場合のみ、ファイルの変更を検知し、書き込みが落ち着いてからスキャンします。",
     "grace": "書き込み後の猶予時間（秒）",
     "graceDescription": "外部からの書き込み後、ファイル名の変更や置換までこの時間だけ待ちます。既定値は5分です。",
     "graceInvalid": "0〜{{max, number}}の整数で秒数を入力してください。",
@@ -809,7 +810,7 @@
       "whole_directory": "毎回フォルダー全体を確認"
     },
     "tagOnDiscovery": "スキャンで見つかった新規ファイルにタグを付ける",
-    "tagOnDiscoveryDescription": "ライブラリで一度もスキャンされていないファイルが対象です。有効にしても取り込み済みのファイルはそのままです。",
+    "tagOnDiscoveryDescription": "手動、スケジュール、またはファイル変更の監視によるスキャンで初めて見つかったファイルにタグを付けます。取り込み済みのファイルはスキップします。",
     "organizeOnDiscovery": "スキャンで新規ファイルを検出したときに実行",
     "includeExisting": "取り込み済みの曲にもタグを付ける",
     "includeExistingDescription": "保存すると、この設定で一度限りのタグ付けタスクを別途キューに追加します。",

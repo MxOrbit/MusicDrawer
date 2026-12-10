@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "主選單",
-    "jobs": "任務",
+    "jobs": "控制台",
     "sources": "資料夾自動化"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "儲存設定",
     "empty": "尚未設定任何自動化資料夾。",
     "allFolders": "所有資料夾",
-    "enabled": "已啟用",
-    "disabled": "已關閉",
+    "scheduleCount": "已啟用 {{count, number}} 個排程",
+    "disabled": "已停用",
     "enable": "啟用「{{action}}」",
+    "automaticTriggers": "關閉後會暫停自動執行，並保留觸發設定。",
     "watch": "即時監控檔案變更",
-    "watchDescription": "檔案寫入穩定後掃描音樂庫。",
+    "watchDescription": "僅在啟用「掃描音樂庫」自動化時，檔案變更才會在寫入穩定後觸發掃描。",
     "grace": "寫入寬限期（秒）",
     "graceDescription": "外部寫入結束後，等待這段時間再重新命名或取代檔案。預設為 5 分鐘。",
     "graceInvalid": "請輸入介於 0 至 {{max, number}} 的整數秒數。",
@@ -809,7 +810,7 @@
       "whole_directory": "每次檢查整個資料夾"
     },
     "tagOnDiscovery": "掃描發現新檔案時立即補全",
-    "tagOnDiscoveryDescription": "適用於音樂庫尚未掃描過的檔案。啟用後已匯入的檔案保持原狀。",
+    "tagOnDiscoveryDescription": "手動、排程或檔案監控觸發的掃描首次發現檔案時，會為其寫入標籤。已匯入的檔案會略過。",
     "organizeOnDiscovery": "掃描發現新檔案時執行",
     "includeExisting": "同時補全已匯入的音樂",
     "includeExistingDescription": "儲存時會依此設定提交獨立的一次性標籤更新任務。",

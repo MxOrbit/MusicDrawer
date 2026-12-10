@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Menu principal",
-    "jobs": "Tarefas",
+    "jobs": "Console",
     "sources": "Automação de pastas"
   },
   "controls": {
@@ -823,11 +823,12 @@
     "save": "Salvar configurações",
     "empty": "Nenhuma pasta configurada para automação.",
     "allFolders": "Todas as pastas",
-    "enabled": "Ativada",
+    "scheduleCount": "Agendamentos ativos: {{count, number}}",
     "disabled": "Desativada",
     "enable": "Ativar “{{action}}”",
+    "automaticTriggers": "Desativar esta opção pausa as execuções automáticas e mantém as configurações dos gatilhos.",
     "watch": "Monitorar alterações nos arquivos",
-    "watchDescription": "Inicia uma varredura da biblioteca quando a gravação dos arquivos alterados termina.",
+    "watchDescription": "As alterações nos arquivos iniciam uma verificação quando a gravação termina, apenas se a verificação automática da biblioteca estiver ativa.",
     "grace": "Período de segurança após a gravação (segundos)",
     "graceDescription": "Aguarda esse tempo após gravações externas para renomear ou substituir arquivos. O padrão é de 5 minutos.",
     "graceInvalid": "Insira um número inteiro de segundos entre 0 e {{max, number}}.",
@@ -845,7 +846,7 @@
       "whole_directory": "Verificar a pasta inteira em cada execução"
     },
     "tagOnDiscovery": "Etiquetar novos arquivos encontrados em uma varredura",
-    "tagOnDiscoveryDescription": "Aplica-se a arquivos que a biblioteca nunca verificou. Arquivos já importados permanecem como estão.",
+    "tagOnDiscoveryDescription": "Adiciona tags aos arquivos encontrados pela primeira vez em uma verificação manual, agendada ou acionada por alterações nos arquivos. Ignora arquivos já importados.",
     "organizeOnDiscovery": "Executar quando uma varredura encontrar novos arquivos",
     "includeExisting": "Etiquetar também as músicas já importadas",
     "includeExistingDescription": "Ao salvar, uma tarefa única e separada de etiquetagem com essas configurações entra na fila.",

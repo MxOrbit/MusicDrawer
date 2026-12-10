@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Navigation principale",
-    "jobs": "Tâches",
+    "jobs": "Console",
     "sources": "Automatisation des dossiers"
   },
   "controls": {
@@ -823,11 +823,12 @@
     "save": "Enregistrer les réglages",
     "empty": "Aucun dossier n’est configuré pour l’automatisation.",
     "allFolders": "Tous les dossiers",
-    "enabled": "Activée",
+    "scheduleCount": "Horaires actifs : {{count, number}}",
     "disabled": "Désactivée",
     "enable": "Activer « {{action}} »",
+    "automaticTriggers": "Désactiver cette option suspend les exécutions automatiques et conserve les réglages des déclencheurs.",
     "watch": "Surveiller les modifications de fichiers",
-    "watchDescription": "Lance une analyse de la bibliothèque lorsque l’écriture des fichiers modifiés est terminée.",
+    "watchDescription": "Les modifications de fichiers déclenchent une analyse à la fin de l’écriture, uniquement si l’analyse automatique de la bibliothèque est activée.",
     "grace": "Délai de sécurité après écriture (secondes)",
     "graceDescription": "Attend ce délai après une écriture externe avant de renommer ou de remplacer des fichiers. Le délai par défaut est de 5 minutes.",
     "graceInvalid": "Saisissez un nombre entier de secondes compris entre 0 et {{max, number}}.",
@@ -845,7 +846,7 @@
       "whole_directory": "Vérifier tout le dossier à chaque exécution"
     },
     "tagOnDiscovery": "Traiter les tags des nouveaux fichiers détectés lors d’une analyse",
-    "tagOnDiscoveryDescription": "S’applique aux fichiers jamais analysés par la bibliothèque. Les fichiers déjà importés restent inchangés.",
+    "tagOnDiscoveryDescription": "Ajoute des tags aux fichiers trouvés pour la première fois lors d’une analyse manuelle, planifiée ou déclenchée par des modifications de fichiers. Ignore les fichiers déjà importés.",
     "organizeOnDiscovery": "Exécuter quand une analyse détecte de nouveaux fichiers",
     "includeExisting": "Traiter aussi les tags de la musique déjà importée",
     "includeExistingDescription": "L’enregistrement met en file d’attente une tâche ponctuelle distincte de traitement des tags avec ces réglages.",

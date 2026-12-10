@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "主导航",
-    "jobs": "任务",
+    "jobs": "控制台",
     "sources": "目录自动化"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "保存设置",
     "empty": "尚未配置任何自动化目录。",
     "allFolders": "所有目录",
-    "enabled": "已启用",
-    "disabled": "已关闭",
+    "scheduleCount": "已启用 {{count, number}} 个定时",
+    "disabled": "已禁用",
     "enable": "启用「{{action}}」",
+    "automaticTriggers": "关闭后暂停自动运行，并保留触发设置。",
     "watch": "实时监控文件变化",
-    "watchDescription": "文件写入稳定后扫描音乐库。",
+    "watchDescription": "仅在启用「扫描音乐库」自动化时，文件变化才会在写入稳定后触发扫描。",
     "grace": "写入宽限期（秒）",
     "graceDescription": "外部写入结束后，等待这段时间再改名或替换文件。默认为 5 分钟。",
     "graceInvalid": "请输入 0 到 {{max, number}} 之间的整数秒数。",
@@ -809,7 +810,7 @@
       "whole_directory": "每次检查整个目录"
     },
     "tagOnDiscovery": "扫描发现新文件时立即补全",
-    "tagOnDiscoveryDescription": "对音乐库尚未扫描过的文件生效。开启后已导入的文件保持原状。",
+    "tagOnDiscoveryDescription": "手动、定时或文件监控触发的扫描首次发现文件时，会为其写入标签。已导入的文件会跳过。",
     "organizeOnDiscovery": "扫描发现新文件时执行",
     "includeExisting": "同时补全已导入的音乐",
     "includeExistingDescription": "保存时会按此设置提交一个独立的一次性刮削任务。",

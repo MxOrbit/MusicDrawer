@@ -20,8 +20,15 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await page.getByRole('button', { name: 'Add folder' }).click();
   const addDialog = page.getByRole('dialog', { name: 'Add folder' });
-  await expect(addDialog.getByRole('checkbox', { name: 'Watch for file changes' })).not.toBeChecked();
-  await expect(addDialog.getByText('Disabled', { exact: true })).toHaveCount(7);
+  await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(7);
+  await expect(addDialog.getByText('Enabled', { exact: true })).toHaveCount(0);
+  await expect(addDialog.getByText('Disabled', { exact: true })).toHaveCount(0);
+  const watch = addDialog.getByLabel('Watch for file changes', { exact: true });
+  await expect(watch).toBeHidden();
+  await addDialog.getByRole('button', { name: 'Library scan No schedule', exact: true }).click();
+  await expect(addDialog.getByLabel('Enable Library scan', { exact: true })).toBeChecked();
+  await expect(watch).toBeVisible();
+  await expect(watch).not.toBeChecked();
   await chooseDirectory(page, SOURCE_FIXTURE.directory);
   await addDialog.getByRole('button', { name: 'Save settings' }).click();
   await expect(addDialog).toBeHidden();
@@ -34,25 +41,77 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   const editor = page.getByRole('dialog', { name: 'Edit folder automation' });
   await expect(editor.getByText('The folder cannot be changed after the source is created.')).toBeVisible();
   await expect(editor.getByRole('button', { name: 'Browse…' })).toHaveCount(0);
-  await editor.getByRole('button', { name: 'Library scan Disabled' }).click();
+  const scanHeader = editor.getByRole('button', { name: /^Library scan(?: |$)/ });
+  await expect(scanHeader).toHaveAccessibleName('Library scan No schedule');
+  await scanHeader.click();
+  const scanMaster = editor.getByLabel('Enable Library scan', { exact: true });
+  await expect(scanMaster).toBeChecked();
   const timeframe = editor.getByRole('group', { name: 'Daily run times' });
-  await expect(timeframe.getByText('No schedule')).toBeVisible();
   await timeframe.getByRole('button', { name: 'Add time' }).click();
   await timeframe.getByRole('button', { name: 'Add time' }).click();
-  await timeframe.getByLabel('Time', { exact: true }).nth(0).fill('03:30');
-  await timeframe.getByLabel('Time', { exact: true }).nth(1).fill('04:30');
-  await expect(editor.getByRole('checkbox', { name: 'Enable Library scan' })).not.toBeChecked();
+  // Keep both schedules away from the browser's current local time while they are active.
+  const { firstTime, secondTime } = await page.evaluate(() => {
+    function later(hours: number) {
+      const date = new Date(Date.now() + hours * 60 * 60 * 1000);
+      return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }
+    return { firstTime: later(2), secondTime: later(3) };
+  });
+  await timeframe.getByLabel('Time', { exact: true }).nth(0).fill(firstTime);
+  await expect(scanHeader).not.toHaveAccessibleName(/Active schedules: 2/);
+  await timeframe.getByLabel('Time', { exact: true }).nth(1).fill(secondTime);
+  await expect(scanHeader).toHaveAccessibleName('Library scan Active schedules: 2');
   await editor.getByRole('button', { name: 'Save settings' }).click();
   await expect(editor).toBeHidden();
-  await expect(page.getByText(/Daily at 03:30.*paused/)).toBeVisible();
-  await expect(page.getByText(/Daily at 04:30.*paused/)).toBeVisible();
-  expect((await listSources(request))[0]?.config.actions).toMatchObject([{
+
+  const scanSummary = page.getByRole('list', { name: 'Action', exact: true }).getByRole('listitem')
+    .filter({ has: page.getByText('Library scan', { exact: true }) });
+  await expect(scanSummary.getByText('Active schedules: 2', { exact: true })).toBeVisible();
+  await expect(page.getByText('Enabled', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(scanHeader).toHaveAccessibleName('Library scan Active schedules: 2');
+  await scanHeader.click();
+  const savedWatch = editor.getByLabel('Watch for file changes', { exact: true });
+  await savedWatch.check();
+  await expect(scanHeader).toHaveAccessibleName(/Watching for changes/);
+  await scanMaster.click();
+  await expect(scanHeader).toHaveAccessibleName('Library scan Disabled');
+  await expect(savedWatch).toBeDisabled();
+  await expect(savedWatch).toBeChecked();
+  await expect(timeframe.getByLabel('Time', { exact: true }).nth(0)).toBeDisabled();
+  await expect(timeframe.getByLabel('Time', { exact: true }).nth(0)).toHaveValue(firstTime);
+  await expect(timeframe.getByLabel('Time', { exact: true }).nth(1)).toBeDisabled();
+  await expect(timeframe.getByLabel('Time', { exact: true }).nth(1)).toHaveValue(secondTime);
+
+  await editor.getByRole('button', { name: 'Filename rename No schedule', exact: true }).click();
+  await editor.getByLabel('Enable Filename rename', { exact: true }).click();
+  await expect(editor.getByRole('button', { name: 'Filename rename Disabled', exact: true })).toBeVisible();
+  await editor.getByRole('button', { name: 'Save settings' }).click();
+  await expect(editor).toBeHidden();
+
+  await expect(scanSummary.getByText('Disabled', { exact: true })).toBeVisible();
+  await expect(scanSummary.getByText(/^(?:Enabled|No schedule|Active schedules: \d+|Watching for changes)$/)).toHaveCount(0);
+  await expect(scanSummary.getByText(new RegExp(`Daily at ${firstTime}.*paused`))).toBeVisible();
+  await expect(scanSummary.getByText(new RegExp(`Daily at ${secondTime}.*paused`))).toBeVisible();
+  const [updated] = await listSources(request);
+  expect(updated?.config).toMatchObject({ watch: true, disabled_unconfigured_actions: ['rename'] });
+  expect(updated?.config.actions).toMatchObject([{
     action: { kind: 'scan' },
     enabled: false,
     on_discovery: false,
     scope: 'incremental',
-    schedules: [{ time: '03:30' }, { time: '04:30' }],
+    schedules: [{ time: firstTime }, { time: secondTime }],
   }]);
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(scanHeader).toHaveAccessibleName('Library scan Disabled');
+  await expect(editor.getByRole('button', { name: 'Filename rename Disabled', exact: true })).toBeVisible();
+  await scanHeader.click();
+  await expect(savedWatch).toBeDisabled();
+  await expect(savedWatch).toBeChecked();
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editor).toBeHidden();
 
   await page.getByRole('button', { name: 'Scan now' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Library scan' })).toBeVisible();

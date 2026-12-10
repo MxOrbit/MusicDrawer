@@ -7,6 +7,16 @@ import { createFakeApi, makeSource } from '../../test/fakeApi';
 import { TAGGING_CATALOGS_STORAGE_KEY, defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
 
+const actionNames = [
+  'Library scan',
+  'Tag files',
+  'Filename rename',
+  'Archive loose tracks',
+  'Group into albums',
+  'Archive albums',
+  'Find duplicates',
+];
+
 function renderSources(state: Partial<Parameters<typeof createFakeApi>[0]> = {}) {
   window.history.replaceState(null, '', '/?view=sources');
   const fake = createFakeApi({ jobs: [], items: {}, directories: { '': ['Inbox'] }, ...state });
@@ -27,14 +37,27 @@ async function chooseFolder(user: ReturnType<typeof userEvent.setup>, folder: st
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Folder' })).toHaveValue(`/${folder}`));
 }
 
+function ruleHeader(dialog: HTMLElement, name: string) {
+  return within(dialog).getByRole('button', { name: new RegExp(`^${name}(?: |$)`) });
+}
+
 async function openRule(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string) {
-  const toggle = within(dialog).getByRole('button', { name: new RegExp(`^${name} `) });
+  const toggle = ruleHeader(dialog, name);
   await user.click(toggle);
   const panelId = toggle.getAttribute('aria-controls');
   expect(panelId).not.toBeNull();
   const panel = document.getElementById(panelId!);
   expect(panel).not.toBeNull();
-  return within(panel!);
+  const fields = within(panel!);
+  await fields.findByRole('checkbox', { name: `Enable ${name}` });
+  return fields;
+}
+
+function detailRule(name: string) {
+  const row = within(screen.getByRole('list', { name: 'Action' })).getAllByRole('listitem')
+    .find((item) => within(item).queryByText(name, { exact: true }));
+  expect(row).toBeDefined();
+  return within(row!);
 }
 
 async function clickAdd(user: ReturnType<typeof userEvent.setup>) {
@@ -51,8 +74,20 @@ describe('folder automation', () => {
     const user = userEvent.setup();
     const { sourceRequests, onJobStarted } = renderSources();
     const dialog = await clickAdd(user);
-    expect(within(dialog).getByRole('checkbox', { name: 'Watch for file changes' })).not.toBeChecked();
-    expect(within(dialog).getAllByText('Disabled')).toHaveLength(7);
+    expect(within(dialog).queryByRole('checkbox', { name: 'Watch for file changes' })).not.toBeInTheDocument();
+    for (const name of actionNames) {
+      expect(ruleHeader(dialog, name)).toHaveAccessibleName(`${name} No schedule`);
+      const panel = await openRule(user, dialog, name);
+      expect(panel.getByLabelText(`Enable ${name}`, { exact: true })).toBeChecked();
+      expect(panel.queryByLabelText('Time', { exact: true })).not.toBeInTheDocument();
+      if (name !== 'Library scan' && name !== 'Find duplicates') {
+        const trigger = name === 'Tag files' ? 'Tag new files when a scan discovers them' : 'Run when a scan discovers new files';
+        expect(panel.getByLabelText(trigger, { exact: true })).not.toBeChecked();
+      }
+      if (name === 'Library scan') expect(panel.getByLabelText('Watch for file changes')).not.toBeChecked();
+    }
+    expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
     expect(within(dialog).getByText('Choose a folder.')).toBeVisible();
 
@@ -60,6 +95,9 @@ describe('folder automation', () => {
     expect(within(dialog).getByText(/These rules will apply here/)).toBeVisible();
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
     expect(await screen.findByRole('heading', { name: '/Inbox' })).toBeVisible();
+    expect(screen.queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
+    expect(detailRule('Library scan').getByText('No schedule', { exact: true })).toBeVisible();
     expect(sourceRequests).toEqual([
       { method: 'create', config: { directory: 'Inbox', watch: false, grace_seconds: 300, actions: [] } },
     ]);
@@ -69,6 +107,66 @@ describe('folder automation', () => {
     expect(sourceRequests.at(-1)).toEqual({ method: 'scan', id: 'source-1' });
   });
 
+  it('disables and remembers watch and discovery settings under their own master switches', async () => {
+    const user = userEvent.setup();
+    renderSources();
+    const dialog = await clickAdd(user);
+    const scan = await openRule(user, dialog, 'Library scan');
+    const tag = await openRule(user, dialog, 'Tag files');
+    const scanMaster = scan.getByLabelText('Enable Library scan', { exact: true });
+    const tagMaster = tag.getByLabelText('Enable Tag files', { exact: true });
+    const watch = scan.getByLabelText('Watch for file changes', { exact: true });
+    const discovery = tag.getByLabelText('Tag new files when a scan discovers them', { exact: true });
+    await user.click(watch);
+    await user.click(discovery);
+    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName(/Watching for changes/);
+    expect(ruleHeader(dialog, 'Tag files')).toHaveAccessibleName(/Tag new files when a scan discovers them/);
+
+    await user.click(scanMaster);
+    expect(watch).toBeDisabled();
+    expect(watch).toBeChecked();
+    expect(discovery).toBeEnabled();
+    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName('Library scan Disabled');
+    await user.click(tagMaster);
+    expect(discovery).toBeDisabled();
+    expect(discovery).toBeChecked();
+    expect(ruleHeader(dialog, 'Tag files')).toHaveAccessibleName('Tag files Disabled');
+    expect(within(dialog).getAllByText('Disabled', { exact: true })).toHaveLength(2);
+
+    await user.click(scanMaster);
+    await user.click(tagMaster);
+    expect(watch).toBeEnabled();
+    expect(watch).toBeChecked();
+    expect(discovery).toBeEnabled();
+    expect(discovery).toBeChecked();
+    expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('saves only switched-off unconfigured actions in the sparse override', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources();
+    const dialog = await clickAdd(user);
+    await chooseFolder(user, 'Inbox');
+    const rename = await openRule(user, dialog, 'Filename rename');
+    const duplicates = await openRule(user, dialog, 'Find duplicates');
+    await user.click(rename.getByLabelText('Enable Filename rename', { exact: true }));
+    const duplicatesMaster = duplicates.getByLabelText('Enable Find duplicates', { exact: true });
+    await user.click(duplicatesMaster);
+    await user.click(duplicatesMaster);
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(sourceRequests).toEqual([{
+      method: 'create',
+      config: {
+        directory: 'Inbox',
+        watch: false,
+        grace_seconds: 300,
+        actions: [],
+        disabled_unconfigured_actions: ['rename'],
+      },
+    }]));
+  });
+
   it('keeps schedules per task and allows duplicates on a schedule only', async () => {
     const user = userEvent.setup();
     const { sourceRequests } = renderSources({ sources: [makeSource()] });
@@ -76,20 +174,20 @@ describe('folder automation', () => {
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
     const scan = await openRule(user, dialog, 'Library scan');
-    await user.click(scan.getByRole('checkbox', { name: 'Enable Library scan' }));
     const add = scan.getByRole('button', { name: 'Add time' });
     await user.click(add);
     await user.click(add);
     await user.click(add);
     const [first, second] = scan.getAllByLabelText('Time', { exact: true });
     fireEvent.change(first!, { target: { value: '04:30' } });
+    expect(ruleHeader(dialog, 'Library scan')).not.toHaveAccessibleName(/Active schedules: 2/);
     fireEvent.change(second!, { target: { value: '14:00' } });
     await user.click(scan.getAllByRole('button', { name: 'Remove time' })[2]!);
+    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName('Library scan Active schedules: 2');
     const duplicate = await openRule(user, dialog, 'Find duplicates');
-    expect(duplicate.getAllByRole('checkbox')).toHaveLength(2);
     expect(duplicate.getByText(/Deletion requires your confirmation/)).toBeVisible();
-    expect(duplicate.getByText('No schedule')).toBeVisible();
-    await user.click(duplicate.getByRole('checkbox', { name: 'Enable Find duplicates' }));
+    expect(duplicate.queryByLabelText('Run when a scan discovers new files')).not.toBeInTheDocument();
+    expect(ruleHeader(dialog, 'Find duplicates')).toHaveAccessibleName('Find duplicates No schedule');
     await user.click(duplicate.getByRole('button', { name: 'Add time' }));
     fireEvent.change(duplicate.getByLabelText('Time', { exact: true }), { target: { value: '18:00' } });
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
@@ -101,6 +199,31 @@ describe('folder automation', () => {
         { action: { kind: 'find_duplicates', duplicates: { include_weak: false } }, enabled: true, on_discovery: false, schedules: [{ time: '18:00' }] },
       ] },
     }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    const scanResult = detailRule('Library scan');
+    expect(scanResult.getByText('Active schedules: 2', { exact: true })).toBeVisible();
+    expect(scanResult.getByText(/^Daily at 04:30/)).toBeVisible();
+    expect(scanResult.queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
+    expect(detailRule('Tag files').getByText('No schedule', { exact: true })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    expect(ruleHeader(reopened, 'Library scan')).toHaveAccessibleName('Library scan Active schedules: 2');
+    const savedScan = await openRule(user, reopened, 'Library scan');
+    await user.click(savedScan.getByLabelText('Enable Library scan', { exact: true }));
+    expect(ruleHeader(reopened, 'Library scan')).toHaveAccessibleName('Library scan Disabled');
+    const [pausedFirst, pausedSecond] = savedScan.getAllByLabelText('Time', { exact: true });
+    expect(pausedFirst).toBeDisabled();
+    expect(pausedSecond).toBeDisabled();
+    expect(pausedFirst).toHaveValue('04:30');
+    expect(pausedSecond).toHaveValue('14:00');
+    await user.click(within(reopened).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(reopened).not.toBeInTheDocument());
+    const pausedScan = detailRule('Library scan');
+    expect(pausedScan.getByText('Disabled', { exact: true })).toBeVisible();
+    expect(pausedScan.queryByText(/^(?:Enabled|No schedule|Active schedules: \d+)$/)).not.toBeInTheDocument();
+    expect(pausedScan.getByText(/Daily at 04:30.*paused/)).toBeVisible();
+    expect(pausedScan.getByText(/Daily at 14:00.*paused/)).toBeVisible();
   }, 15_000);
 
   it('queues existing music only when requested explicitly, using folder defaults instead of remembered manual order', async () => {
@@ -126,7 +249,7 @@ describe('folder automation', () => {
           grace_seconds: 300,
           actions: [{
             action: { kind: 'tag', tagging: defaultTaggingOptions(['musicbrainz', 'discogs']) },
-            enabled: false,
+            enabled: true,
             schedules: [],
             on_discovery: false,
             scope: 'incremental',

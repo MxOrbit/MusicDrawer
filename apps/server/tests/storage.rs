@@ -2037,6 +2037,21 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
     let empty = source_job("empty-watch", &original, Trigger::Watch);
     assert!(!store.enqueue_watch_scan(&original, &empty, &[]).await?);
     assert!(reopened.get(&empty.id).await?.is_none());
+
+    let stale = original.clone();
+    original.config.actions[0].enabled = false;
+    assert!(store.update_source(&original).await?);
+    original.revision += 1;
+    assert_eq!(reopened.source(&original.id).await?, Some(original.clone()));
+    let disabled = source_job("disabled-watch", &original, Trigger::Watch);
+    for settings in [&stale, &original] {
+        assert!(
+            !store
+                .enqueue_watch_scan(settings, &disabled, &[candidate(same_path, "v3")])
+                .await?
+        );
+    }
+    assert!(store.get(&disabled.id).await?.is_none());
     Ok(())
 }
 

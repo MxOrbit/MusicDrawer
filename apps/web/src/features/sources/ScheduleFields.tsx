@@ -6,13 +6,14 @@ import classes from './SourcesPanel.module.css';
 
 interface ScheduleFieldsProps {
   schedules: ScheduleForm[];
+  disabled: boolean;
   timezone: string;
   timezones: string[];
   onChange: (schedules: ScheduleForm[]) => void;
   showErrors: boolean;
 }
 
-export function ScheduleFields({ schedules, timezone, timezones, onChange, showErrors }: ScheduleFieldsProps) {
+export function ScheduleFields({ schedules, disabled, timezone, timezones, onChange, showErrors }: ScheduleFieldsProps) {
   const { t } = useTranslation();
   const labelId = useId();
 
@@ -28,6 +29,7 @@ export function ScheduleFields({ schedules, timezone, timezones, onChange, showE
         <div key={schedule.id} className={classes.scheduleRow}>
           <TextInput
             type="time"
+            disabled={disabled}
             label={t('sources.form.time')}
             value={schedule.time}
             onChange={(event) => update(schedule.id, { time: event.currentTarget.value })}
@@ -39,13 +41,14 @@ export function ScheduleFields({ schedules, timezone, timezones, onChange, showE
           <Select
             label={t('sources.form.timezone')}
             searchable
+            disabled={disabled}
             allowDeselect={false}
             data={timezones}
             value={schedule.timezone}
             onChange={(value) => value !== null && update(schedule.id, { timezone: value })}
             error={showErrors && schedule.timezone === '' ? t('sources.form.timezoneInvalid') : undefined}
           />
-          <Button variant="subtle" color="red" onClick={() => onChange(schedules.filter(({ id }) => id !== schedule.id))}>
+          <Button variant="subtle" color="red" disabled={disabled} onClick={() => onChange(schedules.filter(({ id }) => id !== schedule.id))}>
             {t('folderAutomation.schedule.remove')}
           </Button>
         </div>
@@ -53,6 +56,7 @@ export function ScheduleFields({ schedules, timezone, timezones, onChange, showE
       <Group>
         <Button
           variant="default"
+          disabled={disabled}
           size="compact-sm"
           onClick={() => onChange([...schedules, { id: Math.max(-1, ...schedules.map(({ id }) => id)) + 1, time: '', timezone }])}
         >

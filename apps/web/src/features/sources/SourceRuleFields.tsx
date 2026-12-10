@@ -12,6 +12,7 @@ import { TaggingFields } from '../tagging/TaggingFields';
 import type { TaggingOptions } from '../tagging/options';
 import { supportsDiscovery, type SourceForm } from './form';
 import { ScheduleFields } from './ScheduleFields';
+import classes from './SourcesPanel.module.css';
 
 interface SourceRuleFieldsProps {
   kind: SourceActionKind;
@@ -37,24 +38,38 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
     <Stack gap="md">
       <Checkbox
         label={t('folderAutomation.enable', { action: t(`jobKind.${kind}`) })}
+        description={t('folderAutomation.automaticTriggers')}
         checked={rule.enabled}
         onChange={(event) => updateRule(kind, { enabled: event.currentTarget.checked })}
       />
-      {supportsDiscovery(kind) ? (
-        <Checkbox
-          label={t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}
-          description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription') : undefined}
-          checked={rule.onDiscovery}
-          onChange={(event) => updateRule(kind, { onDiscovery: event.currentTarget.checked })}
+      <Stack gap="sm" className={classes.triggers}>
+        {kind === 'scan' ? (
+          <Checkbox
+            label={t('folderAutomation.watch')}
+            description={t('folderAutomation.watchDescription')}
+            checked={form.watch}
+            disabled={!rule.enabled}
+            onChange={(event) => update({ watch: event.currentTarget.checked })}
+          />
+        ) : null}
+        {supportsDiscovery(kind) ? (
+          <Checkbox
+            label={t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}
+            description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription') : undefined}
+            checked={rule.onDiscovery}
+            disabled={!rule.enabled}
+            onChange={(event) => updateRule(kind, { onDiscovery: event.currentTarget.checked })}
+          />
+        ) : null}
+        <ScheduleFields
+          schedules={rule.schedules}
+          disabled={!rule.enabled}
+          timezone={timezone}
+          timezones={timezones}
+          showErrors={showErrors}
+          onChange={(schedules) => updateRule(kind, { schedules })}
         />
-      ) : null}
-      <ScheduleFields
-        schedules={rule.schedules}
-        timezone={timezone}
-        timezones={timezones}
-        showErrors={showErrors}
-        onChange={(schedules) => updateRule(kind, { schedules })}
-      />
+      </Stack>
       {kind === 'tag' ? (
         <Stack gap="sm">
           <Select
@@ -76,6 +91,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
             label={t('folderAutomation.includeExisting')}
             description={t('folderAutomation.includeExistingDescription')}
             checked={form.includeExisting}
+            disabled={!rule.enabled}
             onChange={(event) => update({ includeExisting: event.currentTarget.checked })}
           />
         </Stack>

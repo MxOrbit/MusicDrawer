@@ -1,12 +1,13 @@
-import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Anchor, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import type { Job, Source } from '../../api/types';
+import type { Job, Source, SourceConfig } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
 import { FolderScope } from './FolderScope';
-import { DEFAULT_GRACE_SECONDS, SOURCE_ACTION_KINDS } from './form';
+import { DEFAULT_GRACE_SECONDS, isActionEnabled, SOURCE_ACTION_KINDS } from './form';
+import { RuleStatus } from './RuleStatus';
 import { SourceFormModal } from './SourceFormModal';
 import { sourceFolderLabel } from './labels';
 import { useDeleteSource, useRunSource, useSources } from './queries';
@@ -73,7 +74,7 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
                 <Anchor className={classes.path} component={Link} to={folderHref(source)} fw={600}>
                   {sourceFolderLabel(t, source.config.directory)}
                 </Anchor>
-                <Text size="sm" c="dimmed">{t(source.config.watch ? 'sources.watchOn' : 'sources.watchOff')}</Text>
+                <FolderTriggers config={source.config} />
               </li>
             ))}
           </ul>
@@ -99,6 +100,20 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
       />
       <DeleteSourceModal source={deleting} onClose={() => setDeleting(null)} onDeleted={removeFromView} />
     </section>
+  );
+}
+
+function FolderTriggers({ config }: { config: SourceConfig }) {
+  const enabledRules = config.actions?.filter((rule) => rule.enabled ?? true) ?? [];
+  return (
+    <Group gap="xs">
+      <RuleStatus
+        enabled={SOURCE_ACTION_KINDS.some((kind) => isActionEnabled(config, kind))}
+        scheduleCount={enabledRules.reduce((count, rule) => count + (rule.schedules?.length ?? 0), 0)}
+        watch={Boolean(config.watch) && isActionEnabled(config, 'scan')}
+        onDiscovery={enabledRules.some((rule) => rule.on_discovery)}
+      />
+    </Group>
   );
 }
 
@@ -134,25 +149,23 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
         </Alert>
       ) : null}
       <FolderScope directory={directory} sources={sources} folderHref={folderHref} />
-      <Group gap="lg">
-        <Text size="sm" c="dimmed">{t(watch ? 'sources.watchOn' : 'sources.watchOff')}</Text>
-        <Text size="sm" c="dimmed">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
-      </Group>
+      <Text size="sm" c="dimmed">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
       <ul className={classes.list} aria-label={t('sources.fact.action')}>
         {SOURCE_ACTION_KINDS.map((kind) => {
           const rule = actions?.find(({ action }) => action.kind === kind);
-          const enabled = rule?.enabled ?? false;
+          const enabled = isActionEnabled(source.config, kind);
           return (
             <li key={kind} className={classes.ruleSummary}>
               <Group gap="xs">
                 <Text size="sm" fw={500}>{t(`jobKind.${kind}`)}</Text>
-                <Badge color={enabled ? 'green' : 'gray'} variant="light">
-                  {t(enabled ? 'folderAutomation.enabled' : 'folderAutomation.disabled')}
-                </Badge>
+                <RuleStatus
+                  kind={kind}
+                  enabled={enabled}
+                  scheduleCount={rule?.schedules?.length ?? 0}
+                  watch={kind === 'scan' && watch ? true : undefined}
+                  onDiscovery={rule?.on_discovery}
+                />
               </Group>
-              {rule?.on_discovery ? (
-                <Text size="sm" c="dimmed">{t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}</Text>
-              ) : null}
               {rule?.schedules?.map(({ time, timezone = 'UTC' }) => (
                 <Text key={`${time}:${timezone}`} size="sm" c="dimmed">
                   {t(enabled ? 'sources.scheduleDaily' : 'sources.schedulePaused', { time, timezone })}

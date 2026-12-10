@@ -20,7 +20,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{Job, JobItem, JobStatus},
+        jobs::{Job, JobItem, JobKind, JobStatus},
         sources::{JobOrigin, Trigger},
     },
     http::router,
@@ -206,6 +206,10 @@ async fn sources_are_manual_by_default_and_scan_their_nested_directory() -> Resu
             "config": {"directory":"Inbox","watch":false,"grace_seconds":300,"actions":[]}
         })
     );
+    assert_eq!(
+        request(&app, "GET", "/api/sources", Value::Null).await?,
+        (StatusCode::OK, json!([source]))
+    );
     assert_job_count_stays(&app, 0).await?;
     let job = scan(&app, id).await?;
     let rows = items(&app, &job).await?;
@@ -227,6 +231,23 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     for (config, code) in [
         (
             json!({"directory":"Inbox","root_key":"foreign"}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","disabled_unconfigured_actions":["unknown"]}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","disabled_unconfigured_actions":["refine"]}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","disabled_unconfigured_actions":["scan","scan"]}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","disabled_unconfigured_actions":["scan"],
+                "actions":[{"action":{"kind":"scan"},"enabled":false}]}),
             "invalid_source",
         ),
         (json!({"directory":"../"}), "directory_unavailable"),
@@ -269,6 +290,7 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
         "directory":"Inbox",
         "watch":false,
         "grace_seconds":0,
+        "disabled_unconfigured_actions":["scan","archive_tracks"],
         "actions":[{"action":{"kind":"tag","tagging":{
             "catalogs":["musicbrainz"],"fields":["lyrics","artwork"],"match_mode":"relaxed","overwrite":true
         }},"enabled":false,"schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,
@@ -412,6 +434,61 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
 }
 
 #[tokio::test]
+async fn scan_master_switch_detaches_and_reattaches_the_native_watch() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+    )
+    .await?;
+    let id = source["id"].as_str().unwrap();
+    let path = format!("/api/sources/{id}");
+
+    write_wav(&root.join("Inbox/watched.wav"), None)?;
+    let initial = watch_job(&app, id, None).await?;
+    assert_eq!(items(&app, &initial).await?[0].path, "Inbox/watched.wav");
+
+    let mut config = source["config"].clone();
+    config["disabled_unconfigured_actions"] = json!(["scan"]);
+    let (status, disabled) = request(&app, "PUT", &path, config.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+    assert_eq!(disabled["config"], config);
+
+    write_wav(&root.join("Inbox/manual.wav"), None)?;
+    assert_job_count_stays(&app, 1).await?;
+    let manual = scan(&app, id).await?;
+    let rows = items(&app, &manual).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "Inbox/manual.wav");
+
+    config["disabled_unconfigured_actions"] = json!([]);
+    config["actions"] = json!([{"action":{"kind":"scan"}}]);
+    let (status, enabled) = request(&app, "PUT", &path, config).await?;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert!(
+        enabled["config"]
+            .get("disabled_unconfigured_actions")
+            .is_none()
+    );
+    assert_eq!(
+        enabled["config"]["actions"][0],
+        json!({"action":{"kind":"scan"},"enabled":true,"schedules":[],"on_discovery":false,
+            "scope":"incremental"})
+    );
+
+    write_wav(&root.join("Inbox/watched again.wav"), None)?;
+    let reattached = watch_job(&app, id, Some(&initial)).await?;
+    let rows = items(&app, &reattached).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "Inbox/watched again.wav");
+    assert_eq!(jobs(&app).await?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -446,8 +523,9 @@ async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> 
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(jobs(&app).await?.is_empty());
         let mut config = source["config"].clone();
-        config["actions"] = json!([{"action":{"kind":"scan"},"enabled":false,
-            "schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,"scope":"incremental"}]);
+        config["actions"] = json!([{"action":{"kind":"find_duplicates","duplicates":{"include_weak":false}},
+            "enabled":false,"schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,
+            "scope":"incremental"}]);
         let path = format!("/api/sources/{id}");
         let (status, updated) = request(&app, "PUT", &path, config.clone()).await?;
         assert_eq!(status, StatusCode::OK, "{updated}");
@@ -534,8 +612,6 @@ fn reopening_an_enabled_schedule_does_not_run_elapsed_occurrences() -> Result<()
 
 #[tokio::test]
 async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Result<()> {
-    use musicdrawer::domain::jobs::JobKind;
-
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     fs::create_dir_all(root.join("Inbox/Child"))?;
@@ -548,7 +624,13 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     let source = create_source(&app, json!({
         "directory":"Inbox",
         "grace_seconds":0,
-        "actions":[{"action":{"kind":"tag","tagging":{"fields":["title"]}}, "enabled":true, "on_discovery":true}]
+        "disabled_unconfigured_actions":["scan"],
+        "actions":[
+            {"action":{"kind":"tag","tagging":{"fields":["title"]}}, "on_discovery":true},
+            {"action":{"kind":"rename","options":{"album_template":"{title}","loose_template":"{title}"}},
+                "enabled":false, "on_discovery":true},
+            {"action":{"kind":"archive_tracks","archive":{"destination":"Inbox"}}}
+        ]
     })).await?;
     let id = source["id"].as_str().unwrap();
     let child = create_source(&app, json!({"directory":"Inbox/Child"})).await?;

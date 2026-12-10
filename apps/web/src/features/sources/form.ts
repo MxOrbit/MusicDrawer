@@ -62,8 +62,13 @@ export function supportsDiscovery(kind: SourceActionKind): boolean {
   return kind !== 'scan' && kind !== 'find_duplicates';
 }
 
+export function isActionEnabled(config: SourceConfig, kind: SourceActionKind): boolean {
+  return config.actions?.find(({ action }) => action.kind === kind)?.enabled
+    ?? !config.disabled_unconfigured_actions?.includes(kind);
+}
+
 export function createSourceForm(): SourceForm {
-  const rule: RuleForm = { saved: false, editedOptions: false, enabled: false, schedules: [], onDiscovery: false, scope: 'incremental' };
+  const rule: RuleForm = { saved: false, editedOptions: false, enabled: true, schedules: [], onDiscovery: false, scope: 'incremental' };
   return {
     directory: null,
     watch: false,
@@ -93,12 +98,14 @@ export function sourceToForm(source: Source): SourceForm {
   form.directory = directory;
   form.watch = watch ?? false;
   form.graceSeconds = grace_seconds ?? DEFAULT_GRACE_SECONDS;
+  for (const kind of SOURCE_ACTION_KINDS) {
+    form.rules[kind] = { ...form.rules[kind], enabled: isActionEnabled(source.config, kind) };
+  }
   for (const rule of actions ?? []) {
     const { action } = rule;
     form.rules[action.kind] = {
       ...form.rules[action.kind],
       saved: true,
-      enabled: rule.enabled ?? false,
       schedules: (rule.schedules ?? []).map(({ time, timezone }, id) => ({ id, time, timezone: timezone ?? 'UTC' })),
       onDiscovery: rule.on_discovery ?? false,
       scope: rule.scope ?? form.rules[action.kind].scope,
@@ -124,13 +131,17 @@ export function scheduleDuplicates(schedule: ScheduleForm, schedules: readonly S
   return schedules.some(({ id, time, timezone }) => id !== schedule.id && time === schedule.time && timezone === schedule.timezone);
 }
 
+export function validScheduleCount(schedules: readonly ScheduleForm[]): number {
+  return schedules.filter((slot) => scheduleHasValidTime(slot) && slot.timezone !== '' && !scheduleDuplicates(slot, schedules)).length;
+}
+
 function isGraceValid(value: SourceForm['graceSeconds']): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_GRACE_SECONDS;
 }
 
 export function hasRule(form: SourceForm, kind: SourceActionKind): boolean {
   const rule = form.rules[kind];
-  return rule.saved || rule.editedOptions || rule.enabled || rule.schedules.length > 0 || rule.onDiscovery
+  return rule.saved || rule.editedOptions || rule.schedules.length > 0 || rule.onDiscovery
     || (kind === 'tag' && (rule.scope !== 'incremental' || form.includeExisting));
 }
 
@@ -152,9 +163,7 @@ export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, a
     actions: SOURCE_ACTION_KINDS.filter((kind) => {
       if (!hasRule(form, kind)) return false;
       const { schedules } = form.rules[kind];
-      return !optionsValid(form, kind, tagging, available) || schedules.some((schedule) =>
-        !scheduleHasValidTime(schedule) || schedule.timezone === '' || scheduleDuplicates(schedule, schedules),
-      );
+      return !optionsValid(form, kind, tagging, available) || validScheduleCount(schedules) !== schedules.length;
     }),
   };
 }
@@ -185,10 +194,12 @@ function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOpti
 
 export function toSourceConfig(form: SourceForm & { directory: string }, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
+  const disabledUnconfigured = SOURCE_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind));
   return {
     directory: form.directory,
     watch: form.watch,
     grace_seconds: form.graceSeconds,
+    ...(disabledUnconfigured.length > 0 && { disabled_unconfigured_actions: disabledUnconfigured }),
     actions: SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind) => {
       const rule = form.rules[kind];
       return {

@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Navigasi utama",
-    "jobs": "Tugas",
+    "jobs": "Konsol",
     "sources": "Otomatisasi Folder"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "Simpan pengaturan",
     "empty": "Belum ada folder yang dikonfigurasi untuk otomatisasi.",
     "allFolders": "Semua folder",
-    "enabled": "Aktif",
+    "scheduleCount": "Jadwal aktif: {{count, number}}",
     "disabled": "Nonaktif",
     "enable": "Aktifkan “{{action}}”",
+    "automaticTriggers": "Menonaktifkan opsi ini menjeda proses otomatis dan menyimpan pengaturan pemicu.",
     "watch": "Pantau perubahan file",
-    "watchDescription": "Memulai pemindaian pustaka setelah penulisan file yang berubah selesai.",
+    "watchDescription": "Perubahan file memulai pemindaian setelah penulisan selesai, hanya jika pemindaian pustaka otomatis aktif.",
     "grace": "Masa tunggu setelah penulisan (detik)",
     "graceDescription": "Tunggu selama ini setelah penulisan eksternal sebelum mengganti nama atau mengganti file. Nilai bawaan adalah 5 menit.",
     "graceInvalid": "Masukkan jumlah detik bulat antara 0 dan {{max, number}}.",
@@ -809,7 +810,7 @@
       "whole_directory": "Periksa seluruh folder setiap kali"
     },
     "tagOnDiscovery": "Tandai file baru yang ditemukan saat pemindaian",
-    "tagOnDiscoveryDescription": "Berlaku untuk file yang belum pernah dipindai pustaka. File yang sudah diimpor tetap seperti semula.",
+    "tagOnDiscoveryDescription": "Memberi tag pada file yang baru pertama kali ditemukan lewat pemindaian manual, terjadwal, atau yang dipicu oleh perubahan file. File yang sudah diimpor dilewati.",
     "organizeOnDiscovery": "Jalankan saat pemindaian menemukan file baru",
     "includeExisting": "Tandai juga musik yang sudah diimpor",
     "includeExistingDescription": "Menyimpan akan mengantrekan tugas penandaan satu kali yang terpisah dengan pengaturan ini.",

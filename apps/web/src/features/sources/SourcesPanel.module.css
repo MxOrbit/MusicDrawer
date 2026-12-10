@@ -43,6 +43,12 @@
   min-inline-size: 0;
 }
 
+.triggers {
+  margin-inline-start: .55rem;
+  padding-inline-start: var(--mantine-spacing-md);
+  border-inline-start: 2px solid var(--md-rule);
+}
+
 .scheduleRow {
   display: grid;
   grid-template-columns: minmax(7rem, 1fr) minmax(10rem, 1.6fr) auto;

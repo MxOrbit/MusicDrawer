@@ -179,7 +179,7 @@ impl Application {
 
     async fn submit_watch_batch(&self, id: &str, stable: &[(String, String)]) -> Result<()> {
         let mut current = self.store.source(id).await?;
-        while let Some(source) = current.filter(|source| source.config.watch) {
+        while let Some(source) = current.filter(|source| source.config.watch_enabled()) {
             let job = source_job(&source, &SourceAction::Scan, Trigger::Watch)?;
             if self.store.enqueue_watch_scan(&source, &job, stable).await? {
                 self.wake.notify_one();

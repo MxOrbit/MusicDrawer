@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Hauptnavigation",
-    "jobs": "Aufträge",
+    "jobs": "Konsole",
     "sources": "Ordnerautomatisierung"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "Einstellungen speichern",
     "empty": "Noch keine Ordner für die Automatisierung eingerichtet.",
     "allFolders": "Alle Ordner",
-    "enabled": "Aktiviert",
+    "scheduleCount": "Aktive Zeitpläne: {{count, number}}",
     "disabled": "Deaktiviert",
     "enable": "„{{action}}“ aktivieren",
+    "automaticTriggers": "Wenn du dies ausschaltest, pausieren automatische Läufe. Deine Einstellungen für die Auslöser bleiben erhalten.",
     "watch": "Dateiänderungen überwachen",
-    "watchDescription": "Scannt die Bibliothek, sobald die geänderten Dateien fertig geschrieben sind.",
+    "watchDescription": "Dateiänderungen starten nach dem Schreiben einen Scan, aber nur, wenn die automatische Suche in der Musiksammlung aktiviert ist.",
     "grace": "Wartezeit nach dem Schreiben (Sekunden)",
     "graceDescription": "Wartet nach externen Schreibvorgängen vor dem Umbenennen oder Ersetzen von Dateien. Die Vorgabe beträgt 5 Minuten.",
     "graceInvalid": "Gib eine ganze Anzahl Sekunden zwischen 0 und {{max, number}} ein.",
@@ -809,7 +810,7 @@
       "whole_directory": "Jedes Mal den ganzen Ordner prüfen"
     },
     "tagOnDiscovery": "Beim Scan neu erkannte Dateien mit Tags versehen",
-    "tagOnDiscoveryDescription": "Gilt für Dateien, die die Bibliothek noch nie gescannt hat. Bereits importierte Dateien bleiben unverändert.",
+    "tagOnDiscoveryDescription": "Versieht Dateien mit Tags, wenn sie bei einem manuellen, geplanten oder durch Dateiänderungen ausgelösten Scan erstmals gefunden werden. Bereits importierte Dateien werden übersprungen.",
     "organizeOnDiscovery": "Ausführen, wenn ein Scan neue Dateien findet",
     "includeExisting": "Auch bereits importierte Musik mit Tags versehen",
     "includeExistingDescription": "Beim Speichern wird ein einmaliger, separater Tagging-Auftrag mit diesen Einstellungen eingereiht.",

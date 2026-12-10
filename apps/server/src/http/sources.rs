@@ -213,6 +213,22 @@ async fn validate(app: &Application, config: &SourceConfig) -> Result<(), ApiErr
     require_directory(app, &config.directory).await?;
     let now = jiff::Timestamp::now().as_millisecond();
     let mut kinds = Vec::new();
+    for &kind in &config.disabled_unconfigured_actions {
+        if !matches!(
+            kind,
+            JobKind::Scan
+                | JobKind::Tag
+                | JobKind::Rename
+                | JobKind::GroupAlbums
+                | JobKind::ArchiveAlbums
+                | JobKind::ArchiveTracks
+                | JobKind::FindDuplicates
+        ) || kinds.contains(&kind)
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_source"));
+        }
+        kinds.push(kind);
+    }
     for rule in &config.actions {
         let kind = rule.action.kind();
         if kinds.contains(&kind) || (rule.on_discovery && !rule.action.supports_discovery()) {

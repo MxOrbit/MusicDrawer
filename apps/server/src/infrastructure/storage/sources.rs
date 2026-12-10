@@ -263,6 +263,9 @@ impl Store {
         entries: &[(String, String)],
     ) -> Result<bool> {
         validate_submission(source, job)?;
+        if !source.config.watch_enabled() {
+            return Ok(false);
+        }
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, &source.root_key);
             if !guard_source!(tx, &source.id, &source.root_key, Some(source.revision)) {

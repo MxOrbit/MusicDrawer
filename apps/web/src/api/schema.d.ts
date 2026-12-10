@@ -840,6 +840,8 @@ export interface components {
             actions?: components["schemas"]["SourceRule"][];
             /** @description Directory relative to the library root. Empty selects the root. */
             directory: string;
+            /** @description Actions explicitly turned off before any options have been saved. Omitted when empty. */
+            disabled_unconfigured_actions?: components["schemas"]["JobKind"][];
             /**
              * Format: int32
              * @default 300
@@ -849,7 +851,8 @@ export interface components {
         };
         SourceRule: {
             action: components["schemas"]["SourceAction"];
-            enabled?: boolean;
+            /** @default true */
+            enabled: boolean;
             on_discovery?: boolean;
             schedules?: components["schemas"]["DailySchedule"][];
             scope?: components["schemas"]["SourceScope"];

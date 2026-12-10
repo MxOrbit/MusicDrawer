@@ -17,12 +17,28 @@ describe('source form', () => {
   it('starts without any automatic triggers, with a five-minute write grace period', () => {
     const form = createSourceForm();
     expect(form.directory).toBeNull();
+    expect(Object.values(form.rules).every((rule) => rule.enabled)).toBe(true);
     expect(toSourceConfig({ ...form, directory: '' })).toEqual({
       directory: '',
       watch: false,
       grace_seconds: 300,
       actions: [],
     });
+  });
+
+  it('remembers disabled actions without requiring unused destinations or tag providers', () => {
+    const form = createSourceForm();
+    form.rules.archive_albums = { ...form.rules.archive_albums, enabled: false };
+    form.rules.tag = { ...form.rules.tag, enabled: false };
+    expect(getSourceFormErrors(form, tagging, [])).toEqual({ grace: false, actions: [] });
+    const config = toSourceConfig({ ...form, directory: 'Inbox' });
+    expect(config.actions).toEqual([]);
+    expect(config.disabled_unconfigured_actions).toEqual(['tag', 'archive_albums']);
+    const reopened = sourceToForm(makeSource(config));
+    expect(reopened.rules.archive_albums.enabled).toBe(false);
+    expect(reopened.rules.rename.enabled).toBe(true);
+    reopened.rules.tag = { ...reopened.rules.tag, enabled: true };
+    expect(toSourceConfig({ ...reopened, directory: 'Inbox' }).disabled_unconfigured_actions).toEqual(['archive_albums']);
   });
 
   it('round-trips action options and separate schedules, including retained disabled rules', () => {
@@ -62,7 +78,7 @@ describe('source form', () => {
       directory: 'Inbox',
       watch: false,
       grace_seconds: 300,
-      actions: [{ action: { kind: 'tag', tagging }, enabled: false, on_discovery: false, scope: 'incremental', schedules: [] }],
+      actions: [{ action: { kind: 'tag', tagging }, enabled: true, on_discovery: false, scope: 'incremental', schedules: [] }],
     });
   });
 
@@ -70,8 +86,8 @@ describe('source form', () => {
     const form = createSourceForm();
     form.graceSeconds = '';
     form.rules.scan = { ...form.rules.scan, schedules: schedules.map(({ time }, id) => ({ id, time, timezone: '' })) };
-    form.rules.tag = { ...form.rules.tag, enabled: true };
-    form.rules.archive_tracks = { ...form.rules.archive_tracks, enabled: true };
+    form.rules.tag = { ...form.rules.tag, onDiscovery: true };
+    form.rules.archive_tracks = { ...form.rules.archive_tracks, onDiscovery: true };
     form.rules.find_duplicates = {
       ...form.rules.find_duplicates,
       schedules: [{ id: 0, ...schedules[0]! }, { id: 1, ...schedules[0]! }],

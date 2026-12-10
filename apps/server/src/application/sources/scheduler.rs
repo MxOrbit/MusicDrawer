@@ -110,7 +110,7 @@ impl Application {
             }
             let now = now_millis().unwrap_or_default();
             for entry in active.values_mut() {
-                if entry.source.config.watch
+                if entry.source.config.watch_enabled()
                     && entry.watcher.as_ref().is_none_or(|task| task.is_finished())
                 {
                     // On reattachment verify what was missed while the old
@@ -138,12 +138,15 @@ impl Application {
             let delay = next
                 .map(|due| Duration::from_millis(due.saturating_sub(now).max(1000) as u64))
                 .unwrap_or(Duration::from_secs(60));
-            let maintenance =
-                if needs_refresh || active.values().any(|entry| entry.source.config.watch) {
-                    Duration::from_secs(5)
-                } else {
-                    Duration::from_secs(60)
-                };
+            let maintenance = if needs_refresh
+                || active
+                    .values()
+                    .any(|entry| entry.source.config.watch_enabled())
+            {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(60)
+            };
             tokio::select! {
                 requested = reload.recv() => {
                     let Some(requested) = requested else { return; };
@@ -162,9 +165,10 @@ impl Application {
         for source in sources {
             if let Some(mut entry) = previous.remove(&source.id) {
                 entry.next = next_runs(&source, now, Some(&entry))?;
-                if entry.source.config.watch && !source.config.watch {
+                if entry.source.config.watch_enabled() && !source.config.watch_enabled() {
                     if let Some(watcher) = entry.watcher.take() {
                         watcher.abort();
+                        let _ = watcher.await;
                     }
                     entry.watch_attempted = false;
                 }
@@ -220,22 +224,37 @@ mod tests {
             root_key: root_key(&root)?,
             revision: 1,
             config: SourceConfig {
-                actions: vec![SourceRule {
-                    enabled: true,
-                    schedules: vec![DailySchedule {
-                        time,
-                        timezone: "UTC".into(),
-                    }],
-                    action: SourceAction::Rename {
-                        options: options.clone(),
+                disabled_unconfigured_actions: vec![JobKind::Scan],
+                actions: vec![
+                    SourceRule {
+                        schedules: vec![DailySchedule {
+                            time: time.clone(),
+                            timezone: "UTC".into(),
+                        }],
+                        action: SourceAction::Rename {
+                            options: options.clone(),
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
-                }],
+                    SourceRule {
+                        enabled: false,
+                        schedules: vec![DailySchedule {
+                            time,
+                            timezone: "UTC".into(),
+                        }],
+                        action: SourceAction::Tag {
+                            tagging: Default::default(),
+                        },
+                        ..Default::default()
+                    },
+                ],
                 ..Default::default()
             },
         };
         assert!(store.create_folder_automation(&source).await?);
         let next = next_runs(&source, now.as_millisecond(), None)?;
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].0, JobKind::Rename);
         let due = next[0].1;
         let mut entry = ActiveSource {
             source,

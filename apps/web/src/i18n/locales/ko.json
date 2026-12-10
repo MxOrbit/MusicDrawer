@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "주 메뉴",
-    "jobs": "작업",
+    "jobs": "콘솔",
     "sources": "폴더 자동화"
   },
   "controls": {
@@ -787,11 +787,12 @@
     "save": "설정 저장",
     "empty": "자동화가 설정된 폴더가 없습니다.",
     "allFolders": "모든 폴더",
-    "enabled": "켜짐",
+    "scheduleCount": "활성 일정: {{count, number}}개",
     "disabled": "꺼짐",
     "enable": "{{action}} 켜기",
+    "automaticTriggers": "이 옵션을 끄면 자동 실행이 일시 중지되고 실행 조건 설정은 유지됩니다.",
     "watch": "파일 변경 감시",
-    "watchDescription": "파일 쓰기가 안정되면 라이브러리를 스캔합니다.",
+    "watchDescription": "라이브러리 자동 스캔이 켜져 있을 때만 파일 변경을 감지한 뒤 쓰기가 끝나면 스캔을 시작합니다.",
     "grace": "쓰기 유예 시간(초)",
     "graceDescription": "외부 쓰기가 끝난 후 파일 이름 변경이나 교체까지 이 시간만큼 기다립니다. 기본값은 5분입니다.",
     "graceInvalid": "0부터 {{max, number}}까지의 정수 초를 입력하세요.",
@@ -809,7 +810,7 @@
       "whole_directory": "매번 전체 폴더 확인"
     },
     "tagOnDiscovery": "스캔에서 새로 발견한 파일에 태그 지정",
-    "tagOnDiscoveryDescription": "라이브러리에서 한 번도 스캔하지 않은 파일에 적용됩니다. 이미 가져온 파일은 그대로 유지됩니다.",
+    "tagOnDiscoveryDescription": "수동, 예약 또는 파일 변경으로 시작된 스캔에서 처음 발견한 파일에 태그를 지정합니다. 이미 가져온 파일은 건너뜁니다.",
     "organizeOnDiscovery": "스캔에서 새 파일을 발견하면 실행",
     "includeExisting": "이미 가져온 음악도 태그 지정",
     "includeExistingDescription": "저장하면 이 설정을 사용하는 일회성 태그 작업을 별도로 대기열에 추가합니다.",

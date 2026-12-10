@@ -38,6 +38,9 @@ pub struct SourceConfig {
     pub grace_seconds: u32,
     #[serde(default)]
     pub actions: Vec<SourceRule>,
+    /// Actions explicitly turned off before any options have been saved. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_unconfigured_actions: Vec<JobKind>,
 }
 
 const fn default_grace_seconds() -> u32 {
@@ -51,6 +54,7 @@ impl Default for SourceConfig {
             watch: false,
             grace_seconds: default_grace_seconds(),
             actions: Vec::new(),
+            disabled_unconfigured_actions: Vec::new(),
         }
     }
 }
@@ -59,13 +63,25 @@ impl SourceConfig {
     pub fn rule(&self, kind: JobKind) -> Option<&SourceRule> {
         self.actions.iter().find(|rule| rule.action.kind() == kind)
     }
+
+    pub fn action_enabled(&self, kind: JobKind) -> bool {
+        self.rule(kind).map_or_else(
+            || !self.disabled_unconfigured_actions.contains(&kind),
+            |rule| rule.enabled,
+        )
+    }
+
+    pub fn watch_enabled(&self) -> bool {
+        self.watch && self.action_enabled(JobKind::Scan)
+    }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRule {
     pub action: SourceAction,
-    #[serde(default)]
+    #[serde(default = "enabled_by_default")]
+    #[schema(default = true)]
     pub enabled: bool,
     #[serde(default)]
     pub schedules: Vec<DailySchedule>,
@@ -73,6 +89,22 @@ pub struct SourceRule {
     pub on_discovery: bool,
     #[serde(default)]
     pub scope: SourceScope,
+}
+
+const fn enabled_by_default() -> bool {
+    true
+}
+
+impl Default for SourceRule {
+    fn default() -> Self {
+        Self {
+            action: SourceAction::default(),
+            enabled: enabled_by_default(),
+            schedules: Vec::new(),
+            on_discovery: false,
+            scope: SourceScope::default(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -228,6 +260,9 @@ mod tests {
         let config: SourceConfig = serde_json::from_str(r#"{"directory":""}"#)?;
         assert!(!config.watch);
         assert!(config.actions.is_empty());
+        assert!(config.disabled_unconfigured_actions.is_empty());
+        assert!(config.action_enabled(JobKind::Scan));
+        assert!(config.action_enabled(JobKind::Tag));
         assert_eq!(config.grace_seconds, 300);
         let mut schedule: DailySchedule = serde_json::from_str(r#"{"time":"05:00"}"#)?;
         assert_eq!(schedule.timezone, "UTC");
@@ -242,6 +277,30 @@ mod tests {
         schedule.time = "05:00".into();
         schedule.timezone = "Mars/Olympus_Mons".into();
         assert!(schedule.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn action_switches_default_on_without_automatic_triggers() -> Result<()> {
+        let mut config: SourceConfig = serde_json::from_value(serde_json::json!({
+            "directory": "",
+            "watch": true,
+            "actions": [
+                { "action": { "kind": "scan" } },
+                { "action": { "kind": "find_duplicates", "duplicates": {} }, "enabled": false }
+            ],
+            "disabled_unconfigured_actions": ["tag"]
+        }))?;
+        assert_eq!(config.rule(JobKind::Scan), Some(&SourceRule::default()));
+        assert!(config.watch_enabled());
+        assert!(!config.action_enabled(JobKind::FindDuplicates));
+        assert!(!config.action_enabled(JobKind::Tag));
+        assert!(config.action_enabled(JobKind::Rename));
+
+        config.actions.clear();
+        assert!(config.watch_enabled());
+        config.disabled_unconfigured_actions.push(JobKind::Scan);
+        assert!(!config.watch_enabled());
         Ok(())
     }
 

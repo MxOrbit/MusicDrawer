@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Navigazione principale",
-    "jobs": "Operazioni",
+    "jobs": "Console",
     "sources": "Automazione delle cartelle"
   },
   "controls": {
@@ -823,11 +823,12 @@
     "save": "Salva impostazioni",
     "empty": "Nessuna cartella configurata per l’automazione.",
     "allFolders": "Tutte le cartelle",
-    "enabled": "Attiva",
+    "scheduleCount": "Orari attivi: {{count, number}}",
     "disabled": "Disattiva",
     "enable": "Attiva «{{action}}»",
+    "automaticTriggers": "Disattivando questa opzione, le esecuzioni automatiche vengono sospese e le impostazioni di avvio vengono conservate.",
     "watch": "Monitora le modifiche ai file",
-    "watchDescription": "Avvia una scansione della raccolta al termine della scrittura dei file modificati.",
+    "watchDescription": "Le modifiche ai file avviano una scansione al termine della scrittura, solo se la scansione automatica della libreria è attiva.",
     "grace": "Tempo di attesa dopo la scrittura (secondi)",
     "graceDescription": "Attende questo tempo dopo una scrittura esterna prima di rinominare o sostituire i file. L’impostazione predefinita è di 5 minuti.",
     "graceInvalid": "Inserisci un numero intero di secondi tra 0 e {{max, number}}.",
@@ -845,7 +846,7 @@
       "whole_directory": "Controlla l’intera cartella ogni volta"
     },
     "tagOnDiscovery": "Assegna tag ai nuovi file rilevati da una scansione",
-    "tagOnDiscoveryDescription": "Si applica ai file mai scansionati dalla raccolta. I file già importati rimangono invariati.",
+    "tagOnDiscoveryDescription": "Aggiunge tag ai file trovati per la prima volta da una scansione manuale, pianificata o avviata da modifiche ai file. Salta i file già importati.",
     "organizeOnDiscovery": "Esegui quando una scansione rileva nuovi file",
     "includeExisting": "Assegna tag anche alla musica già importata",
     "includeExistingDescription": "Il salvataggio mette in coda un’attività separata per assegnare i tag una sola volta con queste impostazioni.",

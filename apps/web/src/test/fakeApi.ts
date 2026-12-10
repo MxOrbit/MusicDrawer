@@ -62,11 +62,12 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
       directory: config.directory ?? 'Inbox',
       watch: config.watch ?? false,
       grace_seconds: config.grace_seconds ?? 300,
+      ...(config.disabled_unconfigured_actions?.length && { disabled_unconfigured_actions: config.disabled_unconfigured_actions }),
       actions: (config.actions ?? []).map((rule) => ({
         action: rule.action.kind === 'tag'
           ? { kind: 'tag', tagging: normalizeTagging(rule.action.tagging) }
           : rule.action,
-        enabled: rule.enabled ?? false,
+        enabled: rule.enabled ?? true,
         schedules: (rule.schedules ?? []).map(({ time, timezone }) => ({ time, timezone: timezone ?? 'UTC' })),
         on_discovery: rule.on_discovery ?? false,
         scope: rule.scope ?? 'incremental',

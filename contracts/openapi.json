@@ -3476,6 +3476,13 @@
             "type": "string",
             "description": "Directory relative to the library root. Empty selects the root."
           },
+          "disabled_unconfigured_actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobKind"
+            },
+            "description": "Actions explicitly turned off before any options have been saved. Omitted when empty."
+          },
           "grace_seconds": {
             "type": "integer",
             "format": "int32",
@@ -3498,7 +3505,8 @@
             "$ref": "#/components/schemas/SourceAction"
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": true
           },
           "on_discovery": {
             "type": "boolean"

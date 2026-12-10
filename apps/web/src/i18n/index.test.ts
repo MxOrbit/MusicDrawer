@@ -98,5 +98,11 @@ describe('translation catalogs', () => {
     expect(workWait).toContain(formatted);
     expect(grace).toContain(formatted);
     expect(result + workWait + grace).not.toContain('{{');
+
+    for (const count of [0, 1, 1234]) {
+      const schedules = i18n.t('folderAutomation.scheduleCount', { count });
+      expect(schedules).toContain(new Intl.NumberFormat(locale).format(count));
+      expect(schedules).not.toContain('{{');
+    }
   });
 });

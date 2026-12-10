@@ -14,7 +14,7 @@
   },
   "nav": {
     "label": "Navegación principal",
-    "jobs": "Tareas",
+    "jobs": "Consola",
     "sources": "Automatización de carpetas"
   },
   "controls": {
@@ -823,11 +823,12 @@
     "save": "Guardar ajustes",
     "empty": "Aún no hay carpetas configuradas para la automatización.",
     "allFolders": "Todas las carpetas",
-    "enabled": "Activada",
+    "scheduleCount": "Horarios activos: {{count, number}}",
     "disabled": "Desactivada",
     "enable": "Activar «{{action}}»",
+    "automaticTriggers": "Al desactivar esta opción, se pausan las ejecuciones automáticas y se conserva la configuración de los disparadores.",
     "watch": "Vigilar cambios en los archivos",
-    "watchDescription": "Inicia un escaneo de la biblioteca cuando los archivos modificados terminan de escribirse.",
+    "watchDescription": "Los cambios en los archivos inician una exploración cuando termina la escritura, solo si la exploración automática de la biblioteca está activada.",
     "grace": "Periodo de gracia de escritura (segundos)",
     "graceDescription": "Espera este tiempo tras una escritura externa antes de renombrar o reemplazar archivos. El valor predeterminado es de 5 minutos.",
     "graceInvalid": "Introduce un número entero de segundos entre 0 y {{max, number}}.",
@@ -845,7 +846,7 @@
       "whole_directory": "Revisar toda la carpeta cada vez"
     },
     "tagOnDiscovery": "Etiquetar los archivos nuevos que detecte un escaneo",
-    "tagOnDiscoveryDescription": "Se aplica a archivos que la biblioteca nunca ha escaneado. Los archivos ya importados se quedan como están.",
+    "tagOnDiscoveryDescription": "Etiqueta los archivos que se encuentran por primera vez en una exploración manual, programada o iniciada por cambios en los archivos. Omite los archivos ya importados.",
     "organizeOnDiscovery": "Ejecutar cuando un escaneo detecte archivos nuevos",
     "includeExisting": "Etiquetar también la música ya importada",
     "includeExistingDescription": "Al guardar, se pone en cola una tarea de etiquetado independiente de una sola ejecución con estos ajustes.",

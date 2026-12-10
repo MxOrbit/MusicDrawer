@@ -1,4 +1,4 @@
-import { Accordion, Alert, Badge, Button, Checkbox, Group, Modal, NumberInput, Stack, Text, TextInput } from '@mantine/core';
+import { Accordion, Alert, Button, Group, Modal, NumberInput, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -19,10 +19,12 @@ import {
   sourceToForm,
   timezoneOptions,
   toSourceConfig,
+  validScheduleCount,
   type SourceForm,
 } from './form';
 import { sourceFolderLabel } from './labels';
 import { useRunSource, useSaveSource } from './queries';
+import { RuleStatus } from './RuleStatus';
 import { SourceRuleFields } from './SourceRuleFields';
 import classes from './SourcesPanel.module.css';
 
@@ -74,7 +76,11 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   }
 
   function updateRule(kind: SourceActionKind, changes: Partial<SourceForm['rules'][SourceActionKind]>) {
-    setForm((current) => ({ ...current, rules: { ...current.rules, [kind]: { ...current.rules[kind], ...changes } } }));
+    setForm((current) => ({
+      ...current,
+      includeExisting: kind === 'tag' && changes.enabled === false ? false : current.includeExisting,
+      rules: { ...current.rules, [kind]: { ...current.rules[kind], ...changes } },
+    }));
   }
 
   function close() {
@@ -138,12 +144,6 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                 </Group>
                 {form.directory === null ? null : <FolderScope directory={form.directory} sources={sources} preview />}
               </Stack>
-              <Checkbox
-                label={t('folderAutomation.watch')}
-                description={t('folderAutomation.watchDescription')}
-                checked={form.watch}
-                onChange={(event) => update({ watch: event.currentTarget.checked })}
-              />
               <NumberInput
                 label={t('folderAutomation.grace')}
                 description={t('folderAutomation.graceDescription')}
@@ -168,9 +168,13 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                     <Accordion.Control>
                       <Group gap="xs">
                         <Text size="sm" fw={500}>{t(`jobKind.${kind}`)}</Text>
-                        <Badge color={form.rules[kind].enabled ? 'green' : 'gray'} variant="light">
-                          {t(form.rules[kind].enabled ? 'folderAutomation.enabled' : 'folderAutomation.disabled')}
-                        </Badge>
+                        <RuleStatus
+                          kind={kind}
+                          enabled={form.rules[kind].enabled}
+                          scheduleCount={validScheduleCount(form.rules[kind].schedules)}
+                          watch={kind === 'scan' && form.watch ? true : undefined}
+                          onDiscovery={form.rules[kind].onDiscovery}
+                        />
                       </Group>
                     </Accordion.Control>
                     <Accordion.Panel>
