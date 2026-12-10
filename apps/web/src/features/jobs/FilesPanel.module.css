@@ -100,42 +100,31 @@
 
 @media (hover: hover) and (pointer: fine) and (min-width: 48.01em) {
   .selectionActions {
-    --label-space: 13rem;
-    --icon-button-size: 2rem;
+    /* Reserve a single label slot before the parent decides where to wrap. */
+    inline-size: 26rem;
     flex-wrap: nowrap;
   }
 
-  /* Transfer the trailing space to the active button so the strip stays on the same line. */
-  .selectionActions::after {
-    content: '';
-    inline-size: var(--label-space);
-  }
-
   .selectionAction {
-    inline-size: var(--icon-button-size);
+    flex: 0 0 2rem;
     gap: .5rem;
     overflow: hidden;
   }
 
   .selectionAction > span {
     flex: none;
-    max-inline-size: calc(var(--label-space) - .5rem);
+    max-inline-size: 12.5rem;
     overflow-wrap: anywhere;
-  }
-
-  .selectionActions:has(:hover, :focus-visible)::after {
-    inline-size: 0;
   }
 
   .selectionActions:not(:has(:focus-visible)) .selectionAction:hover,
   .selectionAction:focus-visible {
-    inline-size: calc(var(--icon-button-size) + var(--label-space));
+    flex-grow: 1;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .selectionAction,
-    .selectionActions::after {
-      transition: inline-size 160ms ease-out;
+    .selectionAction {
+      transition: flex-grow 160ms ease-out;
     }
   }
 }
