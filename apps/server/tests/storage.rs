@@ -7,11 +7,11 @@ use musicdrawer::{
     domain::{
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
         media::Media,
-        organization::ArchiveOptions,
+        organization::{ArchiveOptions, GroupAlbumsOptions},
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
-    infrastructure::storage::Store,
+    infrastructure::storage::{ManagedLink, Store},
 };
 use sqlx::{
     Connection, Database, Encode, Executor, IntoArguments, PgConnection, SqliteConnection,
@@ -52,6 +52,7 @@ fn job(id: &str, created_at: i64) -> Job {
         tagging: TaggingOptions::default(),
         selection: None,
         archive: None,
+        group_albums: None,
         origin: None,
         status: JobStatus::Queued,
         reason: None,
@@ -75,6 +76,7 @@ fn item(path: &str) -> JobItem {
             has_cover: true,
             ..Default::default()
         }),
+        links: Vec::new(),
     }
 }
 
@@ -205,6 +207,8 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(
             "DROP TABLE file_intents;
+             DROP TABLE managed_links;
+             DROP TABLE album_directories;
              DROP TABLE source_claims;
              DROP TABLE source_seen;
              DROP TABLE own_outputs;
@@ -341,6 +345,54 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     });
     fixture.execute("DROP TABLE own_outputs").await?;
 
+    let v5 = if pg {
+        include_str!("../migrations/postgres/0005_sources.sql")
+    } else {
+        include_str!("../migrations/sqlite/0005_sources.sql")
+    };
+    legacy.origin = Some(JobOrigin {
+        source_id: "legacy-source".into(),
+        trigger: Trigger::Watch,
+    });
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        install_migration(&mut tx, 5, v5).await?;
+        sqlx::query("UPDATE jobs SET origin = $1 WHERE id = $2")
+            .bind(
+                legacy
+                    .origin
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+            )
+            .bind(&legacy.id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(
+            "INSERT INTO source_claims (job_id, path, version) VALUES ('legacy', 'claimed.flac', 'v1')",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
+    fixture
+        .execute("CREATE TABLE album_directories (obstruction TEXT)")
+        .await?;
+    assert_migration_rollback(url, fixture, 6, "group_albums").await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(
+            "ALTER TABLE jobs ADD COLUMN group_albums TEXT;
+             ALTER TABLE job_items ADD COLUMN links TEXT;
+             CREATE TABLE managed_links (probe TEXT);
+             CREATE INDEX managed_links_target ON managed_links (probe)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP TABLE album_directories").await?;
+
     let store = competing_starters(url).await?;
     assert_eq!(store.get(&tagged.id).await?, Some(tagged));
     assert_eq!(
@@ -357,6 +409,13 @@ async fn migration_contract(url: &str, fixture: &mut Fixture, pg: bool) -> Resul
     assert_eq!(
         store.next_intent("legacy", None).await?,
         Some((legacy_item.path.clone(), "active".into()))
+    );
+    assert_eq!(
+        store
+            .source_version("legacy", "claimed.flac")
+            .await?
+            .as_deref(),
+        Some("v1")
     );
 
     let mut recovered = legacy_item;
@@ -472,6 +531,237 @@ async fn archive_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
+async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
+    let mut group = job("group'一", 80);
+    group.kind = JobKind::GroupAlbums;
+    group.group_albums = Some(GroupAlbumsOptions {
+        destination: "Albums/现场's Records".into(),
+        link_other_releases: true,
+        additional_directory: Some("Compilations/精选".into()),
+    });
+    group.selection = Some(TagSelection::Paths {
+        paths: vec!["现场'录音.flac".into(), "b.flac".into()],
+    });
+    store.create_scoped(&group, "group-root").await?;
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.get(&group.id).await?, Some(group.clone()));
+    assert_eq!(reopened.pending().await?, vec![group.clone()]);
+    assert_eq!(
+        reopened.root_key(&group.id).await?.as_deref(),
+        Some("group-root")
+    );
+    group.selection = None;
+    assert_eq!(reopened.snapshot(&group.id).await?, Some(group.clone()));
+    assert_eq!(reopened.list().await?.first(), Some(&group));
+    reopened
+        .set_status(&group.id, JobStatus::Completed, None)
+        .await?;
+    Ok(())
+}
+
+async fn managed_links_contract(url: &str, store: &Store) -> Result<()> {
+    let root = "link-root";
+    let first = ManagedLink {
+        link_path: "Compilations/a'一.flac".into(),
+        target_path: "Studio/现场.flac".into(),
+        receipt: r#"{"inode":1,"target":"../Studio/现场.flac"}"#.into(),
+    };
+    let sibling = ManagedLink {
+        link_path: "Compilations/é.flac".into(),
+        ..first.clone()
+    };
+    let moved = ManagedLink {
+        target_path: "Moved/现场.flac".into(),
+        receipt: r#"{"inode":2,"target":"../Moved/现场.flac"}"#.into(),
+        ..first.clone()
+    };
+    assert!(!store.save_managed_link(root, &moved, Some(&first)).await?);
+    assert!(store.save_managed_link(root, &sibling, None).await?);
+    assert!(store.save_managed_link(root, &first, None).await?);
+    assert!(store.save_managed_link(root, &first, None).await?);
+    assert!(!store.save_managed_link(root, &moved, None).await?);
+    assert!(
+        store
+            .save_managed_link("another-root", &first, None)
+            .await?
+    );
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(
+        reopened.managed_links(root, &first.target_path).await?,
+        vec![first.clone(), sibling.clone()]
+    );
+    assert_eq!(
+        reopened.managed_link(root, &first.link_path).await?,
+        Some(first.clone())
+    );
+    assert_eq!(
+        reopened
+            .managed_link("absent-root", &first.link_path)
+            .await?,
+        None
+    );
+    let wrong_receipt = ManagedLink {
+        receipt: "{}".into(),
+        ..first.clone()
+    };
+    assert!(
+        !reopened
+            .save_managed_link(root, &moved, Some(&wrong_receipt))
+            .await?
+    );
+    assert!(
+        !reopened
+            .save_managed_link(root, &moved, Some(&sibling))
+            .await?
+    );
+
+    let alternative = ManagedLink {
+        receipt: r#"{"inode":3}"#.into(),
+        ..moved.clone()
+    };
+    let (updated, competing) = tokio::join!(
+        store.save_managed_link(root, &moved, Some(&first)),
+        reopened.save_managed_link(root, &alternative, Some(&first)),
+    );
+    let updated = updated?;
+    assert_ne!(updated, competing?);
+    let (winner, loser) = if updated {
+        (moved, alternative)
+    } else {
+        (alternative, moved)
+    };
+    assert!(
+        reopened
+            .save_managed_link(root, &winner, Some(&first))
+            .await?
+    );
+    assert!(
+        !reopened
+            .save_managed_link(root, &loser, Some(&first))
+            .await?
+    );
+    assert_eq!(
+        reopened.managed_links(root, &first.target_path).await?,
+        vec![sibling]
+    );
+    assert_eq!(
+        reopened.managed_links(root, &winner.target_path).await?,
+        vec![winner]
+    );
+    assert_eq!(
+        reopened
+            .managed_link("another-root", &first.link_path)
+            .await?,
+        Some(first)
+    );
+    Ok(())
+}
+
+async fn album_directory_contract(url: &str, store: &Store) -> Result<()> {
+    let root = "album-root";
+    let reopened = Store::connect(url).await?;
+    assert_eq!(
+        store
+            .existing_album_directory(root, "Albums", "release-a")
+            .await?,
+        None
+    );
+    let (first, second) = tokio::join!(
+        store.album_directory(
+            root,
+            "Albums",
+            "release-a",
+            "Albums/现场's Live",
+            "albums/现场's live"
+        ),
+        reopened.album_directory(
+            root,
+            "Albums",
+            "release-a",
+            "Albums/现场'S LIVE",
+            "albums/现场's live"
+        ),
+    );
+    let first = first?.context("one directory should be reserved")?;
+    assert_eq!(second?, Some(first.clone()));
+    assert!(["Albums/现场's Live", "Albums/现场'S LIVE"].contains(&first.as_str()));
+
+    let restarted = Store::connect(url).await?;
+    assert_eq!(
+        restarted
+            .existing_album_directory(root, "Albums", "release-a")
+            .await?,
+        Some(first.clone())
+    );
+    assert_eq!(
+        restarted
+            .album_directory(
+                root,
+                "Albums",
+                "release-b",
+                "Albums/现场'S LIVE",
+                "albums/现场's live"
+            )
+            .await?,
+        None
+    );
+    let suffixed = "Albums/现场's Live (release-b)";
+    assert_eq!(
+        restarted
+            .album_directory(
+                root,
+                "Albums",
+                "release-b",
+                suffixed,
+                "albums/现场's live (release-b)"
+            )
+            .await?
+            .as_deref(),
+        Some(suffixed)
+    );
+    assert_eq!(
+        restarted
+            .album_directory(
+                root,
+                "Albums",
+                "release-a",
+                suffixed,
+                "albums/现场's live (release-b)"
+            )
+            .await?,
+        Some(first)
+    );
+    assert_eq!(
+        restarted
+            .album_directory(
+                root,
+                "Compilations",
+                "release-a",
+                "Compilations/Live",
+                "compilations/live"
+            )
+            .await?
+            .as_deref(),
+        Some("Compilations/Live")
+    );
+    assert_eq!(
+        restarted
+            .album_directory(
+                "another-root",
+                "Albums",
+                "release-c",
+                "Albums/现场'S LIVE",
+                "albums/现场's live"
+            )
+            .await?
+            .as_deref(),
+        Some("Albums/现场'S LIVE")
+    );
+    Ok(())
+}
+
 async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let j = job("job'一", 100);
     let id = &j.id;
@@ -498,7 +788,8 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     assert_eq!(running[0].status, JobStatus::Running);
     assert_eq!(running[0].reason.as_deref(), Some("resuming"));
 
-    let first = item("a'一.flac");
+    let mut first = item("a'一.flac");
+    first.links = vec!["Compilations/old.flac".into()];
     let mut next = item("c.flac");
     let after = item("é.flac");
     for result in [&after, &next, &first] {
@@ -520,6 +811,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     moved.reason = None;
     moved.missing.clear();
     moved.status = ItemStatus::Updated;
+    moved.links = vec!["Compilations/a'一.flac".into(), "Highlights/é.flac".into()];
 
     store.save_intent(id, &first.path, "old").await?;
     store.save_intent(id, &first.path, "new'payload").await?;
@@ -544,6 +836,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     for _ in 0..2 {
         reopened.complete_intent(id, &moved).await?;
     }
+    assert_eq!(store.items(id, 0, 1, None).await?, vec![moved.clone()]);
     assert_eq!(store.next_intent(id, None).await?, None);
     assert!(store.has_item(id, &moved.path).await?);
     assert!(store.has_item(id, &moved.actual_path).await?);
@@ -1017,6 +1310,111 @@ async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
+async fn link_repair_contract(url: &str, store: &Store) -> Result<()> {
+    let watched = source("repair-source", "repair-root", "Albums");
+    let root = &watched.root_key;
+    store.create_source(&watched).await?;
+    let earlier = job("repair-a'一", 700);
+    let later = job("repair-b", 701);
+    let other = job("repair-0", 702);
+    store.create_scoped(&earlier, root).await?;
+    store.create_scoped(&later, root).await?;
+    store.create_scoped(&other, "other-repair-root").await?;
+
+    let mut pending = JobItem::failed("inbox/a.flac".into(), "album_link_pending");
+    pending.actual_path = "Albums/a.flac".into();
+    let second = JobItem::failed("inbox/é.flac".into(), "album_link_pending");
+    for (job, item, payload, version) in [
+        (&earlier, &pending, "first payload", Some("published")),
+        (&earlier, &second, "second payload", None),
+        (&later, &pending, "later job payload", None),
+        (&other, &pending, "other root payload", None),
+    ] {
+        store.save_intent(&job.id, &item.path, payload).await?;
+        store
+            .put_item_observed_retaining_intent(&job.id, item, version)
+            .await?;
+    }
+    let mismatch = JobItem {
+        path: "inbox/without-intent.flac".into(),
+        actual_path: "inbox/without-item.flac".into(),
+        ..pending.clone()
+    };
+    store.put_item(&earlier.id, &mismatch).await?;
+    store
+        .save_intent(&earlier.id, &mismatch.actual_path, "unrelated intent")
+        .await?;
+    let failed = JobItem::failed("inbox/z.flac".into(), "album_link_failed");
+    store
+        .save_intent(&earlier.id, &failed.path, "different failure")
+        .await?;
+    store.put_item(&earlier.id, &failed).await?;
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.next_link_repair(root, None).await?, None);
+    assert_eq!(
+        reopened.next_intent(&earlier.id, None).await?,
+        Some((pending.path.clone(), "first payload".into()))
+    );
+    assert_eq!(
+        reopened.items(&earlier.id, 0, 1, None).await?,
+        [pending.clone()]
+    );
+    assert!(
+        reopened
+            .is_own_output(root, &pending.actual_path, "published")
+            .await?
+    );
+
+    store
+        .set_status(&earlier.id, JobStatus::Completed, None)
+        .await?;
+    store.set_status(&later.id, JobStatus::Failed, None).await?;
+    store
+        .set_status(&other.id, JobStatus::Completed, None)
+        .await?;
+
+    let mut after = None;
+    for (job, path, payload) in [
+        (&earlier, &pending.path, "first payload"),
+        (&earlier, &second.path, "second payload"),
+        (&later, &pending.path, "later job payload"),
+    ] {
+        assert_eq!(
+            reopened.next_link_repair(root, after).await?,
+            Some((job.id.clone(), path.clone(), payload.into()))
+        );
+        after = Some((job.id.as_str(), path.as_str()));
+    }
+    assert_eq!(reopened.next_link_repair(root, after).await?, None);
+
+    let repaired = JobItem {
+        status: ItemStatus::Updated,
+        reason: None,
+        links: vec!["Highlights/a.flac".into()],
+        ..pending
+    };
+    let before = store.snapshot(&earlier.id).await?.unwrap();
+    reopened
+        .complete_intent_observed(&earlier.id, &repaired, Some("published"))
+        .await?;
+    assert_eq!(store.items(&earlier.id, 0, 1, None).await?, [repaired]);
+    assert_eq!(
+        store.next_intent(&earlier.id, None).await?,
+        Some((mismatch.actual_path, "unrelated intent".into()))
+    );
+    let after = store.snapshot(&earlier.id).await?.unwrap();
+    assert_eq!(
+        (after.failed, after.updated),
+        (before.failed - 1, before.updated + 1)
+    );
+    assert_eq!(
+        store.next_link_repair(root, None).await?,
+        Some((earlier.id, second.path, "second payload".into()))
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -1040,11 +1438,15 @@ async fn storage_contract() -> Result<()> {
     }
     tag_contract(url, &store, &mut fixture).await?;
     archive_contract(url, &store).await?;
+    group_albums_contract(url, &store).await?;
+    managed_links_contract(url, &store).await?;
+    album_directory_contract(url, &store).await?;
     item_contract(url, &store, &mut fixture).await?;
     concurrency_contract(&store).await?;
     source_queue_contract(url, &store).await?;
     source_scan_contract(url, &store).await?;
     own_output_contract(url, &store).await?;
+    link_repair_contract(url, &store).await?;
     fixture
         .execute("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")
         .await?;

@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use crate::domain::jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus};
 
+pub use managed_links::ManagedLink;
+
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,
@@ -35,10 +37,11 @@ macro_rules! write_item {
     ($conn:expr, $id:expr, $item:expr) => {{
         let item = $item;
             sqlx::query(
-                "INSERT INTO job_items (job_id, path, actual_path, status, reason, missing, media)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                "INSERT INTO job_items (job_id, path, actual_path, status, reason, missing, media, links)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                  ON CONFLICT (job_id, path) DO UPDATE SET actual_path = excluded.actual_path,
-                   status = excluded.status, reason = excluded.reason, missing = excluded.missing, media = excluded.media",
+                   status = excluded.status, reason = excluded.reason, missing = excluded.missing,
+                   media = excluded.media, links = excluded.links",
             )
             .bind($id)
             .bind(&item.path)
@@ -52,6 +55,7 @@ macro_rules! write_item {
             .bind(item.reason.as_deref())
             .bind(serde_json::to_string(&item.missing)?)
             .bind(item.media.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(serde_json::to_string(&item.links)?)
             .execute($conn)
             .await?;
     }};
@@ -63,8 +67,8 @@ macro_rules! insert_job {
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, options, created_at, status, reason, root_key,
-                tagging, selection, archive, origin
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                tagging, selection, archive, origin, group_albums
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&job.id)
         .bind(match job.kind {
@@ -72,6 +76,7 @@ macro_rules! insert_job {
             JobKind::Rename => "rename",
             JobKind::Tag => "tag",
             JobKind::ArchiveTracks => "archive_tracks",
+            JobKind::GroupAlbums => "group_albums",
         })
         .bind(&job.directory)
         .bind(serde_json::to_string(&job.options)?)
@@ -93,22 +98,29 @@ macro_rules! insert_job {
                 .transpose()?,
         )
         .bind(job.origin.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(
+            job.group_albums
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
         .execute($conn)
         .await?;
     }};
 }
 
-macro_rules! finish_intent {
-    ($conn:expr, $id:expr, $item:expr) => {{
-        write_item!($conn, $id, $item);
+macro_rules! delete_intent {
+    ($conn:expr, $id:expr, $path:expr) => {{
         sqlx::query("DELETE FROM file_intents WHERE job_id = $1 AND path = $2")
             .bind($id)
-            .bind(&$item.path)
+            .bind($path)
             .execute($conn)
             .await?;
     }};
 }
 
+mod album_directories;
+mod managed_links;
 mod sources;
 
 impl Store {
@@ -153,7 +165,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<Job>> {
         self.read_jobs(
-            "SELECT id, kind, directory, options, tagging, archive, origin,
+            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums,
                     CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs ORDER BY created_at DESC, id DESC LIMIT 100",
@@ -184,7 +196,7 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, options, tagging, archive, origin,
+            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums,
                     CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags
              FROM jobs WHERE id = $1",
@@ -337,7 +349,8 @@ impl Store {
     pub async fn complete_intent(&self, id: &str, item: &JobItem) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            finish_intent!(&mut *tx, id, item);
+            write_item!(&mut *tx, id, item);
+            delete_intent!(&mut *tx, id, &item.path);
             tx.commit().await?;
             Ok(())
         })
@@ -370,6 +383,7 @@ where
     let selection: Option<&str> = row.try_get("selection")?;
     let archive: Option<&str> = row.try_get("archive")?;
     let origin: Option<&str> = row.try_get("origin")?;
+    let group_albums: Option<&str> = row.try_get("group_albums")?;
     Ok(Job {
         id: row.try_get("id")?,
         kind: enum_value(row.try_get("kind")?)?,
@@ -382,6 +396,7 @@ where
         selection: selection.map(serde_json::from_str).transpose()?,
         archive: archive.map(serde_json::from_str).transpose()?,
         origin: origin.map(serde_json::from_str).transpose()?,
+        group_albums: group_albums.map(serde_json::from_str).transpose()?,
         created_at: row.try_get("created_at")?,
         status: enum_value(row.try_get("status")?)?,
         reason: row.try_get("reason")?,
@@ -408,5 +423,6 @@ where
         reason: row.try_get("reason")?,
         missing: serde_json::from_str(row.try_get("missing")?)?,
         media: media.map(serde_json::from_str).transpose()?,
+        links: serde_json::from_str(row.try_get("links")?)?,
     })
 }

@@ -14,9 +14,9 @@ macro_rules! with_source_write {
     ($pool:expr, $tx:ident, $is_postgres:ident, $body:block) => {{
         let $is_postgres = matches!($pool, Pool::Postgres(_));
         let begin = if $is_postgres {
-            postgres::SOURCE_WRITE_BEGIN
+            postgres::WRITE_BEGIN
         } else {
-            sqlite::SOURCE_WRITE_BEGIN
+            sqlite::WRITE_BEGIN
         };
         with_pool!($pool, pool, {
             let mut $tx = pool.begin_with(begin).await?;
@@ -366,8 +366,33 @@ impl Store {
         item: &JobItem,
         output_version: Option<&str>,
     ) -> Result<()> {
+        self.put_item_observed(id, item, output_version, true).await
+    }
+
+    /// Record a result and any verified output while keeping the recovery checkpoint.
+    pub async fn put_item_observed_retaining_intent(
+        &self,
+        id: &str,
+        item: &JobItem,
+        output_version: Option<&str>,
+    ) -> Result<()> {
+        self.put_item_observed(id, item, output_version, false)
+            .await
+    }
+
+    async fn put_item_observed(
+        &self,
+        id: &str,
+        item: &JobItem,
+        output_version: Option<&str>,
+        clear_intent: bool,
+    ) -> Result<()> {
         let Some(version) = output_version.filter(|_| !item.actual_path.is_empty()) else {
-            return self.complete_intent(id, item).await;
+            return if clear_intent {
+                self.complete_intent(id, item).await
+            } else {
+                self.put_item(id, item).await
+            };
         };
         with_source_write!(&self.pool, tx, pg, {
             let root: Option<Option<String>> =
@@ -393,7 +418,10 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            finish_intent!(&mut *tx, id, item);
+            write_item!(&mut *tx, id, item);
+            if clear_intent {
+                delete_intent!(&mut *tx, id, &item.path);
+            }
             tx.commit().await?;
             Ok(())
         })

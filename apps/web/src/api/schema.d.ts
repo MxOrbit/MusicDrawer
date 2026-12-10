@@ -164,6 +164,7 @@ export interface components {
         CreateJob: {
             archive?: null | components["schemas"]["ArchiveOptions"];
             directory?: string;
+            group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
             selection?: null | components["schemas"]["TagSelection"];
@@ -183,6 +184,13 @@ export interface components {
         ErrorBody: {
             code: string;
         };
+        GroupAlbumsOptions: {
+            /** @description An existing root-relative album folder for extra links. Empty selects the root. */
+            additional_directory?: string | null;
+            /** @description An existing directory relative to the music root. Empty selects the root. */
+            destination: string;
+            link_other_releases?: boolean;
+        };
         /** @enum {string} */
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
         Job: {
@@ -195,6 +203,7 @@ export interface components {
             directory: string;
             /** Format: int64 */
             failed: number;
+            group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             id: string;
             kind: components["schemas"]["JobKind"];
             /** Format: int64 */
@@ -213,6 +222,8 @@ export interface components {
         };
         JobItem: {
             actual_path: string;
+            /** @description Root-relative paths of verified album links at the end of this operation. */
+            links?: string[];
             media?: null | components["schemas"]["Media"];
             missing: string[];
             /** @description File path relative to the configured music root at discovery. */
@@ -221,7 +232,7 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
         };
         /** @enum {string} */
-        JobKind: "scan" | "rename" | "tag" | "archive_tracks";
+        JobKind: "scan" | "rename" | "tag" | "archive_tracks" | "group_albums";
         JobOrigin: {
             source_id: string;
             trigger: components["schemas"]["Trigger"];
@@ -268,6 +279,10 @@ export interface components {
             /** @enum {string} */
             kind: "rename";
             options: components["schemas"]["RenameOptions"];
+        } | {
+            group_albums: components["schemas"]["GroupAlbumsOptions"];
+            /** @enum {string} */
+            kind: "group_albums";
         } | {
             archive: components["schemas"]["ArchiveOptions"];
             /** @enum {string} */

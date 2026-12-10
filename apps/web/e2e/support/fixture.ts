@@ -36,6 +36,21 @@ export const ARCHIVE_FIXTURE = {
   picksArtists: { one: 'Pick Artist 1', two: 'Pick Artist 2' },
 } as const;
 
+/** Folders used by the group-into-albums specs. Their files are not read by any other spec. */
+export const GROUP_FIXTURE = {
+  source: 'Mixtape',
+  picks: 'Choices',
+  destination: 'Albums',
+  /** An existing album folder that receives links when a selection asks for one. */
+  extraFolder: 'Playlist Mix',
+  batchAlbum: 'Group Album - Group Artist',
+  picksAlbum: 'Choice Album - Choice Artist',
+  /** Tracks of the source folder that move, plus the one without an album tag. */
+  moved: 2,
+  missingTags: 1,
+  withLyrics: ['Group A', 'Choice B'],
+} as const;
+
 /** A folder only the sources spec uses. Its source runs a scan, so no file changes. */
 export const SOURCE_FIXTURE = { directory: 'Intake', files: 3 } as const;
 
@@ -122,6 +137,7 @@ export function writeFixtureLibrary(musicRoot: string): void {
     writeFileSync(join(singles, single.file), wavFile({ artist: FIXTURE_ARTIST, title: single.title }, SINGLE_DURATION_MS));
   }
   writeArchiveFixture(musicRoot);
+  writeGroupAlbumsFixture(musicRoot);
   const intake = join(musicRoot, SOURCE_FIXTURE.directory);
   mkdirSync(intake, { recursive: true });
   for (let index = 0; index < SOURCE_FIXTURE.files; index += 1) {
@@ -134,6 +150,28 @@ export function writeFixtureLibrary(musicRoot: string): void {
 
 function writeLyrics(directory: string, name: string): void {
   writeFileSync(join(directory, `${name}.lrc`), `[00:00.00]${name}\n`);
+}
+
+function writeGroupAlbumsFixture(musicRoot: string): void {
+  const { source, picks, destination, extraFolder } = GROUP_FIXTURE;
+  const mixtape = join(musicRoot, source);
+  mkdirSync(mixtape, { recursive: true });
+  const batchTags = { artist: 'Group Artist', album: 'Group Album' };
+  writeFileSync(join(mixtape, 'g-a.wav'), wavFile({ ...batchTags, title: 'Group A' }));
+  writeFileSync(join(mixtape, 'g-b.wav'), wavFile({ ...batchTags, title: 'Group B' }));
+  writeFileSync(join(mixtape, 'g-loose.wav'), wavFile({ artist: 'Loose Artist', title: 'Loose' }));
+  writeFileSync(join(mixtape, 'g-a.lrc'), '[00:00.00]Group A\n');
+
+  const choices = join(musicRoot, picks);
+  mkdirSync(choices, { recursive: true });
+  const pickTags = { artist: 'Choice Artist', album: 'Choice Album' };
+  writeFileSync(join(choices, 'c-a.wav'), wavFile({ ...pickTags, title: 'Choice A' }));
+  writeFileSync(join(choices, 'c-b.wav'), wavFile({ ...pickTags, title: 'Choice B' }));
+  writeFileSync(join(choices, 'c-c.wav'), wavFile({ ...pickTags, title: 'Choice C' }));
+  writeFileSync(join(choices, 'c-b.lrc'), '[00:00.00]Choice B\n');
+
+  mkdirSync(join(musicRoot, destination), { recursive: true });
+  mkdirSync(join(musicRoot, extraFolder), { recursive: true });
 }
 
 function writeArchiveFixture(musicRoot: string): void {

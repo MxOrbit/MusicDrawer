@@ -163,6 +163,7 @@ fn result(
         status,
         reason: reason.map(str::to_owned),
         missing: Vec::new(),
+        links: Vec::new(),
         media: Some(media),
     })
 }

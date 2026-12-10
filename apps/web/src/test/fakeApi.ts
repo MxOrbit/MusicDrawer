@@ -9,6 +9,7 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     directory: '',
     tagging: { match_mode: 'strict', overwrite: false },
     archive: null,
+    group_albums: null,
     options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
     status: 'completed',
@@ -59,6 +60,7 @@ export function createFakeApi(state: FakeApiState) {
       ...(action.kind === 'tag' ? { tagging: action.tagging } : {}),
       ...(action.kind === 'rename' ? { options: action.options } : {}),
       ...(action.kind === 'archive_tracks' ? { archive: action.archive } : {}),
+      ...(action.kind === 'group_albums' ? { group_albums: action.group_albums } : {}),
     });
     state.jobs = [job, ...state.jobs];
     return job;
@@ -89,6 +91,7 @@ export function createFakeApi(state: FakeApiState) {
         directory: body.directory ?? '',
         tagging: body.tagging ?? makeJob().tagging,
         archive: body.archive ?? null,
+        group_albums: body.group_albums ?? null,
         status: 'queued',
       });
       state.jobs = [job, ...state.jobs];

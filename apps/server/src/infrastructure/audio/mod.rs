@@ -1,3 +1,4 @@
+mod albums;
 pub mod tagging;
 
 use std::fs::File;
@@ -6,7 +7,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use lofty::config::ParseOptions;
-use lofty::file::{FileType, TaggedFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::mp4::Mp4File;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use rustix::fd::AsFd;
@@ -14,6 +16,7 @@ use rustix::fs::{AtFlags, FileType as EntryType, Mode, OFlags, openat, statat};
 use rustix::io::Errno;
 
 use crate::domain::media::Media;
+use crate::domain::organization::AlbumTags;
 
 use super::filesystem::{FileIdentity, LRC_EXTENSIONS, open_parent};
 
@@ -59,6 +62,19 @@ pub fn read(root: &Path, path: &str) -> Result<Media> {
 }
 
 pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentity)> {
+    read_snapshot(root, path, false).map(|(media, identity, _)| (media, identity))
+}
+
+/// Read the display metadata and release evidence from the same open audio file.
+pub fn read_albums(root: &Path, path: &str) -> Result<(Media, FileIdentity, AlbumTags)> {
+    read_snapshot(root, path, true)
+}
+
+fn read_snapshot(
+    root: &Path,
+    path: &str,
+    include_albums: bool,
+) -> Result<(Media, FileIdentity, AlbumTags)> {
     let supported = supported_types(Path::new(path));
     ensure!(
         !supported.is_empty(),
@@ -68,8 +84,9 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
     let file =
         open_regular_file(&parent, name).with_context(|| format!("open music file {path:?}"))?;
     let identity = FileIdentity::from_file(&file)?;
+    let options = ParseOptions::new().read_properties(false);
     let probe = Probe::new(BufReader::new(&file))
-        .options(ParseOptions::new().read_properties(false))
+        .options(options)
         .guess_file_type()
         .with_context(|| format!("identify music file {path:?}"))?;
     ensure!(
@@ -78,9 +95,23 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
             .is_some_and(|kind| supported.contains(&kind)),
         "unrecognized or unexpected audio container in {path:?}"
     );
-    let tagged = probe
-        .read()
-        .with_context(|| format!("read tags in {path:?}"))?;
+    let (tagged, albums) = if include_albums && probe.file_type() == Some(FileType::Mp4) {
+        // The generic MP4 conversion drops all but the first data atom per key.
+        let mp4 = Mp4File::read_from(&mut probe.into_inner(), options)
+            .with_context(|| format!("read tags in {path:?}"))?;
+        let albums = mp4.ilst().map(albums::mp4_tags).unwrap_or_default();
+        (mp4.into(), albums)
+    } else {
+        let tagged = probe
+            .read()
+            .with_context(|| format!("read tags in {path:?}"))?;
+        let albums = if include_albums {
+            albums::generic_tags(&tagged)
+        } else {
+            AlbumTags::default()
+        };
+        (tagged, albums)
+    };
 
     ensure!(
         identity == FileIdentity::from_file(&file)?,
@@ -88,7 +119,7 @@ pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentit
     );
 
     let media = media_snapshot(&tagged, lrc_bytes(&parent, name)?);
-    Ok((media, identity))
+    Ok((media, identity, albums))
 }
 
 fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {

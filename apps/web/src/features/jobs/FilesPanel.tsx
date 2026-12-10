@@ -1,11 +1,12 @@
 import { Button, Group, Select, Stack, Text, Title } from '@mantine/core';
-import { IconArchive, IconClipboardCopy, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
+import { IconArchive, IconClipboardCopy, IconFolderPlus, IconListCheck, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { currentPath, isJobActive, processedCount, type Job, type JobItem, type ReasonCounts } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
 import { useFormatters } from '../../i18n/format';
+import { GroupAlbumsModal, type GroupAlbumsTarget } from '../albums/GroupAlbumsModal';
 import { ArchiveFilesModal, type ArchiveTarget } from '../archive/ArchiveFilesModal';
 import { TagFilesModal, type TagTarget } from '../tagging/TagFilesModal';
 import { CopyPathsModal } from './CopyPathsModal';
@@ -56,13 +57,14 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [tagTarget, setTagTarget] = useState<TagTarget | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
+  const [groupAlbumsTarget, setGroupAlbumsTarget] = useState<GroupAlbumsTarget | null>(null);
   const bulkController = useRef<AbortController | null>(null);
 
   useEffect(() => () => bulkController.current?.abort(), []);
 
-  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks').data;
+  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums').data;
   const matchingCount = matchingCountFor(job, reason, reasonCounts);
-  const reportsMissingTags = job.kind === 'rename' || job.kind === 'archive_tracks';
+  const reportsMissingTags = job.kind === 'rename' || job.kind === 'archive_tracks' || job.kind === 'group_albums';
   const knownReasons = filterReasonsFor(job.kind);
   const reasonOptions = reason === '' || knownReasons.includes(reason) ? knownReasons : [...knownReasons, reason];
 
@@ -135,6 +137,11 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
   function archiveSelected() {
     const paths = selectedKnownPaths(selection);
     setArchiveTarget({ paths, unlocatedCount: selection.size - paths.length });
+  }
+
+  function groupSelected() {
+    const paths = selectedKnownPaths(selection);
+    setGroupAlbumsTarget({ paths, unlocatedCount: selection.size - paths.length });
   }
 
   function cancelBulk() {
@@ -248,6 +255,15 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
           </Button>
           <Button
             size="compact-sm"
+            variant="light"
+            leftSection={<IconFolderPlus size={14} aria-hidden />}
+            disabled={bulkDisabled || taggableSelectionCount === 0}
+            onClick={groupSelected}
+          >
+            {t('groupAlbums.action')}
+          </Button>
+          <Button
+            size="compact-sm"
             variant="subtle"
             leftSection={<IconX size={14} aria-hidden />}
             disabled={busy || selection.size === 0}
@@ -291,6 +307,12 @@ export function FilesPanel({ job, onJobCreated }: FilesPanelProps) {
         source={job}
         target={archiveTarget}
         onClose={() => setArchiveTarget(null)}
+        onCreated={onJobCreated}
+      />
+      <GroupAlbumsModal
+        source={job}
+        target={groupAlbumsTarget}
+        onClose={() => setGroupAlbumsTarget(null)}
         onCreated={onJobCreated}
       />
       <CopyPathsModal text={manualCopyText} onClose={() => setManualCopyText(null)} />

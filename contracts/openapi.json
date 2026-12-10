@@ -575,6 +575,17 @@
           "directory": {
             "type": "string"
           },
+          "group_albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GroupAlbumsOptions",
+                "description": "Required for `group_albums` jobs."
+              }
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/JobKind"
           },
@@ -654,6 +665,29 @@
           }
         }
       },
+      "GroupAlbumsOptions": {
+        "type": "object",
+        "required": [
+          "destination"
+        ],
+        "properties": {
+          "additional_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An existing root-relative album folder for extra links. Empty selects the root."
+          },
+          "destination": {
+            "type": "string",
+            "description": "An existing directory relative to the music root. Empty selects the root."
+          },
+          "link_other_releases": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "ItemStatus": {
         "type": "string",
         "enum": [
@@ -700,6 +734,16 @@
           "failed": {
             "type": "integer",
             "format": "int64"
+          },
+          "group_albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GroupAlbumsOptions"
+              }
+            ]
           },
           "id": {
             "type": "string"
@@ -762,6 +806,13 @@
           "actual_path": {
             "type": "string"
           },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Root-relative paths of verified album links at the end of this operation."
+          },
           "media": {
             "oneOf": [
               {
@@ -799,7 +850,8 @@
           "scan",
           "rename",
           "tag",
-          "archive_tracks"
+          "archive_tracks",
+          "group_albums"
         ]
       },
       "JobOrigin": {
@@ -984,6 +1036,24 @@
               },
               "options": {
                 "$ref": "#/components/schemas/RenameOptions"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "group_albums",
+              "kind"
+            ],
+            "properties": {
+              "group_albums": {
+                "$ref": "#/components/schemas/GroupAlbumsOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "group_albums"
+                ]
               }
             }
           },

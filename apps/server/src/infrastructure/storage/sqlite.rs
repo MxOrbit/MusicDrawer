@@ -23,9 +23,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
         5,
         include_str!("../../../migrations/sqlite/0005_sources.sql"),
     ),
+    (
+        6,
+        include_str!("../../../migrations/sqlite/0006_group_albums.sql"),
+    ),
 ];
 
-pub(super) const SOURCE_WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
+pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
 pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     let url = url
@@ -77,7 +81,7 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     sqlx::raw_sql("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
-    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = conn.begin_with(WRITE_BEGIN).await?;
     if super::migrate::apply(&mut tx, MIGRATIONS).await? {
         let violation = sqlx::raw_sql("PRAGMA foreign_key_check")
             .fetch_optional(&mut *tx)

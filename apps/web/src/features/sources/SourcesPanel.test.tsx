@@ -110,6 +110,106 @@ describe('source folders', () => {
     expect(sourceRequests).toEqual([]);
   });
 
+  it('saves a group-into-albums rule with an optional link folder', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources({ jobs: [], items: {}, directories: { '': ['Inbox', 'Albums'] } });
+
+    await user.click(await screen.findByRole('button', { name: 'Add source' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add source' });
+    await chooseFolder(user, 'Inbox');
+    await user.click(within(dialog).getByRole('radio', { name: 'Group into albums' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+    expect(await within(dialog).findByText('Choose an albums folder.')).toBeInTheDocument();
+    expect(sourceRequests).toEqual([]);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Choose albums folder…' }));
+    const picker = await screen.findByRole('dialog', { name: 'Choose the albums folder' });
+    await user.click(await within(picker).findByRole('button', { name: 'Open Albums' }));
+    await user.click(await within(picker).findByRole('button', { name: 'Use Albums' }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /Also link tracks into their other releases/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Choose link folder…' }));
+    const linkPicker = await screen.findByRole('dialog', { name: 'Choose the folder to link tracks into' });
+    await user.click(await within(linkPicker).findByRole('button', { name: 'Use this folder' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+
+    await waitFor(() =>
+      expect(sourceRequests).toEqual([
+        {
+          method: 'create',
+          config: {
+            directory: 'Inbox',
+            watch: false,
+            schedule: null,
+            action: { kind: 'group_albums', group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: '' } },
+          },
+        },
+      ]),
+    );
+  });
+
+  it.each([
+    ['the music root', ''],
+    ['no folder', null],
+    ['a folder', 'Mixes'],
+  ])('keeps %s as the link folder of a group-into-albums source when it is edited and saved', async (_label, additionalDirectory) => {
+    const user = userEvent.setup();
+    const source = makeSource({
+      action: {
+        kind: 'group_albums',
+        group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: additionalDirectory },
+      },
+    });
+    const { sourceRequests } = renderSources({ jobs: [], items: {}, sources: [source] });
+
+    await user.click(await screen.findByRole('button', { name: 'Edit: /Inbox' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit source' });
+    const expectedText = additionalDirectory === null ? '' : additionalDirectory === '' ? 'Music root' : `/${additionalDirectory}`;
+    expect(within(dialog).getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue(expectedText);
+    await user.click(within(dialog).getByRole('checkbox', { name: /Run on a daily schedule/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+
+    await waitFor(() =>
+      expect(sourceRequests).toEqual([
+        {
+          method: 'update',
+          id: 'source-1',
+          config: {
+            directory: 'Inbox',
+            watch: false,
+            schedule: { enabled: true, time: '03:00', timezone: expect.any(String) },
+            action: {
+              kind: 'group_albums',
+              group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: additionalDirectory },
+            },
+          },
+        },
+      ]),
+    );
+  });
+
+  it('drops the link folder of a source when links are turned off', async () => {
+    const user = userEvent.setup();
+    const source = makeSource({
+      action: {
+        kind: 'group_albums',
+        group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: '' },
+      },
+    });
+    const { sourceRequests } = renderSources({ jobs: [], items: {}, sources: [source] });
+
+    await user.click(await screen.findByRole('button', { name: 'Edit: /Inbox' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit source' });
+    await user.click(within(dialog).getByRole('checkbox', { name: /Also link tracks into their other releases/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save source' }));
+
+    await waitFor(() =>
+      expect(sourceRequests.at(-1)?.config?.action).toEqual({
+        kind: 'group_albums',
+        group_albums: { destination: 'Albums', link_other_releases: false, additional_directory: null },
+      }),
+    );
+  });
+
   it('edits a source without changing its folder and keeps a turned-off schedule', async () => {
     const user = userEvent.setup();
     const source = makeSource({
@@ -181,6 +281,10 @@ describe('source folders', () => {
           },
           'source-4',
         ),
+        makeSource(
+          { directory: 'E', action: { kind: 'group_albums', group_albums: { destination: 'Albums', link_other_releases: false } } },
+          'source-5',
+        ),
       ],
     });
 
@@ -188,7 +292,8 @@ describe('source folders', () => {
     expect(screen.getByRole('button', { name: 'Tag files now: /B' })).toHaveTextContent('Tag files now');
     expect(screen.getByRole('button', { name: 'Rename files now: /C' })).toHaveTextContent('Rename files now');
     expect(screen.getByRole('button', { name: 'Archive tracks now: /D' })).toHaveTextContent('Archive tracks now');
-    expect(screen.queryByRole('button', { name: /^Scan now: \/(B|C|D)$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Group into albums now: /E' })).toHaveTextContent('Group into albums now');
+    expect(screen.queryByRole('button', { name: /^Scan now: \/(B|C|D|E)$/ })).not.toBeInTheDocument();
   });
 
   it('shows the message for a source folder that cannot be changed', async () => {

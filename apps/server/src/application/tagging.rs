@@ -8,6 +8,48 @@ use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
 
 impl Application {
+    pub(super) async fn apply_tag(
+        &self,
+        job: &Job,
+        path: String,
+        mut intent: tagging::TagIntent,
+    ) -> Result<()> {
+        loop {
+            let root = self.root.clone();
+            let outcome = spawn_blocking(move || {
+                let step = tagging::advance(&root, &intent)?;
+                let version = match (&step, intent.output_identity()) {
+                    (tagging::Step::Done(item), Some(id)) => super::output_version(&root, item, id),
+                    _ => None,
+                };
+                anyhow::Ok((step, version))
+            })
+            .await
+            .context("joining tag write")
+            .and_then(|r| r);
+            match outcome {
+                Ok((tagging::Step::Checkpoint(next), _)) => {
+                    self.store
+                        .save_intent(&job.id, &path, &serde_json::to_string(&next)?)
+                        .await?;
+                    intent = next;
+                }
+                Ok((tagging::Step::Done(item), version)) => {
+                    return self
+                        .store
+                        .complete_intent_observed(&job.id, &item, version.as_deref())
+                        .await;
+                }
+                Err(error) => {
+                    tracing::warn!(job=%job.id, %path, %error, "could not reconcile tag write");
+                    let mut item = JobItem::failed(path, "tag_unverified");
+                    item.actual_path.clear();
+                    return self.store.put_item(&job.id, &item).await;
+                }
+            }
+        }
+    }
+
     pub(super) async fn tag(
         &self,
         job: &Job,
@@ -38,6 +80,7 @@ impl Application {
                     status: ItemStatus::Skipped,
                     reason: Some(reason.into()),
                     missing: Vec::new(),
+                    links: Vec::new(),
                     media: Some(media),
                 };
                 return self.store.put_item(&job.id, &item).await;

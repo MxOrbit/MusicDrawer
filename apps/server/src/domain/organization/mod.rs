@@ -1,3 +1,4 @@
+mod albums;
 mod archive;
 
 use std::path::Path;
@@ -5,9 +6,13 @@ use std::path::Path;
 use crate::domain::media::Media;
 
 pub use crate::domain::jobs::RenameOptions;
+pub use albums::{
+    AlbumPlacement, AlbumTags, GroupAlbumsOptions, GroupAlbumsTarget, group_album_targets,
+    valid_group_albums_options,
+};
 pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
 
-const MAX_COMPONENT_BYTES: usize = 255;
+pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 
 // Discovery uses absolute paths, including the root prefix, and the OS limit
 // includes the terminating NUL. Templates and final paths share this budget.

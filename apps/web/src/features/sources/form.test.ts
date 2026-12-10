@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeSource } from '../../test/fakeApi';
+import { DEFAULT_GROUP_ALBUMS_FORM } from '../albums/options';
 import { DEFAULT_ARCHIVE_FORM } from '../archive/options';
 import { createSourceForm, getSourceFormErrors, isSourceFormValid, resolveSourceConfig, sourceToForm, toSourceConfig } from './form';
 
@@ -53,6 +54,18 @@ describe('source form', () => {
           archive: { destination: 'Shelf', directory_template: '{artist}/{album}', filename_template: '{title}', include_album_tracks: true },
         },
       }).config,
+      makeSource({
+        action: {
+          kind: 'group_albums',
+          group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: 'Best Of' },
+        },
+      }).config,
+      makeSource({
+        action: { kind: 'group_albums', group_albums: { destination: '', link_other_releases: true, additional_directory: '' } },
+      }).config,
+      makeSource({
+        action: { kind: 'group_albums', group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: null } },
+      }).config,
     ];
     for (const config of configs) {
       const form = sourceToForm({ id: 'source-1', revision: 1, config }, TIMEZONE);
@@ -66,6 +79,7 @@ describe('source form', () => {
     expect(getSourceFormErrors({ ...base, scheduleEnabled: true })).toMatchObject({ time: true, timezone: true });
     expect(getSourceFormErrors({ ...base, kind: 'rename', rename: { album_template: 'plain', loose_template: '{title}' } }).action).toBe(true);
     expect(getSourceFormErrors({ ...base, kind: 'archive_tracks', archive: DEFAULT_ARCHIVE_FORM }).action).toBe(true);
+    expect(getSourceFormErrors({ ...base, kind: 'group_albums', groupAlbums: DEFAULT_GROUP_ALBUMS_FORM }).action).toBe(true);
   });
 
   it('fills in the server defaults for fields a saved config omits', () => {

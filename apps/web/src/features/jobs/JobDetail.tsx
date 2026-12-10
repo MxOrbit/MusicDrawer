@@ -101,7 +101,7 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
   }, [focusRequested, onFocused]);
 
   useRefreshItemsOnProgress(job);
-  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks').data;
+  const reasonCounts = useReasonCounts(job, job.kind === 'archive_tracks' || job.kind === 'group_albums').data;
   const active = isJobActive(job);
   const tagging = job.tagging ?? DEFAULT_TAGGING_OPTIONS;
 
@@ -171,6 +171,30 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
               </div>
             </>
           ) : null}
+          {job.kind === 'group_albums' && job.group_albums ? (
+            <>
+              <div>
+                <dt>{t('detail.destination')}</dt>
+                <dd className={classes.path}>
+                  {job.group_albums.destination === '' ? t('directoryPicker.root') : `/${job.group_albums.destination}`}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('detail.otherReleases')}</dt>
+                <dd>{job.group_albums.link_other_releases ? t('detail.otherReleasesLinked') : t('detail.otherReleasesLeftOut')}</dd>
+              </div>
+              {job.group_albums.additional_directory === null || job.group_albums.additional_directory === undefined ? null : (
+                <div>
+                  <dt>{t('detail.additionalFolder')}</dt>
+                  <dd className={classes.path}>
+                    {job.group_albums.additional_directory === ''
+                      ? t('directoryPicker.root')
+                      : `/${job.group_albums.additional_directory}`}
+                  </dd>
+                </div>
+              )}
+            </>
+          ) : null}
           {job.kind === 'tag' ? (
             <>
               <div>
@@ -215,6 +239,15 @@ function JobWorkspace({ job, focusRequested, onFocused, onJobCreated }: JobWorks
               <CountTile label={t('counts.albumTracksLeftOut')} value={reasonCounts && (reasonCounts.album_track_excluded ?? 0)} />
               <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
               <CountTile label={t('counts.collisions')} value={reasonCounts && (reasonCounts.destination_exists ?? 0)} />
+              <CountTile label={t('counts.errors')} value={job.failed} />
+            </>
+          ) : job.kind === 'group_albums' ? (
+            <>
+              <CountTile label={t('counts.grouped')} value={job.updated} />
+              <CountTile label={t('counts.unchanged')} value={job.unchanged} />
+              <CountTile label={t('counts.missingTags')} value={job.missing_tags} />
+              <CountTile label={t('counts.collisions')} value={reasonCounts && (reasonCounts.destination_exists ?? 0)} />
+              <CountTile label={t('counts.skipped')} value={job.skipped} />
               <CountTile label={t('counts.errors')} value={job.failed} />
             </>
           ) : (

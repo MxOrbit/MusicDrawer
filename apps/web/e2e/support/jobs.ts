@@ -10,6 +10,7 @@ export interface ApiItem {
   actual_path: string;
   status: string;
   reason?: string | null;
+  links?: string[];
   media?: { lyrics_bytes?: number | null } | null;
 }
 

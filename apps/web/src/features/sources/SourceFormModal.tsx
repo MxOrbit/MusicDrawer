@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Source, SourceActionKind } from '../../api/types';
+import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
 import { ArchiveFields } from '../archive/ArchiveFields';
 import { errorLabel } from '../jobs/labels';
 import { DirectoryPicker } from '../library/DirectoryPicker';
@@ -164,6 +165,14 @@ function SourceFormBody({ source, onClose }: Omit<SourceFormModalProps, 'opened'
         ) : null}
         {form.kind === 'archive_tracks' ? (
           <ArchiveFields value={form.archive} onChange={(archive) => update({ archive })} showErrors={attempted} />
+        ) : null}
+
+        {form.kind === 'group_albums' ? (
+          <GroupAlbumsFields
+            value={form.groupAlbums}
+            onChange={(groupAlbums) => update({ groupAlbums })}
+            showErrors={attempted}
+          />
         ) : null}
 
         {save.isError ? (

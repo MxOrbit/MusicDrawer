@@ -24,6 +24,7 @@ const QUIET_TIME: Duration = Duration::from_secs(2);
 fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
     let kind = match source.config.action {
         SourceAction::Scan => JobKind::Scan,
+        SourceAction::GroupAlbums { .. } => JobKind::GroupAlbums,
         SourceAction::Tag { .. } => JobKind::Tag,
         SourceAction::Rename { .. } => JobKind::Rename,
         SourceAction::ArchiveTracks { .. } => JobKind::ArchiveTracks,
@@ -31,6 +32,7 @@ fn source_job(source: &Source, trigger: Trigger) -> Result<Job> {
     let mut job = queued(kind, source.config.directory.clone())?;
     match &source.config.action {
         SourceAction::Scan => (),
+        SourceAction::GroupAlbums { group_albums } => job.group_albums = Some(group_albums.clone()),
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
         SourceAction::Rename { options } => job.options = options.clone(),
         SourceAction::ArchiveTracks { archive } => job.archive = Some(archive.clone()),

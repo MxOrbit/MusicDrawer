@@ -52,6 +52,42 @@ fn done(decision: Decision) -> JobItem {
 }
 
 #[test]
+fn pre_rendered_path_preserves_archive_checks_and_sidecars() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let target = "out/new/release/02 - Track.FlAc";
+    let expected = identity(&root, SOURCE)?;
+    let prepare = |anchor, target| {
+        prepare_target(&root, SOURCE, &Media::default(), anchor, target, &expected)
+    };
+    assert_eq!(
+        done(prepare("in", target)?).reason.as_deref(),
+        Some("archive_conflict")
+    );
+    assert_eq!(
+        done(prepare("out", "out/new/track.mp3")?).reason.as_deref(),
+        Some("invalid_filename")
+    );
+    let Decision::Move(plan) = prepare("out", target)? else {
+        panic!("expected pre-rendered archive move");
+    };
+    assert_eq!(plan.source_path(), SOURCE);
+    assert_eq!(plan.target_path(), target);
+    assert_eq!(plan.output_identity(), &expected);
+    assert!(!root.join("out/new").exists());
+
+    let plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+    assert_eq!(apply(&root, &plan)?.actual_path, target);
+    assert_eq!(fs::read(root.join(target))?, b"audio");
+    assert_eq!(
+        fs::read(root.join("out/new/release/02 - Track.lrc"))?,
+        b"lyrics"
+    );
+    assert!(!root.join(SOURCE_LYRICS).exists());
+    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
 fn creates_generated_directories_after_prepare_and_replays_either_partial_pair() -> Result<()> {
     for partial in [None, Some("track.FlAc"), Some("track.lrc")] {
         let (_temp, root) = fixture()?;

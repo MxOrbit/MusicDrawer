@@ -26,9 +26,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
         5,
         include_str!("../../../migrations/postgres/0005_sources.sql"),
     ),
+    (
+        6,
+        include_str!("../../../migrations/postgres/0006_group_albums.sql"),
+    ),
 ];
 
-pub(super) const SOURCE_WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
 // transaction-scoped so it also works through a transaction pooler.
 pub(super) const LOCK_SOURCE_ROOT: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
@@ -54,9 +58,7 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .max_connections(8)
         .connect_with(connect_options(url)?)
         .await?;
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
+    let mut tx = pool.begin_with(WRITE_BEGIN).await?;
     // Stable project lock key, the eight ASCII bytes "MusicDrw" in network order.
     sqlx::query("SELECT 1 FROM pg_advisory_xact_lock($1)")
         .bind(i64::from_be_bytes(*b"MusicDrw"))

@@ -1,5 +1,5 @@
 use crate::domain::media::Media;
-use crate::domain::organization::ArchiveOptions;
+use crate::domain::organization::{ArchiveOptions, GroupAlbumsOptions};
 use crate::domain::tagging::TaggingOptions;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -11,6 +11,7 @@ pub enum JobKind {
     Rename,
     Tag,
     ArchiveTracks,
+    GroupAlbums,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -71,6 +72,8 @@ pub struct Job {
     #[serde(default)]
     pub archive: Option<ArchiveOptions>,
     #[serde(default)]
+    pub group_albums: Option<GroupAlbumsOptions>,
+    #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
     // The stored input can contain thousands of paths. Progress messages only
     // carry the job snapshot; the worker loads selection from durable storage.
@@ -96,6 +99,9 @@ pub struct JobItem {
     pub status: ItemStatus,
     pub reason: Option<String>,
     pub missing: Vec<String>,
+    /// Root-relative paths of verified album links at the end of this operation.
+    #[serde(default)]
+    pub links: Vec<String>,
     pub media: Option<Media>,
 }
 
@@ -107,6 +113,7 @@ impl JobItem {
             status: ItemStatus::Failed,
             reason: Some(reason.into()),
             missing: Vec::new(),
+            links: Vec::new(),
             media: None,
         }
     }

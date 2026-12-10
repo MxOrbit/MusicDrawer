@@ -25,10 +25,22 @@ export function StatusBadge({ status }: { status: JobStatus }) {
   );
 }
 
+function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
+  if (kind === 'scan' && status === 'unchanged') {
+    return 'read';
+  }
+  if (kind === 'archive_tracks' && status === 'updated') {
+    return 'moved';
+  }
+  if (kind === 'group_albums' && status === 'updated') {
+    return 'grouped';
+  }
+  return status;
+}
+
 export function ItemStatusBadge({ status, kind }: { status: ItemStatus; kind: JobKind }) {
   const { t } = useTranslation();
-  const labelKey =
-    kind === 'scan' && status === 'unchanged' ? 'read' : kind === 'archive_tracks' && status === 'updated' ? 'moved' : status;
+  const labelKey = itemStatusLabelKey(kind, status);
   return (
     <Badge variant="light" color={ITEM_STATUS_COLORS[status]} size="sm">
       {t(`itemStatus.${labelKey}`)}

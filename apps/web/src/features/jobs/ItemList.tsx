@@ -148,6 +148,7 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
   const previousName = current.name === original.name ? null : original.name;
   const folderChanged = item.actual_path !== '' && current.directory !== original.directory;
   const folderText = (directory: string) => (directory === '' ? t('directoryPicker.root') : `/${directory}`);
+  const links = item.links ?? [];
   const media = item.media ?? null;
   const artistAndTitle = [media?.artist, media?.title].filter((part): part is string => !!part).join(' — ');
   const albumArtist = media?.album_artist === media?.artist ? null : media?.album_artist;
@@ -196,6 +197,12 @@ function ItemRow({ item, kind, selected, onToggle }: ItemRowProps) {
             {current.directory}
           </span>
         )}
+        {links.map((link) => (
+          <span key={link} className={classes.folderChange} title={link}>
+            <span className={classes.folderLabel}>{t('files.linkedAs')}</span>
+            <span className={classes.folderPath}>{`/${link}`}</span>
+          </span>
+        ))}
       </div>
       <div className={classes.outcome}>
         <ItemStatusBadge status={item.status} kind={kind} />

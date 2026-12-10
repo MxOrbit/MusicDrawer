@@ -7,7 +7,11 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{jobs::RenameOptions, organization::ArchiveOptions, tagging::TaggingOptions};
+use super::{
+    jobs::RenameOptions,
+    organization::{ArchiveOptions, GroupAlbumsOptions},
+    tagging::TaggingOptions,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Source {
@@ -100,6 +104,9 @@ pub enum SourceAction {
     },
     Rename {
         options: RenameOptions,
+    },
+    GroupAlbums {
+        group_albums: GroupAlbumsOptions,
     },
     ArchiveTracks {
         archive: ArchiveOptions,

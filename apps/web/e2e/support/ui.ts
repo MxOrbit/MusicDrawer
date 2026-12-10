@@ -22,3 +22,30 @@ export async function chooseDestination(scope: Page | Locator, page: Page, direc
   await dialog.getByRole('button', { name: `Use ${directory}` }).click();
   await expect(scope.getByRole('textbox', { name: 'Destination folder' })).toHaveValue(`/${directory}`);
 }
+
+async function chooseFolderIn(scope: Page | Locator, page: Page, options: { opener: string; dialog: string; field: string; directory: string }) {
+  await scope.getByRole('button', { name: options.opener }).click();
+  const dialog = page.getByRole('dialog', { name: options.dialog });
+  await dialog.getByRole('button', { name: `Open ${options.directory}` }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
+  await dialog.getByRole('button', { name: `Use ${options.directory}` }).click();
+  await expect(scope.getByRole('textbox', { name: options.field })).toHaveValue(`/${options.directory}`);
+}
+
+export async function chooseAlbumsFolder(scope: Page | Locator, page: Page, directory: string) {
+  await chooseFolderIn(scope, page, {
+    opener: 'Choose albums folder…',
+    dialog: 'Choose the albums folder',
+    field: 'Albums folder',
+    directory,
+  });
+}
+
+export async function chooseExtraAlbumFolder(scope: Page | Locator, page: Page, directory: string) {
+  await chooseFolderIn(scope, page, {
+    opener: 'Choose link folder…',
+    dialog: 'Choose the folder to link tracks into',
+    field: 'Also link these tracks into',
+    directory,
+  });
+}

@@ -1,9 +1,16 @@
 import type { RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig, SourceSchedule, TaggingOptions } from '../../api/types';
+import {
+  DEFAULT_GROUP_ALBUMS_FORM,
+  isGroupAlbumsFormValid,
+  toGroupAlbumsForm,
+  toGroupAlbumsOptions,
+  type GroupAlbumsForm,
+} from '../albums/options';
 import { DEFAULT_ARCHIVE_FORM, isArchiveFormValid, toArchiveForm, toArchiveOptions, type ArchiveForm } from '../archive/options';
 import { DEFAULT_RENAME_OPTIONS, validateTemplate } from '../organization/templates';
 import { DEFAULT_TAGGING_OPTIONS } from '../tagging/options';
 
-export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = ['scan', 'tag', 'rename', 'archive_tracks'];
+export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = ['scan', 'tag', 'rename', 'archive_tracks', 'group_albums'];
 
 export const DEFAULT_SCHEDULE_TIME = '03:00';
 
@@ -23,6 +30,7 @@ export interface SourceForm {
   tagging: TaggingOptions;
   rename: RenameOptions;
   archive: ArchiveForm;
+  groupAlbums: GroupAlbumsForm;
 }
 
 export function browserTimezone(): string {
@@ -42,6 +50,7 @@ export function createSourceForm(timezone: string): SourceForm {
     tagging: DEFAULT_TAGGING_OPTIONS,
     rename: DEFAULT_RENAME_OPTIONS,
     archive: DEFAULT_ARCHIVE_FORM,
+    groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
   };
 }
 
@@ -77,6 +86,7 @@ export function sourceToForm(source: Source, fallbackTimezone: string): SourceFo
     tagging: action.kind === 'tag' ? action.tagging : form.tagging,
     rename: action.kind === 'rename' ? action.options : form.rename,
     archive: action.kind === 'archive_tracks' ? toArchiveForm(action.archive) : form.archive,
+    groupAlbums: action.kind === 'group_albums' ? toGroupAlbumsForm(action.group_albums) : form.groupAlbums,
   };
 }
 
@@ -100,6 +110,8 @@ function isActionValid(form: SourceForm): boolean {
       return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
     case 'archive_tracks':
       return isArchiveFormValid(form.archive);
+    case 'group_albums':
+      return isGroupAlbumsFormValid(form.groupAlbums);
   }
 }
 
@@ -136,6 +148,16 @@ export function toSourceConfig(form: SourceForm & { directory: string }): Source
         throw new Error('An archive source needs a destination');
       }
       return { ...base, action: { kind: 'archive_tracks', archive: toArchiveOptions({ ...form.archive, destination }) } };
+    }
+    case 'group_albums': {
+      const { destination } = form.groupAlbums;
+      if (destination === null) {
+        throw new Error('A group-into-albums source needs a destination');
+      }
+      return {
+        ...base,
+        action: { kind: 'group_albums', group_albums: toGroupAlbumsOptions({ ...form.groupAlbums, destination }) },
+      };
     }
   }
 }

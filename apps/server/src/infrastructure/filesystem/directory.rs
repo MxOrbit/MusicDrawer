@@ -38,6 +38,13 @@ impl PinnedDirectory {
         self.fd = fd;
         Ok(())
     }
+
+    pub(super) fn duplicate(&self) -> Result<Self> {
+        Ok(Self {
+            fd: rustix::io::fcntl_dupfd_cloexec(&self.fd, 0)?,
+            ancestors: self.ancestors.clone(),
+        })
+    }
 }
 
 impl AsFd for PinnedDirectory {

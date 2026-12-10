@@ -33,12 +33,20 @@ pub struct Intent {
 }
 
 impl Intent {
+    pub fn source_path(&self) -> &str {
+        self.movement.source_path()
+    }
+
+    pub fn target_path(&self) -> String {
+        relative_path(&self.parent, &self.movement.audio.destination)
+    }
+
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         self.movement.output_identity()
     }
 }
 
-fn suffix<'a>(anchor: &str, parent: &'a str) -> Result<impl Iterator<Item = &'a str>> {
+pub(super) fn suffix<'a>(anchor: &str, parent: &'a str) -> Result<impl Iterator<Item = &'a str>> {
     ensure!(
         parent.is_empty() || split_path(parent).is_some(),
         "invalid archive parent"
@@ -71,6 +79,33 @@ pub fn prepare(
     options: &ArchiveOptions,
     expected: &FileIdentity,
 ) -> Result<Decision> {
+    prepare_move(root, path, media, &options.destination, expected, || {
+        archive_target(path, media, options)
+    })
+}
+
+/// Plans a physical audio/LRC move to a pre-rendered root-relative path.
+pub fn prepare_target(
+    root: &Path,
+    path: &str,
+    media: &Media,
+    destination_anchor: &str,
+    target_path: &str,
+    expected: &FileIdentity,
+) -> Result<Decision> {
+    prepare_move(root, path, media, destination_anchor, expected, || {
+        ArchiveTarget::Path(target_path.to_owned())
+    })
+}
+
+fn prepare_move(
+    root: &Path,
+    path: &str,
+    media: &Media,
+    destination_anchor: &str,
+    expected: &FileIdentity,
+    target: impl FnOnce() -> ArchiveTarget,
+) -> Result<Decision> {
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
     };
@@ -90,8 +125,8 @@ pub fn prepare(
     if !is_music(Path::new(source)) {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
     }
-    let dest_path = match archive_target(path, media, options) {
-        ArchiveTarget::Path(dest) => dest,
+    let target_path = match target() {
+        ArchiveTarget::Path(path) => path,
         ArchiveTarget::Missing(missing) => {
             let mut result = item(path, path, ItemStatus::Skipped, Some("missing_tags"), media);
             result.missing = missing;
@@ -99,8 +134,20 @@ pub fn prepare(
         }
         ArchiveTarget::Skipped(reason) => return done(path, ItemStatus::Skipped, Some(reason)),
     };
-    let (parent, name) = split_path(&dest_path).context("invalid archive target")?;
-    let mut anchor = options.destination.clone();
+    let Some((parent, name)) = split_path(&target_path) else {
+        return done(path, ItemStatus::Skipped, Some("invalid_filename"));
+    };
+    if !is_music(Path::new(name))
+        || Path::new(name).extension() != Path::new(source).extension()
+        || target_path.split('/').any(|part| part.len() > 255)
+        || root.join(&target_path).as_os_str().len() > MAX_PATH_BYTES
+    {
+        return done(path, ItemStatus::Skipped, Some("invalid_filename"));
+    }
+    let Ok(parts) = suffix(destination_anchor, parent) else {
+        return done(path, ItemStatus::Failed, Some(ARCHIVE.conflict));
+    };
+    let mut anchor = destination_anchor.to_owned();
     let mut dest = match open_directory(root, &anchor) {
         Ok(dir) => dir,
         Err(error) if denied_path(&error) => {
@@ -108,7 +155,7 @@ pub fn prepare(
         }
         Err(error) => return Err(error),
     };
-    for component in suffix(&options.destination, parent)? {
+    for component in parts {
         match dest.descend(OsStr::new(component)) {
             Ok(()) => anchor = relative_path(&anchor, component),
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => break,

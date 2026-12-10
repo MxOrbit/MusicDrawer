@@ -1,0 +1,438 @@
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use lofty::{
+    config::WriteOptions,
+    prelude::{Accessor, TagExt},
+    tag::{ItemKey, Tag, TagType},
+};
+use musicdrawer::{
+    application::Application,
+    domain::{
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, TagSelection},
+        tagging::TagValues,
+    },
+    http::router,
+    infrastructure::{
+        audio::tagging,
+        filesystem::{identity, links::Receipt},
+        providers::Providers,
+        storage::{ManagedLink, Store},
+    },
+};
+use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection};
+use tokio::runtime::Builder;
+use tower::ServiceExt;
+
+const LYRICS: &[u8] = b"[00:01.00]Test lyrics";
+
+struct Library {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    url: String,
+}
+
+impl Library {
+    fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let parent = temp.path().canonicalize()?;
+        let root = parent.join("music");
+        for directory in ["Inbox", "Albums", "Extras"] {
+            fs::create_dir_all(root.join(directory))?;
+        }
+        let source = root.join("Inbox/track.wav");
+        fs::write(
+            &source,
+            b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
+              data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        )?;
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Song".into());
+        tag.set_artist("Artist".into());
+        tag.set_album("Album".into());
+        tag.insert_text(ItemKey::AlbumArtist, "Artist".into());
+        tag.set_track(1);
+        tag.save_to_path(&source, WriteOptions::default())?;
+        fs::write(source.with_extension("lrc"), LYRICS)?;
+        let url = format!("sqlite://{}", parent.join("jobs.db").display());
+        Ok(Self {
+            _temp: temp,
+            root,
+            url,
+        })
+    }
+
+    // Application workers are owned by this runtime. Dropping it stops them
+    // before a new instance opens the same database and music directory.
+    fn run<T>(&self, body: impl Future<Output = Result<T>>) -> Result<T> {
+        Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(body)
+    }
+
+    fn start(&self, store: &Store) -> Result<Router> {
+        Ok(router(
+            Application::start(self.root.clone(), store.clone(), Providers::new()?),
+            self.root.join("web"),
+        ))
+    }
+
+    async fn sql(&self, statement: &'static str) -> Result<()> {
+        let mut connection = SqliteConnection::connect(&self.url).await?;
+        sqlx::query(statement).execute(&mut connection).await?;
+        connection.close().await?;
+        Ok(())
+    }
+
+    fn group_track(&self) -> Result<GroupedTrack> {
+        self.run(async {
+            let store = Store::connect(&self.url).await?;
+            let app = self.start(&store)?;
+            let id = submit(&app, group_request("Inbox/track.wav")).await?;
+            let (job, item) = completed(&store, &id).await?;
+            assert_eq!((job.updated, job.failed), (1, 0), "{item:?}");
+            ensure!(
+                item.links.len() == 1,
+                "expected one managed alias: {item:?}"
+            );
+            Ok(GroupedTrack {
+                primary: item.actual_path,
+                alias: item.links[0].clone(),
+                scope: store.root_key(&id).await?.context("job root scope")?,
+            })
+        })
+    }
+}
+
+struct GroupedTrack {
+    primary: String,
+    alias: String,
+    scope: String,
+}
+
+impl GroupedTrack {
+    async fn managed_link(&self, store: &Store) -> Result<ManagedLink> {
+        store
+            .managed_link(&self.scope, &self.alias)
+            .await?
+            .context("managed alias row")
+    }
+
+    fn renamed_path(&self) -> PathBuf {
+        Path::new(&self.primary).with_file_name("Renamed - Song.wav")
+    }
+
+    fn rename_request() -> Value {
+        json!({
+            "kind":"rename", "directory":"Albums",
+            "options":{"album_template":"Renamed - {title}","loose_template":"{title}"}
+        })
+    }
+}
+
+fn group_request(path: &str) -> Value {
+    json!({
+        "kind":"group_albums",
+        "group_albums":{
+            "destination":"Albums", "link_other_releases":true, "additional_directory":"Extras"
+        },
+        "selection":{"mode":"paths","paths":[path]}
+    })
+}
+
+async fn submit(app: &Router, body: Value) -> Result<String> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/api/jobs")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?,
+        )
+        .await?;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 64 * 1024).await?;
+    ensure!(
+        status == StatusCode::ACCEPTED,
+        "submit failed: {status} {}",
+        String::from_utf8_lossy(&body)
+    );
+    Ok(serde_json::from_slice::<Job>(&body)?.id)
+}
+
+async fn wait_for<T>(
+    condition: &str,
+    mut check: impl AsyncFnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(observed) = check().await? {
+                return Ok(observed);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("timed out waiting for {condition}"))?
+}
+
+async fn completed(store: &Store, id: &str) -> Result<(Job, JobItem)> {
+    let job = wait_for("terminal job", async || {
+        Ok(store
+            .snapshot(id)
+            .await?
+            .filter(|job| job.status.is_terminal()))
+    })
+    .await?;
+    assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+    let rows = store.items(id, 0, 10, None).await?;
+    ensure!(rows.len() == 1, "expected one terminal result: {rows:?}");
+    assert_eq!(store.next_intent(id, None).await?, None);
+    Ok((job, rows.into_iter().next().unwrap()))
+}
+
+#[test]
+fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Result<()> {
+    let library = Library::new()?;
+    let track = library.group_track()?;
+    let primary = library.root.join(&track.primary);
+    let alias = library.root.join(&track.alias);
+    let old_target_inode = fs::metadata(&primary)?.ino();
+    let alias_inode = fs::symlink_metadata(&alias)?.ino();
+    let alias_target = fs::read_link(&alias)?;
+
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        // Seed the production checkpoint created after provider lookup. The
+        // reopened worker performs the real tag write without a network fixture.
+        let job = Job {
+            id: "prepared-tag".into(),
+            kind: JobKind::Tag,
+            directory: "Albums".into(),
+            options: Default::default(),
+            tagging: Default::default(),
+            archive: None,
+            group_albums: None,
+            origin: None,
+            selection: Some(TagSelection::Paths {
+                paths: vec![track.primary.clone()],
+            }),
+            created_at: 1,
+            status: JobStatus::Running,
+            updated: 0,
+            unchanged: 0,
+            skipped: 0,
+            failed: 0,
+            missing_tags: 0,
+            reason: None,
+        };
+        let values = TagValues {
+            recording_id: Some("12345678-1234-4234-8234-1234567890ab".into()),
+            ..Default::default()
+        };
+        let expected = identity(&library.root, &track.primary)?;
+        let tagging::Plan::Write(intent) =
+            tagging::plan(&library.root, &track.primary, &expected, &values, false)?
+        else {
+            anyhow::bail!("expected a planned tag write");
+        };
+        store.create_scoped(&job, &track.scope).await?;
+        store
+            .save_intent(&job.id, &track.primary, &serde_json::to_string(&intent)?)
+            .await?;
+
+        let app = library.start(&store)?;
+        let (_, tagged) = completed(&store, &job.id).await?;
+        assert_eq!(tagged.status, ItemStatus::Updated, "{tagged:?}");
+        assert_ne!(fs::metadata(&primary)?.ino(), old_target_inode);
+        assert_eq!(fs::symlink_metadata(&alias)?.ino(), alias_inode);
+        assert_eq!(fs::read_link(&alias)?, alias_target);
+        assert_eq!(fs::read(&alias)?, fs::read(&primary)?);
+        assert_eq!(fs::read(primary.with_extension("lrc"))?, LYRICS);
+
+        let id = submit(&app, group_request(&track.primary)).await?;
+        let (_, item) = completed(&store, &id).await?;
+        assert_eq!(item.status, ItemStatus::Unchanged, "{item:?}");
+        assert_eq!(item.links, std::slice::from_ref(&track.alias));
+        assert_eq!(fs::symlink_metadata(&alias)?.ino(), alias_inode);
+        let receipt: Receipt = serde_json::from_str(&track.managed_link(&store).await?.receipt)?;
+        assert_eq!(
+            receipt.target_identity(),
+            &identity(&library.root, &track.primary)?
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn moving_primary_preserves_and_reports_a_user_file_at_the_managed_alias() -> Result<()> {
+    let library = Library::new()?;
+    let track = library.group_track()?;
+    let primary = library.root.join(&track.primary);
+    let alias = library.root.join(&track.alias);
+    let original = fs::read(&primary)?;
+    fs::remove_file(&alias)?;
+    fs::write(&alias, b"user audio at the former alias path")?;
+    let foreign_inode = fs::symlink_metadata(&alias)?.ino();
+
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        let previous = track.managed_link(&store).await?;
+        let id = submit(&library.start(&store)?, GroupedTrack::rename_request()).await?;
+        let (job, item) = completed(&store, &id).await?;
+        assert_eq!((job.updated, job.failed), (0, 1), "{item:?}");
+        assert_eq!(item.reason.as_deref(), Some("album_link_conflict"));
+        assert_eq!(Path::new(&item.actual_path), track.renamed_path());
+        assert!(item.links.is_empty());
+        assert!(!primary.exists());
+        let renamed = library.root.join(track.renamed_path());
+        assert_eq!(fs::read(&renamed)?, original);
+        assert_eq!(fs::read(renamed.with_extension("lrc"))?, LYRICS);
+        assert_eq!(fs::read(&alias)?, b"user audio at the former alias path");
+        let metadata = fs::symlink_metadata(&alias)?;
+        assert!(metadata.is_file());
+        assert_eq!(metadata.ino(), foreign_inode);
+        assert_eq!(track.managed_link(&store).await?, previous);
+        Ok(())
+    })
+}
+
+#[test]
+fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() -> Result<()> {
+    let library = Library::new()?;
+    let track = library.group_track()?;
+    let primary = library.root.join(&track.primary);
+    let alias = library.root.join(&track.alias);
+    let renamed = library.root.join(track.renamed_path());
+    let original = fs::read(&primary)?;
+    let old_relative = fs::read_link(&alias)?;
+
+    let id = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        // Leave the physical rename intent in SQLite after moving audio and LRC.
+        library
+            .sql(
+                "CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE ON file_intents
+                     BEGIN SELECT RAISE(ABORT, 'interrupt after physical move'); END",
+            )
+            .await?;
+        let id = submit(&library.start(&store)?, GroupedTrack::rename_request()).await?;
+        wait_for("audio and LRC move", async || {
+            Ok((renamed.is_file() && renamed.with_extension("lrc").is_file()).then_some(()))
+        })
+        .await?;
+        assert_eq!(fs::read_link(&alias)?, old_relative);
+        assert!(
+            !alias.exists(),
+            "old link should be dangling at the checkpoint"
+        );
+        assert!(store.next_intent(&id, None).await?.is_some());
+        assert!(store.items(&id, 0, 10, None).await?.is_empty());
+        Ok(id)
+    })?;
+
+    let published_inode = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("DROP TRIGGER interrupt_checkpoint").await?;
+        // Permit the exchange, then fail the DB update that would adopt its receipt.
+        library
+            .sql(
+                "CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON managed_links
+                     BEGIN SELECT RAISE(ABORT, 'interrupt after link exchange'); END",
+            )
+            .await?;
+        let _app = library.start(&store)?;
+        wait_for("published retarget", async || {
+            Ok((alias.canonicalize().ok().as_ref() == Some(&renamed)).then_some(()))
+        })
+        .await?;
+        assert_eq!(track.managed_link(&store).await?.target_path, track.primary);
+        assert!(store.next_intent(&id, None).await?.is_some());
+        assert!(store.items(&id, 0, 10, None).await?.is_empty());
+        Ok(fs::symlink_metadata(&alias)?.ino())
+    })?;
+
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        let pending = JobItem {
+            actual_path: track.renamed_path().to_string_lossy().into_owned(),
+            ..JobItem::failed(track.primary.clone(), "album_link_pending")
+        };
+        // Persist the outcome of a prolonged link I/O failure using the real
+        // checkpoint from the interrupted publication above.
+        store
+            .put_item_observed_retaining_intent(&id, &pending, None)
+            .await?;
+        store.set_status(&id, JobStatus::Completed, None).await?;
+        let checkpoint = store
+            .next_intent(&id, None)
+            .await?
+            .context("pending link intent")?;
+        assert_eq!(checkpoint.0, track.primary);
+
+        // The trigger still denies adoption of this link but leaves this
+        // independent queued scan and its item writes available.
+        fs::write(library.root.join("Inbox/independent.wav"), &original)?;
+        let scan = submit(
+            &library.start(&store)?,
+            json!({"kind":"scan","directory":"Inbox"}),
+        )
+        .await?;
+        let (scan_job, scanned) = completed(&store, &scan).await?;
+        assert_eq!((scan_job.unchanged, scan_job.failed), (1, 0), "{scanned:?}");
+        assert_eq!(scanned.path, "Inbox/independent.wav");
+        let job = store.snapshot(&id).await?.context("pending job")?;
+        assert_eq!(job.status, JobStatus::Completed);
+        assert_eq!((job.updated, job.failed), (0, 1));
+        assert_eq!(store.items(&id, 0, 10, None).await?, [pending]);
+        assert_eq!(store.next_intent(&id, None).await?, Some(checkpoint));
+        assert_eq!(track.managed_link(&store).await?.target_path, track.primary);
+        Ok(())
+    })?;
+
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("DROP TRIGGER interrupt_receipt").await?;
+        let _app = library.start(&store)?;
+        wait_for("startup repair to clear terminal link intent", async || {
+            Ok(store.next_intent(&id, None).await?.is_none().then_some(()))
+        })
+        .await?;
+        let (job, item) = completed(&store, &id).await?;
+        assert_eq!(
+            (job.updated, job.unchanged, job.skipped, job.failed),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(item.path, track.primary);
+        assert_eq!(Path::new(&item.actual_path), track.renamed_path());
+        assert_eq!(item.reason, None);
+        assert_eq!(item.links, std::slice::from_ref(&track.alias));
+        assert!(!primary.exists());
+        assert!(!primary.with_extension("lrc").exists());
+        assert_eq!(fs::read(&renamed)?, original);
+        assert_eq!(fs::read(renamed.with_extension("lrc"))?, LYRICS);
+        assert_eq!(fs::symlink_metadata(&alias)?.ino(), published_inode);
+        assert!(fs::read_link(&alias)?.is_relative());
+        assert_eq!(alias.canonicalize()?, renamed);
+        let row = track.managed_link(&store).await?;
+        assert_eq!(row.target_path, item.actual_path);
+        let receipt: Receipt = serde_json::from_str(&row.receipt)?;
+        assert_eq!(
+            receipt.target_identity(),
+            &identity(&library.root, &row.target_path)?
+        );
+        assert_eq!(fs::read_dir(library.root.join("Extras"))?.count(), 1);
+        Ok(())
+    })
+}

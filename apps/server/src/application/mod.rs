@@ -1,3 +1,4 @@
+mod albums;
 mod sources;
 mod tagging;
 
@@ -61,22 +62,7 @@ impl Application {
         app
     }
 
-    pub(crate) async fn submit(
-        &self,
-        kind: JobKind,
-        directory: String,
-        options: RenameOptions,
-        tagging: TaggingOptions,
-        archive: Option<ArchiveOptions>,
-        selection: Option<TagSelection>,
-    ) -> Result<Job> {
-        let job = Job {
-            options,
-            tagging,
-            archive,
-            selection,
-            ..queued(kind, directory)?
-        };
+    pub(crate) async fn submit(&self, job: Job) -> Result<Job> {
         self.store
             .create_scoped(&job, &root_key(&self.root)?)
             .await?;
@@ -88,6 +74,9 @@ impl Application {
     // The durable queue is authoritative; a notification only cuts idle latency.
     async fn work(self) {
         loop {
+            if let Err(error) = self.repair_album_links().await {
+                tracing::warn!(%error, "could not load pending album links");
+            }
             match self.store.pending().await {
                 Ok(jobs) if !jobs.is_empty() => {
                     for job in jobs {
@@ -125,12 +114,7 @@ impl Application {
             .await?;
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
-            // The job kind also identifies intents saved before tagging was introduced.
-            let operation = match job.kind {
-                JobKind::Tag => serde_json::from_str(&payload).map(Operation::Tag),
-                JobKind::ArchiveTracks => serde_json::from_str(&payload).map(Operation::Archive),
-                _ => serde_json::from_str(&payload).map(Operation::Rename),
-            };
+            let operation = Operation::restore(job.kind, &payload);
             let operation = match operation {
                 Ok(operation) => operation,
                 Err(error) => {
@@ -240,6 +224,7 @@ impl Application {
         };
         let task = match job.kind {
             JobKind::Tag => return self.tag(job, path, expected.as_ref()).await,
+            JobKind::GroupAlbums => return self.group_albums(job, path, expected).await,
             JobKind::Scan => Inspect::Scan,
             JobKind::Rename => Inspect::Rename(job.options.clone()),
             JobKind::ArchiveTracks => {
@@ -265,72 +250,12 @@ impl Application {
         }
     }
 
-    async fn apply(&self, job: &Job, path: String, mut operation: Operation) -> Result<()> {
-        use audio::tagging::Step;
-        loop {
-            let root = self.root.clone();
-            let _guard = self.mutation.lock().await;
-            let outcome = spawn_blocking(move || {
-                let (step, output) = match &operation {
-                    Operation::Rename(intent) => (
-                        Step::Done(filesystem::apply(&root, intent)?),
-                        Some(intent.output_identity()),
-                    ),
-                    Operation::Archive(intent) => (
-                        Step::Done(archive::apply(&root, intent)?),
-                        Some(intent.output_identity()),
-                    ),
-                    Operation::Tag(intent) => (
-                        audio::tagging::advance(&root, intent)?,
-                        intent.output_identity(),
-                    ),
-                };
-                let version = match (&step, output) {
-                    (Step::Done(item), Some(id))
-                        if !item.actual_path.is_empty()
-                            && (item.status == ItemStatus::Updated
-                                || item.actual_path != item.path) =>
-                    {
-                        monitor::fingerprint(&root, &item.actual_path)
-                            .ok()
-                            .filter(|(_, current)| current == id)
-                            .map(|(version, _)| version)
-                    }
-                    _ => None,
-                };
-                anyhow::Ok((step, version))
-            })
-            .await
-            .context("joining filesystem operation")
-            .and_then(|result| result);
-
-            match outcome {
-                Ok((Step::Done(item), version)) => {
-                    return self
-                        .store
-                        .complete_intent_observed(&job.id, &item, version.as_deref())
-                        .await;
-                }
-                Ok((Step::Checkpoint(intent), _)) => {
-                    // The next mutation is safe to start once the observed staging
-                    // inode and phase are committed in the same job's intent.
-                    self.store
-                        .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
-                        .await?;
-                    operation = Operation::Tag(intent);
-                }
-                Err(error) => {
-                    tracing::warn!(job = %job.id, %path, %error, "could not reconcile file operation");
-                    let reason = match job.kind {
-                        JobKind::Tag => "tag_unverified",
-                        JobKind::ArchiveTracks => "archive_unverified",
-                        _ => "rename_unverified",
-                    };
-                    let mut item = JobItem::failed(path, reason);
-                    item.actual_path.clear();
-                    return self.store.put_item(&job.id, &item).await;
-                }
-            }
+    async fn apply(&self, job: &Job, path: String, operation: Operation) -> Result<()> {
+        let _guard = self.mutation.lock().await;
+        match operation {
+            Operation::Tag(intent) => self.apply_tag(job, path, intent).await,
+            Operation::Links { album_links } => self.apply_links(&job.id, *album_links).await,
+            physical => self.apply_physical(job, path, physical).await,
         }
     }
 }
@@ -339,9 +264,37 @@ impl Application {
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum Operation {
+    Links { album_links: Box<albums::LinkWork> },
+    Group(Box<albums::GroupPlan>),
     Rename(filesystem::Intent),
     Tag(audio::tagging::TagIntent),
     Archive(archive::Intent),
+}
+
+impl Operation {
+    fn restore(kind: JobKind, payload: &str) -> serde_json::Result<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Stored<T> {
+            Links { album_links: Box<albums::LinkWork> },
+            Physical(T),
+        }
+        fn decode<T: serde::de::DeserializeOwned>(
+            payload: &str,
+            physical: impl FnOnce(T) -> Operation,
+        ) -> serde_json::Result<Operation> {
+            Ok(match serde_json::from_str(payload)? {
+                Stored::Links { album_links } => Operation::Links { album_links },
+                Stored::Physical(intent) => physical(intent),
+            })
+        }
+        match kind {
+            JobKind::GroupAlbums => decode(payload, Self::Group),
+            JobKind::ArchiveTracks => decode(payload, Self::Archive),
+            JobKind::Tag => serde_json::from_str(payload).map(Self::Tag),
+            JobKind::Rename | JobKind::Scan => decode(payload, Self::Rename),
+        }
+    }
 }
 
 enum Inspect {
@@ -357,7 +310,7 @@ fn now_millis() -> Result<i64> {
         .try_into()?)
 }
 
-fn queued(kind: JobKind, directory: String) -> Result<Job> {
+pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
     Ok(Job {
         id: Uuid::new_v4().to_string(),
         kind,
@@ -365,6 +318,7 @@ fn queued(kind: JobKind, directory: String) -> Result<Job> {
         options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         archive: None,
+        group_albums: None,
         selection: None,
         origin: None,
         created_at: now_millis()?,
@@ -378,6 +332,22 @@ fn queued(kind: JobKind, directory: String) -> Result<Job> {
     })
 }
 
+fn output_version(
+    root: &Path,
+    item: &JobItem,
+    expected: &filesystem::FileIdentity,
+) -> Option<String> {
+    if item.actual_path.is_empty()
+        || (item.status != ItemStatus::Updated && item.actual_path == item.path)
+    {
+        return None;
+    }
+    monitor::fingerprint(root, &item.actual_path)
+        .ok()
+        .filter(|(_, actual)| actual == expected)
+        .map(|(version, _)| version)
+}
+
 fn changed_input(path: String) -> JobItem {
     JobItem {
         path,
@@ -385,6 +355,7 @@ fn changed_input(path: String) -> JobItem {
         status: ItemStatus::Skipped,
         reason: Some("source_file_changed".into()),
         missing: Vec::new(),
+        links: Vec::new(),
         media: None,
     }
 }
@@ -424,6 +395,7 @@ fn inspect(
                 status: ItemStatus::Unchanged,
                 reason: None,
                 missing: Vec::new(),
+                links: Vec::new(),
                 media: Some(media),
             });
         }

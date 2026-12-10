@@ -1,5 +1,6 @@
 pub mod archive;
 mod directory;
+pub mod links;
 mod lyrics;
 
 use std::path::Path;
@@ -49,6 +50,15 @@ pub struct Intent {
 }
 
 impl Intent {
+    pub fn source_path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn target_path(&self) -> String {
+        let parent = self.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        relative_path(parent, &self.audio.destination)
+    }
+
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         &self.audio.identity
     }
@@ -149,6 +159,7 @@ fn item(
         status,
         reason: reason.map(str::to_owned),
         missing: Vec::new(),
+        links: Vec::new(),
         media: Some(media.clone()),
     }
 }
@@ -158,6 +169,11 @@ fn denied_path(error: &anyhow::Error) -> bool {
         error.downcast_ref::<Errno>(),
         Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP)
     )
+}
+
+pub(crate) fn entry_exists(root: &Path, path: &str) -> Result<bool> {
+    let (parent, name) = open_parent(root, path)?;
+    Ok(stat(&parent, name)?.is_some())
 }
 
 pub fn identity(root: &Path, path: &str) -> Result<FileIdentity> {
