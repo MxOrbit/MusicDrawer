@@ -1,4 +1,4 @@
-import { ActionIcon, Button, CloseButton, Group, NativeSelect, Stack, Text, TextInput, Title, Tooltip } from '@mantine/core';
+import { Button, CloseButton, Group, NativeSelect, Stack, Text, TextInput, Title, UnstyledButton } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconArchive, IconBox, IconClipboardCopy, IconCopy, IconEdit, IconFolderPlus, IconListCheck, IconSearch, IconTag, IconTagOff, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
@@ -202,7 +202,7 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
   const busy = bulk !== null;
   const resultsStillChanging = isJobActive(job);
   const bulkDisabled = busy || resultsStillChanging;
-  const taggableSelectionCount = selectedKnownPaths(selection).length;
+  const fileActionDisabled = bulkDisabled || selectedKnownPaths(selection).length === 0;
 
   return (
     <section aria-labelledby="files-heading" className={classes.panel}>
@@ -306,79 +306,26 @@ export function FilesPanel({ job, onJobCreated, onEditFiles }: FilesPanelProps) 
                 size="compact-sm"
                 variant="light"
                 leftSection={<IconTag size={14} aria-hidden />}
-                disabled={bulkDisabled || taggableSelectionCount === 0}
+                disabled={fileActionDisabled}
                 onClick={tagSelected}
               >
                 {t('tagging.tagSelected', { count: selection.size })}
               </Button>
-              <Tooltip label={t('archive.action')} openDelay={300}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  aria-label={t('archive.action')}
-                  disabled={bulkDisabled || taggableSelectionCount === 0}
-                  onClick={archiveSelected}
-                >
-                  <IconArchive size={16} aria-hidden />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label={t('groupAlbums.action')} openDelay={300}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  aria-label={t('groupAlbums.action')}
-                  disabled={bulkDisabled || taggableSelectionCount === 0}
-                  onClick={groupSelected}
-                >
-                  <IconFolderPlus size={16} aria-hidden />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label={t('archiveAlbums.action')} openDelay={300}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  aria-label={t('archiveAlbums.action')}
-                  disabled={bulkDisabled || taggableSelectionCount === 0}
-                  onClick={archiveAlbumsSelected}
-                >
-                  <IconBox size={16} aria-hidden />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label={t('duplicates.action')} openDelay={300}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  aria-label={t('duplicates.action')}
-                  disabled={bulkDisabled || taggableSelectionCount === 0}
-                  onClick={findDuplicatesInSelected}
-                >
-                  <IconCopy size={16} aria-hidden />
-                </ActionIcon>
-              </Tooltip>
-              <Button
-                size="compact-sm"
-                variant="subtle"
-                color="gray"
-                leftSection={<IconClipboardCopy size={14} aria-hidden />}
-                disabled={busy}
-                onClick={() => void copyPaths(selectedCurrentPaths(selection))}
-              >
-                {t('selection.copySelected')}
-              </Button>
-              <Tooltip label={t('selection.clear')} openDelay={300}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  aria-label={t('selection.clear')}
-                  disabled={busy}
-                  onClick={() => {
-                    clear();
-                    setMessage('');
-                  }}
-                >
-                  <IconX size={16} aria-hidden />
-                </ActionIcon>
-              </Tooltip>
+              <div className={classes.selectionActions}>
+                {([
+                  { label: 'archive.action', icon: IconArchive, disabled: fileActionDisabled, run: archiveSelected },
+                  { label: 'groupAlbums.action', icon: IconFolderPlus, disabled: fileActionDisabled, run: groupSelected },
+                  { label: 'archiveAlbums.action', icon: IconBox, disabled: fileActionDisabled, run: archiveAlbumsSelected },
+                  { label: 'duplicates.action', icon: IconCopy, disabled: fileActionDisabled, run: findDuplicatesInSelected },
+                  { label: 'selection.copySelected', icon: IconClipboardCopy, disabled: busy, run: () => void copyPaths(selectedCurrentPaths(selection)) },
+                  { label: 'selection.clear', icon: IconX, disabled: busy, run: () => { clear(); setMessage(''); } },
+                ] as const).map(({ label, icon: Icon, disabled, run }) => (
+                  <UnstyledButton key={label} className={classes.selectionAction} disabled={disabled} onClick={run}>
+                    <Icon size={16} aria-hidden />
+                    <span>{t(label)}</span>
+                  </UnstyledButton>
+                ))}
+              </div>
             </>
           )}
           {bulk === null ? null : (
