@@ -36,8 +36,10 @@ fn real_flock_is_nonblocking_and_guard_lives_until_drop() -> Result<()> {
         fs::flock(&writer, FlockOperation::NonBlockingLockExclusive),
         Err(error) if would_block(error)
     ));
+    let inherited = guard.file().try_clone()?;
     drop(guard);
     fs::flock(&writer, FlockOperation::NonBlockingLockExclusive)?;
+    drop(inherited);
     Ok(())
 }
 
@@ -104,8 +106,10 @@ fn detects_real_posix_writer_lock() -> Result<()> {
             ));
         }
     }
+    let inherited = guard.file().try_clone()?;
     drop(guard);
     fcntl(&writer, libc::F_SETLK, &mut lock)?;
+    drop(inherited);
     Ok(())
 }
 
@@ -361,5 +365,32 @@ fn directory_flock_blocks_track_and_subtree_observations() -> Result<()> {
     fs::flock(&directory, FlockOperation::Unlock)?;
     assert!(!snapshot(&root, Scope::Track("album/disc/track.flac"))?.busy);
     assert!(!snapshot(&root, Scope::Album("album"))?.busy);
+    Ok(())
+}
+
+#[test]
+fn move_directory_lock_is_released_with_an_inherited_descriptor() -> Result<()> {
+    let (_temp, root) = library()?;
+    stdfs::create_dir(root.join("album"))?;
+    for descend in [false, true] {
+        let mut directory = open_directory(&root, "")?;
+        let next_move = open_directory(&root, "")?;
+        lock_move_directory(&directory)?;
+        // A child between fork and exec also shares the open file description.
+        let inherited = directory.duplicate()?;
+        assert!(
+            lock_move_directory(&next_move)
+                .unwrap_err()
+                .is::<MoveBusy>()
+        );
+
+        if descend {
+            directory.descend(OsStr::new("album"))?;
+        } else {
+            drop(directory);
+        }
+        lock_move_directory(&next_move)?;
+        drop(inherited);
+    }
     Ok(())
 }

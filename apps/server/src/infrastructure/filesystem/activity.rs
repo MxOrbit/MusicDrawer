@@ -2,10 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs::File,
-    os::{
-        fd::{AsFd, AsRawFd},
-        unix::ffi::OsStrExt,
-    },
+    os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -82,17 +79,16 @@ pub enum GuardResult {
 }
 
 pub struct FileGuard {
-    file: File,
+    reader: FileReader,
     stamp: EntryStamp,
     root: PathBuf,
     path: String,
     parent: PinnedDirectory,
-    recheck_posix: bool,
 }
 
 impl FileGuard {
     pub fn file(&self) -> &File {
-        &self.file
+        &self.reader.file
     }
 
     /// Recheck against the original observation immediately before publication.
@@ -103,8 +99,9 @@ impl FileGuard {
             Err(error) => return Err(error),
         };
         Ok(visible.ancestors == self.parent.ancestors
-            && same_entry(&visible, name.as_ref(), &self.file, &self.stamp)?
-            && (!self.recheck_posix || posix_writer_absent(&self.file)?))
+            && same_entry(&visible, name.as_ref(), self.file(), &self.stamp)?
+            && (!matches!(self.reader.lock, ReaderLock::ObservePosix)
+                || posix_writer_absent(self.file())?))
     }
 }
 
@@ -129,18 +126,16 @@ pub fn try_guard(root: &Path, path: &str, expected: Option<&FileIdentity>) -> Re
     let Some(file) = open_observed(&parent, name.as_ref(), &stamp)? else {
         return Ok(GuardResult::Changed);
     };
-    let lock = lock_reader(&file)?;
     let guard = FileGuard {
-        file,
+        reader: lock_reader(file)?,
         stamp,
         root: root.to_owned(),
         path: path.to_owned(),
         parent,
-        recheck_posix: matches!(lock, ReaderLock::ObservePosix),
     };
     if !guard.recheck()? {
         Ok(GuardResult::Changed)
-    } else if matches!(lock, ReaderLock::Busy) {
+    } else if guard.reader.busy() {
         Ok(GuardResult::Busy)
     } else {
         Ok(GuardResult::Ready(guard))
@@ -195,15 +190,15 @@ impl std::fmt::Display for MoveBusy {
 impl std::error::Error for MoveBusy {}
 
 pub(super) fn lock_move_directory(dir: &PinnedDirectory) -> Result<()> {
-    match fs::flock(dir, FlockOperation::NonBlockingLockExclusive) {
+    match dir.try_lock_exclusive() {
         Ok(()) => Ok(()),
         Err(error) if would_block(error) => Err(MoveBusy.into()),
         Err(error) => Err(error).context("acquire exclusive flock for directory move"),
     }
 }
 
-fn lock_shared(file: impl AsFd) -> Result<bool> {
-    match fs::flock(file, FlockOperation::NonBlockingLockShared) {
+fn shared_lock_acquired(result: rustix::io::Result<()>) -> Result<bool> {
+    match result {
         Ok(()) => Ok(true),
         Err(error) if would_block(error) => Ok(false),
         Err(error) => Err(error).context("acquire shared flock for filesystem activity"),
@@ -211,15 +206,50 @@ fn lock_shared(file: impl AsFd) -> Result<bool> {
 }
 
 enum ReaderLock {
+    FlockBusy,
+    PosixBusy,
     Held,
     ObservePosix,
-    Busy,
 }
 
-fn lock_reader(file: &File) -> Result<ReaderLock> {
-    if !lock_shared(file)? {
-        return Ok(ReaderLock::Busy);
+struct FileReader {
+    file: File,
+    lock: ReaderLock,
+}
+
+impl FileReader {
+    fn busy(&self) -> bool {
+        matches!(self.lock, ReaderLock::FlockBusy | ReaderLock::PosixBusy)
     }
+}
+
+impl Drop for FileReader {
+    fn drop(&mut self) {
+        // Release locks even if a child still holds an inherited descriptor.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(self.lock, ReaderLock::Held) {
+            let mut lock = read_lock();
+            lock.l_type = libc::F_UNLCK as libc::c_short;
+            let _ = fcntl(&self.file, libc::F_OFD_SETLK, &mut lock);
+        }
+        if !matches!(self.lock, ReaderLock::FlockBusy) {
+            let _ = fs::flock(&self.file, FlockOperation::Unlock);
+        }
+    }
+}
+
+fn lock_reader(file: File) -> Result<FileReader> {
+    let mut reader = FileReader {
+        file,
+        lock: ReaderLock::FlockBusy,
+    };
+    if !shared_lock_acquired(fs::flock(
+        &reader.file,
+        FlockOperation::NonBlockingLockShared,
+    ))? {
+        return Ok(reader);
+    }
+    reader.lock = ReaderLock::PosixBusy;
 
     // Linux and current macOS support descriptor-owned byte-range locks.
     // A process-owned F_SETLK would be released by another reader closing
@@ -227,11 +257,12 @@ fn lock_reader(file: &File) -> Result<ReaderLock> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut lock = read_lock();
-        match fcntl(file, libc::F_OFD_SETLK, &mut lock) {
-            Ok(()) => return Ok(ReaderLock::Held),
-            Err(error) if would_block(error) || error == Errno::ACCESS => {
-                return Ok(ReaderLock::Busy);
+        match fcntl(&reader.file, libc::F_OFD_SETLK, &mut lock) {
+            Ok(()) => {
+                reader.lock = ReaderLock::Held;
+                return Ok(reader);
             }
+            Err(error) if would_block(error) || error == Errno::ACCESS => return Ok(reader),
             Err(error)
                 if error == Errno::INVAL
                     || error == Errno::NOSYS
@@ -243,11 +274,10 @@ fn lock_reader(file: &File) -> Result<ReaderLock> {
 
     // Older kernels/filesystems can still report existing POSIX writer locks.
     // Along this path only flock is held for the guard's lifetime.
-    if posix_writer_absent(file)? {
-        Ok(ReaderLock::ObservePosix)
-    } else {
-        Ok(ReaderLock::Busy)
+    if posix_writer_absent(&reader.file)? {
+        reader.lock = ReaderLock::ObservePosix;
     }
+    Ok(reader)
 }
 
 fn posix_writer_absent(file: &File) -> Result<bool> {
@@ -310,8 +340,9 @@ impl Snapshot {
         let stamp = EntryStamp::of(stat);
         if probe && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
             if let Some(file) = open_observed(parent, name, &stamp)? {
-                self.busy |= matches!(lock_reader(&file)?, ReaderLock::Busy);
-                self.changing |= !same_entry(parent, name, &file, &stamp)?;
+                let reader = lock_reader(file)?;
+                self.busy |= reader.busy();
+                self.changing |= !same_entry(parent, name, &reader.file, &stamp)?;
             } else {
                 self.changing = true;
             }
@@ -360,12 +391,12 @@ fn observe_scope(root: &Path, scope: Scope<'_>, probe: bool) -> Result<Snapshot>
     if album {
         if probe && !path.is_empty() {
             let (source_parent, _) = open_parent(root, path)?;
-            observed.busy |= !lock_shared(source_parent)?;
+            observed.busy |= !shared_lock_acquired(source_parent.try_lock_shared())?;
         }
         album_entries(&mut observed, parent, probe)?;
     } else {
         if probe {
-            observed.busy |= !lock_shared(&parent)?;
+            observed.busy |= !shared_lock_acquired(parent.try_lock_shared())?;
         }
         let audio = stat(&parent, name.as_ref())?.ok_or(Errno::NOENT)?;
         ensure!(
@@ -426,7 +457,7 @@ impl Branch {
 
 fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -> Result<()> {
     if probe {
-        observed.busy |= !lock_shared(&album)?;
+        observed.busy |= !shared_lock_acquired(album.try_lock_shared())?;
     }
     let mut stack = vec![Branch::read(album, observed.path.clone())?];
     while let Some(branch) = stack.last_mut() {
@@ -465,7 +496,7 @@ fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -
             let child = Branch::read(child, path)?;
             observed.changing |= child.initial != EntryStamp::of(&found);
             if probe {
-                observed.busy |= !lock_shared(&child.directory)?;
+                observed.busy |= !shared_lock_acquired(child.directory.try_lock_shared())?;
             }
             stack.push(child);
         } else {

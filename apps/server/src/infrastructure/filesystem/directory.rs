@@ -1,9 +1,10 @@
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
-use rustix::fs::{self, AtFlags, Mode, OFlags, Stat};
+use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +15,37 @@ pub(crate) struct DirectoryId {
 }
 
 pub(crate) struct PinnedDirectory {
-    fd: OwnedFd,
+    fd: DirectoryFd,
     pub(crate) ancestors: Vec<DirectoryId>,
+}
+
+struct DirectoryFd {
+    fd: OwnedFd,
+    locked: AtomicBool,
+}
+
+impl DirectoryFd {
+    fn new(fd: OwnedFd) -> Self {
+        Self {
+            fd,
+            locked: AtomicBool::new(false),
+        }
+    }
+}
+
+impl AsFd for DirectoryFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+impl Drop for DirectoryFd {
+    fn drop(&mut self) {
+        if *self.locked.get_mut() {
+            // A forked child can share the open file description until exec.
+            let _ = fs::flock(&self.fd, FlockOperation::Unlock);
+        }
+    }
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -35,13 +65,27 @@ impl PinnedDirectory {
         let fd = fs::openat(&self.fd, name, DIR_FLAGS, Mode::empty())
             .with_context(|| format!("open music directory component {name:?}"))?;
         self.ancestors.push(directory_id(&fd)?);
-        self.fd = fd;
+        self.fd = DirectoryFd::new(fd);
+        Ok(())
+    }
+
+    pub(super) fn try_lock_exclusive(&self) -> rustix::io::Result<()> {
+        self.lock(FlockOperation::NonBlockingLockExclusive)
+    }
+
+    pub(super) fn try_lock_shared(&self) -> rustix::io::Result<()> {
+        self.lock(FlockOperation::NonBlockingLockShared)
+    }
+
+    fn lock(&self, operation: FlockOperation) -> rustix::io::Result<()> {
+        fs::flock(&self.fd, operation)?;
+        self.fd.locked.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     pub(super) fn duplicate(&self) -> Result<Self> {
         Ok(Self {
-            fd: rustix::io::fcntl_dupfd_cloexec(&self.fd, 0)?,
+            fd: DirectoryFd::new(rustix::io::fcntl_dupfd_cloexec(&self.fd, 0)?),
             ancestors: self.ancestors.clone(),
         })
     }
@@ -88,7 +132,10 @@ pub(crate) fn open_directory(root: &Path, parent: &str) -> Result<PinnedDirector
 
     let fd = fs::open("/", DIR_FLAGS, Mode::empty())?;
     let ancestors = vec![directory_id(&fd)?];
-    let mut directory = PinnedDirectory { fd, ancestors };
+    let mut directory = PinnedDirectory {
+        fd: DirectoryFd::new(fd),
+        ancestors,
+    };
     for component in root.iter().skip(1).chain(
         parent
             .split('/')
