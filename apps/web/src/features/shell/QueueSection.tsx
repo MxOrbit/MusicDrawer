@@ -46,12 +46,12 @@ function QueueRow({ job, selected, fresh, onNavigate }: { job: Job; selected: bo
   const line = cancelling ? t('queue.cancelling') : stateText(job, t, relative);
 
   return (
-    <li className={classes.queueRow} data-selected={selected || undefined} data-new={fresh || undefined}>
+    <li className={classes.queueRow} data-active={active || undefined} data-selected={selected || undefined} data-new={fresh || undefined}>
       <Link className={classes.queueLink} to={`/jobs/${encodeURIComponent(job.id)}`} aria-current={selected ? 'page' : undefined} onClick={onNavigate}>
         <span className={classes.queueTop}>
           <span className={classes.dot} data-status={job.status} aria-hidden />
           <span className={classes.name}>{t(`jobKind.${job.kind}`)}</span>
-          <span className={classes.queueMeta}>{t(`jobStatus.${job.status}`)}</span>
+          <span className={classes.queueStatus}>{t(`jobStatus.${job.status}`)}</span>
         </span>
         <span className={classes.queueMeta}>
           <TriggerIcon job={job} />
@@ -60,19 +60,18 @@ function QueueRow({ job, selected, fresh, onNavigate }: { job: Job; selected: bo
         </span>
         {job.status === 'running' ? <progress className={classes.progress} aria-label={t('detail.processing')} /> : null}
       </Link>
-      {line ? <div className={classes.stateLine} role="status">{line}</div> : null}
       {active && !cancelling ? (
         <ActionIcon
           className={classes.rowCancel}
           variant="subtle"
           color="red"
-          size="sm"
           aria-label={t('queue.cancelJob', { kind: t(`jobKind.${job.kind}`) })}
           onClick={() => cancel.mutate()}
         >
           <IconX size={14} aria-hidden />
         </ActionIcon>
       ) : null}
+      {line ? <div className={classes.stateLine} role="status">{line}</div> : null}
     </li>
   );
 }

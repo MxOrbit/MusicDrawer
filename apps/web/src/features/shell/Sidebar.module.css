@@ -173,8 +173,18 @@
 }
 
 .queueRow {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   border-radius: var(--mantine-radius-sm);
+}
+
+.queueRow[data-active] {
+  --queue-cancel-size: 1.75rem;
+  grid-template-columns: minmax(0, 1fr) var(--queue-cancel-size);
+}
+
+.queueRow > .stateLine {
+  grid-column: 1 / -1;
 }
 
 .queueRow[data-selected] {
@@ -201,9 +211,17 @@
   text-decoration: none;
 }
 
-.queueLink:hover,
-.queueLink:focus-visible {
+.queueRow[data-active] .queueLink {
+  padding-inline-end: 4px;
+}
+
+.queueRow:hover,
+.queueRow:focus-within {
   background: var(--md-hover);
+}
+
+.queueLink:focus-visible {
+  outline-offset: -2px;
 }
 
 .queueTop {
@@ -212,6 +230,17 @@
   gap: 6px;
   font-size: var(--mantine-font-size-sm);
   font-weight: 500;
+}
+
+.queueStatus {
+  flex: none;
+  margin-inline-start: auto;
+  max-width: 60%;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  text-align: end;
 }
 
 .queueMeta {
@@ -298,18 +327,27 @@
 }
 
 .rowCancel {
-  position: absolute;
-  top: 2px;
-  inset-inline-end: 2px;
+  --ai-size: var(--queue-cancel-size);
+  align-self: start;
+  margin-block-start: 2px;
   opacity: 0;
 }
 
+.rowCancel:focus-visible {
+  outline-offset: -2px;
+}
+
 .queueRow:hover .rowCancel,
-.queueRow:focus-within .rowCancel {
+.queueRow:focus-within .rowCancel,
+.rowCancel:focus-visible {
   opacity: 1;
 }
 
 @media (hover: none) {
+  .queueRow[data-active] {
+    --queue-cancel-size: 2.75rem;
+  }
+
   .rowCancel {
     opacity: 1;
   }
