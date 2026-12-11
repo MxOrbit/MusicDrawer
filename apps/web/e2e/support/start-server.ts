@@ -16,7 +16,9 @@ const musicRoot = join(workDirectory, 'music');
 writeFixtureLibrary(musicRoot);
 const provider = await startProviderFixture();
 
-const server = spawn('cargo', ['run', '--locked', '--quiet', '--bin', 'musicdrawer'], {
+const serverBinary = process.env.E2E_SERVER_BIN;
+const serverArgs = serverBinary ? [] : ['run', '--locked', '--quiet', '--bin', 'musicdrawer'];
+const server = spawn(serverBinary || 'cargo', serverArgs, {
   cwd: repositoryRoot,
   stdio: 'inherit',
   env: {
