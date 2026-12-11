@@ -112,7 +112,7 @@ check("existing music claim and default SQLite storage") do
   equal(0, resources(objects, "Ingress").size, "default Ingress count")
   equal(0, resources(objects, "HTTPRoute").size, "default HTTPRoute count")
   credentials = container(objects).fetch("env", []).map { |entry| entry.fetch("name") }
-  equal([], credentials & %w[DISCOGS_TOKEN ACOUSTID_API_KEY], "unconfigured provider credentials")
+  equal([], credentials & %w[DISCOGS_TOKEN ACOUSTID_API_KEY ACOUSTID_USER_KEY], "unconfigured provider credentials")
   history = container(objects).fetch("env").find { |entry| entry["name"] == "JOB_HISTORY_RETENTION_DAYS" }
   equal("30", history.fetch("value"), "default job history retention")
   app_version = YAML.safe_load(helm("show", "chart", chart)).fetch("appVersion")
@@ -189,6 +189,15 @@ check("PostgreSQL uses the requested Secret and HTTPRoute works independently") 
   equal("pg-url", database_url(objects).dig("valueFrom", "secretKeyRef", "key"), "custom PostgreSQL Secret key")
 end
 
+check("AcoustID uses both default keys from the configured Secret") do
+  objects = render(chart, *existing_music, "--set-string", "providers.acoustid.existingSecret=acoustid-auth")
+  env = container(objects).fetch("env").to_h { |entry| [entry.fetch("name"), entry] }
+  equal({ "name" => "acoustid-auth", "key" => "ACOUSTID_API_KEY" },
+    env.fetch("ACOUSTID_API_KEY").dig("valueFrom", "secretKeyRef"), "default AcoustID application key ref")
+  equal({ "name" => "acoustid-auth", "key" => "ACOUSTID_USER_KEY", "optional" => true },
+    env.fetch("ACOUSTID_USER_KEY").dig("valueFrom", "secretKeyRef"), "default AcoustID user key ref")
+end
+
 check("first-class runtime settings reach the container, volumes and routes") do
   provider_env = {
     "musicbrainz" => "MUSICBRAINZ_BASE_URL", "coverArt" => "COVER_ART_BASE_URL",
@@ -204,6 +213,7 @@ check("first-class runtime settings reach the container, volumes and routes") do
   credentials.each do |provider, (_, name, key)|
     providers.fetch(provider).merge!("existingSecret" => name, "secretKey" => key)
   end
+  providers.fetch("acoustid")["userSecretKey"] = "user-key"
 
   host = "127.0.0.2"
   port = 3817
@@ -235,6 +245,8 @@ check("first-class runtime settings reach the container, volumes and routes") do
   credentials.each_value do |variable, name, key|
     equal({ "name" => name, "key" => key }, env.fetch(variable).dig("valueFrom", "secretKeyRef"), variable)
   end
+  equal({ "name" => "acoustid-auth", "key" => "user-key", "optional" => true },
+    env.fetch("ACOUSTID_USER_KEY").dig("valueFrom", "secretKeyRef"), "custom AcoustID user key ref")
 
   equal("library-existing", claim(objects, music_path), "custom music mount")
   generated_claim(objects, File.dirname(sqlite_path), "1Gi")
@@ -268,7 +280,7 @@ check("packaged chart uses the release app version and supports an image tag ove
   end
 end
 
-check("invalid storage and routing values fail to render") do
+check("invalid storage, routing and provider values fail to render") do
   reject(chart, /music\.(existingClaim|create)/i)
   reject(chart, /music\.size/i, "--set", "music.create=true")
   reject(chart, /music\.(existingClaim|create)/i, *existing_music, "--set", "music.create=true", "--set-string", "music.size=64Gi")
@@ -279,4 +291,5 @@ check("invalid storage and routing values fail to render") do
   reject(chart, /ingress[.\/]hosts/i, *existing_music, "--set", "ingress.enabled=true",
     "--set-json", 'ingress.hosts=[{"host":"music.example.test"}]')
   reject(chart, /httpRoute\.parentRefs/i, *existing_music, "--set", "httpRoute.enabled=true")
+  reject(chart, /acoustid[.\/]userSecretKey/i, *existing_music, "--set-string", "providers.acoustid.userSecretKey=")
 end

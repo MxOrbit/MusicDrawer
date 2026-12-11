@@ -51,9 +51,21 @@ async fn main() -> Result<()> {
         providers =
             providers.with_discogs(&service_origin("DISCOGS_BASE_URL", DEFAULT_DISCOGS)?, token)?;
     }
-    if let Some(key) = optional_credential("ACOUSTID_API_KEY")? {
-        providers = providers
-            .with_acoustid(&service_origin("ACOUSTID_BASE_URL", DEFAULT_ACOUSTID)?, key)?;
+    match (
+        optional_credential("ACOUSTID_API_KEY")?,
+        optional_credential("ACOUSTID_USER_KEY")?,
+    ) {
+        (Some(client_key), Some(user_key)) => {
+            providers = providers.with_acoustid(
+                &service_origin("ACOUSTID_BASE_URL", DEFAULT_ACOUSTID)?,
+                client_key,
+                user_key,
+            )?;
+        }
+        (None, None) => {}
+        _ => tracing::warn!(
+            "AcoustID disabled because both ACOUSTID_API_KEY and ACOUSTID_USER_KEY are required"
+        ),
     }
     let app = Application::start(root, store, providers);
     app.spawn_history_cleanup(retention_days);

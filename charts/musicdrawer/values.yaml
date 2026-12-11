@@ -56,8 +56,12 @@ providers:
     secretKey: DISCOGS_TOKEN
   acoustid:
     baseUrl: ""
+    # AcoustID needs both credentials from the same Secret in the release namespace.
     existingSecret: ""
+    # Secret keys for the application key and the user key, respectively.
     secretKey: ACOUSTID_API_KEY
+    # Pods can start before the user key is added.
+    userSecretKey: ACOUSTID_USER_KEY
   qqmusic:
     baseUrl: ""
   netease:

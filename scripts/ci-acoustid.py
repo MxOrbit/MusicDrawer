@@ -16,7 +16,8 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-KEY = "ci-acoustid-fixture"
+CLIENT_KEY = "ci-acoustid-fixture"
+USER_KEY = "ci-acoustid-user-fixture"
 RECORDING_ID = "12345678-1234-4abc-8abc-123456789012"
 RELEASE_ID = "87654321-4321-4abc-8abc-123456789012"
 TITLE = "Fingerprint Fixture"
@@ -56,7 +57,10 @@ class ProviderFixture(BaseHTTPRequestHandler):
         assert 0 < length <= 32 * 1024, length
         form = parse_qs(self.rfile.read(length).decode("ascii"), strict_parsing=True)
         fingerprint, = form.pop("fingerprint")
-        assert form == {"client": [KEY], "duration": ["150"], "format": ["json"], "meta": ["recordings"]}
+        assert form == {
+            "client": [CLIENT_KEY], "user": [USER_KEY],
+            "duration": ["150"], "format": ["json"], "meta": ["recordings"],
+        }
         assert 128 <= len(fingerprint) <= 16 * 1024, len(fingerprint)
         compact = base64.b64decode(fingerprint + "=" * (-len(fingerprint) % 4), altchars=b"-_", validate=True)
         assert compact[0] == 1, "expected compact Chromaprint algorithm 2"
@@ -209,7 +213,8 @@ def smoke(image, original):
         try:
             container = docker(
                 "run", "-d", "--network", "host", "--volume", "/data",
-                "-e", f"BIND_ADDR={app_address}", "-e", f"ACOUSTID_API_KEY={KEY}",
+                "-e", f"BIND_ADDR={app_address}", "-e", f"ACOUSTID_API_KEY={CLIENT_KEY}",
+                "-e", f"ACOUSTID_USER_KEY={USER_KEY}",
                 "-e", "NO_PROXY=127.0.0.1", "-e", "RUST_LOG=musicdrawer=debug",
                 "-e", f"ACOUSTID_BASE_URL={fixture_origin}", "-e", f"MUSICBRAINZ_BASE_URL={fixture_origin}",
                 "-e", f"COVER_ART_BASE_URL={fixture_origin}", "-e", f"LRCLIB_BASE_URL={fixture_origin}",

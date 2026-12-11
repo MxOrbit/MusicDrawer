@@ -20,6 +20,17 @@
         "existingSecret": { "$ref": "#/definitions/string" },
         "secretKey": { "$ref": "#/definitions/nonEmptyString" }
       }
+    },
+    "acoustidProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingSecret", "secretKey", "userSecretKey"],
+      "properties": {
+        "baseUrl": { "$ref": "#/definitions/string" },
+        "existingSecret": { "$ref": "#/definitions/string" },
+        "secretKey": { "$ref": "#/definitions/nonEmptyString" },
+        "userSecretKey": { "$ref": "#/definitions/nonEmptyString" }
+      }
     }
   },
   "properties": {
@@ -93,7 +104,7 @@
         "coverArt": { "$ref": "#/definitions/provider" },
         "lrclib": { "$ref": "#/definitions/provider" },
         "discogs": { "$ref": "#/definitions/credentialProvider" },
-        "acoustid": { "$ref": "#/definitions/credentialProvider" },
+        "acoustid": { "$ref": "#/definitions/acoustidProvider" },
         "qqmusic": { "$ref": "#/definitions/provider" },
         "netease": { "$ref": "#/definitions/provider" },
         "kugou": { "$ref": "#/definitions/provider" },

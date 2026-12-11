@@ -18,7 +18,8 @@ const SCORE_MARGIN: f64 = 0.05;
 pub struct AcoustId {
     http: Http,
     lookup_url: Url,
-    key: String,
+    client_key: String,
+    user_key: String,
 }
 
 impl AcoustId {
@@ -26,10 +27,12 @@ impl AcoustId {
         self.http = http;
     }
 
-    pub fn new(base: &str, key: String) -> Result<Self> {
+    pub fn new(base: &str, client_key: String, user_key: String) -> Result<Self> {
         ensure!(
-            !key.trim().is_empty() && key.len() <= MAX_KEY_BYTES,
-            "invalid AcoustID client key"
+            [&client_key, &user_key]
+                .into_iter()
+                .all(|key| !key.trim().is_empty() && key.len() <= MAX_KEY_BYTES),
+            "invalid AcoustID credentials"
         );
         let base = endpoint(base).map_err(|_| anyhow!("invalid AcoustID origin"))?;
         // Allow plaintext only for literal loopback fixture servers.
@@ -48,7 +51,8 @@ impl AcoustId {
         Ok(Self {
             http: Http::new()?,
             lookup_url,
-            key,
+            client_key,
+            user_key,
         })
     }
 
@@ -60,7 +64,8 @@ impl AcoustId {
             "invalid AcoustID lookup input"
         );
         let body = form_urlencoded::Serializer::new(String::new())
-            .append_pair("client", &self.key)
+            .append_pair("client", &self.client_key)
+            .append_pair("user", &self.user_key)
             .append_pair("format", "json")
             .append_pair("meta", "recordings")
             .append_pair("duration", &duration_secs.to_string())

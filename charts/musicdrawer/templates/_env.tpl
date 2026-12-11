@@ -36,6 +36,14 @@
     secretKeyRef:
       name: {{ $provider.existingSecret | quote }}
       key: {{ $provider.secretKey | quote }}
+{{- if eq $name "acoustid" }}
+- name: ACOUSTID_USER_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $provider.existingSecret | quote }}
+      key: {{ $provider.userSecretKey | quote }}
+      optional: true
+{{- end }}
 {{- end }}
 {{- end }}
 {{- with .Values.extraEnv }}

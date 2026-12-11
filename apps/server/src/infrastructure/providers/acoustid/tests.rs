@@ -51,7 +51,8 @@ fn requires_unique_high_confidence_recording() -> Result<()> {
 async fn sends_form_only_to_lookup_and_drops_redirects_and_oversized_responses() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let key = "sample+&key=with spaces";
+    let client_key = "sample+&client=with spaces";
+    let user_key = "sample+&user=with spaces";
     let app = Router::new().fallback(move |request: Request| async move {
         assert_eq!(request.method(), Method::POST);
         assert_eq!(request.uri(), "/v2/lookup");
@@ -61,7 +62,8 @@ async fn sends_form_only_to_lookup_and_drops_redirects_and_oversized_responses()
         );
         let body = to_bytes(request.into_body(), 2048).await.unwrap();
         let form: HashMap<_, _> = form_urlencoded::parse(&body).into_owned().collect();
-        assert_eq!(form["client"], key);
+        assert_eq!(form["client"], client_key);
+        assert_eq!(form["user"], user_key);
         assert_eq!(form["duration"], "150");
         assert_eq!(form["meta"], "recordings");
         assert_eq!(form["format"], "json");
@@ -79,14 +81,18 @@ async fn sends_form_only_to_lookup_and_drops_redirects_and_oversized_responses()
                 yield Ok::<_, std::io::Error>(vec![b'x']);
             })
             .into_response(),
-            "rejected" => {
-                Json(json!({"status": "error", "error": {"message": key}})).into_response()
+            "rejected" => Json(json!({
+                "status": "error", "error": {"message": format!("{client_key} {user_key}")}
+            }))
+            .into_response(),
+            "unauthorized" => {
+                (StatusCode::UNAUTHORIZED, format!("{client_key} {user_key}")).into_response()
             }
             _ => panic!("unexpected fixture fingerprint"),
         }
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let service = AcoustId::new(&origin, key.into())?;
+    let service = AcoustId::new(&origin, client_key.into(), user_key.into())?;
     assert_eq!(
         service.lookup("sample-fingerprint_", 150).await?,
         Some(Uuid::parse_str(FIRST)?)
@@ -95,11 +101,30 @@ async fn sends_form_only_to_lookup_and_drops_redirects_and_oversized_responses()
         ("redirect", "307"),
         ("huge", "size limit"),
         ("rejected", "rejected lookup"),
+        ("unauthorized", "401"),
     ] {
         let error = format!("{:#}", service.lookup(fingerprint, 150).await.unwrap_err());
         assert!(error.contains(message), "{error}");
-        assert!(!error.contains(key) && !error.contains("secret") && !error.contains(&origin));
+        for secret in [client_key, user_key, "secret", &origin] {
+            assert!(!error.contains(secret));
+        }
     }
     server.abort();
     Ok(())
+}
+
+#[test]
+fn rejects_missing_blank_or_oversized_credentials_without_echoing_values() {
+    let oversized = "x".repeat(MAX_KEY_BYTES + 1);
+    for invalid in ["", " \t\n", &oversized] {
+        for (client_key, user_key) in [
+            (invalid, "client-or-user-key"),
+            ("client-or-user-key", invalid),
+        ] {
+            let error = AcoustId::new(DEFAULT_ACOUSTID, client_key.into(), user_key.into())
+                .err()
+                .expect("invalid credentials should fail");
+            assert_eq!(format!("{error:#}"), "invalid AcoustID credentials");
+        }
+    }
 }

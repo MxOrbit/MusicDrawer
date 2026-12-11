@@ -112,8 +112,13 @@ impl Providers {
         Ok(self)
     }
 
-    pub fn with_acoustid(mut self, base: &str, key: String) -> Result<Self> {
-        self.acoustid = Some(acoustid::AcoustId::new(base, key)?);
+    pub fn with_acoustid(
+        mut self,
+        base: &str,
+        client_key: String,
+        user_key: String,
+    ) -> Result<Self> {
+        self.acoustid = Some(acoustid::AcoustId::new(base, client_key, user_key)?);
         Ok(self)
     }
 
