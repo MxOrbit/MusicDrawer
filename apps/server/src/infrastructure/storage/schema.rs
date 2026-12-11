@@ -28,6 +28,15 @@ where
     .execute(&mut **tx)
     .await
     .context("initializing job file details")?;
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS tagging_preferences (
+            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+            catalogs TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing tagging preferences")?;
     Ok(())
 }
 
@@ -55,8 +64,8 @@ mod tests {
         let mut tx = conn.begin().await?;
         initialize(&mut tx, INITIAL, false).await?;
         tx.commit().await?;
-        // Simulate a database initialized before diagnostics were introduced.
-        sqlx::raw_sql("DROP TABLE job_file_details")
+        // Simulate a database initialized before these optional tables were introduced.
+        sqlx::raw_sql("DROP TABLE job_file_details; DROP TABLE tagging_preferences")
             .execute(&mut conn)
             .await?;
         let mut tx = conn.begin().await?;
@@ -66,6 +75,10 @@ mod tests {
             .fetch_one(&mut conn)
             .await?;
         assert_eq!(details, 0);
+        let preferences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tagging_preferences")
+            .fetch_one(&mut conn)
+            .await?;
+        assert_eq!(preferences, 0);
         Ok(())
     }
 }

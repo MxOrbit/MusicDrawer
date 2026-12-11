@@ -226,6 +226,7 @@ mod queue;
 mod refinement;
 mod sources;
 mod statistics;
+mod tagging_preferences;
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Self> {
@@ -238,11 +239,21 @@ impl Store {
     }
 
     pub async fn create(&self, job: &Job) -> Result<()> {
-        self.insert_job(job, None).await
+        self.insert_job(job, None, None).await
     }
 
     pub async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
-        self.insert_job(job, Some(root_key)).await
+        self.create_scoped_with_tagging_preference(job, root_key, None)
+            .await
+    }
+
+    pub(crate) async fn create_scoped_with_tagging_preference(
+        &self,
+        job: &Job,
+        root_key: &str,
+        remember_sources: Option<bool>,
+    ) -> Result<()> {
+        self.insert_job(job, Some(root_key), remember_sources).await
     }
 
     pub async fn root_key(&self, id: &str) -> Result<Option<String>> {
@@ -258,10 +269,16 @@ impl Store {
         })
     }
 
-    async fn insert_job(&self, job: &Job, root_key: Option<&str>) -> Result<()> {
+    async fn insert_job(
+        &self,
+        job: &Job,
+        root_key: Option<&str>,
+        remember_sources: Option<bool>,
+    ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             insert_job!(&mut *tx, job, root_key);
+            tagging_preferences::update!(&mut *tx, job, remember_sources);
             tx.commit().await?;
             Ok(())
         })

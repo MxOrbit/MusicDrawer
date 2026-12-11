@@ -2379,6 +2379,35 @@
         }
       }
     },
+    "/api/tagging/preferences": {
+      "get": {
+        "tags": [],
+        "summary": "Read the source order remembered for manual tagging.",
+        "operationId": "tagging_preferences",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaggingPreferences"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/audio": {
       "get": {
         "tags": [
@@ -2944,6 +2973,13 @@
           },
           "options": {
             "$ref": "#/components/schemas/RenameOptions"
+          },
+          "remember_sources": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.\nThe change takes effect when the job is accepted."
           },
           "selection": {
             "oneOf": [
@@ -5102,6 +5138,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "TaggingPreferences": {
+        "type": "object",
+        "required": [
+          "catalogs"
+        ],
+        "properties": {
+          "catalogs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Catalog"
+            },
+            "description": "Sources in priority order for manual tagging. Null uses the default sources."
+          }
+        }
       },
       "Trigger": {
         "type": "string",

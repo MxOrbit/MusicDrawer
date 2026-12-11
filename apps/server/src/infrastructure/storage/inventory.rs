@@ -1157,6 +1157,17 @@ impl Store {
 
     /// Freeze the ID, path and both versions before the job is visible to a worker.
     pub async fn create_inventory_job(&self, job: &Job, root: &str, ids: &[String]) -> Result<()> {
+        self.create_inventory_job_with_tagging_preference(job, root, ids, None)
+            .await
+    }
+
+    pub(crate) async fn create_inventory_job_with_tagging_preference(
+        &self,
+        job: &Job,
+        root: &str,
+        ids: &[String],
+        remember_sources: Option<bool>,
+    ) -> Result<()> {
         let count = ids.iter().collect::<std::collections::HashSet<_>>().len();
         if count == 0 {
             return Err(InventorySelectionChanged.into());
@@ -1217,6 +1228,7 @@ impl Store {
                 .bind(&job.id)
                 .execute(&mut *tx)
                 .await?;
+            super::tagging_preferences::update!(&mut *tx, job, remember_sources);
             tx.commit().await?;
             Ok(())
         })

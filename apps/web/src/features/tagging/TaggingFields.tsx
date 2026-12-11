@@ -12,10 +12,11 @@ interface TaggingFieldsProps {
   value: TaggingOptions;
   onChange: (value: TaggingOptions) => void;
   rememberSources?: boolean;
+  rememberPending?: boolean;
   onRememberSourcesChange?: (remember: boolean) => void;
 }
 
-export function TaggingFields({ value, onChange, rememberSources, onRememberSourcesChange }: TaggingFieldsProps) {
+export function TaggingFields({ value, onChange, rememberSources, rememberPending, onRememberSourcesChange }: TaggingFieldsProps) {
   const { t, i18n } = useTranslation();
   const labelId = useId();
   const catalogs = useCatalogs();
@@ -43,6 +44,18 @@ export function TaggingFields({ value, onChange, rememberSources, onRememberSour
           loading={catalogs.isPending}
           searchable
           withPillsReorder
+          inputContainer={onRememberSourcesChange ? (input) => (
+            <>
+              <Checkbox
+                mb={6}
+                label={t('tagging.rememberSources')}
+                checked={rememberSources}
+                disabled={catalogs.isPending || rememberPending}
+                onChange={(event) => onRememberSourcesChange(event.currentTarget.checked)}
+              />
+              {input}
+            </>
+          ) : undefined}
           renderPill={({ option, value: catalog, onRemove, reorderProps, disabled }) => {
             const index = catalog === undefined ? -1 : value.catalogs.indexOf(catalog);
             const name = catalogName(t, catalog ?? String(option.value));
@@ -81,14 +94,6 @@ export function TaggingFields({ value, onChange, rememberSources, onRememberSour
           })}
           comboboxProps={{ withinPortal: true }}
         />
-        {onRememberSourcesChange ? (
-          <Checkbox
-            label={t('tagging.rememberSources')}
-            checked={rememberSources}
-            disabled={catalogs.isPending}
-            onChange={(event) => onRememberSourcesChange(event.currentTarget.checked)}
-          />
-        ) : null}
         {unavailable.length > 0 ? (
           <Alert color="yellow" role="alert">{t('tagging.unavailableCatalogs', { names: missingNames })}</Alert>
         ) : null}

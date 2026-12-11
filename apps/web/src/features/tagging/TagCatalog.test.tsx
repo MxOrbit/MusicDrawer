@@ -2,16 +2,21 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createInstance, type i18n } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { en } from '../../i18n/en';
 import { createFakeApi, type FakeApiState } from '../../test/fakeApi';
-import { defaultTaggingOptions, TAGGING_CATALOGS_STORAGE_KEY } from './options';
+import { ApiError } from '../../api/errors';
+import { defaultTaggingOptions } from './options';
 
-function renderApp(catalogs: NonNullable<FakeApiState['refinement']>['catalogs'], translations?: i18n) {
+function renderApp(
+  catalogs: NonNullable<FakeApiState['refinement']>['catalogs'],
+  translations?: i18n,
+  extra: Partial<FakeApiState> = {},
+) {
   window.history.replaceState(null, '', '/');
-  const fake = createFakeApi({ jobs: [], items: {}, refinement: { catalogs } });
+  const fake = createFakeApi({ jobs: [], items: {}, refinement: { catalogs }, ...extra });
   const { unmount } = render(
     <Providers api={fake.api}>
       {translations ? <I18nextProvider i18n={translations}><App /></I18nextProvider> : <App />}
@@ -38,14 +43,10 @@ async function chooseCatalog(user: ReturnType<typeof userEvent.setup>, name: str
 }
 
 describe('manual tag sources and fields', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
   it('defaults to MusicBrainz and configured Discogs, with all fields selected', async () => {
     const user = userEvent.setup();
     const catalogs = ['musicbrainz', 'netease', 'discogs'] as const;
-    const { created } = renderApp([...catalogs]);
+    const { created, taggingPreference } = renderApp([...catalogs]);
 
     await openTagging(user);
     expect(screen.getByRole('button', { name: 'Remove MusicBrainz' })).toBeInTheDocument();
@@ -55,12 +56,21 @@ describe('manual tag sources and fields', () => {
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
     await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: '', tagging: defaultTaggingOptions(catalogs) }]));
-    expect(window.localStorage.getItem(TAGGING_CATALOGS_STORAGE_KEY)).toBeNull();
+    expect(taggingPreference()).toBeNull();
   });
 
-  it('submits the exact source order and chosen fields only, without remembering them by default', async () => {
+  it('places the remember checkbox above the source input so an open menu cannot cover it', async () => {
     const user = userEvent.setup();
-    const { created, unmount } = renderApp(['musicbrainz', 'netease']);
+    renderApp(['musicbrainz', 'netease']);
+
+    const sources = await openTagging(user);
+    const remember = screen.getByRole('checkbox', { name: 'Remember sources and order' });
+    expect(remember.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('submits the exact source order and chosen fields without remembering them', async () => {
+    const user = userEvent.setup();
+    const { created, taggingPreference } = renderApp(['musicbrainz', 'netease']);
 
     await openTagging(user);
     await chooseCatalog(user, 'NetEase Cloud Music');
@@ -76,18 +86,13 @@ describe('manual tag sources and fields', () => {
       directory: '',
       tagging: { catalogs: ['netease', 'musicbrainz'], fields: ['lyrics', 'artwork'], match_mode: 'strict', overwrite: false },
     }]));
-    expect(window.localStorage.getItem(TAGGING_CATALOGS_STORAGE_KEY)).toBeNull();
-
-    unmount();
-    renderApp(['musicbrainz', 'netease']);
-    await openTagging(user);
-    expect(screen.queryByRole('button', { name: 'Remove NetEase Cloud Music' })).not.toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Select all fields' })).toBeChecked();
+    expect(taggingPreference()).toBeNull();
   });
 
-  it('remembers only sources in the saved order and returns to defaults after opting out', async () => {
+  it('saves the accepted order only once the job is submitted, then restores it with default fields', async () => {
     const user = userEvent.setup();
-    const first = renderApp(['musicbrainz', 'discogs', 'netease']);
+    const catalogs = ['musicbrainz', 'discogs', 'netease'];
+    const first = renderApp(catalogs);
     await openTagging(user);
     await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
     await chooseCatalog(user, 'NetEase Cloud Music');
@@ -95,10 +100,18 @@ describe('manual tag sources and fields', () => {
     await user.click(screen.getByRole('button', { name: 'Move NetEase Cloud Music earlier' }));
     await user.click(screen.getByRole('checkbox', { name: 'Lyrics' }));
     await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
-    expect(JSON.parse(window.localStorage.getItem(TAGGING_CATALOGS_STORAGE_KEY)!)).toEqual(['netease', 'musicbrainz', 'discogs']);
+    expect(first.taggingPreference()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+    await waitFor(() => expect(first.created).toEqual([expect.objectContaining({
+      kind: 'tag',
+      remember_sources: true,
+      tagging: expect.objectContaining({ catalogs: ['netease', 'musicbrainz', 'discogs'], overwrite: true }),
+    })]));
+    expect(first.taggingPreference()).toEqual(['netease', 'musicbrainz', 'discogs']);
 
     first.unmount();
-    const second = renderApp(['musicbrainz', 'discogs', 'netease']);
+    const second = renderApp(catalogs, undefined, { taggingPreference: first.taggingPreference() });
     await openTagging(user);
     expect(screen.getAllByRole('button', { name: /^Remove / }).map((button) => button.getAttribute('aria-label'))).toEqual([
       'Remove NetEase Cloud Music', 'Remove MusicBrainz', 'Remove Discogs',
@@ -107,21 +120,70 @@ describe('manual tag sources and fields', () => {
     expect(screen.getByRole('checkbox', { name: 'Select all fields' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
-    expect(window.localStorage.getItem(TAGGING_CATALOGS_STORAGE_KEY)).toBeNull();
+    expect(second.taggingPreference()).toEqual(['netease', 'musicbrainz', 'discogs']);
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
-    second.unmount();
-    renderApp(['musicbrainz', 'discogs', 'netease']);
+    await waitFor(() => expect(second.created).toEqual([expect.objectContaining({ remember_sources: false })]));
+    expect(second.taggingPreference()).toBeNull();
+  });
+
+  it('saves a reordered list again when the remembered sources stay selected', async () => {
+    const user = userEvent.setup();
+    const { created, taggingPreference } = renderApp(['musicbrainz', 'discogs'], undefined, { taggingPreference: ['musicbrainz', 'discogs'] });
+
     await openTagging(user);
-    expect(screen.queryByRole('button', { name: 'Remove NetEase Cloud Music' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Move Discogs earlier' }));
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ remember_sources: true })]));
+    expect(taggingPreference()).toEqual(['discogs', 'musicbrainz']);
+  });
+
+  it('keeps the saved preference when the form is cancelled or the job fails', async () => {
+    const user = userEvent.setup();
+    const { created, taggingPreference } = renderApp(['musicbrainz', 'netease'], undefined, {
+      createFailure: new ApiError(500, 'internal', 'Boom'),
+    });
+
+    await openTagging(user);
+    await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(taggingPreference()).toBeNull();
+
+    await openTagging(user);
+    expect(screen.getByRole('checkbox', { name: 'Remember sources and order' })).not.toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(created).toHaveLength(1);
+    expect(taggingPreference()).toBeNull();
+  });
+
+  it('runs with default sources when the preference cannot be read and never clears it unasked', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp(['musicbrainz'], undefined, { taggingPreferenceFailure: new ApiError(500, 'internal', 'Boom') });
+
+    await openTagging(user);
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+    await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: '', tagging: defaultTaggingOptions() }]));
+  });
+
+  it('records an explicit choice made while the preference could not be read', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp(['musicbrainz'], undefined, { taggingPreferenceFailure: new ApiError(500, 'internal', 'Boom') });
+
+    await openTagging(user);
+    await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ remember_sources: true })]));
   });
 
   it('shows an unavailable remembered source and allows it to be removed', async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, JSON.stringify(['discogs']));
-    const { created } = renderApp(['musicbrainz']);
+    const { created } = renderApp(['musicbrainz'], undefined, { taggingPreference: ['discogs'] });
 
     await openTagging(user);
-    expect(screen.getByRole('alert')).toHaveTextContent('Unavailable sources: Discogs.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable sources: Discogs.');
     expect(screen.getByRole('button', { name: 'Start tagging' })).toBeDisabled();
 
     await user.click(screen.getByRole('button', { name: 'Remove Discogs' }));
@@ -130,7 +192,7 @@ describe('manual tag sources and fields', () => {
     await chooseCatalog(user, 'MusicBrainz');
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
-    await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: '', tagging: defaultTaggingOptions() }]));
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ tagging: defaultTaggingOptions(), remember_sources: true })]));
   });
 
   it('updates the displayed source name on language change and still submits its catalog ID', async () => {

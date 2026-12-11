@@ -5,7 +5,7 @@ import { ApiError } from '../../api/errors';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { createFakeApi, makeSource } from '../../test/fakeApi';
-import { TAGGING_CATALOGS_STORAGE_KEY, defaultTaggingOptions } from '../tagging/options';
+import { defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
 
 const actionNames = [
@@ -229,9 +229,11 @@ describe('folder automation', () => {
   }, 15_000);
 
   it('queues existing music only when requested explicitly, using folder defaults instead of remembered manual order', async () => {
-    window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, '["discogs","musicbrainz"]');
     const user = userEvent.setup();
-    const { sourceRequests, onJobStarted } = renderSources({ refinement: { catalogs: ['musicbrainz', 'discogs'] } });
+    const { sourceRequests, onJobStarted } = renderSources({
+      refinement: { catalogs: ['musicbrainz', 'discogs'] },
+      taggingPreference: ['discogs', 'musicbrainz'],
+    });
     const dialog = await clickAdd(user);
     await chooseFolder(user, 'Inbox');
     const tag = await openRule(user, dialog, 'Tag files');

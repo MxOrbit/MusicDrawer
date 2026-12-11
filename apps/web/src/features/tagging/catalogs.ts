@@ -3,7 +3,6 @@ import type { Catalog } from '../../api/refinement';
 
 export const DEFAULT_CATALOG: Catalog = 'musicbrainz';
 
-const CATALOG_IDS = ['musicbrainz', 'discogs', 'qqmusic', 'netease', 'kugou', 'migu', 'kuwo'] as const satisfies readonly Catalog[];
 const PRIORITY_CATALOGS: readonly Catalog[] = [DEFAULT_CATALOG, 'discogs'];
 
 export function orderCatalogs(catalogs: Catalog[]): Catalog[] {
@@ -15,8 +14,4 @@ export function orderCatalogs(catalogs: Catalog[]): Catalog[] {
 
 export function catalogName(t: TFunction, catalog: string): string {
   return t(`catalogNames.${catalog}`, { defaultValue: catalog });
-}
-
-export function isKnownCatalog(value: unknown): value is Catalog {
-  return CATALOG_IDS.some((catalog) => catalog === value);
 }

@@ -19,6 +19,7 @@ use crate::{
             ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, valid_archive_albums_options,
             valid_archive_options, valid_group_albums_options, valid_template,
         },
+        refinement::Catalog,
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
@@ -30,7 +31,7 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
@@ -61,6 +62,9 @@ struct CreateJob {
     options: RenameOptions,
     #[serde(default)]
     tagging: Option<TaggingOptions>,
+    /// For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
+    /// The change takes effect when the job is accepted.
+    remember_sources: Option<bool>,
     archive: Option<ArchiveOptions>,
     /// Required for `group_albums` jobs.
     group_albums: Option<GroupAlbumsOptions>,
@@ -76,6 +80,13 @@ struct CreateJob {
 enum JobSelection {
     Files { ids: Vec<String> },
     MissingTags { job_id: String },
+}
+
+#[derive(Serialize, ToSchema)]
+struct TaggingPreferences {
+    /// Sources in priority order for manual tagging. Null uses the default sources.
+    #[schema(required = true)]
+    catalogs: Option<Vec<Catalog>>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -149,6 +160,23 @@ async fn directories(
     }))
 }
 
+/// Read the source order remembered for manual tagging.
+#[utoipa::path(get, path="/api/tagging/preferences", responses(
+    (status=200, body=TaggingPreferences), (status=500, body=ErrorBody)))]
+async fn tagging_preferences(
+    State(app): State<Application>,
+) -> Result<impl IntoResponse, ApiError> {
+    let catalogs = app
+        .store
+        .remembered_tagging_catalogs()
+        .await
+        .map_err(internal)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(TaggingPreferences { catalogs }),
+    ))
+}
+
 /// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
 #[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
     (status=202, body=Job), (status=400, body=ErrorBody), (status=409, body=ErrorBody),
@@ -159,7 +187,8 @@ async fn create_job(
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
     if input.kind == JobKind::Refine
-        || input.kind != JobKind::Tag && input.tagging.is_some()
+        || input.kind != JobKind::Tag
+            && (input.tagging.is_some() || input.remember_sources.is_some())
         || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
         || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
@@ -225,16 +254,15 @@ async fn create_job(
         duplicates,
         ..queued(input.kind, input.directory).map_err(internal)?
     };
-    let job = match selected {
-        Some(ids) => app.submit_inventory(job, &ids).await,
-        None => app.submit_directory(job).await,
-    }
-    .map_err(|error| {
-        if error.is::<InventorySelectionChanged>() {
-            return ApiError(StatusCode::CONFLICT, "selection_changed");
-        }
-        duplicates::error(error)
-    })?;
+    let job = app
+        .submit_manual(job, selected.as_deref(), input.remember_sources)
+        .await
+        .map_err(|error| {
+            if error.is::<InventorySelectionChanged>() {
+                return ApiError(StatusCode::CONFLICT, "selection_changed");
+            }
+            duplicates::error(error)
+        })?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -582,6 +610,7 @@ async fn resume(
         library::records,
         library::scan_file,
         library::events,
+        tagging_preferences,
         create_job,
         jobs,
         job,
@@ -620,6 +649,7 @@ async fn resume(
     ),
     components(schemas(
         CreateJob,
+        TaggingPreferences,
         Directories,
         ErrorBody,
         Job,
@@ -670,6 +700,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs/{id}/cancel", axum::routing::post(cancel))
         .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))
+        .route("/tagging/preferences", get(tagging_preferences))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))

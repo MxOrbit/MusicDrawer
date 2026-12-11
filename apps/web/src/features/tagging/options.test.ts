@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultTaggingOptions, isTaggingValid, normalizeTagging, parseStoredCatalogs } from './options';
+import { defaultTaggingOptions, isTaggingValid, normalizeTagging } from './options';
 
 describe('tagging options', () => {
   it('starts with all writable fields, strict matching and only configured default catalogs', () => {
@@ -31,15 +31,5 @@ describe('tagging options', () => {
     expect(isTaggingValid({ ...defaults, fields: [] })).toBe(false);
     expect(isTaggingValid({ ...defaults, catalogs: ['musicbrainz', 'musicbrainz'] })).toBe(false);
     expect(isTaggingValid({ ...defaults, fields: ['lyrics', 'lyrics'] })).toBe(false);
-  });
-});
-
-describe('stored manual catalog order', () => {
-  it('parses an ordered list of known sources', () => {
-    expect(parseStoredCatalogs('["netease","musicbrainz","netease","discogs"]')).toEqual(['netease', 'musicbrainz', 'discogs']);
-  });
-
-  it.each([undefined, 'not JSON', '{"catalog":"discogs"}', '["unknown"]'])('ignores an invalid preference %s', (value) => {
-    expect(parseStoredCatalogs(value)).toBeUndefined();
   });
 });

@@ -5,7 +5,7 @@ import { ApiError } from '../api/errors';
 import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
-import { defaultTaggingOptions, TAGGING_CATALOGS_STORAGE_KEY } from '../features/tagging/options';
+import { defaultTaggingOptions } from '../features/tagging/options';
 import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
@@ -630,8 +630,7 @@ describe('jobs started from the inspector', () => {
 
   it('tags the selected files by ID, keeps them selected and links to the new job', async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, JSON.stringify(['netease', 'musicbrainz']));
-    const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] } });
+    const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] }, taggingPreference: ['netease', 'musicbrainz'] });
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
     await user.click(screen.getByRole('checkbox', { name: 'Select track-0003.flac' }));
@@ -647,6 +646,7 @@ describe('jobs started from the inspector', () => {
           kind: 'tag',
           directory: '',
           tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'], fields: ['lyrics'] },
+          remember_sources: true,
           selection: { mode: 'files', ids: ['file-1', 'file-3'] },
         },
       ]),

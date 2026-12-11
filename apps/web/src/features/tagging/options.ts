@@ -1,8 +1,7 @@
 import type { Catalog } from '../../api/refinement';
 import type { MatchMode } from '../../api/types';
-import { DEFAULT_CATALOG, isKnownCatalog } from './catalogs';
+import { DEFAULT_CATALOG } from './catalogs';
 
-export const TAGGING_CATALOGS_STORAGE_KEY = 'musicdrawer.tagging-catalogs';
 export const MATCH_MODES: readonly MatchMode[] = ['strict', 'relaxed'];
 export const TAG_FIELDS = ['title', 'artist', 'album', 'album_artist', 'date', 'track', 'disc', 'recording_id', 'release_id', 'lyrics', 'artwork'] as const;
 export type TagField = (typeof TAG_FIELDS)[number];
@@ -40,17 +39,4 @@ export function isTaggingValid({ catalogs, fields }: TaggingOptions, available?:
   return catalogs.length > 0 && fields.length > 0
     && new Set(catalogs).size === catalogs.length && new Set(fields).size === fields.length
     && (available === undefined || catalogs.every((catalog) => available.includes(catalog)));
-}
-
-export function parseStoredCatalogs(raw: string | undefined): Catalog[] | undefined {
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every(isKnownCatalog)) {
-      return [...new Set(parsed)];
-    }
-  } catch {
-    // An unreadable preference falls back to the initial source order.
-  }
-  return undefined;
 }

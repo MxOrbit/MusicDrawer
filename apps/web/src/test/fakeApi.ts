@@ -191,6 +191,10 @@ export interface FakeApiState {
   /** Errors the viewer answers for a file ID. */
   viewerFailures?: Record<string, Error>;
   refinement?: FakeRefinementState;
+  /** The sources the server remembers for one-off tag jobs. Without them none are remembered. */
+  taggingPreference?: Catalog[] | null;
+  /** Makes reading the remembered sources fail. */
+  taggingPreferenceFailure?: Error;
   jobs: Job[];
   /** Results of each job. Compact items and full job rows can be mixed. */
   items: Record<string, (FakeItem | JobFile)[]>;
@@ -280,6 +284,8 @@ export function createFakeApi(state: FakeApiState) {
   const lookupRequests: string[][] = [];
   const jobLookupRequests: { jobId: string; ids: string[] }[] = [];
   const created: unknown[] = [];
+  let taggingPreference: Catalog[] | null = state.taggingPreference ?? null;
+  let taggingPreferenceReads = 0;
   const reasonCountRequests: string[] = [];
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
@@ -590,16 +596,21 @@ export function createFakeApi(state: FakeApiState) {
         throw state.createFailure;
       }
       const defaultDiscogs = body.kind === 'tag' && body.tagging == null && state.refinement?.catalogs?.includes('discogs');
-      return queueJob({
+      const tagging = normalizeTagging(body.tagging, defaultDiscogs ? ['discogs'] : []);
+      const job = queueJob({
         kind: body.kind,
         directory: body.directory ?? '',
-        tagging: normalizeTagging(body.tagging, defaultDiscogs ? ['discogs'] : []),
+        tagging,
         ...(body.options ? { options: body.options } : {}),
         archive: body.archive ?? null,
         duplicates: body.duplicates ?? null,
         group_albums: body.group_albums ?? null,
         archive_albums: body.archive_albums ?? null,
       });
+      if (body.kind === 'tag' && body.remember_sources != null) {
+        taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
+      }
+      return job;
     },
     async listJobFiles(jobId, query, offset, limit) {
       itemRequests.push({
@@ -745,6 +756,11 @@ export function createFakeApi(state: FakeApiState) {
     refinementCoverUrl(fileId, revision) {
       return `http://localhost/api/refinement/cover?file_id=${encodeURIComponent(fileId)}&revision=${encodeURIComponent(revision)}`;
     },
+    async getTaggingPreferences() {
+      taggingPreferenceReads += 1;
+      if (state.taggingPreferenceFailure !== undefined) throw state.taggingPreferenceFailure;
+      return { catalogs: taggingPreference };
+    },
     async listCatalogs() {
       return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];
     },
@@ -776,6 +792,8 @@ export function createFakeApi(state: FakeApiState) {
 
   return {
     api,
+    taggingPreference: () => taggingPreference,
+    taggingPreferenceReads: () => taggingPreferenceReads,
     itemRequests,
     libraryRequests,
     selectionRequests,

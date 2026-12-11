@@ -46,7 +46,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     deserialize: parseStoredOptions,
     getInitialValueInEffect: false,
   });
-  const tagging = useTaggingOptions();
+  const tagging = useTaggingOptions(action === 'tag');
   const [archiveForm, setArchiveForm] = useArchiveForm();
   const [archiveAlbumsForm, setArchiveAlbumsForm] = useArchiveAlbumsForm();
   const [groupAlbumsForm, setGroupAlbumsForm, forgetAdditionalDirectory] = useGroupAlbumsForm();
@@ -76,6 +76,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       selection,
       options: action === 'rename' ? templates : undefined,
       tagging: action === 'tag' ? tagging.value : undefined,
+      ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       archive:
         action === 'archive_tracks' && archiveForm.destination !== null
@@ -135,7 +136,15 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
               </Button>
             </Stack>
           ) : null}
-          {action === 'tag' ? <TaggingFields {...tagging} /> : null}
+          {action === 'tag' ? (
+            <TaggingFields
+              value={tagging.value}
+              onChange={tagging.onChange}
+              rememberSources={tagging.rememberSources}
+              rememberPending={tagging.rememberPending}
+              onRememberSourcesChange={tagging.onRememberSourcesChange}
+            />
+          ) : null}
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
           {action === 'archive_tracks' ? <ArchiveFields value={archiveForm} onChange={setArchiveForm} showErrors={attempted} /> : null}
           {action === 'archive_albums' ? <ArchiveAlbumsFields value={archiveAlbumsForm} onChange={setArchiveAlbumsForm} showErrors={attempted} /> : null}

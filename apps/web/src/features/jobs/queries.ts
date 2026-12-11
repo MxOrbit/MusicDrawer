@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClie
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, type CreateJobRequest, type Job } from '../../api/types';
+import { taggingPreferenceKey } from '../tagging/preferences';
 
 export const JOBS_PAGE_SIZE = 100;
 const ACTIVE_POLL_MS = 3_000;
@@ -153,9 +154,12 @@ export function useCreateJob(onCreated: (job: Job) => void) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (request: CreateJobRequest) => api.createJob(request),
-    onSuccess: (job) => {
+    onSuccess: (job, request) => {
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
+      if (request.remember_sources != null) {
+        void queryClient.invalidateQueries({ queryKey: taggingPreferenceKey });
+      }
       onCreated(job);
     },
   });

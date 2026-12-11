@@ -557,6 +557,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tagging/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the source order remembered for manual tagging. */
+        get: operations["tagging_preferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/viewer/audio": {
         parameters: {
             query?: never;
@@ -665,6 +682,11 @@ export interface components {
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
+            /**
+             * @description For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
+             *     The change takes effect when the job is accepted.
+             */
+            remember_sources?: boolean | null;
             selection?: null | components["schemas"]["JobSelection"];
             tagging?: null | components["schemas"]["TaggingOptions"];
         };
@@ -1230,6 +1252,10 @@ export interface components {
              * @default false
              */
             overwrite: boolean;
+        };
+        TaggingPreferences: {
+            /** @description Sources in priority order for manual tagging. Null uses the default sources. */
+            catalogs: components["schemas"]["Catalog"][] | null;
         };
         /** @enum {string} */
         Trigger: "manual" | "watch" | "schedule" | "discovery";
@@ -2822,6 +2848,33 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    tagging_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaggingPreferences"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

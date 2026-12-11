@@ -745,6 +745,82 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
     Ok(())
 }
 
+#[tokio::test]
+async fn remembers_tagging_sources_only_on_accepted_job_submission() -> Result<()> {
+    const PREFERENCES: &str = "/api/tagging/preferences";
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("music");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    write_wav(&root.join("track.wav"), Some("Track"))?;
+    let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
+    let app = router(
+        Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+        root.join("web"),
+    );
+    let read_preferences = |app: &Router| {
+        let app = app.clone();
+        async move { request(&app, "GET", PREFERENCES, Value::Null).await }
+    };
+    let defaults = (StatusCode::OK, json!({"catalogs":null}));
+    assert_eq!(read_preferences(&app).await?, defaults);
+
+    let ordered = json!(["netease", "musicbrainz"]);
+    let (status, job) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"tag", "remember_sources":true, "tagging":{"catalogs":ordered,"fields":["title"]}}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let remembered = (StatusCode::OK, json!({"catalogs":ordered}));
+    assert_eq!(read_preferences(&app).await?, remembered);
+    let job: Job = serde_json::from_value(job)?;
+    assert_eq!(finish(&app, &job.id).await?.unchanged, 1);
+
+    for (body, expected) in [
+        (
+            json!({"kind":"scan", "remember_sources":false}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"kind":"tag", "remember_sources":false,
+                "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]}}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        assert_eq!(request(&app, "POST", "/api/jobs", body).await?.0, expected);
+        assert_eq!(read_preferences(&app).await?, remembered);
+    }
+    submit_job(
+        &app,
+        json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
+    )
+    .await?;
+    assert_eq!(read_preferences(&app).await?, remembered);
+
+    let reopened = router(
+        Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+        root.join("web"),
+    );
+    assert_eq!(read_preferences(&reopened).await?, remembered);
+
+    submit_job(&reopened, json!({"kind":"scan"})).await?;
+    let ids = library_ids(&reopened, json!({})).await?;
+    assert_eq!(ids.len(), 1);
+    let selected = submit_job(
+        &reopened,
+        json!({"kind":"tag", "remember_sources":false, "selection":{"mode":"files","ids":ids},
+            "tagging":{"catalogs":ordered, "fields":["title"]}}),
+    )
+    .await?;
+    assert_eq!(selected.unchanged, 1);
+    assert_eq!(json!(selected.tagging.catalogs), ordered);
+    assert_eq!(read_preferences(&app).await?, defaults);
+    Ok(())
+}
+
 #[path = "batch/cooldown.rs"]
 mod cooldown;
 

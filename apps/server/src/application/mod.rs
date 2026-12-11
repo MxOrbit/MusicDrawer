@@ -92,24 +92,31 @@ impl Application {
         app
     }
 
-    pub(crate) async fn submit_directory(&self, job: Job) -> Result<Job> {
-        self.store
-            .create_scoped(&job, self.inventory_root_key()?)
-            .await?;
-        self.wake.notify_one();
-        Ok(job)
-    }
-
     pub(crate) fn inventory_root_key(&self) -> Result<&str> {
         self.inventory_root
             .as_deref()
             .context("music root was unavailable at startup")
     }
 
-    pub(crate) async fn submit_inventory(&self, job: Job, ids: &[String]) -> Result<Job> {
-        self.store
-            .create_inventory_job(&job, self.inventory_root_key()?, ids)
-            .await?;
+    pub(crate) async fn submit_manual(
+        &self,
+        job: Job,
+        ids: Option<&[String]>,
+        remember_sources: Option<bool>,
+    ) -> Result<Job> {
+        let root = self.inventory_root_key()?;
+        match ids {
+            Some(ids) => {
+                self.store
+                    .create_inventory_job_with_tagging_preference(&job, root, ids, remember_sources)
+                    .await?
+            }
+            None => {
+                self.store
+                    .create_scoped_with_tagging_preference(&job, root, remember_sources)
+                    .await?
+            }
+        }
         self.wake.notify_one();
         Ok(job)
     }

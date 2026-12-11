@@ -28,6 +28,7 @@ import type {
   SelectionReview,
   Source,
   SourceConfig,
+  TaggingPreferences,
 } from './types';
 
 export type ViewerFile = components['schemas']['ViewerFile'];
@@ -163,6 +164,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       url.searchParams.set('file_id', fileId);
       url.searchParams.set('revision', revision);
       return url.toString();
+    },
+
+    async getTaggingPreferences(signal?: AbortSignal): Promise<TaggingPreferences> {
+      return unwrap(await client.GET('/api/tagging/preferences', { signal, cache: 'no-store' }));
     },
 
     async listCatalogs(signal?: AbortSignal): Promise<Catalog[]> {
