@@ -14,6 +14,10 @@ use std::{env, path::PathBuf};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+#[cfg(all(target_os = "linux", target_env = "gnu", target_has_atomic = "64"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -53,7 +57,16 @@ async fn main() -> Result<()> {
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| "apps/web/dist".into());
-    tracing::info!(address = %listener.local_addr()?, "serving MusicDrawer");
+    let allocator = if cfg!(all(
+        target_os = "linux",
+        target_env = "gnu",
+        target_has_atomic = "64"
+    )) {
+        "jemalloc"
+    } else {
+        "system"
+    };
+    tracing::info!(address = %listener.local_addr()?, allocator, "serving MusicDrawer");
     axum::serve(listener, http::router(app, assets)).await?;
     Ok(())
 }

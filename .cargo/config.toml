@@ -1,0 +1,4 @@
+[env]
+# These Linux kernels can use 64 KiB pages. The cross build cannot probe the target kernel.
+POWERPC64LE_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"
+LOONGARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"

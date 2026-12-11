@@ -213,7 +213,7 @@ jobs:
             "gcc-$GNU_TRIPLE" "libc6-dev-$SYSROOT_ARCH-cross"
           target_key=${TARGET//-/_}
           linker_key=$(printf '%s' "$target_key" | tr '[:lower:]' '[:upper:]')
-          # ring, SQLite and BLAKE3 build target C code as well as Rust.
+          # ring, SQLite, BLAKE3 and jemalloc build target C code as well as Rust.
           {
             printf 'CC_%s=%s-gcc\n' "$target_key" "$GNU_TRIPLE"
             printf 'CARGO_TARGET_%s_LINKER=%s-gcc\n' "$linker_key" "$GNU_TRIPLE"
@@ -259,6 +259,9 @@ jobs:
           test -s apps/web/dist/index.html
           mkdir -p "$stage/$PACKAGE/apps/web" release-assets
           install -m 755 "target/$TARGET/release/musicdrawer" "$stage/$PACKAGE/musicdrawer"
+          if [[ "$TARGET" == *-linux-gnu* && "$TARGET" != armv5te-* ]]; then
+            install -m 644 licenses/jemalloc.txt "$stage/$PACKAGE/jemalloc.txt"
+          fi
           cp -R apps/web/dist "$stage/$PACKAGE/apps/web/"
           tar -czf "release-assets/$PACKAGE.tar.gz" -C "$stage" "$PACKAGE"
 
@@ -281,13 +284,18 @@ jobs:
           if [[ $EMULATE_ARMV6 == true ]]; then
             command=(qemu-arm -cpu arm1176 "${command[@]}")
           fi
-          MUSIC_ROOT="$work/music" BIND_ADDR=127.0.0.1:39300 "${command[@]}" > server.log 2>&1 &
+          NO_COLOR=1 MUSIC_ROOT="$work/music" BIND_ADDR=127.0.0.1:39300 "${command[@]}" > server.log 2>&1 &
           pid=$!
           trap 'rc=$?; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; if (( rc )); then cat server.log; fi; rm -rf "$work"' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
             --max-time 5 http://127.0.0.1:39300/ -o "$work/index.html"
           cmp apps/web/dist/index.html "$work/index.html"
           test -s musicdrawer.db
+          allocator=system
+          if [[ "$TARGET" == *-linux-gnu* && "$TARGET" != armv5te-* ]]; then
+            allocator=jemalloc
+          fi
+          grep -Fq "allocator=\"$allocator\"" server.log
 
       - uses: actions/upload-artifact@v6
         with:

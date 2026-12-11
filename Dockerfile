@@ -39,6 +39,7 @@ printf 'export CARGO_BUILD_TARGET=%s CC_%s=%s-gcc CARGO_TARGET_%s_LINKER=%s-gcc\
     "$target" "$key" "$gcc" "$linker_key" "$gcc" > /opt/cross.env
 SETUP
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
+COPY .cargo/config.toml .cargo/config.toml
 COPY apps/server/ apps/server/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target <<'BUILD'
@@ -96,6 +97,7 @@ FROM static AS runtime
 WORKDIR /app
 COPY --from=audio-runtime /runtime/ /
 COPY --from=web /src/apps/web/dist/ /app/web/
+COPY licenses/jemalloc.txt /usr/share/doc/musicdrawer/jemalloc.txt
 ENV MUSIC_ROOT=/music \
     DATABASE_URL=sqlite:///data/musicdrawer.db \
     STATIC_DIR=/app/web \

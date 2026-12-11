@@ -2,6 +2,7 @@
 
 from io import BytesIO
 from pathlib import Path
+import re
 import ssl
 import subprocess
 import sys
@@ -24,6 +25,10 @@ def verify(container, served_index):
     status = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines())
     for key in ("Uid", "Gid"):
         assert status[key].split() == ["10001"] * 4, f"unexpected server {key}: {status[key].strip()}"
+
+    logs = subprocess.check_output(["docker", "logs", container], stderr=subprocess.STDOUT, timeout=10)
+    logs = re.sub(rb"\x1b\[[0-9;]*m", b"", logs)
+    assert b'allocator="jemalloc"' in logs, "expected jemalloc in the running server"
 
     assert read_container_file(container, "/app/web/index.html") == served_index.read_bytes(), "served index differs"
     # SQLite must initialize a database on the fresh /data volume as that user.

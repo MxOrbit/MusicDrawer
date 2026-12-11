@@ -33,6 +33,10 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 
+# Keep ARMv5TE portable across toolchains with different C atomic helpers.
+[target.'cfg(all(target_os = "linux", target_env = "gnu", target_has_atomic = "64"))'.dependencies]
+tikv-jemallocator = "0.8"
+
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
