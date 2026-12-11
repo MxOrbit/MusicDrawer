@@ -771,12 +771,7 @@ impl Store {
                                    OR substr(f.path, 1, length(s.directory) + 1) = s.directory || '/')
                                ORDER BY length(s.directory) DESC, s.id LIMIT 1
                            )
-                           AND NOT EXISTS (
-                               SELECT 1 FROM source_action_seen a
-                               WHERE a.source_id = $3 AND a.action = $5
-                                 AND a.path = f.path AND a.version = e.source_version
-                           )
-                           AND (NOT $6 OR NOT EXISTS (
+                           AND (NOT $5 OR NOT EXISTS (
                                SELECT 1 FROM own_outputs o WHERE o.root_key = $4
                                 AND o.path = f.path AND o.version = e.source_version
                            ))",
@@ -785,7 +780,6 @@ impl Store {
                     .bind(&scan.id)
                     .bind(&source.id)
                     .bind(root)
-                    .bind(kind_name(job.kind))
                     .bind(scan.trigger == crate::domain::jobs::JobTrigger::Watch)
                     .execute(&mut *tx)
                     .await?;

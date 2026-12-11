@@ -780,6 +780,108 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
 }
 
 #[tokio::test]
+async fn first_library_scan_discovers_files_after_an_independent_tag_failure() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let path = "Inbox/song.wav";
+    write_wav(&root.join(path), Some("Revised externally"))?;
+    let failing = Arc::new(AtomicBool::new(true));
+    let fixtures = Router::new().fallback({
+        let failing = failing.clone();
+        move |uri: Uri| {
+            let failing = failing.load(Ordering::Relaxed);
+            async move {
+                if failing {
+                    StatusCode::BAD_GATEWAY.into_response()
+                } else {
+                    tag_metadata(uri).await.into_response()
+                }
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
+    let server = tokio::spawn(async { axum::serve(listener, fixtures).await });
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            providers,
+        ),
+        root.join("web"),
+    );
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","actions":[{
+            "enabled":true,"on_discovery":true,
+            "action":{"kind":"tag","tagging":{"catalogs":["musicbrainz"],"fields":["album"]}}
+        }]}),
+    )
+    .await?;
+    let id = source["id"].as_str().unwrap();
+    let (status, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{id}/run/tag"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let prior = finish(&app, queued["id"].as_str().unwrap()).await?;
+    assert_eq!(prior.failed, 1);
+    let failed = items(&app, &prior).await?;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].result.path, path);
+    assert_eq!(failed[0].result.reason.as_deref(), Some("provider_failed"));
+    let file_id = failed[0].file_id.as_deref().context("registered file ID")?;
+
+    failing.store(false, Ordering::Relaxed);
+    scan(&app, id).await?;
+    let is_discovery_tag = |job: &Job| {
+        job.kind == JobKind::Tag
+            && job.origin.as_ref().is_some_and(|origin| {
+                origin.source_id == id && origin.trigger == Trigger::Discovery
+            })
+    };
+    let discovered = jobs(&app)
+        .await?
+        .into_iter()
+        .filter(is_discovery_tag)
+        .collect::<Vec<_>>();
+    assert_eq!(discovered.len(), 1, "{discovered:?}");
+    let tagged = finish(&app, &discovered[0].id).await?;
+    let rows = items(&app, &tagged).await?;
+    assert_eq!(tagged.updated, 1, "{rows:?}");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].file_id.as_deref(), Some(file_id));
+    assert_eq!(
+        musicdrawer::infrastructure::audio::read(&root, path)?
+            .album
+            .as_deref(),
+        Some("Fixture Album")
+    );
+
+    scan(&app, id).await?;
+    assert_eq!(
+        jobs(&app)
+            .await?
+            .into_iter()
+            .filter(is_discovery_tag)
+            .count(),
+        1
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn imported_backfill_freezes_file_identity_across_path_replacements() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
 
