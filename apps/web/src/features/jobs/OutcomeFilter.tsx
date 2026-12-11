@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { processedCount, type Job, type JobOutcome, type JobOutcomeCount } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { filterReasonsFor, reasonLabel } from './labels';
-import { applicableOutcomes, orderedOutcomes, outcomeLabel, type OutcomeChoice } from './outcomes';
+import { applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, type OutcomeChoice } from './outcomes';
 import classes from '../pages/Page.module.css';
+import chipClasses from './OutcomeFilter.module.css';
 
 const TOUCH_TARGET = 32;
 
@@ -36,7 +37,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onSho
     <div className={classes.chips} role="group" aria-label={t('fileList.thisRunGroup')}>
       <Chip.Group multiple value={[...checked]} onChange={(next) => onOutcomes(orderedOutcomes(next as JobOutcome[]))}>
         {offered.map((outcome) => (
-          <Chip key={outcome} value={outcome} variant="light" size="sm" styles={{ label: { minHeight: TOUCH_TARGET } }}>
+          <Chip key={outcome} value={outcome} variant="light" color={OUTCOME_COLORS[outcome]} size="sm" classNames={{ label: chipClasses.label }} styles={{ label: { minHeight: TOUCH_TARGET } }}>
             {outcomeLabel(t, job.kind, outcome)} {format.number(perOutcome.get(outcome) ?? 0)}
           </Chip>
         ))}

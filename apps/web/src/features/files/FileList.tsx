@@ -283,28 +283,24 @@ export function FileList({
         {variant === 'job' ? (
           <div className={rowClasses.row} data-variant="job" data-groups role="group" aria-label={t('fileList.groupsLabel')}>
             <span className={rowClasses.groupCurrent}>{t('fileList.currentFile')}</span>
-            <span className={rowClasses.groupRun}>{t('fileList.thisRun')}</span>
+            <span className={rowClasses.headerRun}>{t('fileList.thisRun')}</span>
           </div>
         ) : null}
-      <div className={rowClasses.row} data-variant={variant} data-header>
-        <Checkbox
-          className={rowClasses.check}
-          checked={allLoadedSelected}
-          indeterminate={selectedLoadedCount > 0 && !allLoadedSelected}
-          disabled={selectableCount === 0}
-          onChange={onToggleLoaded}
-          aria-label={t('fileList.selectLoaded')}
-        />
-        <span>{t('fileList.columnTitle')}</span>
-        <span>{t('fileList.columnArtistAlbum')}</span>
-        <span style={{ textAlign: 'end' }}>{t('fileList.columnNumber')}</span>
-        <span />
-        {variant === 'job' ? (
-          <span className={rowClasses.headerRun}>
-            {t('fileList.thisRun')}
-          </span>
-        ) : null}
-      </div>
+        <div className={rowClasses.row} data-variant={variant} data-header>
+          <Checkbox
+            className={rowClasses.check}
+            checked={allLoadedSelected}
+            indeterminate={selectedLoadedCount > 0 && !allLoadedSelected}
+            disabled={selectableCount === 0}
+            onChange={onToggleLoaded}
+            aria-label={t('fileList.selectLoaded')}
+          />
+          <span>{t('fileList.columnTitle')}</span>
+          <span>{t('fileList.columnArtistAlbum')}</span>
+          <span style={{ textAlign: 'end' }}>{t('fileList.columnNumber')}</span>
+          <span />
+          {variant === 'job' ? <span className={rowClasses.headerRun} aria-hidden /> : null}
+        </div>
       </div>
       <div
         ref={listRef}

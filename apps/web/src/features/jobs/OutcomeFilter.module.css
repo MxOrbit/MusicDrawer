@@ -1,0 +1,6 @@
+/* The outcome color fills the selected chip. The label and check keep the body text color, because
+   the light tint of some outcomes (skipped) is too pale for its own color to read as text. */
+.label:not([data-disabled])[data-checked] {
+  --chip-icon-color: var(--mantine-color-text);
+  color: var(--mantine-color-text);
+}

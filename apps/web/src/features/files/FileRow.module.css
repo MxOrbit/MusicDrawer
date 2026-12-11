@@ -48,11 +48,17 @@
   background: var(--md-surface);
 }
 
+.headerRun {
+  grid-column: 6;
+  align-self: stretch;
+  margin-inline-end: calc(-1 * var(--mantine-spacing-xs));
+  padding-inline: var(--mantine-spacing-sm) var(--mantine-spacing-xs);
+  border-inline-start: 1px solid var(--md-rule);
+  background: var(--md-run-surface);
+}
+
 .row[data-header] .headerRun {
   margin-block: -4px;
-  padding-block: 4px;
-  align-self: stretch;
-  justify-content: center;
 }
 
 .check {
@@ -347,16 +353,12 @@ button.name:focus-visible {
 }
 
 .groupCurrent {
-  grid-column: 1 / 6;
-  padding-inline-start: 2.5rem;
+  grid-column: 2 / 6;
 }
 
-.groupRun {
-  grid-column: 6;
-  margin-block: -2px 0;
-  padding: 2px var(--mantine-spacing-sm);
-  border-inline-start: 1px solid var(--md-rule);
-  background: var(--md-run-surface);
+.row[data-groups] .headerRun {
+  margin-block-start: -2px;
+  padding-block-start: 2px;
 }
 
 @container main (max-width: 40rem) {
@@ -370,7 +372,7 @@ button.name:focus-visible {
     padding-inline-start: 2.5rem;
   }
 
-  .groupRun {
+  .row[data-groups] .headerRun {
     display: none;
   }
 }
