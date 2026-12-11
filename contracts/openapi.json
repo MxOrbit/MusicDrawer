@@ -1213,6 +1213,67 @@
         }
       }
     },
+    "/api/library/scan-file": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Scan a single file synchronously and return its current inventory state.",
+        "operationId": "scan_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileScanResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/library/selection": {
       "post": {
         "tags": [
@@ -3205,6 +3266,35 @@
           }
         }
       },
+      "FileScanResult": {
+        "type": "object",
+        "required": [
+          "change",
+          "file"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/InventoryChange"
+          },
+          "file": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileRecord",
+                "description": "The current file, if the scan could verify a record at the requested path."
+              }
+            ]
+          },
+          "replaced_file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "FileWaiting": {
         "type": "object",
         "required": [
@@ -4250,6 +4340,19 @@
             "format": "int64"
           }
         }
+      },
+      "ScanFileRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path of the music file relative to the configured music root."
+          }
+        },
+        "additionalProperties": false
       },
       "SearchKind": {
         "type": "string",

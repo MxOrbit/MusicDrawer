@@ -10,7 +10,7 @@ import { splitFilePath } from '../library/paths';
 import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
 import classes from './FileRow.module.css';
 
-const OBSERVATION_COLORS: Record<InventoryChange, string> = {
+export const OBSERVATION_COLORS: Record<InventoryChange, string> = {
   discovered: 'green',
   updated: 'green',
   moved: 'blue',

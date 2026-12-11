@@ -7,8 +7,9 @@ use sqlx::{
 use super::{Pool, Store, enum_value, item_status_name};
 use crate::domain::{
     inventory::{
-        FileAvailability, FileFilter, FileRecord, FileResult, FileVersion, InventoryChange,
-        InventoryInput, InventoryObservation, JobFile, ObservationChange, Publish, SelectionReview,
+        FileAvailability, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
+        InventoryChange, InventoryInput, InventoryObservation, JobFile, ObservationChange, Publish,
+        SelectionReview,
     },
     jobs::{ItemStatus, Job, JobItem, TagSelection},
 };
@@ -668,6 +669,58 @@ impl Store {
         })
     }
 
+    pub(crate) async fn record_file_scan(
+        &self,
+        root: &str,
+        observation: &InventoryObservation,
+    ) -> Result<Option<FileScanResult>> {
+        with_inventory_write!(&self.pool, tx, pg, root, {
+            if scan_observation_pending(&mut tx, root, observation).await? {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            let Publish::Applied {
+                file_id,
+                change,
+                replaced_file_id,
+            } = publish(&mut tx, root, observation).await?
+            else {
+                tx.commit().await?;
+                return Ok(None);
+            };
+            let file = if let Some(id) = file_id {
+                if matches!(
+                    &observation.change,
+                    ObservationChange::Read { .. } | ObservationChange::Move { .. }
+                ) {
+                    // An empty provenance records a successful scan without an owning job.
+                    sqlx::query("UPDATE inventory_files SET first_scan_job_id = '' WHERE id = $1 AND first_scan_job_id IS NULL")
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "SELECT id, path, revision, availability, media FROM inventory_files
+                     WHERE id = $1 AND availability IN ('available', 'unreadable')",
+                )
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .as_ref()
+                .map(decode_record)
+                .transpose()?
+            } else {
+                None
+            };
+            tx.commit().await?;
+            Ok(Some(FileScanResult {
+                change,
+                file,
+                replaced_file_id,
+            }))
+        })
+    }
+
     /// A directory worker has read a file successfully and may later fail
     /// before writing any output. Bind the job's original input now so such
     /// a result still refers to the verified file. Keep existing freezes.
@@ -767,19 +820,9 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             ensure!(correct_root, "job belongs to a different music root");
-            if scan {
-                let pending_target =
-                    inventory_path_pending(&mut tx, root, &observation.path).await?;
-                let pending_source =
-                    if let ObservationChange::Move { source, .. } = &observation.change {
-                        inventory_path_pending(&mut tx, root, source).await?
-                    } else {
-                        false
-                    };
-                if pending_target || pending_source {
-                    tx.commit().await?;
-                    return Ok(Publish::Stale);
-                }
+            if scan && scan_observation_pending(&mut tx, root, observation).await? {
+                tx.commit().await?;
+                return Ok(Publish::Stale);
             }
             let receipt = if observation.path.is_empty()
                 && scan
@@ -1184,6 +1227,27 @@ impl Store {
             tx.commit().await?;
             Ok(result.rows_affected())
         })
+    }
+}
+
+async fn scan_observation_pending<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
+    root: &str,
+    observation: &InventoryObservation,
+) -> Result<bool>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    for<'a> &'a str: Encode<'a, DB> + Type<DB>,
+    for<'a> bool: Decode<'a, DB> + Type<DB>,
+    usize: ColumnIndex<DB::Row>,
+{
+    if inventory_path_pending(tx, root, &observation.path).await? {
+        return Ok(true);
+    }
+    match &observation.change {
+        ObservationChange::Move { source, .. } => inventory_path_pending(tx, root, source).await,
+        _ => Ok(false),
     }
 }
 

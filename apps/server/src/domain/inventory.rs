@@ -34,6 +34,15 @@ pub struct FileRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct FileScanResult {
+    pub change: InventoryChange,
+    /// The current file, if the scan could verify a record at the requested path.
+    #[schema(required = true)]
+    pub file: Option<FileRecord>,
+    pub replaced_file_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct JobFile {
     pub id: String,
     pub file_id: Option<String>,

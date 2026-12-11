@@ -891,6 +891,43 @@
     "files": "File",
     "targetMissing_one": "{{count, number}} file dengan tag kurang"
   },
+  "scanFile": {
+    "menu": "Pindai berkas…",
+    "title": "Pindai satu berkas",
+    "subtitle": "Memeriksa satu berkas sekarang. Tidak ada tugas yang dibuat.",
+    "action": "Pindai berkas",
+    "actionHint": "Membaca berkas dari disk sekarang dan memperbarui catatannya di pustaka. Tidak ada tugas yang dibuat.",
+    "stop": "Berhenti menunggu",
+    "scanning": "Memindai {{path}}…",
+    "stopped": "Berhenti menunggu. Server mungkin masih menyelesaikan pemindaian, jadi daftar dimuat ulang.",
+    "pathLabel": "Jalur berkas",
+    "pathHint": "Relatif terhadap folder induk musik, misalnya Artis/Album/01 Lagu.flac.",
+    "pathHintFolder": "Relatif terhadap folder induk musik, misalnya Artis/Album/01 Lagu.flac. Folder saat ini, {{folder}}, sudah terisi.",
+    "openCurrent": "Buka berkas saat ini",
+    "staleFile": "Berkas ini berubah atau diganti sejak dibuka. Pindai untuk membaca kondisi terkininya.",
+    "problem": {
+      "required": "Masukkan jalur sebuah berkas.",
+      "absolute": "Gunakan jalur relatif terhadap folder induk musik, tanpa garis miring di awal.",
+      "invalid": "Pisahkan nama folder dengan “/”, dan hapus bagian kosong, “.” dan “..”."
+    },
+    "error": {
+      "invalid_query": "Server tidak menerima jalur ini. Gunakan jalur di dalam folder induk musik.",
+      "viewer_file_unavailable": "Tidak ada berkas audio yang bisa dibaca di jalur ini, atau berkas tidak dapat dipindai dengan aman.",
+      "source_file_changed": "Berkas berubah saat dipindai. Pindai lagi.",
+      "file_busy": "Tugas lain sedang memakai berkas ini. Coba lagi sebentar lagi.",
+      "failed": "Pemindaian tidak selesai. Coba lagi."
+    },
+    "result": {
+      "discovered": "Ditambahkan ke pustaka: {{path}}",
+      "updated": "Diperbarui dari berkas di disk: {{path}}",
+      "moved": "Dikenali sebagai berkas yang dipindahkan. Catatannya kini mengarah ke {{path}}.",
+      "removed": "Tidak ada lagi berkas di {{path}}. Catatannya ditandai sebagai dihapus.",
+      "replaced": "Berkas lain kini berada di {{path}} dan punya catatan sendiri. Pilihan dan hasil tugas untuk berkas lama tetap pada catatan lama.",
+      "unchanged": "Tidak ada perubahan untuk {{path}}.",
+      "replacedUnreadable": "Berkas lain kini berada di {{path}}, tetapi tidak bisa dibaca. Pilihan dan hasil tugas untuk berkas lama tetap pada catatan lama.",
+      "unreadable": "{{path}} tidak bisa dibaca. Periksa berkas lalu pindai lagi."
+    }
+  },
   "player": {
     "mini": "Sedang diputar",
     "play": "Putar {{name}}",

@@ -525,6 +525,7 @@ async fn resume(
         library::files,
         library::selection,
         library::records,
+        library::scan_file,
         library::events,
         create_job,
         jobs,

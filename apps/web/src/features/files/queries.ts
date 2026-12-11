@@ -12,7 +12,11 @@ export type FileSource = { kind: 'library' } | { kind: 'job'; jobId: string };
 
 /** Every query of a list starts with one of these, so a single invalidation refreshes the whole list. */
 export const libraryKeys = { all: ['library'] as const };
-export const jobFileKeys = { all: (jobId: string) => ['jobs', 'items', jobId] as const };
+export const jobFileKeys = {
+  /** The lists of every job. */
+  everyJob: ['jobs', 'items'] as const,
+  all: (jobId: string) => ['jobs', 'items', jobId] as const,
+};
 
 function sourceKey(source: FileSource) {
   return source.kind === 'library' ? libraryKeys.all : jobFileKeys.all(source.jobId);

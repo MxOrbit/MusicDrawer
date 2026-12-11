@@ -1,5 +1,5 @@
 import { Alert, Button, Menu, Text } from '@mantine/core';
-import { IconChevronDown, IconPlayerPlay } from '@tabler/icons-react';
+import { IconChevronDown, IconFileSearch, IconPlayerPlay } from '@tabler/icons-react';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router';
@@ -91,6 +91,10 @@ export function LibraryPage() {
                   {t(`jobKind.${kind}`)}
                 </Menu.Item>
               ))}
+              <Menu.Divider />
+              <Menu.Item leftSection={<IconFileSearch size={14} aria-hidden />} onClick={() => open({ mode: 'scan_file', directory })}>
+                {t('scanFile.menu')}
+              </Menu.Item>
             </Menu.Dropdown>
           </Menu>
         </div>

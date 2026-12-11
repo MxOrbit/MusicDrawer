@@ -4,10 +4,11 @@ use anyhow::{Context, Result, ensure};
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::domain::{
-    inventory::{InventoryObservation, ObservationChange, Publish},
+    inventory::{FileVersion, InventoryInput, InventoryObservation, ObservationChange, Publish},
     jobs::{Job, JobItem, JobKind},
-    sources::{Source, SourceRunMode},
+    sources::{Source, SourceRunMode, contains_path},
 };
+use crate::infrastructure::discovery;
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
 use super::{Pool, Store, postgres, sqlite};
@@ -22,6 +23,11 @@ struct FileTransition<'a> {
 struct InventoryResult<'a> {
     observation: Option<&'a InventoryObservation>,
     file_id: Option<&'a str>,
+}
+
+struct ClaimCandidate<'a> {
+    version: &'a str,
+    imported: Option<(&'a InventoryInput, &'a discovery::FileObservation)>,
 }
 
 macro_rules! with_source_write {
@@ -556,6 +562,74 @@ impl Store {
         })
     }
 
+    pub(crate) async fn is_imported_run(&self, id: &str) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let imported = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM source_runs WHERE job_id = $1 AND mode = 'imported')",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(imported)
+        })
+    }
+
+    pub(crate) async fn unbound_imported_claim(&self, job_id: &str, path: &str) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let unbound = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM source_runs WHERE job_id = $1 AND mode = 'imported')
+                   AND NOT EXISTS (SELECT 1 FROM job_inventory_inputs WHERE job_id = $1 AND path = $2)",
+            )
+            .bind(job_id)
+            .bind(path)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(unbound)
+        })
+    }
+
+    pub(crate) async fn imported_source_page(
+        &self,
+        root: &str,
+        directory: &str,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<InventoryInput>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(String, String, i64, String, String)> = sqlx::query_as(
+                "SELECT path, id, revision, identity, version FROM inventory_files
+                 WHERE root_key = $1 AND path > $2
+                   AND ($3 = '' OR substr(path, 1, length($3) + 1) = $3 || '/')
+                   AND first_scan_job_id IS NOT NULL AND availability IN ('available', 'unreadable')
+                 ORDER BY path LIMIT $4",
+            )
+            .bind(root)
+            .bind(after)
+            .bind(directory)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows
+                .into_iter()
+                .map(|(path, id, revision, identity, version)| InventoryInput {
+                    path,
+                    file: FileVersion {
+                        id,
+                        revision,
+                        identity,
+                        version,
+                    },
+                })
+                .collect())
+        })
+    }
+
     pub async fn seal_automation(&self, id: &str) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -849,10 +923,54 @@ impl Store {
         root_key: &str,
         candidates: &[(String, String)],
     ) -> Result<Vec<String>> {
+        let candidates = candidates
+            .iter()
+            .map(|(path, version)| {
+                (
+                    path.as_str(),
+                    ClaimCandidate {
+                        version,
+                        imported: None,
+                    },
+                )
+            })
+            .collect();
+        self.claim_source_candidates(job, root_key, candidates)
+            .await
+    }
+
+    pub(crate) async fn claim_imported_source_page(
+        &self,
+        job: &Job,
+        root_key: &str,
+        candidates: &[(InventoryInput, discovery::FileObservation)],
+    ) -> Result<()> {
+        let candidates = candidates
+            .iter()
+            .map(|(input, observed)| {
+                (
+                    input.path.as_str(),
+                    ClaimCandidate {
+                        version: &observed.version,
+                        imported: Some((input, observed)),
+                    },
+                )
+            })
+            .collect();
+        self.claim_source_candidates(job, root_key, candidates)
+            .await?;
+        Ok(())
+    }
+
+    async fn claim_source_candidates<'a>(
+        &self,
+        job: &Job,
+        root_key: &str,
+        candidates: BTreeMap<&'a str, ClaimCandidate<'a>>,
+    ) -> Result<Vec<String>> {
         let Some(origin) = &job.origin else {
             return Ok(Vec::new());
         };
-        let candidates = candidate_versions(candidates);
         let origin_json = serde_json::to_string(origin)?;
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root_key);
@@ -879,9 +997,21 @@ impl Store {
                 tx.commit().await?;
                 return Ok(Vec::new());
             };
+            let imported = mode == SourceRunMode::Imported.as_str();
+            let incremental = mode == SourceRunMode::Incremental.as_str();
             let source_exists = guard_source!(tx, &origin.source_id, root_key, None::<i64>);
             let mut paths = Vec::new();
-            for (&path, &version) in &candidates {
+            for (
+                path,
+                ClaimCandidate {
+                    version,
+                    imported: evidence,
+                },
+            ) in candidates
+            {
+                if imported != evidence.is_some() {
+                    continue;
+                }
                 if shadowed_path!(tx, root_key, &job.directory, path) {
                     continue;
                 }
@@ -905,21 +1035,36 @@ impl Store {
                 if sealed {
                     continue;
                 }
-                let should_claim = if mode == SourceRunMode::Imported.as_str() {
-                    sqlx::query(
-                        "SELECT 1 FROM inventory_files WHERE root_key = $1 AND path = $2
-                         AND first_scan_job_id IS NOT NULL AND availability IN ('available', 'unreadable')",
+                if let Some((candidate, observed)) = evidence {
+                    if !contains_path(&job.directory, path) {
+                        continue;
+                    }
+                    // Recheck the confirmed ID and physical evidence under the
+                    // root lock, and keep the actual discovery version for replay.
+                    let inserted = sqlx::query(
+                        "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
+                         SELECT $1, f.id, f.path, f.revision, f.identity, $6
+                         FROM inventory_files f WHERE f.root_key = $2 AND f.path = $3
+                           AND f.id = $4 AND f.identity = $5 AND ($7 OR f.version = $6)
+                           AND f.first_scan_job_id IS NOT NULL AND f.availability IN ('available', 'unreadable')
+                           AND NOT EXISTS (
+                               SELECT 1 FROM job_inventory_inputs i WHERE i.job_id = $1 AND i.file_id = f.id
+                           )",
                     )
-                        .bind(root_key)
-                        .bind(path)
-                        .fetch_optional(&mut *tx)
-                        .await?
-                        .is_some()
-                } else {
-                    true
-                };
-                let incremental = mode == SourceRunMode::Incremental.as_str();
-                let changed = if should_claim && source_exists {
+                    .bind(&job.id)
+                    .bind(root_key)
+                    .bind(path)
+                    .bind(&candidate.file.id)
+                    .bind(&observed.identity)
+                    .bind(version)
+                    .bind(!observed.identity.ends_with(":-"))
+                    .execute(&mut *tx)
+                    .await?;
+                    if inserted.rows_affected() == 0 {
+                        continue;
+                    }
+                }
+                let changed = if source_exists {
                     claim_action!(
                         tx,
                         &origin.source_id,
@@ -931,7 +1076,7 @@ impl Store {
                 } else {
                     !source_exists
                 };
-                if should_claim && (!incremental || changed) {
+                if !incremental || changed {
                     record_claim!(tx, &job.id, path, version);
                     paths.push(path.to_owned());
                 }
@@ -1344,14 +1489,6 @@ impl Store {
             Ok(())
         })
     }
-}
-
-fn candidate_versions(candidates: &[(String, String)]) -> BTreeMap<&str, &str> {
-    // The last observation wins if a page includes the same path twice.
-    candidates
-        .iter()
-        .map(|(path, version)| (path.as_str(), version.as_str()))
-        .collect()
 }
 
 fn validate_submission(source: &Source, job: &Job) -> Result<()> {

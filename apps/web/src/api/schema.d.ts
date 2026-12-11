@@ -279,6 +279,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/library/scan-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan a single file synchronously and return its current inventory state. */
+        post: operations["scan_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/library/selection": {
         parameters: {
             query?: never;
@@ -708,6 +725,11 @@ export interface components {
             status: components["schemas"]["ItemStatus"];
             updated_fields: components["schemas"]["TagField"][];
         };
+        FileScanResult: {
+            change: components["schemas"]["InventoryChange"];
+            file: null | components["schemas"]["FileRecord"];
+            replaced_file_id?: string | null;
+        };
         FileWaiting: {
             /** Format: int64 */
             count: number;
@@ -976,6 +998,10 @@ export interface components {
             unchanged: number;
             /** Format: int64 */
             updated: number;
+        };
+        ScanFileRequest: {
+            /** @description Path of the music file relative to the configured music root. */
+            path: string;
         };
         /** @enum {string} */
         SearchKind: "album" | "track";
@@ -1877,6 +1903,53 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    scan_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanFileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileScanResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

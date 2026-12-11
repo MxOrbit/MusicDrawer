@@ -20,7 +20,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        inventory::{FileAvailability, FileRecord, InventoryChange, JobFile},
+        inventory::{FileAvailability, FileRecord, FileScanResult, InventoryChange, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
@@ -95,6 +95,18 @@ impl Library {
         self.send(Method::GET, path, None).await
     }
 
+    async fn scan_file(&self, path: &str) -> Result<FileScanResult> {
+        let (status, result) = self
+            .send(
+                Method::POST,
+                "/api/library/scan-file",
+                Some(json!({"path": path})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        Ok(serde_json::from_value(result)?)
+    }
+
     async fn scan(&self, directory: &str) -> Result<String> {
         let (status, job) = self
             .send(
@@ -152,6 +164,142 @@ fn write_wav(path: &Path) -> Result<()> {
     wave.extend((audio.len() as u32).to_le_bytes());
     wave.extend(audio);
     fs::write(path, wave)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scans_one_file_synchronously_without_creating_a_job() -> Result<()> {
+    let library = Library::new().await?;
+    let original_path = "Inbox/Song.wav";
+    let moved_path = "Shelf/Song.wav";
+    library.wav(original_path, Some("Original"))?;
+    library.wav("Inbox/Unrelated.wav", Some("Unscanned"))?;
+
+    let first = library.scan_file(original_path).await?;
+    assert_eq!(first.change, InventoryChange::Discovered);
+    let original = first.file.context("file was not added")?;
+    assert_eq!(
+        library.records("").await?.as_slice(),
+        std::slice::from_ref(&original)
+    );
+
+    library.wav(original_path, Some("Edited in place"))?;
+    let second = library.scan_file(original_path).await?;
+    assert_eq!(second.change, InventoryChange::Updated);
+    let edited = second.file.context("file was not updated")?;
+    assert_eq!(edited.id, original.id);
+    assert_eq!(
+        edited.media.unwrap().title.as_deref(),
+        Some("Edited in place")
+    );
+
+    fs::create_dir(library.root.join("Shelf"))?;
+    fs::rename(
+        library.root.join(original_path),
+        library.root.join(moved_path),
+    )?;
+    let moved = library.scan_file(moved_path).await?;
+    assert_eq!(moved.change, InventoryChange::Moved);
+    assert_eq!(moved.file.context("move wasn't published")?.id, original.id);
+
+    fs::rename(
+        library.root.join(moved_path),
+        library._temp.path().join("original.wav"),
+    )?;
+    library.wav(moved_path, Some("Replacement"))?;
+    let replaced = library.scan_file(moved_path).await?;
+    assert_eq!(replaced.change, InventoryChange::Replaced);
+    assert_eq!(
+        replaced.replaced_file_id.as_deref(),
+        Some(original.id.as_str())
+    );
+    let current = replaced.file.context("replacement wasn't added")?;
+    assert_ne!(current.id, original.id);
+    assert_eq!(
+        library.records("").await?.as_slice(),
+        std::slice::from_ref(&current)
+    );
+
+    fs::remove_file(library.root.join(moved_path))?;
+    let removed = library.scan_file(moved_path).await?;
+    assert_eq!(removed.change, InventoryChange::Removed);
+    assert!(removed.file.is_none());
+    assert!(library.records("").await?.is_empty());
+    let (status, history) = library
+        .send(
+            Method::POST,
+            "/api/library/records",
+            Some(json!({"ids": [&original.id, &current.id]})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let history: Vec<FileRecord> = serde_json::from_value(history)?;
+    let availability: HashMap<_, _> = history
+        .into_iter()
+        .map(|record| (record.id, record.availability))
+        .collect();
+    assert_eq!(availability[&original.id], FileAvailability::Replaced);
+    assert_eq!(availability[&current.id], FileAvailability::Removed);
+    assert_eq!(library.get("/api/jobs").await?, (StatusCode::OK, json!([])));
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::new().await?;
+    let path = "Song.wav";
+    library.wav(path, Some("Last good title"))?;
+    let original = library
+        .scan_file(path)
+        .await?
+        .file
+        .context("file was not added")?;
+    symlink(path, library.root.join("Link.wav"))?;
+    for (path, expected) in [
+        ("/Song.wav", StatusCode::BAD_REQUEST),
+        ("../Outside.wav", StatusCode::BAD_REQUEST),
+        ("Folder/../Song.wav", StatusCode::BAD_REQUEST),
+        ("Notes.txt", StatusCode::BAD_REQUEST),
+        ("Link.wav", StatusCode::NOT_FOUND),
+        ("Unknown.wav", StatusCode::NOT_FOUND),
+    ] {
+        let (status, response) = library
+            .send(
+                Method::POST,
+                "/api/library/scan-file",
+                Some(json!({"path": path})),
+            )
+            .await?;
+        assert_eq!(status, expected, "{path}: {response}");
+    }
+
+    let disk = library.root.join(path);
+    let lock = fs::File::open(&disk)?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let busy = library
+        .send(
+            Method::POST,
+            "/api/library/scan-file",
+            Some(json!({"path": path})),
+        )
+        .await;
+    flock(&lock, FlockOperation::Unlock)?;
+    assert_eq!(busy?, (StatusCode::CONFLICT, json!({"code": "file_busy"})));
+    assert_eq!(
+        library.records("").await?.as_slice(),
+        std::slice::from_ref(&original)
+    );
+
+    fs::write(disk, "unreadable WAV")?;
+    let result = library.scan_file(path).await?;
+    assert_eq!(result.change, InventoryChange::Unreadable);
+    let unreadable = result.file.context("last good record wasn't preserved")?;
+    assert_eq!(unreadable.id, original.id);
+    assert_eq!(unreadable.availability, FileAvailability::Unreadable);
+    assert_eq!(unreadable.media, original.media);
+    assert_eq!(library.get("/api/jobs").await?, (StatusCode::OK, json!([])));
     Ok(())
 }
 

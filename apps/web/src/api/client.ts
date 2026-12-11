@@ -17,6 +17,7 @@ import type {
   DuplicateMatchLevel,
   DuplicatePreview,
   FileRecord,
+  FileScanResult,
   Job,
   JobFile,
   ReasonCounts,
@@ -181,6 +182,15 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async listLibraryFiles(query: ListQuery, offset: number, limit: number, signal?: AbortSignal): Promise<FileRecord[]> {
       return unwrap(await client.GET('/api/library/files', { params: { query: { ...queryFields(query), offset, limit } }, signal }));
+    },
+
+    /**
+     * Scans one file right away and answers what changed. No job is created. Errors are
+     * `invalid_query` (400), `viewer_file_unavailable` (404, no known entry or the file is absent or
+     * unsafe), and `source_file_changed` or `file_busy` (409).
+     */
+    async scanFile(path: string, signal?: AbortSignal): Promise<FileScanResult> {
+      return unwrap(await client.POST('/api/library/scan-file', { body: { path }, signal }));
     },
 
     /** Looks files up by ID. Unknown IDs are left out of the answer. */

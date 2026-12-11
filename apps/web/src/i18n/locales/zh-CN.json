@@ -891,6 +891,43 @@
     "files": "文件",
     "targetMissing_one": "{{count, number}} 个缺少标签的文件"
   },
+  "scanFile": {
+    "menu": "扫描文件…",
+    "title": "扫描文件",
+    "subtitle": "立即检查单个文件，不会创建任务。",
+    "action": "扫描文件",
+    "actionHint": "立即从磁盘读取该文件并更新其音乐库记录，不会创建任务。",
+    "stop": "不再等待",
+    "scanning": "正在扫描 {{path}}…",
+    "stopped": "已停止等待。服务器可能仍会完成扫描，因此已刷新列表。",
+    "pathLabel": "文件路径",
+    "pathHint": "相对于音乐根目录的路径，例如 艺术家/专辑/01 曲目.flac。",
+    "pathHintFolder": "相对于音乐根目录的路径，例如 艺术家/专辑/01 曲目.flac。已填入当前文件夹 {{folder}}。",
+    "openCurrent": "打开当前文件",
+    "staleFile": "此文件在打开后已更改或被替换。请扫描以读取其当前状态。",
+    "problem": {
+      "required": "请输入文件路径。",
+      "absolute": "请使用相对于音乐根目录的路径，开头不要加斜杠。",
+      "invalid": "文件夹名称请用“/”分隔，并去掉空白部分、“.”和“..”。"
+    },
+    "error": {
+      "invalid_query": "服务器不接受此路径。请使用音乐根目录内的路径。",
+      "viewer_file_unavailable": "此路径下没有可读取的音频文件，或无法安全扫描。",
+      "source_file_changed": "扫描期间文件已更改，请重新扫描。",
+      "file_busy": "另一个任务正在使用此文件，请稍后再试。",
+      "failed": "扫描未完成，请重试。"
+    },
+    "result": {
+      "discovered": "已添加到音乐库：{{path}}",
+      "updated": "已根据磁盘上的文件更新：{{path}}",
+      "moved": "已识别为被移动的文件，其记录现在指向 {{path}}。",
+      "removed": "{{path}} 处已不存在文件，其记录已标记为已移除。",
+      "replaced": "{{path}} 处现在是另一个文件，并有自己的记录。旧文件的选择和任务结果仍保留在旧记录上。",
+      "unchanged": "未在 {{path}} 发现更改。",
+      "replacedUnreadable": "{{path}} 处现在是另一个文件，但无法读取。旧文件的选择和任务结果仍保留在旧记录上。",
+      "unreadable": "无法读取 {{path}}。请检查文件后重新扫描。"
+    }
+  },
   "player": {
     "mini": "正在播放",
     "play": "播放 {{name}}",

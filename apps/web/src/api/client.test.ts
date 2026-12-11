@@ -211,3 +211,40 @@ describe('source endpoints', () => {
     await expect(api.scanSource('source-1')).rejects.toBeInstanceOf(ApiError);
   });
 });
+
+describe('single-file scan', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('posts the root-relative path and returns the change with the current record', async () => {
+    const api = createApi('http://localhost');
+    const answer = { change: 'replaced', file: makeFile(2), replaced_file_id: 'file-1' };
+    const fetchStub = stubFetch(jsonResponse(answer));
+
+    expect(await api.scanFile('Inbox/track-0002.flac')).toEqual(answer);
+    const request = fetchStub.mock.calls[0]?.[0] as Request;
+    expect([request.method, request.url]).toEqual(['POST', 'http://localhost/api/library/scan-file']);
+    expect(await request.clone().json()).toEqual({ path: 'Inbox/track-0002.flac' });
+  });
+
+  it.each([
+    [400, 'invalid_query'],
+    [404, 'viewer_file_unavailable'],
+    [409, 'source_file_changed'],
+    [409, 'file_busy'],
+  ])('throws the %i answer %s with its code', async (status, code) => {
+    const api = createApi('http://localhost');
+    stubFetch(jsonResponse({ code }, status));
+    await expect(api.scanFile('a.flac')).rejects.toMatchObject({ status, code });
+  });
+
+  it('stops when the caller aborts', async () => {
+    const api = createApi('http://localhost');
+    vi.stubGlobal('fetch', vi.fn((request: Request) => new Promise((_resolve, reject) => {
+      request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    })));
+    const controller = new AbortController();
+    const pending = api.scanFile('a.flac', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

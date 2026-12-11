@@ -47,14 +47,16 @@ function ShellFrame() {
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
 
-  // A panel belongs to the page that opened it. Going to another page closes it.
+  // A panel belongs to the page that opened it. Going to another page closes it, unless the new
+  // address names the very file the panel shows, as when a scan opens a replacement in the library.
   const page = useRef(location.pathname);
   useEffect(() => {
     if (page.current !== location.pathname) {
       page.current = location.pathname;
-      close();
+      const showsAddressFile = request?.mode === 'file' && request.rowKey === params.get('file');
+      if (!showsAddressFile) close();
     }
-  }, [location.pathname, close]);
+  }, [location.pathname, close, request, params]);
 
   return (
     <div className={classes.root}>

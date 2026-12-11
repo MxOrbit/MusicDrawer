@@ -916,6 +916,43 @@
     "groups": "Groupes",
     "files": "Fichiers"
   },
+  "scanFile": {
+    "menu": "Analyser un fichier…",
+    "title": "Analyser un fichier",
+    "subtitle": "Vérifie un seul fichier maintenant. Aucune tâche n’est créée.",
+    "action": "Analyser le fichier",
+    "actionHint": "Lit le fichier sur le disque maintenant et met à jour son enregistrement dans la bibliothèque. Aucune tâche n’est créée.",
+    "stop": "Ne plus attendre",
+    "scanning": "Analyse de {{path}}…",
+    "stopped": "Attente interrompue. Le serveur peut encore terminer l’analyse, les listes ont donc été actualisées.",
+    "pathLabel": "Chemin du fichier",
+    "pathHint": "Relatif au dossier racine de la musique, par exemple Artiste/Album/01 Titre.flac.",
+    "pathHintFolder": "Relatif au dossier racine de la musique, par exemple Artiste/Album/01 Titre.flac. Le dossier actuel, {{folder}}, est déjà renseigné.",
+    "openCurrent": "Ouvrir le fichier actuel",
+    "staleFile": "Ce fichier a changé ou a été remplacé depuis son ouverture. Analysez-le pour lire son état actuel.",
+    "problem": {
+      "required": "Saisissez le chemin d’un fichier.",
+      "absolute": "Utilisez un chemin relatif au dossier racine de la musique, sans barre oblique initiale.",
+      "invalid": "Séparez les noms de dossier par « / » et retirez les parties vides, « . » et « .. »."
+    },
+    "error": {
+      "invalid_query": "Le serveur n’accepte pas ce chemin. Utilisez un chemin situé dans le dossier racine de la musique.",
+      "viewer_file_unavailable": "Aucun fichier audio lisible à ce chemin, ou il ne peut pas être analysé en toute sécurité.",
+      "source_file_changed": "Le fichier a changé pendant l’analyse. Analysez-le de nouveau.",
+      "file_busy": "Une autre tâche utilise ce fichier en ce moment. Réessayez dans un instant.",
+      "failed": "L’analyse ne s’est pas terminée. Réessayez."
+    },
+    "result": {
+      "discovered": "Ajouté à la bibliothèque : {{path}}",
+      "updated": "Mis à jour d’après le fichier sur le disque : {{path}}",
+      "moved": "Reconnu comme fichier déplacé. Son enregistrement pointe maintenant vers {{path}}.",
+      "removed": "Il n’existe plus de fichier à l’emplacement {{path}}. Son enregistrement est marqué comme supprimé.",
+      "replaced": "Un autre fichier se trouve maintenant à l’emplacement {{path}}. Il a son propre enregistrement. La sélection et les résultats de tâches de l’ancien fichier restent avec l’ancien enregistrement.",
+      "unchanged": "Aucun changement trouvé pour {{path}}.",
+      "replacedUnreadable": "Un autre fichier se trouve maintenant à l’emplacement {{path}}, mais il n’a pas pu être lu. La sélection et les résultats de tâches de l’ancien fichier restent avec l’ancien enregistrement.",
+      "unreadable": "{{path}} n’a pas pu être lu. Vérifiez le fichier et analysez-le de nouveau."
+    }
+  },
   "player": {
     "mini": "Lecture en cours",
     "play": "Lire {{name}}",

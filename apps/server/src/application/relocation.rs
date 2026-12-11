@@ -300,6 +300,7 @@ impl Application {
         {
             return Ok(None);
         }
+        let imported = job.origin.is_some() && self.store.is_imported_run(&job.id).await?;
         if let Some(input) = self
             .store
             .job_inventory_input(&job.id, original_path)
@@ -308,6 +309,9 @@ impl Application {
             let Some(current) = self.store.inventory_input(&key, &input.file.id).await? else {
                 return Ok(None);
             };
+            if imported && !self.source_path_owned(job, &current.path).await? {
+                return Ok(None);
+            }
             let root = self.root.clone();
             return spawn_blocking(move || {
                 use discovery::ScanPath;
@@ -322,7 +326,10 @@ impl Application {
                 let observed = discovery::observe_file(&root, &current.path, &identity).ok()?;
                 if observed.identity != current.file.identity
                     || (observed.identity.ends_with(":-")
-                        && observed.version != current.file.version)
+                        && (observed.version != current.file.version
+                            || (imported
+                                && observed.identity == input.file.identity
+                                && observed.version != input.file.version)))
                 {
                     return None;
                 }
@@ -333,6 +340,9 @@ impl Application {
             })
             .await
             .map_err(Into::into);
+        }
+        if imported {
+            return Ok(None);
         }
         let (candidate, expected) =
             match resolve_input(&self.store, &self.root, &key, job, original_path).await? {

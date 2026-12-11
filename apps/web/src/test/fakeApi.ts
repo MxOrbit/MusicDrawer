@@ -17,6 +17,7 @@ import {
   type DuplicateGroup,
   type FileRecord,
   type FileResult,
+  type FileScanResult,
   type Job,
   type JobFile,
   type MediaSummary,
@@ -163,7 +164,14 @@ export interface FakeRefinementState {
   details?: Record<string, ApiReleaseDetail>;
 }
 
+/** What a single-file scan answers for a path. A function runs when the scan starts and can wait for an abort. */
+export type FakeScanOutcome = FileScanResult | Error | ((signal?: AbortSignal) => Promise<FileScanResult>);
+
 export interface FakeApiState {
+  /** Answers of single-file scans by path. A path with no entry answers `unchanged` for a listed file and 404 otherwise. */
+  scans?: Record<string, FakeScanOutcome>;
+  /** Errors the viewer answers for a file ID. */
+  viewerFailures?: Record<string, Error>;
   refinement?: FakeRefinementState;
   jobs: Job[];
   /** Results of each job. Compact items and full job rows can be mixed. */
@@ -263,6 +271,7 @@ export function createFakeApi(state: FakeApiState) {
   const refinementPreviews: RefinementRequest[] = [];
   /** The reviewed requests that were confirmed, in order. */
   const refinementJobs: RefinementRequest[] = [];
+  const scanned: string[] = [];
   const resumed: string[] = [];
   const cancelled: string[] = [];
   const releaseSearches: { source: Catalog; q: string; kind: string }[] = [];
@@ -473,6 +482,16 @@ export function createFakeApi(state: FakeApiState) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new ApiError(400, 'invalid_page_size', 'Invalid page size');
       return libraryMatches(query).slice(offset, offset + limit);
     },
+    async scanFile(path, signal) {
+      scanned.push(path);
+      const outcome = state.scans?.[path];
+      if (outcome instanceof Error) throw outcome;
+      if (typeof outcome === 'function') return outcome(signal);
+      if (outcome !== undefined) return outcome;
+      const known = inventory().find((record) => record.path === path);
+      if (known === undefined) throw new ApiError(404, 'viewer_file_unavailable', 'File unavailable');
+      return { change: 'unchanged', file: known };
+    },
     async lookupFiles(ids) {
       lookupRequests.push([...ids]);
       const known = new Map(inventory().map((record) => [record.id, record]));
@@ -666,6 +685,8 @@ export function createFakeApi(state: FakeApiState) {
       return normalizeFile(editorFile(fileId));
     },
     async getViewerFile(fileId) {
+      const failure = state.viewerFailures?.[fileId];
+      if (failure !== undefined) throw failure;
       const files = state.viewerFiles ?? {};
       const record = recordById(fileId);
       const file = files[fileId] ?? Object.values(files).find((candidate) => candidate.file_id === fileId) ?? (record === undefined ? undefined : files[record.path]);
@@ -726,6 +747,7 @@ export function createFakeApi(state: FakeApiState) {
     refinementPreviews,
     refinementJobs,
     resumed,
+    scanned,
     cancelled,
     releaseSearches,
   };

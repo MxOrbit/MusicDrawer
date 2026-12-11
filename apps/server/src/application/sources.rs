@@ -273,6 +273,9 @@ impl Application {
             .root_key(&job.id)
             .await?
             .context("source job missing root")?;
+        if self.store.is_imported_run(&job.id).await? {
+            return Box::pin(self.capture_imported_versions(job, &key)).await;
+        }
         let root = self.root.clone();
         let directory = job.directory.clone();
         let exclusions = self.source_exclusions(job, &key).await?;
@@ -308,6 +311,68 @@ impl Application {
             self.store.seal_automation(&job.id).await?;
         }
         Ok(walked)
+    }
+
+    async fn capture_imported_versions(&self, job: &Job, key: &str) -> Result<Result<()>> {
+        let root = self.root.clone();
+        let directory = job.directory.clone();
+        if let Err(error) =
+            spawn_blocking(move || discovery::resolve_directory(&root, &directory)).await?
+        {
+            return Ok(Err(error));
+        }
+        let exclusions = self.source_exclusions(job, key).await?;
+        let mut after = String::new();
+        loop {
+            check_cancelled()?;
+            let mut page = self
+                .store
+                .imported_source_page(key, &job.directory, &after, PAGE_SIZE as u32)
+                .await?;
+            let Some(last) = page.last() else {
+                break;
+            };
+            after.clone_from(&last.path);
+            page.retain(|input| {
+                !monitor::is_staging_path(&input.path)
+                    && !exclusions.iter().any(|dir| contains_path(dir, &input.path))
+            });
+            if page.is_empty() {
+                continue;
+            }
+            let root = self.root.clone();
+            let verified = spawn_blocking(move || -> Result<_> {
+                let scan = discovery::ScanRoot::open(&root)?;
+                Ok(page
+                    .into_iter()
+                    .filter_map(|input| {
+                        let path = &input.path;
+                        let discovery::ScanPath::Audio(stamp) = scan.exact(path).ok()? else {
+                            return None;
+                        };
+                        if stamp.physical_identity() != input.file.identity {
+                            return None;
+                        }
+                        let observed = scan.observe(path, &stamp).ok()?;
+                        if observed.identity.ends_with(":-")
+                            && observed.version != input.file.version
+                        {
+                            return None;
+                        }
+                        Some((input, observed))
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await?
+            .context("observing imported files")?;
+            check_cancelled()?;
+            self.store
+                .claim_imported_source_page(job, key, &verified)
+                .await?;
+        }
+        check_cancelled()?;
+        self.store.seal_automation(&job.id).await?;
+        Ok(Ok(()))
     }
 
     pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {

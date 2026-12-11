@@ -916,6 +916,43 @@
     "groups": "Gruppi",
     "files": "File"
   },
+  "scanFile": {
+    "menu": "Analizza file…",
+    "title": "Analizza un file",
+    "subtitle": "Controlla un file adesso. Non viene creato alcun lavoro.",
+    "action": "Analizza file",
+    "actionHint": "Legge il file dal disco adesso e aggiorna il suo record nella libreria. Non viene creato alcun lavoro.",
+    "stop": "Smetti di attendere",
+    "scanning": "Analisi di {{path}}…",
+    "stopped": "Attesa interrotta. Il server potrebbe comunque completare l’analisi, quindi gli elenchi sono stati aggiornati.",
+    "pathLabel": "Percorso del file",
+    "pathHint": "Relativo alla cartella principale della musica, per esempio Artista/Album/01 Brano.flac.",
+    "pathHintFolder": "Relativo alla cartella principale della musica, per esempio Artista/Album/01 Brano.flac. La cartella corrente, {{folder}}, è già inserita.",
+    "openCurrent": "Apri il file corrente",
+    "staleFile": "Questo file è cambiato o è stato sostituito dopo l’apertura. Analizzalo per leggerne lo stato attuale.",
+    "problem": {
+      "required": "Inserisci il percorso di un file.",
+      "absolute": "Usa un percorso relativo alla cartella principale della musica, senza barra iniziale.",
+      "invalid": "Separa i nomi delle cartelle con «/» e rimuovi le parti vuote, «.» e «..»."
+    },
+    "error": {
+      "invalid_query": "Il server non accetta questo percorso. Usa un percorso all’interno della cartella principale della musica.",
+      "viewer_file_unavailable": "Nessun file audio leggibile a questo percorso, oppure non può essere analizzato in sicurezza.",
+      "source_file_changed": "Il file è cambiato durante l’analisi. Analizzalo di nuovo.",
+      "file_busy": "Un altro lavoro sta usando questo file in questo momento. Riprova tra poco.",
+      "failed": "L’analisi non è terminata. Riprova."
+    },
+    "result": {
+      "discovered": "Aggiunto alla libreria: {{path}}",
+      "updated": "Aggiornato dal file su disco: {{path}}",
+      "moved": "Riconosciuto come file spostato. Il suo record ora punta a {{path}}.",
+      "removed": "In {{path}} non esiste più alcun file. Il suo record è contrassegnato come rimosso.",
+      "replaced": "In {{path}} c’è ora un file diverso, con un proprio record. La selezione e i risultati dei lavori del vecchio file restano con il vecchio record.",
+      "unchanged": "Nessuna modifica trovata per {{path}}.",
+      "replacedUnreadable": "In {{path}} c’è ora un file diverso, ma non è stato possibile leggerlo. La selezione e i risultati dei lavori del vecchio file restano con il vecchio record.",
+      "unreadable": "Impossibile leggere {{path}}. Controlla il file e analizza di nuovo."
+    }
+  },
   "player": {
     "mini": "In riproduzione",
     "play": "Riproduci {{name}}",

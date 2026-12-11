@@ -891,6 +891,43 @@
     "groups": "Gruppen",
     "files": "Dateien"
   },
+  "scanFile": {
+    "menu": "Datei scannen…",
+    "title": "Datei scannen",
+    "subtitle": "Prüft eine einzelne Datei sofort. Es wird kein Auftrag erstellt.",
+    "action": "Datei scannen",
+    "actionHint": "Liest die Datei jetzt vom Datenträger und aktualisiert ihren Bibliothekseintrag. Es wird kein Auftrag erstellt.",
+    "stop": "Nicht mehr warten",
+    "scanning": "{{path}} wird gescannt …",
+    "stopped": "Das Warten wurde beendet. Der Server schließt den Scan möglicherweise trotzdem ab, deshalb wurden die Listen neu geladen.",
+    "pathLabel": "Dateipfad",
+    "pathHint": "Relativ zum Musik-Hauptordner, zum Beispiel Interpret/Album/01 Titel.flac.",
+    "pathHintFolder": "Relativ zum Musik-Hauptordner, zum Beispiel Interpret/Album/01 Titel.flac. Der aktuelle Ordner {{folder}} ist bereits eingetragen.",
+    "openCurrent": "Aktuelle Datei öffnen",
+    "staleFile": "Diese Datei wurde seit dem Öffnen geändert oder ersetzt. Scanne sie, um ihren aktuellen Zustand zu lesen.",
+    "problem": {
+      "required": "Gib den Pfad einer Datei ein.",
+      "absolute": "Verwende einen Pfad relativ zum Musik-Hauptordner, ohne führenden Schrägstrich.",
+      "invalid": "Trenne Ordnernamen mit „/“ und entferne leere Teile sowie „.“ und „..“."
+    },
+    "error": {
+      "invalid_query": "Der Server akzeptiert diesen Pfad nicht. Verwende einen Pfad innerhalb des Musik-Hauptordners.",
+      "viewer_file_unavailable": "Unter diesem Pfad gibt es keine lesbare Audiodatei, oder sie lässt sich nicht sicher scannen.",
+      "source_file_changed": "Die Datei hat sich während des Scans geändert. Scanne sie erneut.",
+      "file_busy": "Eine andere Aufgabe verwendet diese Datei gerade. Versuche es gleich noch einmal.",
+      "failed": "Der Scan wurde nicht abgeschlossen. Versuche es erneut."
+    },
+    "result": {
+      "discovered": "Zur Bibliothek hinzugefügt: {{path}}",
+      "updated": "Anhand der Datei auf dem Datenträger aktualisiert: {{path}}",
+      "moved": "Als verschobene Datei erkannt. Ihr Eintrag verweist jetzt auf {{path}}.",
+      "removed": "Unter {{path}} existiert keine Datei mehr. Ihr Eintrag ist als entfernt markiert.",
+      "replaced": "Unter {{path}} liegt jetzt eine andere Datei mit eigenem Eintrag. Auswahl und Auftragsergebnisse der alten Datei bleiben beim alten Eintrag.",
+      "unchanged": "Keine Änderungen für {{path}} gefunden.",
+      "replacedUnreadable": "Unter {{path}} liegt jetzt eine andere Datei, die sich aber nicht lesen ließ. Auswahl und Auftragsergebnisse der alten Datei bleiben beim alten Eintrag.",
+      "unreadable": "{{path}} konnte nicht gelesen werden. Prüfe die Datei und scanne erneut."
+    }
+  },
   "player": {
     "mini": "Aktuelle Wiedergabe",
     "play": "{{name}} abspielen",

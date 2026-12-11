@@ -891,6 +891,43 @@
     "files": "檔案",
     "targetMissing_one": "{{count, number}} 個缺少標籤的檔案"
   },
+  "scanFile": {
+    "menu": "掃描檔案…",
+    "title": "掃描檔案",
+    "subtitle": "立即檢查單一檔案，不會建立工作。",
+    "action": "掃描檔案",
+    "actionHint": "立即從磁碟讀取該檔案並更新其音樂庫記錄，不會建立工作。",
+    "stop": "不再等待",
+    "scanning": "正在掃描 {{path}}…",
+    "stopped": "已停止等待。伺服器可能仍會完成掃描，因此已重新整理清單。",
+    "pathLabel": "檔案路徑",
+    "pathHint": "相對於音樂根目錄的路徑，例如 演出者/專輯/01 曲目.flac。",
+    "pathHintFolder": "相對於音樂根目錄的路徑，例如 演出者/專輯/01 曲目.flac。已填入目前的資料夾 {{folder}}。",
+    "openCurrent": "開啟目前的檔案",
+    "staleFile": "此檔案在開啟後已變更或被取代。請掃描以讀取其目前狀態。",
+    "problem": {
+      "required": "請輸入檔案路徑。",
+      "absolute": "請使用相對於音樂根目錄的路徑，開頭不要加斜線。",
+      "invalid": "資料夾名稱請用「/」分隔，並移除空白部分、「.」與「..」。"
+    },
+    "error": {
+      "invalid_query": "伺服器不接受此路徑。請使用音樂根目錄內的路徑。",
+      "viewer_file_unavailable": "此路徑下沒有可讀取的音訊檔案，或無法安全掃描。",
+      "source_file_changed": "掃描期間檔案已變更，請重新掃描。",
+      "file_busy": "另一個工作正在使用此檔案，請稍後再試。",
+      "failed": "掃描未完成，請重試。"
+    },
+    "result": {
+      "discovered": "已加入音樂庫：{{path}}",
+      "updated": "已依磁碟上的檔案更新：{{path}}",
+      "moved": "已辨識為被移動的檔案，其記錄現在指向 {{path}}。",
+      "removed": "{{path}} 已不存在檔案，其記錄已標記為已移除。",
+      "replaced": "{{path}} 現在是另一個檔案，並有自己的記錄。舊檔案的選取與工作結果仍保留在舊記錄上。",
+      "unchanged": "在 {{path}} 未發現變更。",
+      "replacedUnreadable": "{{path}} 現在是另一個檔案，但無法讀取。舊檔案的選取與工作結果仍保留在舊記錄上。",
+      "unreadable": "無法讀取 {{path}}。請檢查檔案後重新掃描。"
+    }
+  },
   "player": {
     "mini": "正在播放",
     "play": "播放 {{name}}",

@@ -9,6 +9,7 @@ export type FileResult = components['schemas']['FileResult'];
 export type JobFile = components['schemas']['JobFile'];
 export type InventoryChange = components['schemas']['InventoryChange'];
 export type FileAvailability = components['schemas']['FileAvailability'];
+export type FileScanResult = components['schemas']['FileScanResult'];
 export type SelectionReview = components['schemas']['SelectionReview'];
 export type RefinementPreview = components['schemas']['RefinementPreview'];
 export type RefinementRequest = components['schemas']['RefinementRequest'];

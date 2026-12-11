@@ -24,7 +24,7 @@ pub fn resolve_directory(root: &Path, directory: &str) -> Result<PathBuf> {
     })
 }
 
-fn valid_segment(name: &str) -> bool {
+pub(crate) fn valid_segment(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['\\', '\0'])
 }
 
@@ -280,6 +280,17 @@ pub(crate) struct ScanRoot {
     pin: PinnedDirectory,
 }
 
+#[derive(Debug)]
+pub(crate) struct ScanReadBusy;
+
+impl std::fmt::Display for ScanReadBusy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("audio file is in use")
+    }
+}
+
+impl std::error::Error for ScanReadBusy {}
+
 impl ScanRoot {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         Ok(Self {
@@ -405,9 +416,10 @@ impl ScanRoot {
         initial: &AudioStamp,
     ) -> Result<(Media, FileObservation)> {
         use activity::GuardResult;
-        let GuardResult::Ready(guard) = activity::try_guard(&self.root, path, Some(&initial.file))?
-        else {
-            anyhow::bail!("audio is locked or changed before reading");
+        let guard = match activity::try_guard(&self.root, path, Some(&initial.file))? {
+            GuardResult::Ready(guard) => guard,
+            GuardResult::Busy => return Err(ScanReadBusy.into()),
+            GuardResult::Changed => anyhow::bail!("audio changed before reading"),
         };
         let before = self.observe(path, initial)?;
         let (media, actual) = audio::read_with_identity(&self.root, path)?;

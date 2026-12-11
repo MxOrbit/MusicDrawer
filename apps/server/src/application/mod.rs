@@ -4,6 +4,7 @@ mod archive_albums;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
 mod library_scan;
+pub(crate) use library_scan::FileScanError;
 mod refinement;
 pub(crate) use refinement::RefinementError;
 mod queue;
@@ -412,7 +413,29 @@ impl Application {
         }
         let track = self.telemetry.track(&job.id, &path);
         match operation {
-            Operation::Tag(intent) => self.apply_tag(job, path, intent).boxed().await,
+            Operation::Tag(intent) => {
+                if job.origin.is_some() && self.store.unbound_imported_claim(&job.id, &path).await?
+                {
+                    if intent.is_unstarted() {
+                        return self
+                            .store
+                            .complete_intent(&job.id, &changed_input(path))
+                            .await;
+                    }
+                    let mut recovery = job.clone();
+                    recovery.status = JobStatus::Interrupted;
+                    self.apply_tag(&recovery, path.clone(), intent)
+                        .boxed()
+                        .await?;
+                    if !job.status.is_terminal()
+                        && !self.store.has_input_item(&job.id, &path).await?
+                    {
+                        self.store.put_item(&job.id, &changed_input(path)).await?;
+                    }
+                    return Ok(());
+                }
+                self.apply_tag(job, path, intent).boxed().await
+            }
             Operation::Links { album_links } => {
                 track
                     .stage(

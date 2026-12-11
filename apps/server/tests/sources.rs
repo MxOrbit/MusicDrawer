@@ -780,6 +780,261 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
 }
 
 #[tokio::test]
+async fn imported_backfill_freezes_file_identity_across_path_replacements() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let edited = "Inbox/edited.wav";
+    let replaced = "Inbox/replaced.wav";
+    let waiting = "Inbox/waiting.wav";
+    for path in [edited, replaced, waiting] {
+        write_wav(&root.join(path), Some("Imported"))?;
+    }
+    let store = Store::connect("sqlite::memory:").await?;
+    let app = app(&root, store.clone())?;
+    let (status, initial) = request(&app, "POST", "/api/jobs", json!({"kind":"scan"})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{initial}");
+    let initial = finish(&app, initial["id"].as_str().unwrap()).await?;
+    let original = items(&app, &initial).await?;
+    let file_id = |path: &str| {
+        original
+            .iter()
+            .find(|row| row.result.path == path)
+            .and_then(|row| row.file_id.as_deref())
+            .unwrap()
+    };
+
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","grace_seconds":0,"actions":[
+            {"action":{"kind":"tag","tagging":{"fields":["title"]}}}
+        ]}),
+    )
+    .await?;
+    let replacement = root.join("replacement.wav");
+    write_wav(&replacement, Some("External replacement"))?;
+    let external = fs::read(&replacement)?;
+    fs::write(root.join(edited), &external)?;
+    fs::rename(&replacement, root.join(replaced))?;
+    let locked = fs::File::open(root.join(waiting))?;
+    flock(&locked, FlockOperation::LockExclusive)?;
+
+    let (status, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{}/backfill", source["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let id = queued["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !store.deferred_file(id, waiting).await? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let frozen = store.job_inventory_inputs(id, None, 10).await?;
+    assert_eq!(
+        frozen
+            .iter()
+            .map(|input| (input.path.as_str(), input.file.id.as_str()))
+            .collect::<Vec<_>>(),
+        [(edited, file_id(edited)), (waiting, file_id(waiting))]
+    );
+    assert_eq!(
+        store.source_version(id, edited).await?.as_deref(),
+        Some(frozen[0].file.version.as_str()),
+    );
+    assert!(store.source_version(id, replaced).await?.is_none());
+
+    fs::write(&replacement, &external)?;
+    fs::rename(&replacement, root.join(waiting))?;
+    flock(&locked, FlockOperation::Unlock)?;
+
+    let backfill = finish(&app, id).await?;
+    assert_eq!(backfill.status, JobStatus::Completed);
+    assert_eq!((backfill.unchanged, backfill.skipped), (1, 1));
+    let rows = items(&app, &backfill).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].result.path, edited);
+    assert_eq!(rows[0].file_id.as_deref(), Some(file_id(edited)));
+    assert_eq!(rows[1].result.path, waiting);
+    assert_eq!(
+        rows[1].result.reason.as_deref(),
+        Some("source_file_changed")
+    );
+    for path in [replaced, waiting] {
+        ensure!(
+            fs::read(root.join(path))? == external,
+            "backfill changed the replacement at {path}"
+        );
+    }
+
+    let job_count = jobs(&app).await?.len();
+    let (status, scanned) = request(
+        &app,
+        "POST",
+        "/api/library/scan-file",
+        json!({"path":replaced}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{scanned}");
+    assert_eq!(scanned["change"], "replaced");
+    assert_eq!(scanned["replaced_file_id"], file_id(replaced));
+    let confirmed = scanned["file"]["id"].as_str().context("replacement ID")?;
+    assert_ne!(confirmed, file_id(replaced));
+    assert_eq!(jobs(&app).await?.len(), job_count);
+
+    let (status, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{}/backfill", source["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let backfill = finish(&app, queued["id"].as_str().unwrap()).await?;
+    let rows = items(&app, &backfill).await?;
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.result.path.as_str(), row.file_id.as_deref()))
+            .collect::<Vec<_>>(),
+        [(edited, Some(file_id(edited))), (replaced, Some(confirmed))],
+    );
+    Ok(())
+}
+
+#[test]
+fn imported_backfill_restart_rejects_legacy_path_only_claims() -> Result<()> {
+    use musicdrawer::{
+        domain::{sources::SourceRunMode, tagging::TagValues},
+        infrastructure::{audio::tagging, monitor},
+    };
+    use sqlx::{Connection, SqliteConnection};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let url = format!("sqlite://{}", root.join("sources.db").display());
+    fs::create_dir(root.join("Inbox"))?;
+    let paths = ["Inbox/claim.wav", "Inbox/checkpoint.wav"];
+    for path in paths {
+        write_wav(&root.join(path), Some("Original"))?;
+    }
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+    };
+    let (source, mut job) = runtime()?.block_on(async {
+        let app = app(&root, Store::connect(&url).await?)?;
+        let (status, scan) = request(&app, "POST", "/api/jobs", json!({"kind":"scan"})).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{scan}");
+        finish(&app, scan["id"].as_str().unwrap()).await?;
+        let source = create_source(
+            &app,
+            json!({"directory":"Inbox","grace_seconds":0,"actions":[
+                {"action":{"kind":"tag","tagging":{"fields":["title"]}}}
+            ]}),
+        )
+        .await?;
+        let (status, queued) = request(
+            &app,
+            "POST",
+            &format!("/api/sources/{}/backfill", source["id"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+        let job: Job = serde_json::from_value(queued)?;
+        finish(&app, &job.id).await?;
+        Ok::<_, anyhow::Error>((source, job))
+    })?;
+    job.id = "legacy-imported".into();
+    job.status = JobStatus::Queued;
+
+    let replacement = root.join("replacement.wav");
+    write_wav(&replacement, Some("External replacement"))?;
+    let before = fs::read(&replacement)?;
+    for path in paths {
+        fs::write(&replacement, &before)?;
+        fs::rename(&replacement, root.join(path))?;
+    }
+    runtime()?.block_on(async {
+        let store = Store::connect(&url).await?;
+        let source = store.source(source["id"].as_str().unwrap()).await?.unwrap();
+        assert!(
+            store
+                .start_automation(&source, &job, SourceRunMode::Imported)
+                .await?
+        );
+        let mut sqlite = SqliteConnection::connect(&url).await?;
+        for path in paths {
+            sqlx::query("INSERT INTO source_claims (job_id, path, version) VALUES ($1, $2, $3)")
+                .bind(&job.id)
+                .bind(path)
+                .bind(monitor::version(&root, path)?)
+                .execute(&mut sqlite)
+                .await?;
+        }
+        store.seal_automation(&job.id).await?;
+
+        // Reproduce the final pre-publication checkpoint of an older worker.
+        let (_, identity) = monitor::fingerprint(&root, paths[1])?;
+        let tagging::Plan::Write(mut intent) = tagging::plan(
+            &root,
+            paths[1],
+            &identity,
+            &TagValues {
+                title: Some("Must not be published".into()),
+                ..TagValues::default()
+            },
+            true,
+        )?
+        else {
+            anyhow::bail!("expected legacy write");
+        };
+        for _ in 0..2 {
+            let tagging::Step::Checkpoint(next) = tagging::advance(&root, &intent)? else {
+                anyhow::bail!("expected legacy write checkpoint");
+            };
+            intent = next;
+        }
+        store
+            .save_intent(&job.id, paths[1], &serde_json::to_string(&intent)?)
+            .await?;
+
+        let app = app(&root, store.clone())?;
+        let done = finish(&app, &job.id).await?;
+        assert_eq!(done.status, JobStatus::Completed);
+        assert_eq!(done.updated, 0);
+        let rows = items(&app, &done).await?;
+        assert_eq!(rows.len(), paths.len(), "{rows:?}");
+        assert!(
+            rows.iter().any(|row| row.result.path == paths[0]
+                && row.result.reason.as_deref() == Some("source_file_changed")),
+            "{rows:?}"
+        );
+        assert!(
+            store
+                .job_inventory_inputs(&job.id, None, 10)
+                .await?
+                .is_empty()
+        );
+        for path in paths {
+            ensure!(
+                fs::read(root.join(path))? == before,
+                "legacy replay changed the replacement at {path}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[tokio::test]
 async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

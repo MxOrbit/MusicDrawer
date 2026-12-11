@@ -916,6 +916,43 @@
     "groups": "Grupos",
     "files": "Arquivos"
   },
+  "scanFile": {
+    "menu": "Escanear arquivo…",
+    "title": "Escanear um arquivo",
+    "subtitle": "Verifica um arquivo agora. Nenhuma tarefa é criada.",
+    "action": "Escanear arquivo",
+    "actionHint": "Lê o arquivo do disco agora e atualiza o registro dele na biblioteca. Nenhuma tarefa é criada.",
+    "stop": "Parar de esperar",
+    "scanning": "Escaneando {{path}}…",
+    "stopped": "A espera foi interrompida. O servidor ainda pode concluir o escaneamento, por isso as listas foram atualizadas.",
+    "pathLabel": "Caminho do arquivo",
+    "pathHint": "Relativo à pasta raiz de músicas, por exemplo Artista/Álbum/01 Faixa.flac.",
+    "pathHintFolder": "Relativo à pasta raiz de músicas, por exemplo Artista/Álbum/01 Faixa.flac. A pasta atual, {{folder}}, já está preenchida.",
+    "openCurrent": "Abrir arquivo atual",
+    "staleFile": "Este arquivo mudou ou foi substituído depois de aberto. Escaneie para ler o estado atual.",
+    "problem": {
+      "required": "Digite o caminho de um arquivo.",
+      "absolute": "Use um caminho relativo à pasta raiz de músicas, sem barra no início.",
+      "invalid": "Separe os nomes das pastas com “/” e remova partes vazias, “.” e “..”."
+    },
+    "error": {
+      "invalid_query": "O servidor não aceita este caminho. Use um caminho dentro da pasta raiz de músicas.",
+      "viewer_file_unavailable": "Não há arquivo de áudio legível neste caminho, ou ele não pode ser escaneado com segurança.",
+      "source_file_changed": "O arquivo mudou durante o escaneamento. Escaneie de novo.",
+      "file_busy": "Outra tarefa está usando este arquivo agora. Tente novamente em instantes.",
+      "failed": "O escaneamento não terminou. Tente novamente."
+    },
+    "result": {
+      "discovered": "Adicionado à biblioteca: {{path}}",
+      "updated": "Atualizado a partir do arquivo no disco: {{path}}",
+      "moved": "Reconhecido como arquivo movido. O registro dele agora aponta para {{path}}.",
+      "removed": "Não existe mais nenhum arquivo em {{path}}. O registro dele está marcado como removido.",
+      "replaced": "Agora há outro arquivo em {{path}}, com registro próprio. A seleção e os resultados de tarefas do arquivo antigo ficam com o registro antigo.",
+      "unchanged": "Nenhuma alteração encontrada em {{path}}.",
+      "replacedUnreadable": "Agora há outro arquivo em {{path}}, mas não foi possível lê-lo. A seleção e os resultados de tarefas do arquivo antigo ficam com o registro antigo.",
+      "unreadable": "Não foi possível ler {{path}}. Verifique o arquivo e escaneie de novo."
+    }
+  },
   "player": {
     "mini": "Tocando agora",
     "play": "Reproduzir {{name}}",

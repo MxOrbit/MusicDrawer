@@ -11,13 +11,16 @@ use axum::{
     response::sse::{Event, KeepAlive},
     routing::{get, post},
 };
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
-    application::Application,
+    application::{Application, FileScanError},
     domain::{
-        inventory::{FileFilter, FileRecord, InventoryChange, SelectionReview, TagFilter},
+        inventory::{
+            FileFilter, FileRecord, FileScanResult, InventoryChange, SelectionReview, TagFilter,
+        },
         jobs::ItemStatus,
     },
 };
@@ -29,7 +32,39 @@ pub(super) fn routes() -> Router<Application> {
         .route("/library/files", get(files))
         .route("/library/records", post(records))
         .route("/library/selection", post(selection))
+        .route("/library/scan-file", post(scan_file))
         .route("/library/events", get(events))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScanFileRequest {
+    /// Path of the music file relative to the configured music root.
+    path: String,
+}
+
+/// Scan a single file synchronously and return its current inventory state.
+#[utoipa::path(post, path="/api/library/scan-file", request_body=ScanFileRequest, responses(
+    (status=200, body=FileScanResult), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn scan_file(
+    State(app): State<Application>,
+    request: Result<Json<ScanFileRequest>, JsonRejection>,
+) -> Result<Json<FileScanResult>, ApiError> {
+    let Json(request) = request.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
+    app.scan_file(request.path)
+        .boxed()
+        .await
+        .map(Json)
+        .map_err(|error| match error.downcast_ref::<FileScanError>() {
+            Some(FileScanError::Invalid) => ApiError(StatusCode::BAD_REQUEST, "invalid_query"),
+            Some(FileScanError::Unavailable) => {
+                ApiError(StatusCode::NOT_FOUND, "viewer_file_unavailable")
+            }
+            Some(FileScanError::Busy) => ApiError(StatusCode::CONFLICT, "file_busy"),
+            Some(FileScanError::Changed) => ApiError(StatusCode::CONFLICT, "source_file_changed"),
+            None => internal(error),
+        })
 }
 
 #[derive(Default, Deserialize, IntoParams, ToSchema)]
