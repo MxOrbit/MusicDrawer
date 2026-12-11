@@ -33,6 +33,7 @@ use crate::infrastructure::filesystem::{
 };
 
 mod manual;
+mod mpeg;
 pub(super) use manual::cover as supported_cover;
 pub(crate) use manual::{
     EditPrecondition, inspect_edit_precondition, inspect_inventory_edit, plan_inventory_edit,
@@ -156,16 +157,21 @@ pub(super) fn parse(file: &File, path: &str) -> Result<TaggedFile> {
             .is_some_and(|kind| supported_types(Path::new(path)).contains(&kind)),
         "unsupported music format"
     );
+    if probe.file_type() == Some(FileType::Mpeg) {
+        return Ok(mpeg::read_strict(probe.into_inner())?.into());
+    }
     Ok(probe.read()?)
 }
 
 fn read_id3(file: &File, container: FileType) -> Result<Id3v2Tag> {
-    let mut file = file;
-    file.rewind()?;
-    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
     Ok(match container {
-        FileType::Mpeg => lofty::mpeg::MpegFile::read_from(&mut file, options)?.remove_id3v2(),
-        FileType::Wav => lofty::iff::wav::WavFile::read_from(&mut file, options)?.remove_id3v2(),
+        FileType::Mpeg => mpeg::read_strict(BufReader::new(file))?.remove_id3v2(),
+        FileType::Wav => {
+            let mut file = file;
+            file.rewind()?;
+            let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+            lofty::iff::wav::WavFile::read_from(&mut file, options)?.remove_id3v2()
+        }
         _ => anyhow::bail!("unexpected ID3 container"),
     }
     .unwrap_or_default())

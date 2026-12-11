@@ -22,6 +22,43 @@ fn file_identity(path: &Path) -> Result<String> {
 }
 
 #[test]
+fn mp3_edit_ignores_invalid_legacy_year_and_preserves_the_footer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = "audio.mp3";
+    let disk_path = root.join(path);
+    let (mut data, _) = fixture(path);
+    let mut footer = [0; 128];
+    footer[..3].copy_from_slice(b"TAG");
+    footer[93..97].copy_from_slice(b"2\xff 7");
+    footer[97..108].copy_from_slice(b"Old comment");
+    data.extend(footer);
+    disk::write(&disk_path, &data)?;
+
+    let mut tag = Id3v2Tag::new();
+    tag.set_title("Original title".into());
+    tag.insert_user_text("Custom credit".into(), "Preserved".into());
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    assert_eq!(inspect_edit(&root, path)?.tags.date, None);
+
+    let patch = TagPatch {
+        set: EditableTags {
+            date: Some("2025-10-31".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(edit(&root, path, patch)?.status, ItemStatus::Updated);
+    let after = inspect_edit(&root, path)?;
+    assert_eq!(after.tags.title.as_deref(), Some("Original title"));
+    assert_eq!(after.tags.date.as_deref(), Some("2025-10-31"));
+    let native = read_id3(&File::open(&disk_path)?, FileType::Mpeg)?;
+    assert_eq!(native.get_user_text("Custom credit"), Some("Preserved"));
+    assert!(disk::read(disk_path)?.ends_with(&data));
+    Ok(())
+}
+
+#[test]
 fn wav_edit_preserves_omitted_native_frames_and_sidecar_then_clears_lyrics_and_ids() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

@@ -123,6 +123,25 @@ fn fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
+fn an_invalid_id3v1_year_does_not_hide_an_invalid_id3v2_frame() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let (frames, _) = fixture("audio.mp3");
+    let mut footer = [0; 128];
+    footer[..3].copy_from_slice(b"TAG");
+    // ID3v2.4 title frame with an invalid encoding byte.
+    let mut data = b"ID3\x04\0\0\0\0\0\x0cTIT2\0\0\0\x02\0\0\xffx".to_vec();
+    data.extend(frames);
+    data.extend(footer);
+    disk::write(file.path(), data)?;
+    let result = parse(file.as_file(), "audio.mp3");
+    let Err(error) = result else {
+        panic!("the malformed ID3v2 frame must still fail strict parsing");
+    };
+    assert!(error.to_string().contains("invalid encoding"), "{error:#}");
+    Ok(())
+}
+
+#[test]
 fn encoded_frames_survive_tagging_and_all_fields_roundtrip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

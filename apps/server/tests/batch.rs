@@ -748,5 +748,8 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
 #[path = "batch/cooldown.rs"]
 mod cooldown;
 
+#[path = "batch/id3v1_year.rs"]
+mod id3v1_year;
+
 #[path = "batch/tag_lookup.rs"]
 mod tag_lookup;
