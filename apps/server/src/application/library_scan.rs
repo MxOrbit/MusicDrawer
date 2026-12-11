@@ -1,0 +1,539 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result};
+use futures_util::FutureExt;
+use tokio::{sync::mpsc, task::spawn_blocking};
+
+use super::{
+    Application,
+    queue::{check_cancelled, interruptible},
+    root_key,
+    telemetry::Stage,
+};
+use crate::{
+    domain::{
+        inventory::{
+            FileVersion, InventoryInput, InventoryObservation, ObservationChange, Publish,
+        },
+        jobs::{ItemStatus, Job, JobItem},
+        media::Media,
+    },
+    infrastructure::discovery::{
+        Absence, AudioStamp, DirectoryStamp, FileObservation, ScanEvent, ScanPath, ScanRoot,
+        in_scope,
+    },
+};
+
+const PAGE_SIZE: u32 = 128;
+const RECHECK_ATTEMPTS: usize = 3;
+
+struct Scan<'a> {
+    app: &'a Application,
+    job: &'a Job,
+    key: &'a str,
+    root: Arc<ScanRoot>,
+    exclusions: Vec<String>,
+}
+
+#[derive(Default)]
+struct Coverage {
+    directories: HashMap<String, DirectoryStamp>,
+    missing: HashMap<String, Absence>,
+    blocked: HashSet<String>,
+    observed: HashSet<String>,
+}
+
+struct MoveEvidence {
+    source: String,
+    prior: FileVersion,
+    absence: Absence,
+}
+
+enum FileRead {
+    Read(AudioStamp, Box<Media>, FileObservation),
+    Failed(Option<AudioStamp>),
+}
+
+impl Application {
+    /// A sealed watch batch uses exact path hints. A directory scan recursively
+    /// establishes its own coverage. The queue owns terminal state and import
+    /// promotion after this scanner returns successfully.
+    pub(super) async fn run_library_scan(
+        &self,
+        job: &Job,
+        candidates: Option<&[String]>,
+    ) -> Result<()> {
+        check_cancelled()?;
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("library scan missing music root")?;
+        let path = self.root.clone();
+        let expected = key.clone();
+        let root = interruptible(spawn_blocking(move || {
+            let root = ScanRoot::open(&path)?;
+            anyhow::ensure!(root_key(&path)? == expected, "music root changed");
+            root.recheck()?;
+            Ok::<_, anyhow::Error>(Arc::new(root))
+        }))
+        .await???;
+
+        let scan = Scan {
+            app: self,
+            job,
+            key: &key,
+            root,
+            exclusions: self.source_exclusions(job, &key).await?,
+        };
+        scan.run(candidates).boxed().await
+    }
+}
+
+impl Scan<'_> {
+    async fn run(&self, candidates: Option<&[String]>) -> Result<()> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let directory = self.job.directory.clone();
+        let candidates = candidates.map(<[String]>::to_vec);
+        let targeted = candidates.is_some();
+        let exclusions = self.exclusions.clone();
+        let root = self.root.clone();
+        let walker = spawn_blocking(move || {
+            root.walk(
+                &directory,
+                candidates.as_deref(),
+                &exclusions,
+                |event| tx.blocking_send(event).is_ok(),
+                || !tx.is_closed(),
+            );
+        });
+
+        let mut coverage = Coverage {
+            blocked: self.exclusions.iter().cloned().collect(),
+            ..Coverage::default()
+        };
+        while let Some(event) = interruptible(rx.recv()).await? {
+            match event {
+                ScanEvent::Audio(path) => {
+                    if coverage.observed.insert(path.clone()) {
+                        self.file(&path).boxed().await?;
+                    }
+                }
+                ScanEvent::Covered(path, stamp) => {
+                    coverage.directories.insert(path, stamp);
+                }
+                ScanEvent::Missing(path, proof) => {
+                    coverage.missing.insert(path, proof);
+                }
+                ScanEvent::Excluded(path) => {
+                    coverage.blocked.insert(path);
+                }
+                ScanEvent::Problem(path) => {
+                    if coverage.blocked.insert(path.clone()) && !coverage.observed.contains(&path) {
+                        self.put_read_problem(&path, "discovery_failed")
+                            .boxed()
+                            .await?;
+                    }
+                }
+            }
+        }
+        walker.await.context("joining library directory walk")?;
+        check_cancelled()?;
+        self.sweep(&coverage, targeted).boxed().await
+    }
+
+    async fn file(&self, path: &str) -> Result<()> {
+        let track = self.app.telemetry.track(&self.job.id, path);
+        track.start().await?;
+        for _ in 0..RECHECK_ATTEMPTS {
+            check_cancelled()?;
+            let expected = self.app.store.inventory_path(self.key, path).await?;
+            let root = self.root.clone();
+            let selected = path.to_owned();
+            let read = interruptible(track.stage(
+                Stage::Read,
+                spawn_blocking(move || read_file(&root, &selected)),
+            ))
+            .await??;
+            if self.publish_read(path, expected, read).boxed().await? {
+                track.finish().await?;
+                return Ok(());
+            }
+        }
+        self.put_read_problem(path, "source_file_changed")
+            .boxed()
+            .await?;
+        track.finish().await
+    }
+
+    async fn publish_read(
+        &self,
+        path: &str,
+        expected: Option<FileVersion>,
+        read: FileRead,
+    ) -> Result<bool> {
+        // An application move or atomic tag exchange holds this lock until its
+        // receipt and inventory update have committed. Compare-and-swap also
+        // rules out another observation that committed during our media read.
+        let _mutation = interruptible(self.app.mutation.lock()).await?;
+        if self
+            .app
+            .store
+            .inventory_path_pending(self.key, path)
+            .await?
+        {
+            self.put_pending(path).await?;
+            return Ok(true);
+        }
+        let root = self.root.clone();
+        let selected = path.to_owned();
+        let (observation, item, source_version) = match read {
+            FileRead::Read(stamp, media, observed) => {
+                let movement = self
+                    .move_from(path, expected.as_ref(), &stamp, &observed)
+                    .boxed()
+                    .await?;
+                if let Some(found) = &movement
+                    && self
+                        .app
+                        .store
+                        .inventory_path_pending(self.key, &found.source)
+                        .await?
+                {
+                    self.put_pending(path).await?;
+                    return Ok(true);
+                }
+                let verified = interruptible(spawn_blocking(move || {
+                    let tied = root
+                        .observe(&selected, &stamp)
+                        .is_ok_and(|current| current == observed);
+                    let movement = movement.filter(|found| {
+                        matches!(root.exact(&found.source), Ok(ScanPath::Missing(ref current))
+                            if current == &found.absence)
+                    });
+                    tied.then_some((observed, movement))
+                }))
+                .await??;
+                let Some((observed, movement)) = verified else {
+                    return Ok(false);
+                };
+                let version = observed.version.clone();
+                let (change, item) = scan_result(path, observed, *media, movement);
+                (change, item, Some(version))
+            }
+            FileRead::Failed(before) => {
+                let identity = before.as_ref().map(AudioStamp::physical_identity);
+                let stable = interruptible(spawn_blocking(move || {
+                    match (before, root.probe(&selected)) {
+                        (Some(before), Ok(ScanPath::Audio(current))) => before == current,
+                        (None, Ok(ScanPath::Audio(_))) => false,
+                        (None, _) => true,
+                        _ => false,
+                    }
+                }))
+                .await??;
+                if !stable {
+                    return Ok(false);
+                }
+                (
+                    ObservationChange::Unreadable { identity },
+                    JobItem::failed(path.to_owned(), "read_failed"),
+                    None,
+                )
+            }
+        };
+        let observation = InventoryObservation {
+            path: path.to_owned(),
+            expected,
+            change: observation,
+        };
+        check_cancelled()?;
+        let outcome = self
+            .app
+            .store
+            .record_scan_observation(
+                self.key,
+                &self.job.id,
+                &observation,
+                &item,
+                source_version.as_deref(),
+            )
+            .await?;
+        Ok(outcome != Publish::Stale)
+    }
+
+    async fn move_from(
+        &self,
+        path: &str,
+        expected: Option<&FileVersion>,
+        stamp: &AudioStamp,
+        observed: &FileObservation,
+    ) -> Result<Option<MoveEvidence>> {
+        if expected.is_some_and(|entry| entry.identity == observed.identity)
+            || !stamp.unique_for_move()
+        {
+            return Ok(None);
+        }
+        let mut matches = self
+            .app
+            .store
+            .inventory_identity(self.key, &observed.identity)
+            .await?;
+        if matches.len() != 1 {
+            return Ok(None);
+        }
+        let (source, prior) = matches.pop().expect("one indexed identity");
+        if source == path
+            || self
+                .exclusions
+                .iter()
+                .any(|folder| in_scope(folder, &source))
+        {
+            return Ok(None);
+        }
+        let root = self.root.clone();
+        let prior_path = source.clone();
+        let absence = interruptible(spawn_blocking(move || match root.exact(&prior_path) {
+            Ok(ScanPath::Missing(proof)) => Some(proof),
+            _ => None,
+        }))
+        .await??;
+        Ok(absence.map(|absence| MoveEvidence {
+            source,
+            prior,
+            absence,
+        }))
+    }
+
+    async fn put_read_problem(&self, path: &str, reason: &str) -> Result<()> {
+        let _mutation = interruptible(self.app.mutation.lock()).await?;
+        if self
+            .app
+            .store
+            .inventory_path_pending(self.key, path)
+            .await?
+        {
+            return self.put_pending(path).await;
+        }
+        let item = JobItem::failed(path.to_owned(), reason);
+        for _ in 0..RECHECK_ATTEMPTS {
+            let expected = self.app.store.inventory_path(self.key, path).await?;
+            let observation = InventoryObservation {
+                path: path.to_owned(),
+                expected,
+                change: ObservationChange::Unreadable { identity: None },
+            };
+            check_cancelled()?;
+            let result = self
+                .app
+                .store
+                .record_scan_observation(self.key, &self.job.id, &observation, &item, None)
+                .await?;
+            if result != Publish::Stale {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// A checkpoint may still own this path after the writer releases the
+    /// mutex. Leave its identity and first-scan eligibility for reconciliation.
+    async fn put_pending(&self, path: &str) -> Result<()> {
+        check_cancelled()?;
+        let mut item = base_item(path, "", ItemStatus::Skipped);
+        item.reason = Some("file_busy".into());
+        self.app
+            .store
+            .put_file_item(&self.job.id, None, &item)
+            .await
+    }
+
+    async fn sweep(&self, coverage: &Coverage, targeted: bool) -> Result<()> {
+        if !targeted {
+            return self
+                .sweep_folder(&self.job.directory, coverage)
+                .boxed()
+                .await;
+        }
+        let roots = coverage.sweep_roots();
+        for path in roots {
+            check_cancelled()?;
+            if coverage.missing.contains_key(path)
+                && let Some(file) = self.app.store.inventory_path(self.key, path).await?
+            {
+                self.sweep_file(
+                    InventoryInput {
+                        path: path.to_owned(),
+                        file,
+                    },
+                    coverage,
+                )
+                .boxed()
+                .await?;
+            }
+            self.sweep_folder(path, coverage).boxed().await?;
+        }
+        Ok(())
+    }
+
+    async fn sweep_folder(&self, path: &str, coverage: &Coverage) -> Result<()> {
+        let mut after = None;
+        loop {
+            check_cancelled()?;
+            let page = self
+                .app
+                .store
+                .inventory_descendants(self.key, path, true, after.as_deref(), PAGE_SIZE)
+                .await?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            after = page.last().map(|row| row.path.clone());
+            for row in page {
+                self.sweep_file(row, coverage).boxed().await?;
+            }
+        }
+    }
+
+    async fn sweep_file(&self, row: InventoryInput, coverage: &Coverage) -> Result<()> {
+        check_cancelled()?;
+        if coverage.observed.contains(&row.path)
+            || parents(&row.path).any(|p| coverage.blocked.contains(p))
+        {
+            return Ok(());
+        }
+        let path = row.path;
+        let root = self.root.clone();
+        let selected = path.clone();
+        let _mutation = interruptible(self.app.mutation.lock()).await?;
+        if self
+            .app
+            .store
+            .inventory_path_pending(self.key, &path)
+            .await?
+        {
+            return self.put_pending(&path).await;
+        }
+        let checked = interruptible(spawn_blocking(move || root.exact(&selected))).await??;
+        let proof = match checked {
+            Ok(ScanPath::Missing(proof)) => proof,
+            Err(error) => {
+                // An unscanned or inaccessible sibling may not have produced
+                // an audio event. Keep its old inventory row either way.
+                tracing::debug!(job = %self.job.id, %path, %error, "could not confirm absence");
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        if !coverage.covers_absence(&path, &proof) || !proof.stamp.on_device(&row.file.identity) {
+            return Ok(());
+        }
+        let observation = InventoryObservation {
+            path: path.clone(),
+            expected: Some(row.file),
+            change: ObservationChange::Missing,
+        };
+        let mut item = base_item(&path, "", ItemStatus::Updated);
+        item.reason = Some("file_removed".into());
+        check_cancelled()?;
+        self.app
+            .store
+            .record_scan_observation(self.key, &self.job.id, &observation, &item, None)
+            .await?;
+        Ok(())
+    }
+}
+
+impl Coverage {
+    fn sweep_roots(&self) -> Vec<&str> {
+        let mut roots = self
+            .directories
+            .keys()
+            .chain(self.missing.keys())
+            .map(String::as_str)
+            .filter(|path| {
+                !parents(path)
+                    .skip(1)
+                    .any(|p| self.directories.contains_key(p) || self.missing.contains_key(p))
+            })
+            .collect::<Vec<_>>();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
+    }
+
+    fn covers_absence(&self, path: &str, proof: &Absence) -> bool {
+        self.directories.get(&proof.directory) == Some(&proof.stamp)
+            || parents(path).any(|p| self.missing.get(p) == Some(proof))
+    }
+}
+
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |path| {
+        path.rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .or_else(|| (!path.is_empty()).then_some(""))
+    })
+}
+
+fn read_file(root: &ScanRoot, path: &str) -> FileRead {
+    match root.probe(path) {
+        Ok(ScanPath::Audio(stamp)) => match root.read(path, &stamp) {
+            Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
+            Err(error) => {
+                tracing::debug!(%path, %error, "could not read scan audio");
+                FileRead::Failed(Some(stamp))
+            }
+        },
+        Ok(_) => FileRead::Failed(None),
+        Err(error) => {
+            tracing::debug!(%path, %error, "could not verify scan audio");
+            FileRead::Failed(None)
+        }
+    }
+}
+
+fn scan_result(
+    path: &str,
+    observed: FileObservation,
+    media: Media,
+    movement: Option<MoveEvidence>,
+) -> (ObservationChange, JobItem) {
+    let FileObservation { identity, version } = observed;
+    match movement {
+        Some(found) => (
+            ObservationChange::Move {
+                source: found.source.clone(),
+                prior: found.prior,
+                identity,
+                version,
+                media,
+            },
+            base_item(&found.source, path, ItemStatus::Updated),
+        ),
+        None => (
+            ObservationChange::Read {
+                identity,
+                version,
+                media,
+            },
+            base_item(path, path, ItemStatus::Unchanged),
+        ),
+    }
+}
+
+fn base_item(path: &str, actual_path: &str, status: ItemStatus) -> JobItem {
+    JobItem {
+        path: path.to_owned(),
+        actual_path: actual_path.to_owned(),
+        status,
+        reason: None,
+        missing: Vec::new(),
+        updated_fields: Vec::new(),
+        links: Vec::new(),
+        media: None,
+    }
+}

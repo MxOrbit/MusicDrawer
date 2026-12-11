@@ -1,0 +1,45 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-sm);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+}
+
+.summary {
+  margin: 0;
+  font-weight: 600;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1.2fr) auto;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  height: 100%;
+  padding: 0 var(--mantine-spacing-sm);
+}
+
+@media (max-width: 48em) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+.cell {
+  min-width: 0;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 6.5rem;
+}

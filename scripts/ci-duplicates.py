@@ -77,7 +77,7 @@ def verify(base_url):
             raise AssertionError(job)
         sleep(0.2)
 
-    items = request(job_path + "/items")
+    items = [row["result"] for row in request(job_path + "/items?include_unchanged=true")]
     assert {item["path"] for item in items} == {
         "original.wav", "transcode.m4a", "different-ending.wav", "unrelated.wav",
     }, items

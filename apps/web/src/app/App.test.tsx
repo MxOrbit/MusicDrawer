@@ -1,75 +1,374 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/errors';
-import { createApi, MAX_ITEMS_PER_REQUEST } from '../api/client';
-import { FilesPanel } from '../features/jobs/FilesPanel';
+import { forgetEditorDrafts } from '../features/console/editor';
+import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions, TAGGING_CATALOGS_STORAGE_KEY } from '../features/tagging/options';
-import { createFakeApi, makeItem, makeJob } from '../test/fakeApi';
+import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
 
-function renderApp(path: string, state: Parameters<typeof createFakeApi>[0]) {
+type User = ReturnType<typeof userEvent.setup>;
+
+function renderApp(path: string, state: Partial<FakeApiState> = {}, store = new ViewStore(null)) {
   window.history.replaceState(null, '', path);
-  const fake = createFakeApi(state);
-  render(
-    <Providers api={fake.api}>
-      <App />
-    </Providers>,
+  const fake = createFakeApi({ jobs: [], items: {}, ...state });
+  const view = render(
+    <ViewStoreContext.Provider value={store}>
+      <Providers api={fake.api}>
+        <App />
+      </Providers>
+    </ViewStoreContext.Provider>,
   );
-  return fake;
+  return { ...fake, store, ...view };
 }
 
-describe('batch workflow', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
+const writeText = vi.fn<(text: string) => Promise<void>>();
+
+function stubClipboard() {
+  writeText.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+}
+
+/**
+ * Opens the Run menu and picks a job kind. Mantine shows the dropdown after a transition, and jsdom may
+ * still report it as hidden, so the item is found by role without the visibility check.
+ */
+async function runMenu(user: User, kind: string) {
+  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('menuitem', { name: kind, hidden: true }));
+}
+
+/**
+ * Clicks an action of the selection bar. jsdom measures every button as 0 px wide, so the bar moves all
+ * actions but the pinned ones into "More". The helper opens that menu when the action is not in the bar.
+ */
+async function pillAction(user: User, name: string) {
+  const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
+  const direct = within(bar).queryByRole('button', { name });
+  if (direct !== null) {
+    await user.click(direct);
+    return;
+  }
+  await user.click(within(bar).getByRole('button', { name: 'More' }));
+  const entry = await screen.findByRole('menuitem', { name, hidden: true });
+  await user.click(entry);
+}
+
+function inspector() {
+  return screen.getByRole('complementary', { name: 'Inspector' });
+}
+
+const library = (count: number) => Array.from({ length: count }, (_, index) => makeFile(index + 1));
+
+describe('library', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('lists the files of the current folder and counts the matches', async () => {
+    renderApp('/', { files: library(3) });
+    expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
+    expect(await screen.findByText('3 files')).toBeInTheDocument();
   });
 
-  it('selects every missing-tag file across pages and copies their actual paths', async () => {
+  it('explains a folder that was never scanned and starts the first scan from the list', async () => {
     const user = userEvent.setup();
-    const count = MAX_ITEMS_PER_REQUEST + 1;
-    const missing = Array.from({ length: count }, (_, i) => makeItem(i, { actual_path: `Library/${i}.flac` }));
-    const other = makeItem(count, { status: 'unchanged', reason: null, missing: [] });
-    const job = makeJob({ kind: 'rename', skipped: count, unchanged: 1, missing_tags: count });
-    const { api, itemRequests } = createFakeApi({ jobs: [job], items: { [job.id]: [...missing, other] } });
-    const client = createApi();
-    client.listJobItems = api.listJobItems;
-    window.history.replaceState(null, '', '/?job=job-1');
-    render(
-      <Providers api={{ ...api, fetchAllJobItems: client.fetchAllJobItems }}>
-        <FilesPanel job={job} onJobCreated={vi.fn()} onEditFiles={vi.fn()} />
-      </Providers>,
-    );
-    await user.click(screen.getByText(`Select all ${count} files missing tags`));
-    expect(await screen.findByText(`${count} files selected`)).toBeInTheDocument();
-    const pages = itemRequests.filter((request) => request.limit === MAX_ITEMS_PER_REQUEST && request.reason === 'missing_tags');
-    expect(pages.map((request) => request.offset)).toEqual([0, MAX_ITEMS_PER_REQUEST]);
-    expect(new URLSearchParams(window.location.search).get('reason')).toBe('missing_tags');
+    const { created } = renderApp('/?dir=Jazz', { directories: { '': ['Jazz'] } });
 
-    await user.click(screen.getByText('Copy selected paths'));
-    expect((await navigator.clipboard.readText()).split('\n')).toEqual(missing.map((item) => item.actual_path));
-  }, 15_000);
+    expect(await screen.findByText('No files are recorded for /Jazz yet.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Scan this folder' }));
 
-  it('copies all matching paths for a filter without selecting', async () => {
-    const user = userEvent.setup();
-    const items = [
-      makeItem(1, { status: 'updated', reason: null, missing: [], path: 'a/old.flac', actual_path: 'a/new.flac' }),
-      makeItem(2),
-    ];
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    renderApp('/?job=job-1', { jobs: [makeJob({ kind: 'rename', updated: 1, skipped: 1, missing_tags: 1 })], items: { 'job-1': items } });
-
-    await user.click(await screen.findByRole('button', { name: 'Copy paths of all matching files' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('a/new.flac\nInbox/track-0002.flac'));
-    expect(await screen.findByText('Copied 2 paths.')).toBeInTheDocument();
+    await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Jazz' }]));
+    expect(await screen.findByRole('link', { name: /Library scan/ })).toHaveAttribute('href', '/jobs/job-1');
+    expect(await screen.findByText('Library scan running · the list updates as files are checked')).toBeInTheDocument();
   });
 
-  it('starts a rename job with the configured templates', async () => {
+  it('shows a different message when filters match nothing', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {} });
+    renderApp('/', { files: library(2) });
+    await screen.findByText('2 files');
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Filename rename');
+    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'zzz');
+    expect(await screen.findByText('No files match these filters.')).toBeInTheDocument();
+    expect(screen.queryByText(/No files are recorded/)).not.toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]!);
+    expect(await screen.findByText('2 files')).toBeInTheDocument();
+  });
+
+  it('keeps showing the previous rows while a search loads and sends the literal text', async () => {
+    const user = userEvent.setup();
+    const { libraryRequests } = renderApp('/', { files: [makeFile(1, { path: 'Inbox/live & 50%.flac' }), makeFile(2)] });
+    await screen.findByText('2 files');
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), '  live & 50%  ');
+    expect(await screen.findByText('1 file')).toBeInTheDocument();
+    expect(libraryRequests.at(-1)?.query.q).toBe('live & 50%');
+    expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument();
+  });
+
+  it('filters by tag values and names them as current values', async () => {
+    const user = userEvent.setup();
+    const { libraryRequests } = renderApp('/', {
+      files: [
+        makeFile(1, { media: { title: 'A', album: 'Blue Train', artist: 'John', track: 1, has_cover: false } }),
+        makeFile(2, { media: { title: 'B', album: 'Giant Steps', artist: 'John', track: 2, has_cover: false } }),
+      ],
+    });
+    await screen.findByText('2 files');
+
+    await user.click(screen.getByRole('button', { name: 'Tag filters' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Tag filters', hidden: true });
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Field', hidden: true }), { target: { value: 'album' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Value of Album', hidden: true }), { target: { value: 'Blue Train' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Apply', hidden: true }));
+
+    expect(await screen.findByText('1 file')).toBeInTheDocument();
+    expect(screen.getByText('Album = Blue Train')).toBeInTheDocument();
+    expect(libraryRequests.at(-1)?.query.conditions).toEqual([{ field: 'album', value: 'Blue Train' }]);
+  });
+
+  it('opens folder automation inside the shell with the queue still in the sidebar', async () => {
+    renderApp('/automation', { jobs: [makeJob({ kind: 'rename', status: 'running' })] });
+    expect(await screen.findByRole('heading', { level: 2, name: 'Folder Automation' })).toBeInTheDocument();
+    expect(await within(await screen.findByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Filename rename/ })).toBeInTheDocument();
+  });
+});
+
+describe('job results', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('shows the current file first and what the run recorded beside it', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', updated: 1 })],
+      items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/01.flac', actual_path: 'Inbox/01 - Automatic.flac' })] },
+    });
+
+    expect(await screen.findByRole('button', { name: 'View 01 - Automatic.flac' })).toBeInTheDocument();
+    expect(screen.getByText('Was 01.flac')).toBeInTheDocument();
+    expect(screen.getAllByText('This run').length).toBeGreaterThan(0);
+  });
+
+  it('shows archive moves as old and new folders', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_tracks', directory: 'Inbox', updated: 1 })],
+      items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' })] },
+    });
+
+    const row = (await screen.findByRole('button', { name: 'View a.flac' })).closest('[data-variant]') as HTMLElement;
+    expect(within(row).getByText('Old folder')).toBeInTheDocument();
+    expect(within(row).getByText('/Inbox')).toBeInTheDocument();
+    expect(within(row).getByText('New folder')).toBeInTheDocument();
+    expect(within(row).getByText('/Archive/Artist A')).toBeInTheDocument();
+    expect(within(row).getByText('Moved')).toBeInTheDocument();
+  });
+
+  it('labels unknown reasons generically and copies the recorded path when the file has no current location', async () => {
+    const user = userEvent.setup();
+    stubClipboard();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', failed: 1 })],
+      items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, { status: 'failed', reason: 'future_reason', missing: [], path: 'Inbox/track-0001.flac', actual_path: '' })] },
+    });
+
+    expect(await screen.findByText('Other reason (future_reason)')).toBeInTheDocument();
+    expect(screen.queryByText('Renamed to')).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Copy path of track-0001.flac' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Inbox/track-0001.flac'));
+  });
+
+  it('hides normal results by default and shows them under all results', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', skipped: 1, unchanged: 1 })],
+      items: {
+        'job-1': [
+          makeItem(1, { reason: 'no_match', missing: [] }),
+          makeItem(2, { status: 'unchanged', reason: null, missing: [] }),
+        ],
+      },
+    });
+
+    expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.includeUnchanged).toBeUndefined();
+
+    await user.click(screen.getByRole('radio', { name: /All results/ }));
+    expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.includeUnchanged).toBe(true);
+  });
+
+  it('offers only the outcome filters that fit the job kind', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', unchanged: 1 })], items: { 'job-1': [] } });
+
+    const filter = await screen.findByRole('combobox', { name: 'Filter by change' });
+    expect(within(filter).getByRole('option', { name: 'Can’t read' })).toBeInTheDocument();
+    expect(within(filter).queryByRole('option', { name: 'Missing tags' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Filter by reason' })).not.toBeInTheDocument();
+    await user.selectOptions(filter, 'Removed');
+    expect(filter).toHaveValue('change:removed');
+  });
+
+  it('sends the chosen reason to the server and keeps the list on screen while it loads', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', skipped: 3, missing_tags: 1 })],
+      items: {
+        'job-1': [
+          makeItem(1),
+          makeItem(2, { reason: 'destination_exists', missing: [] }),
+          makeItem(3, { reason: 'destination_exists', missing: [] }),
+        ],
+      },
+    });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), 'Destination exists');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query).toMatchObject({ reason: 'destination_exists', includeUnchanged: true });
+  });
+
+  it('searches the results of a job by the current title and by the recorded path', async () => {
+    const user = userEvent.setup();
+    const files = [makeFile(1, { media: { title: 'Intro', artist: 'Band', has_cover: false } }), makeFile(2, { media: { title: 'Outro', artist: 'Band', has_cover: false } })];
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', updated: 2 })],
+      files,
+      items: { 'job-1': files.map((file, index) => makeJobFile(index + 1, { current: file }, { status: 'updated', reason: null, missing: [] })) },
+    });
+
+    await screen.findByText('Intro');
+    await user.type(screen.getByRole('searchbox', { name: 'Search job files' }), 'outro');
+    await waitFor(() => expect(screen.queryByText('Intro')).not.toBeInTheDocument());
+    expect(screen.getByText('Outro')).toBeInTheDocument();
+  });
+
+  it('keeps the queue in the sidebar while a job is open and marks the open job', async () => {
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 1 }), makeJob({ id: 'job-2', kind: 'tag', status: 'queued' })], items: { 'job-1': [makeItem(1)] } });
+
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    expect(await within(queue).findByRole('link', { name: /Filename rename/ })).toHaveAttribute('aria-current', 'page');
+    expect(within(queue).getByRole('link', { name: /Tag files/ })).not.toHaveAttribute('aria-current');
+  });
+});
+
+describe('selection', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('selects every matching file across pages by ID and copies the paths in order', async () => {
+    const user = userEvent.setup();
+    stubClipboard();
+    const files = library(650);
+    const store = new ViewStore(null);
+    store.update('console', { selected: ['file-1'] });
+    const { selectionRequests, lookupRequests } = renderApp('/', { files }, store);
+
+    await user.click(await screen.findByRole('button', { name: 'Select all 650 selectable matches' }, { timeout: 5000 }));
+    expect(await screen.findByText('650 files selected')).toBeInTheDocument();
+    expect(selectionRequests.some((request) => request.selectedIds === undefined)).toBe(true);
+
+    await pillAction(user, 'Copy paths');
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0]?.[0].split('\n')).toEqual(files.map((file) => file.path));
+    expect(lookupRequests.flat()).toHaveLength(650);
+  }, 20_000);
+
+  it('keeps the selection when the filters hide files and says how many are hidden', async () => {
+    const user = userEvent.setup();
+    const { selectionRequests } = renderApp('/', {
+      files: [makeFile(1, { path: 'Inbox/alpha.flac' }), makeFile(2, { path: 'Inbox/beta.flac' }), makeFile(3, { path: 'Inbox/gamma.flac' })],
+    });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select alpha.flac' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select beta.flac' }));
+    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'gamma');
+
+    expect(await screen.findByRole('button', { name: '2 hidden by filters' })).toBeInTheDocument();
+    expect(screen.getByText('2 files selected')).toBeInTheDocument();
+    expect(selectionRequests.at(-1)?.selectedIds).toEqual(['file-1', 'file-2']);
+
+    await user.click(screen.getByRole('button', { name: '2 hidden by filters' }));
+    expect(await screen.findByRole('button', { name: 'View alpha.flac' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View gamma.flac' })).not.toBeInTheDocument();
+  });
+
+  it('removes selected files that no longer exist', async () => {
+    const user = userEvent.setup();
+    const store = new ViewStore(null);
+    store.update('console', { selected: ['file-1', 'file-gone'] });
+    renderApp('/', { files: library(2) }, store);
+
+    expect(await screen.findByText('1 no longer available')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Remove them' }));
+    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('1 no longer available')).not.toBeInTheDocument());
+  });
+
+  it('restores the folder, the search and the selection after a visit to a job', async () => {
+    const user = userEvent.setup();
+    const { store } = renderApp('/?dir=Inbox', {
+      jobs: [makeJob({ kind: 'rename', updated: 1 })],
+      files: library(3),
+      items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
+    });
+
+    await user.type(await screen.findByRole('searchbox', { name: 'Search filenames or paths' }), 'track');
+    await waitFor(() => expect(store.read('console').search).toBe('track'));
+    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0002.flac' }));
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    await user.click(await within(queue).findByRole('link', { name: /Filename rename/ }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Filename rename' })).toBeInTheDocument();
+
+    await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
+    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Search filenames or paths' })).toHaveValue('track');
+    expect(screen.getByRole('checkbox', { name: 'Select track-0002.flac' })).toBeChecked();
+  });
+
+  it('keeps the selection of each job apart from the library', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', skipped: 2 })],
+      files: library(2),
+      items: { 'job-1': [makeItem(1), makeItem(2)] },
+    });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
+    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
+    expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
+    expect(screen.queryByText('1 file selected')).not.toBeInTheDocument();
+  });
+
+  it('does not let a file that was deleted or replaced be selected', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', failed: 2 })],
+      items: {
+        'job-1': [
+          makeJobFile(1, { current: makeFile(1, { availability: 'removed' }) }, { status: 'failed', reason: 'rename_failed', missing: [] }),
+          makeJobFile(2, { current: makeFile(2, { availability: 'replaced' }) }, { status: 'failed', reason: 'rename_failed', missing: [] }),
+        ],
+      },
+    });
+
+    expect(await screen.findByRole('checkbox', { name: 'track-0001.flac is no longer available' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'track-0002.flac is no longer available' })).toBeDisabled();
+    expect(screen.getByText('Deleted')).toBeInTheDocument();
+    expect(screen.getByText('Replaced')).toBeInTheDocument();
+  });
+});
+
+describe('jobs started from the inspector', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('starts a rename job on the current folder with the configured templates', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/?dir=Inbox', { files: library(1) });
+
+    await runMenu(user, 'Filename rename');
+    expect(within(inspector()).getByRole('heading', { level: 2, name: 'Rename files' })).toBeInTheDocument();
+    expect(within(inspector()).getByText('Folder /Inbox')).toBeInTheDocument();
     const album = screen.getByRole('textbox', { name: 'Files with album tags' });
     await user.clear(album);
     await user.type(album, '{{track} {{title}');
@@ -77,493 +376,481 @@ describe('batch workflow', () => {
 
     await waitFor(() =>
       expect(created).toEqual([
-        { kind: 'rename', directory: '', options: { album_template: '{track} {title}', loose_template: '{artist} - {title}' } },
+        { kind: 'rename', directory: 'Inbox', options: { album_template: '{track} {title}', loose_template: '{artist} - {title}' } },
       ]),
     );
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Filename rename' })).toHaveFocus());
-    await user.click(screen.getByRole('button', { name: /Job queue/ }));
-    const queue = await screen.findByRole('dialog', { name: 'Job queue' });
-    expect(within(queue).getByText('Filename rename')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    expect(within(queue).getByRole('link', { name: /Filename rename/ })).toBeInTheDocument();
+    expect(screen.getByText('Filename rename job started')).toBeInTheDocument();
   });
 
   it('blocks a rename with an invalid template', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {} });
+    const { created } = renderApp('/');
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Filename rename');
-    const loose = screen.getByRole('textbox', { name: 'Files without album tags' });
+    await runMenu(user, 'Filename rename');
+    const loose = await screen.findByRole('textbox', { name: 'Files without album tags' });
     await user.clear(loose);
     await user.type(loose, 'no fields');
     await user.click(screen.getByRole('button', { name: 'Start renaming' }));
 
     expect(await screen.findByText('Use at least one field such as {title}.')).toBeInTheDocument();
     expect(created).toEqual([]);
+    expect(screen.getByRole('complementary', { name: 'Inspector' })).toBeInTheDocument();
   });
 
-  it('browses server directories to choose a folder', async () => {
+  it('browses server directories to choose another folder for the job', async () => {
     const user = userEvent.setup();
-    renderApp('/', {
-      jobs: [],
-      items: {},
-      directories: { '': ['Albums', 'Inbox'], Inbox: ['Inbox/2026'] },
-    });
+    renderApp('/', { directories: { '': ['Albums', 'Inbox'], Inbox: ['Inbox/2026'] } });
 
+    await runMenu(user, 'Filename rename');
     await user.click(await screen.findByRole('button', { name: 'Browse…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose a folder' });
     await user.click(await within(dialog).findByRole('button', { name: 'Open Inbox' }));
+    expect(within(dialog).getByRole('textbox', { name: 'Filter folders' })).toHaveFocus();
     await user.click(await within(dialog).findByRole('button', { name: 'Use Inbox' }));
 
     expect(await screen.findByDisplayValue('/Inbox')).toBeInTheDocument();
   });
 
-  it('keeps keyboard focus in the folder picker after opening a folder', async () => {
+  it('keeps the panel open and shows why when the server refuses the job', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [], items: {}, directories: { '': ['Inbox'], Inbox: ['Inbox/2026'] } });
+    renderApp('/', { createFailure: new ApiError(400, 'invalid_selection', 'invalid_selection') });
 
-    await user.click(await screen.findByRole('button', { name: 'Browse…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Choose a folder' });
-    await user.click(await within(dialog).findByRole('button', { name: 'Open Inbox' }));
+    await runMenu(user, 'Tag files');
+    await user.click(await screen.findByRole('button', { name: 'Start tagging' }));
 
-    expect(await within(dialog).findByRole('button', { name: 'Open 2026' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('textbox', { name: 'Filter folders' })).toHaveFocus();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The job could not be started (The selection is not valid. Select files from a finished job and try again.).');
+    expect(screen.getByRole('button', { name: 'Start tagging' })).toBeEnabled();
   });
 
-  it('shows the current file name first and the previous name second', async () => {
-    renderApp('/?job=job-1', {
-      jobs: [makeJob({ kind: 'rename', updated: 1 })],
-      items: {
-        'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/01.flac', actual_path: 'Inbox/01 - Automatic.flac' })],
-      },
-    });
-
-    expect(await screen.findByText('01 - Automatic.flac')).toBeInTheDocument();
-    expect(screen.getByText('Was 01.flac')).toBeInTheDocument();
-  });
-
-  it('offers only relevant outcome filters for each job kind', async () => {
+  it('starts a folder tag job with the chosen match mode and overwrite setting', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', { jobs: [makeJob({ kind: 'scan', unchanged: 1 })], items: { 'job-1': [] } });
+    const { created } = renderApp('/');
 
-    await screen.findByText('Filter by outcome');
-    await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
-    expect(await screen.findByRole('option', { name: 'Could not read file', hidden: true })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Missing tags', hidden: true })).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Destination exists', hidden: true })).not.toBeInTheDocument();
-  });
+    await runMenu(user, 'Tag files');
+    expect(await screen.findByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
+    await user.click(screen.getByRole('radio', { name: 'Relaxed' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
-  it('reports absent metadata and read counts for a scan', async () => {
-    renderApp('/?job=job-1', {
-      jobs: [makeJob({ kind: 'scan', unchanged: 2, failed: 1 })],
-      items: {
-        'job-1': [
-          makeItem(1, { status: 'unchanged', reason: null, missing: [], media: { has_cover: false, title: null, artist: null, album: null, track: null, lyrics_bytes: null } }),
-          makeItem(2, { status: 'unchanged', reason: null, missing: [], media: { has_cover: false, title: 'Song', artist: 'Band', album: null, track: null, lyrics_bytes: null } }),
-          makeItem(3, { status: 'failed', reason: 'read_failed', missing: [], media: null }),
-        ],
-      },
-    });
-
-    expect(await screen.findByText('Files read')).toBeInTheDocument();
-    expect(screen.queryByText('Missing tags')).not.toBeInTheDocument();
-    expect(await screen.findAllByText('No tags or cover found')).toHaveLength(2);
-    expect(screen.getByText('Band — Song')).toBeInTheDocument();
-  });
-
-  it('labels unknown reasons generically and copies the source path when the actual path is blank', async () => {
-    const user = userEvent.setup();
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    renderApp('/?job=job-1', {
-      jobs: [makeJob({ kind: 'rename', failed: 1 })],
-      items: { 'job-1': [makeItem(1, { status: 'failed', reason: 'future_reason', missing: [], actual_path: '' })] },
-    });
-
-    expect(await screen.findByText('Other reason (future_reason)')).toBeInTheDocument();
-    expect(screen.queryByText('Renamed to')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Copy paths of all matching files' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Inbox/track-0001.flac'));
-  });
-
-  it('replaces a prior selection with exactly the missing-tag files', async () => {
-    const user = userEvent.setup();
-    const missing = Array.from({ length: 12 }, (_, index) => makeItem(index));
-    const moved = Array.from({ length: 85 }, (_, index) =>
-      makeItem(100 + index, { status: 'updated', reason: null, missing: [], actual_path: `Library/song-${index}.flac` }),
+    await waitFor(() =>
+      expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { ...defaultTaggingOptions(), match_mode: 'relaxed', overwrite: true } }]),
     );
-    const collisions = Array.from({ length: 3 }, (_, index) => makeItem(200 + index, { reason: 'destination_exists', missing: [] }));
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    renderApp('/?job=job-1&reason=destination_exists', {
-      jobs: [makeJob({ kind: 'rename', updated: 85, skipped: 15, missing_tags: 12 })],
-      items: { 'job-1': [...missing, ...moved, ...collisions] },
-    });
-
-    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0200.flac' }));
-    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Select all 12 files missing tags' }));
-    expect(await screen.findByText('12 files selected')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Copy selected paths' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect((writeText.mock.calls[0]?.[0] as string).split('\n')).toEqual(missing.map((item) => item.path));
   });
 
-  it('disables bulk actions while the job is still writing results', async () => {
-    renderApp('/?job=job-1', {
+  it('tags the selected files by ID, keeps them selected and links to the new job', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, JSON.stringify(['netease', 'musicbrainz']));
+    const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] } });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select track-0003.flac' }));
+    await pillAction(user, 'Tag from sources');
+    expect((await within(inspector()).findAllByText('2 selected files')).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('checkbox', { name: 'Select all fields' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Lyrics' }));
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+    await waitFor(() =>
+      expect(created).toEqual([
+        {
+          kind: 'tag',
+          directory: '',
+          tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'], fields: ['lyrics'] },
+          selection: { mode: 'files', ids: ['file-1', 'file-3'] },
+        },
+      ]),
+    );
+    expect(await screen.findByText('2 files selected')).toBeInTheDocument();
+    const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
+    expect(await within(bar).findByText(/Tag files job started/)).toBeInTheDocument();
+    await user.click(within(bar).getByRole('button', { name: 'View' }));
+    expect(await within(inspector()).findByRole('heading', { level: 2, name: 'Job details' })).toBeInTheDocument();
+  });
+
+  it('says how many selected files the job leaves out because they are gone', async () => {
+    const user = userEvent.setup();
+    const store = new ViewStore(null);
+    store.update('console', { selected: ['file-1', 'file-gone'] });
+    const { created } = renderApp('/', { files: library(2) }, store);
+
+    await screen.findByText('1 no longer available');
+    await pillAction(user, 'Tag from sources');
+    expect((await within(inspector()).findAllByText('1 selected file')).length).toBeGreaterThan(0);
+    expect(within(inspector()).getByText('1 file is no longer available and will be skipped.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+    await waitFor(() => expect(created[0]).toMatchObject({ selection: { mode: 'files', ids: ['file-1'] } }));
+  });
+
+  it('tags every file a finished job could not complete through a server-side reference to that job', async () => {
+    const user = userEvent.setup();
+    const count = 120;
+    const missing = Array.from({ length: count }, (_, index) => makeItem(index));
+    const { created, itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: count, missing_tags: count })],
+      items: { 'job-1': missing },
+    });
+
+    await user.click(await screen.findByRole('button', { name: `Tag all ${count} files missing tags` }));
+    expect(await within(inspector()).findByText(`Tag the ${count} files missing tags in /Inbox.`)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+
+    await waitFor(() =>
+      expect(created).toEqual([
+        { kind: 'tag', directory: 'Inbox', tagging: defaultTaggingOptions(), selection: { mode: 'missing_tags', job_id: 'job-1' } },
+      ]),
+    );
+    expect(itemRequests.every((request) => request.offset < count)).toBe(true);
+  });
+
+  it('offers the missing-tags shortcut only after the job has finished', async () => {
+    renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 2, missing_tags: 2 })],
       items: { 'job-1': [makeItem(1), makeItem(2)] },
     });
 
-    expect(await screen.findByRole('button', { name: 'Select all 2 files missing tags' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Copy paths of all matching files' })).toBeDisabled();
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    expect(screen.queryByRole('button', { name: /files missing tags/ })).not.toBeInTheDocument();
   });
 
-  describe('tagging', () => {
-    it('starts a folder tag job with the chosen match mode and overwrite setting', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/', { jobs: [], items: {} });
+  it('starts an archive job with an explicitly chosen music root destination', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/', { directories: { '': ['Archive'] } });
 
-      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Tag files');
-      expect(screen.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
-      await user.click(screen.getByRole('radio', { name: 'Relaxed' }));
-      await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
-      await user.click(screen.getByRole('button', { name: 'Start tagging' }));
+    await runMenu(user, 'Archive loose tracks');
+    await user.click(await screen.findByRole('button', { name: 'Start archiving' }));
+    expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
+    expect(created).toEqual([]);
 
-      await waitFor(() =>
-        expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { ...defaultTaggingOptions(), match_mode: 'relaxed', overwrite: true } }]),
-      );
-      const summary = await screen.findByRole('region', { name: 'Tag files' });
-      expect(within(summary).getByText('Relaxed')).toBeInTheDocument();
-      expect(within(summary).getByText('Overwritten')).toBeInTheDocument();
-      expect(within(summary).queryByText('Missing tags')).not.toBeInTheDocument();
-    });
+    await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
+    await user.click(await within(dialog).findByRole('button', { name: 'Use this folder' }));
+    expect(screen.getByRole('textbox', { name: /Destination folder/ })).toHaveValue('Music root');
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
 
-    it('tags every missing-tag file through a server-side reference to the job', async () => {
-      const user = userEvent.setup();
-      window.localStorage.setItem(TAGGING_CATALOGS_STORAGE_KEY, JSON.stringify(['netease', 'musicbrainz']));
-      const count = MAX_ITEMS_PER_REQUEST + 1;
-      const missing = Array.from({ length: count }, (_, index) => makeItem(index));
-      const { created, itemRequests } = renderApp('/?job=job-1&reason=destination_exists', {
-        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: count, missing_tags: count })],
-        items: { 'job-1': missing },
-        refinement: { catalogs: ['musicbrainz', 'netease'] },
-      });
-
-      const files = within(await screen.findByRole('region', { name: 'Files' }));
-      expect(await files.findByText('No files match this filter.')).toBeInTheDocument();
-      await user.click(files.getByRole('button', { name: `Tag all ${count} files missing tags` }));
-      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      expect(within(dialog).getByText(`Tag the ${count} files missing tags in /Inbox.`)).toBeInTheDocument();
-      expect(within(dialog).getByRole('checkbox', { name: 'Remember sources and order' })).toBeChecked();
-      await user.click(within(dialog).getByRole('checkbox', { name: 'Select all fields' }));
-      await user.click(within(dialog).getByRole('checkbox', { name: 'Lyrics' }));
-      await user.click(within(dialog).getByRole('radio', { name: 'Relaxed' }));
-      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
-
-      await waitFor(() =>
-        expect(created).toEqual([
-          {
-            kind: 'tag',
-            directory: 'Inbox',
-            tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'], fields: ['lyrics'], match_mode: 'relaxed' },
-            selection: { mode: 'missing_tags', job_id: 'job-1' },
-          },
-        ]),
-      );
-      await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      expect(await screen.findByRole('heading', { level: 2, name: 'Tag files' })).toBeInTheDocument();
-      expect(itemRequests).not.toContainEqual(expect.objectContaining({ reason: 'missing_tags' }));
-      expect(itemRequests).not.toContainEqual(expect.objectContaining({ limit: MAX_ITEMS_PER_REQUEST }));
-    });
-
-    it('tags the selected subset by actual path and leaves out files at an unknown location', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', updated: 1, failed: 2 })],
-        items: {
-          'job-1': [
-            makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Inbox/A - Song.flac' }),
-            makeItem(2, { status: 'failed', reason: 'rename_unverified', missing: [], path: 'Inbox/b.flac', actual_path: '' }),
-            makeItem(3, { status: 'failed', reason: 'rename_failed', missing: [], path: 'Inbox/c.flac', actual_path: 'Inbox/c.flac' }),
-          ],
+    await waitFor(() =>
+      expect(created).toEqual([
+        {
+          kind: 'archive_tracks',
+          directory: '',
+          archive: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
         },
-      });
-
-      const firstFile = await screen.findByRole('checkbox', { name: 'Select A - Song.flac' });
-      expect(screen.queryByRole('button', { name: 'Tag 0 selected files' })).not.toBeInTheDocument();
-      await user.click(firstFile);
-      await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
-      await user.click(screen.getByRole('checkbox', { name: 'Select c.flac' }));
-      await user.click(screen.getByRole('button', { name: 'Tag 3 selected files' }));
-
-      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      expect(within(dialog).getByText('Tag 2 selected files in /Inbox.')).toBeInTheDocument();
-      expect(within(dialog).getByText('1 selected file is left out because its current location is unknown.')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
-
-      await waitFor(() =>
-        expect(created).toEqual([
-          {
-            kind: 'tag',
-            directory: 'Inbox',
-            tagging: defaultTaggingOptions(),
-            selection: { mode: 'paths', paths: ['Inbox/A - Song.flac', 'Inbox/c.flac'] },
-          },
-        ]),
-      );
-    });
-
-    it('shows a translated message when the server rejects the selection', async () => {
-      const user = userEvent.setup();
-      renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: 1, missing_tags: 1 })],
-        items: { 'job-1': [makeItem(1)] },
-        createFailure: new ApiError(400, 'invalid_selection', 'invalid_selection'),
-      });
-
-      await user.click(await screen.findByRole('button', { name: 'Tag the file missing tags' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
-
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-        'The selection is not valid. Select files from a finished job and try again.',
-      );
-      expect(within(dialog).getByRole('button', { name: 'Start tagging' })).toBeEnabled();
-    });
-
-    it('offers tagging only after the job has finished', async () => {
-      renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 2, missing_tags: 2 })],
-        items: { 'job-1': [makeItem(1), makeItem(2)] },
-      });
-
-      expect(await screen.findByRole('button', { name: 'Tag all 2 files missing tags' })).toBeDisabled();
-    });
-
-    it('labels tag results and offers matching outcome filters', async () => {
-      const user = userEvent.setup();
-      renderApp('/?job=job-1', {
-        jobs: [makeJob({ kind: 'tag', tagging: defaultTaggingOptions(), skipped: 1 })],
-        items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] })] },
-      });
-
-      const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
-      expect(await files.findByText('No match found')).toBeInTheDocument();
-      expect(screen.getByText('Strict', { selector: 'dd' })).toBeInTheDocument();
-      expect(screen.getByText('Kept, missing tags filled in')).toBeInTheDocument();
-      await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
-      expect(await screen.findByRole('option', { name: 'Several matches found', hidden: true })).toBeInTheDocument();
-      expect(screen.getByRole('option', { name: 'Filesystem cannot safely replace files', hidden: true })).toBeInTheDocument();
-      expect(screen.queryByRole('option', { name: 'Destination exists', hidden: true })).not.toBeInTheDocument();
-    });
+      ]),
+    );
   });
 
-  describe('archiving', () => {
-    const movedItems = [
-      makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' }),
-      makeItem(2, { status: 'updated', reason: null, missing: [], path: 'Inbox/b.flac', actual_path: 'Archive/Artist A/b.flac' }),
-      makeItem(3, { status: 'updated', reason: null, missing: [], path: 'Inbox/c.flac', actual_path: 'Archive/Artist B/c.flac' }),
-      makeItem(4, { status: 'unchanged', reason: null, missing: [], path: 'Inbox/d.flac', actual_path: 'Inbox/d.flac' }),
+  it('archives selected files that sit in different folders from the music root', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive', layout: 'artist' }));
+    const { created } = renderApp('/', {
+      files: [makeFile(1, { path: 'Archive/Artist B/c.flac' }), makeFile(2, { path: 'Inbox/d.flac' })],
+    });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select c.flac' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select d.flac' }));
+    await pillAction(user, 'Archive loose tracks');
+    expect((await within(inspector()).findAllByText('2 selected files')).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+
+    await waitFor(() =>
+      expect(created).toEqual([
+        {
+          kind: 'archive_tracks',
+          directory: '',
+          archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+          selection: { mode: 'files', ids: ['file-1', 'file-2'] },
+        },
+      ]),
+    );
+  });
+
+  it('starts a duplicate scan of a folder without weak matches unless asked', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/?dir=Music');
+
+    await runMenu(user, 'Find duplicates');
+    await user.click(await screen.findByRole('button', { name: 'Start duplicate scan' }));
+    await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: 'Music', duplicates: { include_weak: false } }]));
+  });
+});
+
+describe('queue, resume and history', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  const collecting = makeJob({
+    id: 'job-w',
+    kind: 'scan',
+    status: 'waiting_for_writes',
+    trigger: 'watch',
+    directory: 'Inbox',
+    origin: { source_id: 'source-1', trigger: 'watch', batch_id: 'batch-1' },
+    watch_batch: { first_event_at: Date.now() - 20_000, last_event_at: Date.now() - 4_000, file_count: 7 },
+  });
+
+  it('shows a collecting watch batch in the queue with its file count and last change', async () => {
+    renderApp('/', { jobs: [collecting], files: library(1) });
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    expect(await within(queue).findByText(/Collecting changes · 7 files · last change/)).toBeInTheDocument();
+    expect(within(queue).getByRole('img', { name: 'Watch' })).toBeInTheDocument();
+  });
+
+  it('lists active jobs before finished ones and cancels from the queue row', async () => {
+    const user = userEvent.setup();
+    const { cancelled } = renderApp('/', {
+      jobs: [
+        makeJob({ id: 'job-old', kind: 'rename', created_at: 1_000, updated: 3 }),
+        makeJob({ id: 'job-run', kind: 'tag', status: 'running', created_at: 500 }),
+      ],
+      files: library(1),
+    });
+
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    const links = await within(queue).findAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-run', '/jobs/job-old']);
+    await user.click(within(queue).getByRole('button', { name: 'Cancel Tag files' }));
+    expect(await within(queue).findByText('Cancelling…')).toBeInTheDocument();
+    expect(cancelled).toEqual(['job-run']);
+  });
+
+  it('offers to resume a cancelled job that can continue and shows the queued job afterwards', async () => {
+    const user = userEvent.setup();
+    const { resumed } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, updated: 2 })],
+      items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
+    });
+
+    expect(await screen.findByText('Cancelled. Results so far are kept.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await waitFor(() => expect(resumed).toEqual(['job-1']));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument());
+    expect(await within(screen.getByRole('region', { name: 'Job queue' })).findByText('Queued')).toBeInTheDocument();
+  });
+
+  it('explains that a cancelled scan cannot resume and offers to scan again', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: false, directory: 'Inbox' })], items: { 'job-1': [] } });
+
+    expect(await screen.findByText(/This job can't be resumed\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Scan /Inbox again' }));
+    expect(await within(inspector()).findByText('Folder /Inbox')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Start scan' }));
+    await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Inbox' }]));
+  });
+
+  it('keeps the service-restart notice and the resume button for an interrupted job', async () => {
+    const user = userEvent.setup();
+    const { resumed } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', status: 'interrupted', can_resume: true })],
+      items: { 'job-1': [] },
+    });
+
+    expect(await screen.findByText('The service restarted during this job. Results so far are kept.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await waitFor(() => expect(resumed).toEqual(['job-1']));
+  });
+
+  it('shows why a resume failed and keeps the button', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true })],
+      items: { 'job-1': [] },
+      resumeFailure: new ApiError(500, 'internal', 'internal'),
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue unfinished files' })).toBeInTheDocument();
+  });
+
+  it('pins running jobs on the history page and filters by kind, status and trigger', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs', {
+      jobs: [
+        makeJob({ id: 'job-a', kind: 'rename', created_at: 3_000 }),
+        makeJob({ id: 'job-b', kind: 'tag', status: 'failed', created_at: 2_000, trigger: 'automatic' }),
+        makeJob({ id: 'job-c', kind: 'scan', status: 'running', created_at: 1_000 }),
+      ],
+    });
+
+    const active = await screen.findByRole('table', { name: 'Active' });
+    expect(within(active).getByRole('link', { name: 'Library scan' })).toHaveAttribute('href', '/jobs/job-c');
+    const finished = screen.getByRole('table', { name: 'Finished' });
+    expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
+    expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);
+    expect(screen.queryByRole('table', { name: 'Active' })).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'Completed');
+    expect(await screen.findByText('No jobs match.')).toBeInTheDocument();
+  });
+
+  it('opens the queue page from the mobile tab and from the history link', async () => {
+    const user = userEvent.setup();
+    renderApp('/', { jobs: [makeJob({ status: 'running' })], files: library(1) });
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' });
+    await user.click(within(tabs).getByRole('link', { name: /Queue/ }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Job history' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/jobs');
+  });
+});
+
+describe('file inspector', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    forgetEditorDrafts();
+  });
+
+  const file = makeFile(1, { path: 'Inbox/a.flac', media: { title: 'Intro', artist: 'Band', album: 'Album', track: 1, has_cover: false } });
+  const viewer = { file_id: file.id, path: file.path, revision: 'view-1', format: 'FLAC', size: 180_000, media: { title: 'Intro', artist: 'Band', has_cover: false } };
+  const editable = { file_id: file.id, path: file.path, revision: 'rev-1', tags: { title: 'Intro', artist: 'Band', album: 'Album', track: 1 }, has_cover: false };
+
+  it('opens a file in the inspector next to the list and puts the file in the address', async () => {
+    const user = userEvent.setup();
+    renderApp('/', { files: [file], viewerFiles: { [file.id]: viewer }, refinement: { files: { [file.id]: editable } } });
+
+    await user.click(await screen.findByRole('button', { name: 'View a.flac' }));
+    expect(await within(inspector()).findByRole('textbox', { name: 'Title' })).toHaveValue('Intro');
+    expect(within(inspector()).getByRole('heading', { level: 2, name: 'Intro' })).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get('file')).toBe(file.id);
+    expect(screen.getByRole('button', { name: 'View a.flac' })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+    expect(new URLSearchParams(window.location.search).get('file')).toBeNull();
+  });
+
+  it('reopens the file named in the address after a reload', async () => {
+    renderApp(`/?file=${file.id}`, { files: [file], viewerFiles: { [file.id]: viewer }, refinement: { files: { [file.id]: editable } } });
+    expect(await within(await screen.findByRole('complementary', { name: 'Inspector' })).findByRole('textbox', { name: 'Title' })).toHaveValue('Intro');
+  });
+
+  it('keeps unsaved tag edits of a file when its inspector is closed and opened again', async () => {
+    const user = userEvent.setup();
+    const { refinementPreviews } = renderApp('/', { files: [file], viewerFiles: { [file.id]: viewer }, refinement: { files: { [file.id]: editable } } });
+
+    await user.click(await screen.findByRole('button', { name: 'View a.flac' }));
+    await user.type(await within(inspector()).findByRole('textbox', { name: 'Title' }), '!');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'View a.flac' }));
+    expect(await within(inspector()).findByRole('textbox', { name: 'Title' })).toHaveValue('Intro!');
+    expect(within(inspector()).getByRole('button', { name: 'Undo changes to Title' })).toBeInTheDocument();
+    expect(refinementPreviews).toEqual([]);
+  });
+
+  it('saves a single-file edit as a job and keeps the list in place', async () => {
+    const user = userEvent.setup();
+    const { refinementPreviews, refinementJobs } = renderApp('/', {
+      files: [file],
+      viewerFiles: { [file.id]: viewer },
+      refinement: { files: { [file.id]: editable } },
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'View a.flac' }));
+    const title = await within(inspector()).findByRole('textbox', { name: 'Title' });
+    await user.clear(title);
+    await user.type(title, 'Outro');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(refinementJobs).toHaveLength(1));
+    expect(refinementPreviews[0]).toEqual({ kind: 'single_file', file_id: file.id, revision: 'rev-1', patch: { set: { title: 'Outro' }, clear: [] } });
+  });
+
+  it('shows a deleted file as a record of the run with a copyable path', async () => {
+    const user = userEvent.setup();
+    stubClipboard();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', failed: 1 })],
+      items: { 'job-1': [makeJobFile(1, { current: makeFile(1, { availability: 'removed', path: 'Inbox/gone.flac', media: null }) }, { status: 'failed', reason: 'rename_failed', missing: [], path: 'Inbox/gone.flac', actual_path: 'Inbox/gone.flac' })] },
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Show what the job recorded for gone.flac' }));
+    expect(await within(inspector()).findByText('This file was deleted. Only what the job recorded is shown.')).toBeInTheDocument();
+    expect(within(inspector()).getByRole('heading', { level: 2, name: 'gone.flac' })).toBeInTheDocument();
+    await user.click(within(inspector()).getByRole('button', { name: 'Copy path' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Inbox/gone.flac'));
+  });
+
+  it('shows a file that cannot be read now with the tags of the last read', async () => {
+    renderApp('/', { files: [makeFile(1, { availability: 'unreadable', path: 'Inbox/flaky.flac' })] });
+    expect(await screen.findByText('Can’t read now')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select flaky.flac' })).toBeEnabled();
+  });
+});
+
+describe('tag editing of several files', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('edits the same fields of the selected files after a review and starts one job', async () => {
+    const user = userEvent.setup();
+    const files = [makeFile(1, { media: { album: 'Old', artist: 'Band', has_cover: false } }), makeFile(2, { media: { album: 'Old', artist: 'Band', has_cover: false } })];
+    const { refinementPreviews, refinementJobs } = renderApp('/', { files });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select track-0002.flac' }));
+    await pillAction(user, 'Edit tags');
+    expect(await within(inspector()).findByText('2 files')).toBeInTheDocument();
+
+    const album = within(inspector()).getByText('Album').closest('li')!;
+    await user.click(within(album).getByText('Set'));
+    await user.type(within(album).getByRole('textbox'), 'Blue Train');
+    await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
+
+    expect(await within(inspector()).findByText('2 files will be edited')).toBeInTheDocument();
+    expect(within(inspector()).getByText('→ 2 files · replaces 2 values')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Start edit job' }));
+
+    await waitFor(() => expect(refinementJobs).toHaveLength(1));
+    expect(refinementPreviews).toEqual([{ kind: 'bulk_patch', file_ids: ['file-1', 'file-2'], patch: { set: { album: 'Blue Train' }, clear: [] } }]);
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+    expect(await screen.findByText('2 files selected')).toBeInTheDocument();
+  });
+
+  it('opens the wide release matcher with both scoped apply buttons', async () => {
+    const user = userEvent.setup();
+    const release = { source: 'musicbrainz' as const, id: '3b8a4c1e-9f0d-4e2a-8b6c-1d2e3f4a5b6c', title: 'Blue Train', artist: 'John Coltrane', date: '1958' };
+    const files = [
+      makeFile(1, { media: { title: 'Blue Train', track: 1, album: 'Blue Train', has_cover: false } }),
+      makeFile(2, { media: { title: 'Moments Notice', track: 2, album: 'Blue Train', has_cover: false } }),
+      makeFile(3, { media: { title: 'Mystery', track: 9, has_cover: false } }),
     ];
-    const archiveJob = () =>
-      makeJob({
-        kind: 'archive_tracks',
-        directory: 'Inbox',
-        updated: 3,
-        unchanged: 1,
-        archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
-      });
-
-    it('starts an archive job with an explicitly chosen music root destination', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
-
-      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive loose tracks');
-      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
-      expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
-      expect(created).toEqual([]);
-
-      await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
-      await user.click(await within(dialog).findByRole('button', { name: 'Use this folder' }));
-      expect(screen.getByRole('textbox', { name: /Destination folder/ })).toHaveValue('Music root');
-      expect(screen.getByText('Example: track01.flac is moved to /Example Artist/track01.flac.')).toBeInTheDocument();
-
-      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
-      await waitFor(() =>
-        expect(created).toEqual([
-          {
-            kind: 'archive_tracks',
-            directory: '',
-            archive: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+    const { refinementPreviews } = renderApp('/', {
+      files,
+      refinement: {
+        releases: { 'Blue Train': [release] },
+        details: {
+          [`musicbrainz:${release.id}`]: {
+            release,
+            revision: 'rel-1',
+            tracks: [{ title: 'Blue Train', track: 1, disc: 1 }, { title: 'Moments Notice', track: 2, disc: 1 }],
           },
-        ]),
-      );
-      expect(await screen.findByRole('heading', { level: 2, name: 'Archive loose tracks' })).toBeInTheDocument();
-    });
-
-    it('offers every template field for folder and file names and accepts a literal file name', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Archive'] } });
-
-      await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive loose tracks');
-      await user.click(screen.getByRole('radio', { name: /Custom folders/ }));
-      await user.click(screen.getByRole('checkbox', { name: 'Rename files while archiving' }));
-      for (const label of ['Folder template', 'File name template']) {
-        for (const field of ['artist', 'album_artist', 'album', 'date', 'disc', 'track', 'title']) {
-          expect(screen.getByRole('button', { name: `${label}: Insert ${field}` })).toBeInTheDocument();
-        }
-      }
-      const filename = screen.getByRole('textbox', { name: 'File name template' });
-      await user.clear(filename);
-      await user.type(filename, 'Archived');
-      await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
-      await user.click(await within(dialog).findByRole('button', { name: 'Open Archive' }));
-      await user.click(await within(dialog).findByRole('button', { name: 'Use Archive' }));
-      await user.click(screen.getByRole('button', { name: 'Start archiving' }));
-
-      await waitFor(() =>
-        expect(created).toEqual([
-          {
-            kind: 'archive_tracks',
-            directory: '',
-            archive: {
-              destination: 'Archive',
-              directory_template: '{artist}/Singles',
-              filename_template: 'Archived',
-              include_album_tracks: false,
-            },
-          },
-        ]),
-      );
-    });
-
-    it('shows old and new folders and the archive counts of a finished job', async () => {
-      const { itemRequests, reasonCountRequests } = renderApp('/?job=job-1', {
-        jobs: [{ ...archiveJob(), skipped: 14, missing_tags: 7, failed: 1 }],
-        items: {
-          'job-1': [
-            ...movedItems,
-            ...Array.from({ length: 5 }, (_, index) => makeItem(10 + index, { reason: 'album_track_excluded', missing: [] })),
-            ...Array.from({ length: 2 }, (_, index) => makeItem(20 + index, { reason: 'destination_exists', missing: [] })),
-          ],
         },
-      });
-
-      const first = (await screen.findByRole('checkbox', { name: 'Select a.flac' })).closest('[role="listitem"]') as HTMLElement;
-      expect(within(first).getByText('Old folder')).toBeInTheDocument();
-      expect(within(first).getByText('/Inbox')).toBeInTheDocument();
-      expect(within(first).getByText('New folder')).toBeInTheDocument();
-      expect(within(first).getByText('/Archive/Artist A')).toBeInTheDocument();
-      expect(within(first).getByText('Moved')).toBeInTheDocument();
-      for (const [label, value] of [
-        ['Moved', '3'],
-        ['Unchanged', '1'],
-        ['Album tracks left out', '5'],
-        ['Missing tags', '7'],
-        ['Name collisions', '2'],
-        ['Errors', '1'],
-      ] as const) {
-        const tile = screen.getByText(label, { selector: 'dt' }).parentElement;
-        await waitFor(() => expect(tile?.querySelector('dd')).toHaveTextContent(new RegExp(`^${value}$`)));
-      }
-      expect(reasonCountRequests).toEqual(['job-1']);
-      expect(itemRequests.every((request) => request.reason === undefined)).toBe(true);
+      },
     });
 
-    it('tags and archives files moved out of the source folder with a scope that contains them', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
+    for (const name of ['track-0001.flac', 'track-0002.flac', 'track-0003.flac']) {
+      await user.click(await screen.findByRole('checkbox', { name: `Select ${name}` }));
+    }
+    await pillAction(user, 'Match release');
+    expect(inspector()).toHaveAttribute('data-wide');
+    await user.click(await within(inspector()).findByRole('button', { name: 'Search' }));
+    await user.click(await within(inspector()).findByRole('button', { name: 'Use Blue Train' }));
+    const next = within(inspector()).getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next).toBeEnabled());
+    await user.click(next);
+    await user.click(await within(inspector()).findByRole('button', { name: 'Accept all suggestions' }));
+    await user.click(within(inspector()).getByRole('button', { name: 'Next' }));
 
-      await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-      await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
-      await user.click(screen.getByRole('button', { name: 'Tag 2 selected files' }));
-      let dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      expect(within(dialog).getByText('Tag 2 selected files in /Archive/Artist A.')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
-      await waitFor(() =>
-        expect(created.at(-1)).toMatchObject({
-          kind: 'tag',
-          directory: 'Archive/Artist A',
-          selection: { mode: 'paths', paths: ['Archive/Artist A/a.flac', 'Archive/Artist A/b.flac'] },
-        }),
-      );
-    });
+    expect(await within(inspector()).findByRole('button', { name: 'Apply to 2 matched files' })).toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: 'Apply to all 3 selected files' })).toBeInTheDocument();
+    expect(within(inspector()).getByText('1 unmatched file receives release fields only')).toBeInTheDocument();
 
-    it('widens the scope to the music root for a mixed selection and keeps the archive options', async () => {
-      const user = userEvent.setup();
-      window.localStorage.setItem(
-        'musicdrawer.archive-options',
-        JSON.stringify({ destination: 'Archive', layout: 'artist' }),
-      );
-      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
-
-      await user.click(await screen.findByRole('checkbox', { name: 'Select c.flac' }));
-      await user.click(screen.getByRole('checkbox', { name: 'Select d.flac' }));
-      await user.click(screen.getByRole('button', { name: 'Archive selected files' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Archive files' });
-      expect(within(dialog).getByText('Archive 2 selected files from Music root.')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Start archiving' }));
-
-      await waitFor(() =>
-        expect(created).toEqual([
-          {
-            kind: 'archive_tracks',
-            directory: '',
-            archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
-            selection: { mode: 'paths', paths: ['Archive/Artist B/c.flac', 'Inbox/d.flac'] },
-          },
-        ]),
-      );
-    });
-
-    it('keeps the source folder when every selected file is still inside it', async () => {
-      const user = userEvent.setup();
-      window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive' }));
-      const { created } = renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': movedItems } });
-
-      await user.click(await screen.findByRole('checkbox', { name: 'Select d.flac' }));
-      await user.click(screen.getByRole('button', { name: 'Archive selected files' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Archive files' });
-      expect(within(dialog).getByText('Archive 1 selected file from /Inbox.')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Start archiving' }));
-
-      await waitFor(() => expect(created.at(-1)).toMatchObject({ directory: 'Inbox', selection: { paths: ['Inbox/d.flac'] } }));
-    });
-
-    it('labels the cross-device outcome, offers it as a filter and counts it without listing files', async () => {
-      const user = userEvent.setup();
-      const items = Array.from({ length: 3 }, (_, index) => makeItem(index, { reason: 'cross_device', missing: [] }));
-      const { itemRequests } = renderApp('/?job=job-1&reason=cross_device', {
-        jobs: [{ ...archiveJob(), skipped: 3 }],
-        items: { 'job-1': items },
-      });
-
-      const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
-      expect(await files.findAllByText('Destination is on another filesystem')).toHaveLength(3);
-      expect(await screen.findByRole('button', { name: 'Select all 3 matching files' })).toBeInTheDocument();
-      await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
-      expect(await screen.findByRole('option', { name: 'Destination is on another filesystem', hidden: true })).toBeInTheDocument();
-      expect(itemRequests.every((request) => request.reason === 'cross_device')).toBe(true);
-    });
-
-    it('tags the missing-tag files of an archive job with the job folder, not a path scope', async () => {
-      const user = userEvent.setup();
-      const { created } = renderApp('/?job=job-1', {
-        jobs: [{ ...archiveJob(), skipped: 4, missing_tags: 4 }],
-        items: { 'job-1': movedItems },
-      });
-
-      await user.click(await screen.findByRole('button', { name: 'Tag all 4 files missing tags' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
-      expect(within(dialog).getByText('Tag the 4 files missing tags in /Inbox.')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
-
-      await waitFor(() =>
-        expect(created.at(-1)).toMatchObject({ kind: 'tag', directory: 'Inbox', selection: { mode: 'missing_tags', job_id: 'job-1' } }),
-      );
-    });
+    await user.click(within(inspector()).getByRole('button', { name: 'Apply to all 3 selected files' }));
+    await waitFor(() => expect(refinementPreviews).toHaveLength(1));
+    expect(refinementPreviews[0]).toMatchObject({ kind: 'release', scope: 'all', file_ids: ['file-1', 'file-2', 'file-3'] });
   });
 });

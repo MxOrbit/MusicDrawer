@@ -36,6 +36,16 @@ function threeCopies(overrides = {}) {
   );
 }
 
+async function runFromMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
+}
+
+async function showFiles(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('radio', { name: 'Files' }));
+  return within(await screen.findByRole('list', { name: 'Files' }));
+}
+
 function group() {
   return screen.getByRole('article', { name: '01 Song.flac' });
 }
@@ -46,7 +56,7 @@ describe('duplicate results', () => {
   });
 
   it('compares the copies side by side and proposes deleting everything but the recommended copy', async () => {
-    const { duplicateRequests } = renderApp('/?job=job-1', {
+    const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -65,7 +75,7 @@ describe('duplicate results', () => {
 
   it('shows only the copies of the chosen match level and asks the server for that level', async () => {
     const user = userEvent.setup();
-    const { duplicateRequests } = renderApp('/?job=job-1', {
+    const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -94,7 +104,7 @@ describe('duplicate results', () => {
     const untitled = makeGroup(['Music/Other/take-two.flac', 'Music/Other/take-two (1).flac'], [['Music/Other/take-two.flac', 'Music/Other/take-two (1).flac', 'identical_file']], {
       id: 'group-2',
     });
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [titled, untitled] },
@@ -109,7 +119,7 @@ describe('duplicate results', () => {
   });
 
   it('offers no filter for a strict-only scan', async () => {
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(false)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [makeGroup([original, twin], [[original, twin, 'identical_pcm']])] },
@@ -122,7 +132,7 @@ describe('duplicate results', () => {
 
   it('blocks a deletion that would leave a copy without a surviving direct match', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -143,7 +153,7 @@ describe('duplicate results', () => {
 
   it('previews the exact files and deletes only after the confirmation', async () => {
     const user = userEvent.setup();
-    const { previews, deletions } = renderApp('/?job=job-1', {
+    const { previews, deletions } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -171,36 +181,27 @@ describe('duplicate results', () => {
     expect(card.getByText('The chosen copies were deleted.')).toBeInTheDocument();
   });
 
-  it('marks deleted files in the scanned-files list, updates the counters and clears the selection', async () => {
+  it('marks deleted files in the scanned-files list after the copies are deleted', async () => {
     const user = userEvent.setup();
     const scanned = [original, twin, lossy].map((path, index) =>
       makeItem(index + 1, { status: 'unchanged', reason: null, missing: [], path, actual_path: path }),
     );
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [{ ...duplicateJob(true), unchanged: 3 }],
       items: { 'job-1': scanned },
       duplicates: { 'job-1': [threeCopies()] },
     });
 
-    const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
-    await user.click(files.getAllByRole('checkbox')[0]!);
-    expect(screen.getByText('1 file selected')).toBeInTheDocument();
-    const tile = (label: string) => screen.getAllByText(label, { selector: 'dt' })[0]!.parentElement!;
-    expect(within(tile('Files scanned')).getByText('3')).toBeInTheDocument();
-    expect(within(tile('Deleted')).getByText('0')).toBeInTheDocument();
-
     await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete copies permanently' });
     await user.click(await within(dialog).findByRole('button', { name: 'Delete 2 files permanently' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    await waitFor(() => expect(within(tile('Deleted')).getByText('2')).toBeInTheDocument());
-    expect(within(tile('Files scanned')).getByText('3')).toBeInTheDocument();
-    expect(await screen.findByText('Nothing selected')).toBeInTheDocument();
-    const deleted = await within(await screen.findByRole('list', { name: 'Files in this job' })).findAllByText('Deleted as a duplicate');
-    expect(deleted).toHaveLength(2);
+    const files = await showFiles(user);
+    expect(await files.findAllByText('Deleted as a duplicate')).toHaveLength(2);
   });
 
-  it('refreshes the job and drops the selection when a background deletion reports new deleted files', async () => {
+  it('refreshes the job when a background deletion reports new deleted files', async () => {
     const user = userEvent.setup();
     const scanned = [original, twin, lossy].map((path, index) =>
       makeItem(index + 1, { status: 'unchanged', reason: null, missing: [], path, actual_path: path }),
@@ -210,12 +211,9 @@ describe('duplicate results', () => {
       items: { 'job-1': scanned },
       duplicates: { 'job-1': [threeCopies({ state: 'deleting' })] },
     };
-    renderApp('/?job=job-1', state);
+    renderApp('/jobs/job-1', state);
 
-    const files = within(await screen.findByRole('list', { name: 'Files in this job' }));
-    await user.click(files.getAllByRole('checkbox')[0]!);
-    expect(screen.getByText('1 file selected')).toBeInTheDocument();
-
+    expect(await screen.findByRole('article', { name: '01 Song.flac' })).toBeInTheDocument();
     state.duplicates = { 'job-1': [threeCopies({ state: 'resolved', deleted: [twin, lossy] })] };
     state.jobs = [{ ...duplicateJob(true), unchanged: 1, updated: 2 }];
     state.items = {
@@ -225,15 +223,13 @@ describe('duplicate results', () => {
     };
 
     expect(await screen.findByText('Resolved', { selector: 'span' }, { timeout: 8_000 })).toBeInTheDocument();
-    const deletedTile = (await screen.findAllByText('Deleted', { selector: 'dt' }))[0]!.parentElement!;
-    await waitFor(() => expect(within(deletedTile).getByText('2')).toBeInTheDocument());
-    expect(await screen.findByText('Nothing selected')).toBeInTheDocument();
-    expect(await within(screen.getByRole('list', { name: 'Files in this job' })).findAllByText('Deleted as a duplicate')).toHaveLength(2);
+    const files = await showFiles(user);
+    expect(await files.findAllByText('Deleted as a duplicate')).toHaveLength(2);
   }, 15_000);
 
   it('refreshes the job after a failed deletion request, because the server may already have started', async () => {
     const user = userEvent.setup();
-    const { itemRequests } = renderApp('/?job=job-1', {
+    const { reasonCountRequests } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -242,15 +238,15 @@ describe('duplicate results', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete copies permanently' });
-    const requestsBefore = itemRequests.length;
+    const requestsBefore = reasonCountRequests.length;
     await user.click(await within(dialog).findByRole('button', { name: 'Delete 2 files permanently' }));
     expect(await within(dialog).findByText(/The files could not be deleted/)).toBeInTheDocument();
-    await waitFor(() => expect(itemRequests.length).toBeGreaterThan(requestsBefore));
+    await waitFor(() => expect(reasonCountRequests.length).toBeGreaterThan(requestsBefore));
   });
 
   it('asks for a new review when the files changed after the preview', async () => {
     const user = userEvent.setup();
-    const { previews, deletions } = renderApp('/?job=job-1', {
+    const { previews, deletions } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -272,7 +268,7 @@ describe('duplicate results', () => {
 
   it('closes the dialog and the group when a file changed during deletion, because a new scan is needed', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -294,7 +290,7 @@ describe('duplicate results', () => {
   });
 
   it('offers no action on a group that is already closed by a conflict', async () => {
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies({ state: 'conflict' })] },
@@ -309,7 +305,7 @@ describe('duplicate results', () => {
 
   it('keeps all copies of a group without deleting anything', async () => {
     const user = userEvent.setup();
-    const { kept, deletions } = renderApp('/?job=job-1', {
+    const { kept, deletions } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -323,7 +319,7 @@ describe('duplicate results', () => {
   });
 
   it('shows the stored state of a group whose deletion is under way and keeps its copies from being chosen', async () => {
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [duplicateJob(false)],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [makeGroup([original, twin], [[original, twin, 'identical_file']], { state: 'deleting', deleted: [twin] })] },
@@ -337,7 +333,7 @@ describe('duplicate results', () => {
   });
 
   it('waits for the scan to finish before it asks for results', async () => {
-    const { duplicateRequests } = renderApp('/?job=job-1', {
+    const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [{ ...duplicateJob(false), status: 'running' }],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
@@ -357,13 +353,12 @@ describe('starting a duplicate scan', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Find duplicates');
+    await runFromMenu(user, 'Find duplicates');
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: '', duplicates: { include_weak: false } }]));
-    expect(await screen.findByRole('heading', { level: 2, name: 'Find duplicates' })).toBeInTheDocument();
-    expect(screen.getByText('Strict matches only', { selector: 'dd' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Job type' }), 'Find duplicates');
+    await runFromMenu(user, 'Find duplicates');
     await user.click(screen.getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() => expect(created.at(-1)).toEqual({ kind: 'find_duplicates', directory: '', duplicates: { include_weak: true } }));
@@ -377,37 +372,42 @@ describe('starting a duplicate scan', () => {
       createFailure: new ApiError(400, 'fingerprint_unavailable', 'unavailable'),
     });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Find duplicates');
+    await runFromMenu(user, 'Find duplicates');
     await user.click(screen.getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Similar-audio matching is not available on this server. Run a strict scan instead.');
   });
 
-  it('scans the files selected in a finished job, including those on later pages', async () => {
+  it('scans the files selected in a finished job', async () => {
     const user = userEvent.setup();
     const items = Array.from({ length: 3 }, (_, index) =>
       makeItem(index + 1, { status: 'unchanged', reason: null, missing: [], path: `Music/Album/0${index + 1}.flac`, actual_path: `Music/Album/0${index + 1}.flac` }),
     );
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'scan', directory: 'Music', unchanged: 3 })],
       items: { 'job-1': items },
     });
 
-    await user.click(await screen.findByRole('button', { name: 'Select all 3 matching files' }));
-    await user.click(await screen.findByRole('button', { name: 'Find duplicates in selected files' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Find duplicates' });
-    expect(within(dialog).getByText('Find duplicates of 3 selected files in /Music.')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('checkbox', { name: /Include weak matches/ }));
-    await user.click(within(dialog).getByRole('button', { name: 'Start duplicate scan' }));
+    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Select loaded files' }));
+    const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
+    const action = within(bar).queryByRole('button', { name: 'Find duplicates' });
+    await user.click(action ?? within(bar).getByRole('button', { name: 'More' }));
+    if (action === null) await user.click(await screen.findByRole('menuitem', { name: 'Find duplicates', hidden: true }));
+    const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(within(inspector).getAllByText('3 selected files').length).toBeGreaterThan(0);
+    await user.click(within(inspector).getByRole('checkbox', { name: /Include weak matches/ }));
+    await user.click(within(inspector).getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() =>
       expect(created).toEqual([
         {
           kind: 'find_duplicates',
-          directory: 'Music',
+          directory: '',
           duplicates: { include_weak: true },
-          selection: { mode: 'paths', paths: items.map((item) => item.path) },
+          selection: { mode: 'files', ids: expect.any(Array) },
         },
       ]),
     );
+    expect((created[0] as { selection: { ids: string[] } }).selection.ids).toHaveLength(3);
   });
 });

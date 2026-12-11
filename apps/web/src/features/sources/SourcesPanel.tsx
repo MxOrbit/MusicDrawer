@@ -6,7 +6,7 @@ import { ApiError } from '../../api/errors';
 import type { Job, Source, SourceConfig } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
 import { FolderScope } from './FolderScope';
-import { DEFAULT_GRACE_SECONDS, isActionEnabled, SOURCE_ACTION_KINDS } from './form';
+import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, SOURCE_ACTION_KINDS } from './form';
 import { RuleStatus } from './RuleStatus';
 import { SourceFormModal } from './SourceFormModal';
 import { sourceFolderLabel } from './labels';
@@ -127,7 +127,7 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
 }) {
   const { t } = useTranslation();
   const run = useRunSource('scan', onJobStarted);
-  const { directory, watch, grace_seconds, actions } = source.config;
+  const { directory, watch, watch_quiet_seconds, grace_seconds, actions } = source.config;
   const folder = sourceFolderLabel(t, directory);
 
   return (
@@ -149,6 +149,7 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
         </Alert>
       ) : null}
       <FolderScope directory={directory} sources={sources} folderHref={folderHref} />
+      {watch ? <Text size="sm" c="dimmed">{t('folderAutomation.watchQuietSummary', { seconds: watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS })}</Text> : null}
       <Text size="sm" c="dimmed">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
       <ul className={classes.list} aria-label={t('sources.fact.action')}>
         {SOURCE_ACTION_KINDS.map((kind) => {

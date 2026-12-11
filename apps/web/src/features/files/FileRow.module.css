@@ -1,0 +1,359 @@
+.row {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1.7fr) minmax(0, 1.1fr) 4rem auto;
+  gap: 2px var(--mantine-spacing-md);
+  align-items: start;
+  padding: 7px var(--mantine-spacing-xs);
+  border-bottom: 1px solid var(--md-rule);
+  transition: background-color 120ms ease;
+}
+
+.row[data-variant='job'] {
+  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1fr) 4rem auto minmax(0, 1.4fr);
+  align-items: stretch;
+}
+
+.row:hover {
+  background: var(--md-hover);
+}
+
+.row[data-selected] {
+  background: var(--md-selected);
+  box-shadow: inset 3px 0 0 var(--md-accent);
+}
+
+.row[data-tombstone] {
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  color: var(--md-tombstone-ink);
+}
+
+.row[data-tombstone][data-variant='job'] {
+  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1.4fr);
+}
+
+.row[data-header] {
+  align-items: center;
+  padding-block: 4px;
+  background: var(--md-surface);
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+}
+
+.row[data-header]:hover {
+  background: var(--md-surface);
+}
+
+.row[data-header] .headerRun {
+  margin-block: -4px;
+  padding-block: 4px;
+  align-self: stretch;
+  justify-content: center;
+}
+
+.check {
+  padding-top: 2px;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.name {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+button.name:hover,
+button.name:focus-visible {
+  text-decoration: underline;
+}
+
+.tombstoneName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.pathLine {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.path {
+  min-width: 0;
+  color: var(--md-ink-muted);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.row[data-tombstone] .path {
+  color: var(--md-tombstone-ink);
+}
+
+.copy {
+  flex: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.row:hover .copy,
+.row:focus-within .copy,
+.copy:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .copy {
+    opacity: 1;
+  }
+}
+
+.meta,
+.numbers {
+  min-width: 0;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.metaPrimary {
+  display: block;
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.numbers {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.flags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 1.5rem;
+  color: var(--md-ink-muted);
+}
+
+.flagIcon {
+  padding-top: 2px;
+}
+
+.run {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  margin: -7px calc(-1 * var(--mantine-spacing-xs)) -7px 0;
+  padding: 7px var(--mantine-spacing-xs) 7px var(--mantine-spacing-sm);
+  border-inline-start: 1px solid var(--md-rule);
+  background: var(--md-run-surface);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.runCaption {
+  display: none;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+}
+
+.reason {
+  font-size: var(--mantine-font-size-xs);
+}
+
+.muted {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.renamed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--md-ink-muted);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.folderChange {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--mantine-spacing-xs);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.folderLabel {
+  color: var(--md-ink-muted);
+}
+
+.folderPath {
+  font-family: var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
+.fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.field {
+  padding: 0 6px;
+  border-radius: var(--mantine-radius-xs);
+  background: light-dark(var(--mantine-color-yellow-0), rgb(250 176 5 / 12%));
+  color: light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-4));
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.5;
+}
+
+@container main (max-width: 40rem) {
+  .row[data-header] {
+    display: none;
+  }
+
+  .row,
+  .row[data-variant='job'] {
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+  }
+
+  .row[data-tombstone],
+  .row[data-tombstone][data-variant='job'] {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+
+  .meta,
+  .numbers {
+    grid-column: 2;
+    text-align: start;
+  }
+
+  /* Artist and album read as one line in a card. */
+  .meta > span {
+    display: inline;
+  }
+
+  .meta > span + span::before {
+    content: ' — ';
+  }
+
+  .flags {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .run {
+    grid-column: 1 / -1;
+    margin: 4px calc(-1 * var(--mantine-spacing-xs)) -7px;
+    padding-inline: var(--mantine-spacing-xs);
+    border-inline-start: 0;
+    border-top: 1px solid var(--md-rule);
+  }
+
+  .runCaption {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row,
+  .copy {
+    transition: none;
+  }
+}
+
+.run[data-block] {
+  margin: 0;
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.run[data-block] .runCaption {
+  display: block;
+}
+
+.row[data-flash] {
+  animation: row-flash 600ms ease-out;
+}
+
+@keyframes row-flash {
+  from {
+    background: var(--md-flash);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row[data-flash] {
+    animation: none;
+  }
+}
+
+.row[data-groups] {
+  align-items: center;
+  padding-block: 2px 0;
+  border-bottom: 0;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.row[data-groups]:hover {
+  background: transparent;
+}
+
+.groupCurrent {
+  grid-column: 1 / 6;
+  padding-inline-start: 2.5rem;
+}
+
+.groupRun {
+  grid-column: 6;
+  margin-block: -2px 0;
+  padding: 2px var(--mantine-spacing-sm);
+  border-inline-start: 1px solid var(--md-rule);
+  background: var(--md-run-surface);
+}
+
+@container main (max-width: 40rem) {
+  .row[data-groups] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .groupCurrent {
+    grid-column: 1;
+    padding-inline-start: 2.5rem;
+  }
+
+  .groupRun {
+    display: none;
+  }
+}
+
+/* The header reserves the width of the badge column, so its labels line up with the rows. */
+.row[data-header] > :nth-child(5) {
+  min-width: 1.5rem;
+}

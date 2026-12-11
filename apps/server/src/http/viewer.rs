@@ -27,15 +27,15 @@ const PRIVATE_HEADERS: [(header::HeaderName, &str); 2] = [
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(super) struct FileQuery {
-    /// Path relative to the music root.
-    path: String,
+    /// Stable ID of a current library file.
+    file_id: String,
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(super) struct VersionQuery {
-    /// Path relative to the music root.
-    path: String,
+    /// Stable ID of a current library file.
+    file_id: String,
     /// Opaque revision from the file endpoint.
     revision: String,
 }
@@ -67,7 +67,10 @@ pub(super) async fn file(
 ) -> impl IntoResponse {
     let response = async {
         let Query(query) = query.map_err(|_| invalid())?;
-        app.viewer_file(query.path).await.map(Json).map_err(error)
+        app.viewer_file(query.file_id)
+            .await
+            .map(Json)
+            .map_err(error)
     }
     .await;
     (PRIVATE_HEADERS, response)
@@ -84,7 +87,7 @@ pub(super) async fn cover(
     let response = async {
         let Query(query) = query.map_err(|_| invalid())?;
         let artwork = app
-            .viewer_cover(query.path, query.revision)
+            .viewer_cover(query.file_id, query.revision)
             .await
             .map_err(error)?;
         Ok::<_, ApiError>((
@@ -136,7 +139,7 @@ async fn audio_response(
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(|_| invalid())?;
     let (audio, mime) = app
-        .viewer_audio(query.path, query.revision)
+        .viewer_audio(query.file_id, query.revision)
         .await
         .map_err(error)?;
     let size = audio.size;

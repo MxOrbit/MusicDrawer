@@ -1,13 +1,17 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-use rustix::fs::{AtFlags, Dir, FileType, statat};
+use anyhow::{Context, Result, ensure};
+use rustix::fd::AsFd;
+use rustix::fs::{self, AtFlags, Dir, FileType, Stat, statat};
 use rustix::io::Errno;
 use walkdir::WalkDir;
 
 use super::audio::{is_music, open_regular_file};
-use super::filesystem::{open_directory, open_parent};
-use crate::domain::refinement::RefinementFolder;
+use super::filesystem::{
+    DirectoryId, FileIdentity, PinnedDirectory, activity, open_directory, open_parent,
+};
+use super::{audio, monitor};
+use crate::domain::media::Media;
 
 const MAX_OPEN_DIRECTORIES: usize = 16;
 
@@ -29,60 +33,8 @@ fn valid_segment(name: &str) -> bool {
 pub fn walk(
     root: &Path,
     directory: &str,
-    visit: impl FnMut(Result<String, String>) -> bool,
-) -> Result<()> {
-    walk_from(root, directory, None, || true, |_| true, visit)
-}
-
-pub(crate) fn valid_file_cursor(directory: &str, after: &str) -> bool {
-    after.split('/').all(valid_segment)
-        && after != directory
-        && Path::new(after).starts_with(directory)
-        && is_music(Path::new(after))
-}
-
-pub(crate) fn music_page(
-    root: &Path,
-    directory: &str,
-    after: Option<&str>,
-    query: &str,
-    limit: usize,
-    running: impl Fn() -> bool,
-) -> Result<Vec<String>> {
-    let needle = query.trim().to_lowercase();
-    let mut matches = Vec::with_capacity(limit);
-    walk_from(
-        root,
-        directory,
-        after.map(Path::new),
-        running,
-        |path| {
-            needle.is_empty()
-                || path
-                    .to_str()
-                    .is_some_and(|path| path.to_lowercase().contains(&needle))
-        },
-        |entry| {
-            if let Ok(path) = entry {
-                matches.push(path);
-            }
-            matches.len() < limit
-        },
-    )?;
-    Ok(matches)
-}
-
-fn walk_from(
-    root: &Path,
-    directory: &str,
-    after: Option<&Path>,
-    running: impl Fn() -> bool,
-    accepts: impl Fn(&Path) -> bool,
     mut visit: impl FnMut(Result<String, String>) -> bool,
 ) -> Result<()> {
-    if !running() {
-        return Ok(());
-    }
     let selected = resolve_directory(root, directory)?;
     let mut walker = WalkDir::new(&selected)
         .follow_links(false)
@@ -92,8 +44,7 @@ fn walk_from(
         .into_iter();
     let mut parents = Vec::new();
 
-    while running() {
-        let Some(next) = walker.next() else { break };
+    while let Some(next) = walker.next() {
         let entry = match next {
             Ok(entry) => entry,
             Err(error) => {
@@ -119,15 +70,7 @@ fn walk_from(
         if file_type.is_symlink() {
             continue;
         }
-        // A sorted depth-first walk compares path components, including where one name prefixes another.
-        let past_cursor =
-            after.is_none_or(|after| relative.components().cmp(after.components()).is_gt());
-
         if file_type.is_dir() {
-            if !past_cursor && after.is_some_and(|after| !after.starts_with(relative)) {
-                walker.skip_current_dir();
-                continue;
-            }
             let readable = relative
                 .to_str()
                 .is_some_and(|path| open_directory(root, path).is_ok());
@@ -140,7 +83,7 @@ fn walk_from(
             }
             parents.truncate(entry.depth());
             parents.push(relative.to_owned());
-        } else if past_cursor && file_type.is_file() && is_music(relative) && accepts(relative) {
+        } else if file_type.is_file() && is_music(relative) {
             let result = readable_music(root, relative)
                 .ok_or_else(|| relative.to_string_lossy().into_owned());
             if !visit(result) {
@@ -159,16 +102,8 @@ fn readable_music(root: &Path, relative: &Path) -> Option<String> {
 }
 
 pub fn directories(root: &Path, directory: &str) -> Result<Vec<String>> {
-    Ok(list_children(root, directory, false)?.directories)
-}
-
-pub fn music_folder(root: &Path, directory: &str) -> Result<RefinementFolder> {
-    list_children(root, directory, true)
-}
-
-fn list_children(root: &Path, directory: &str, include_music: bool) -> Result<RefinementFolder> {
     let selected = open_directory(root, directory)?;
-    let mut children = RefinementFolder::default();
+    let mut children = Vec::new();
     for entry in Dir::read_from(&selected)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
@@ -177,26 +112,497 @@ fn list_children(root: &Path, directory: &str, include_music: bool) -> Result<Re
         if !valid_segment(name) {
             continue;
         }
-        let entries = match statat(&selected, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory => &mut children.directories,
-                FileType::RegularFile if include_music && is_music(Path::new(name)) => {
-                    &mut children.files
-                }
-                _ => continue,
-            },
-            Err(Errno::NOENT) => continue,
+        match statat(&selected, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
+                children.push(join_entry(directory, name));
+            }
+            Ok(_) | Err(Errno::NOENT) => {}
             Err(error) => return Err(error.into()),
-        };
-        entries.push(if directory.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{directory}/{name}")
-        });
+        }
     }
-    children.directories.sort_unstable();
-    children.files.sort_unstable();
+    children.sort_unstable();
     Ok(children)
+}
+
+fn join_entry(directory: &str, name: &str) -> String {
+    if directory.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileObservation {
+    pub identity: String,
+    pub version: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AudioStamp {
+    file: FileIdentity,
+    birth: Option<(i64, i64)>,
+    changed: (i64, i64),
+    links: u64,
+}
+
+impl AudioStamp {
+    #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
+    fn new(stat: &Stat, birth: Option<(i64, i64)>) -> Result<Self> {
+        Ok(Self {
+            file: FileIdentity::of(stat).context("expected a regular music file")?,
+            birth,
+            changed: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+            links: stat.st_nlink as u64,
+        })
+    }
+
+    pub(crate) fn physical_identity(&self) -> String {
+        let (device, inode) = self.file.inode_key();
+        match self.birth {
+            Some((seconds, nanos)) => format!("{device}:{inode}:{seconds}:{nanos}"),
+            None => format!("{device}:{inode}:-"),
+        }
+    }
+
+    pub(crate) fn unique_for_move(&self) -> bool {
+        // Without birth evidence an old catalog row may name a recycled inode.
+        self.birth.is_some() && self.links == 1
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn birth(_fd: impl AsFd, _name: &str, _flags: AtFlags, stat: &Stat) -> Option<(i64, i64)> {
+    let stamp = (stat.st_birthtime, stat.st_birthtime_nsec);
+    (stamp != (0, 0)).then_some(stamp)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)] // Stat inode widths vary by platform.
+fn birth(fd: impl AsFd, name: &str, flags: AtFlags, stat: &Stat) -> Option<(i64, i64)> {
+    let requested = fs::StatxFlags::BTIME | fs::StatxFlags::INO;
+    let found = fs::statx(fd, name, flags, requested).ok()?;
+    let valid = fs::StatxFlags::from_bits_truncate(found.stx_mask).contains(requested)
+        && found.stx_ino == stat.st_ino as u64;
+    valid.then_some((found.stx_btime.tv_sec, i64::from(found.stx_btime.tv_nsec)))
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+fn birth(_fd: impl AsFd, _name: &str, _flags: AtFlags, _stat: &Stat) -> Option<(i64, i64)> {
+    None
+}
+
+pub(crate) fn physical_identity(file: &impl AsFd, expected: &FileIdentity) -> Result<String> {
+    let stat = fs::fstat(file)?;
+    let stamp = AudioStamp::new(&stat, fd_birth(file, &stat))?;
+    ensure!(
+        stamp.file == *expected && FileIdentity::from_file(file)? == *expected,
+        "audio changed while reading physical identity"
+    );
+    Ok(stamp.physical_identity())
+}
+
+fn fd_birth(file: &impl AsFd, stat: &Stat) -> Option<(i64, i64)> {
+    #[cfg(target_os = "linux")]
+    let flags = AtFlags::EMPTY_PATH;
+    #[cfg(not(target_os = "linux"))]
+    let flags = AtFlags::empty();
+    birth(file, "", flags, stat)
+}
+
+pub(crate) fn observe_file(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+) -> Result<FileObservation> {
+    let scan = ScanRoot::open(root)?;
+    let initial = scan.audio(path)?;
+    ensure!(
+        initial.file == *expected,
+        "audio changed before verification"
+    );
+    scan.observe(path, &initial)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DirectoryStamp {
+    ancestry: Vec<DirectoryId>,
+    device: u64,
+    birth: Option<(i64, i64)>,
+}
+
+impl DirectoryStamp {
+    #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
+    fn new(directory: &PinnedDirectory) -> Result<Self> {
+        let stat = fs::fstat(directory)?;
+        Ok(Self {
+            ancestry: directory.ancestors.clone(),
+            device: stat.st_dev as u64,
+            birth: fd_birth(directory, &stat),
+        })
+    }
+
+    pub(crate) fn on_device(&self, identity: &str) -> bool {
+        identity
+            .split_once(':')
+            .and_then(|(device, _)| device.parse::<u64>().ok())
+            == Some(self.device)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Absence {
+    /// Nearest existing directory through which absence was proved.
+    pub directory: String,
+    pub stamp: DirectoryStamp,
+    pub absent_entry: String,
+}
+
+#[derive(Debug)]
+pub(crate) enum ScanPath {
+    Audio(AudioStamp),
+    Directory(DirectoryStamp),
+    Missing(Absence),
+    Excluded,
+    Other,
+}
+
+pub(crate) enum ScanEvent {
+    Audio(String),
+    Covered(String, DirectoryStamp),
+    Missing(String, Absence),
+    Excluded(String),
+    Problem(String),
+}
+
+pub(crate) struct ScanRoot {
+    root: PathBuf,
+    pin: PinnedDirectory,
+}
+
+impl ScanRoot {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            pin: open_directory(root, "")?,
+        })
+    }
+
+    fn directory(&self, path: &str) -> Result<PinnedDirectory> {
+        let directory = open_directory(&self.root, path)?;
+        ensure!(
+            directory.ancestors.starts_with(&self.pin.ancestors),
+            "music root changed during scan"
+        );
+        Ok(directory)
+    }
+
+    pub(crate) fn recheck(&self) -> Result<()> {
+        self.directory("")?;
+        Ok(())
+    }
+
+    pub(crate) fn probe(&self, path: &str) -> Result<ScanPath> {
+        self.lookup(path, false)
+    }
+
+    pub(crate) fn exact(&self, path: &str) -> Result<ScanPath> {
+        self.lookup(path, true)
+    }
+
+    fn lookup(&self, path: &str, exact: bool) -> Result<ScanPath> {
+        if path.is_empty() {
+            return Ok(ScanPath::Directory(DirectoryStamp::new(
+                &self.directory("")?,
+            )?));
+        }
+        ensure!(path.split('/').all(valid_segment), "invalid scan path");
+        let mut entry = path;
+        loop {
+            let (directory, name) = split_entry(entry);
+            let parent = match self.directory(directory) {
+                Ok(parent) => parent,
+                Err(error)
+                    if !directory.is_empty()
+                        && error.downcast_ref::<Errno>() == Some(&Errno::NOENT) =>
+                {
+                    entry = directory;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let flags = AtFlags::SYMLINK_NOFOLLOW;
+            let stat = match statat(&parent, name, flags) {
+                Ok(stat) => stat,
+                Err(Errno::NOENT) => {
+                    return Ok(ScanPath::Missing(absence(directory, name, &parent)?));
+                }
+                Err(error) => return Err(error).context("inspect scan entry"),
+            };
+            if exact && let Some(absent) = self.missing_spelling(entry)? {
+                return Ok(ScanPath::Missing(absent));
+            }
+            ensure!(entry == path, "directory changed during lookup");
+            return match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => Ok(ScanPath::Directory(DirectoryStamp::new(
+                    &self.directory(path)?,
+                )?)),
+                FileType::RegularFile if is_music(Path::new(path)) => {
+                    let stamp = AudioStamp::new(&stat, birth(&parent, name, flags, &stat))?;
+                    Ok(ScanPath::Audio(stamp))
+                }
+                FileType::RegularFile => Ok(ScanPath::Other),
+                _ => Ok(ScanPath::Excluded),
+            };
+        }
+    }
+
+    fn missing_spelling(&self, path: &str) -> Result<Option<Absence>> {
+        // On case-insensitive filesystems, stat can resolve a renamed entry
+        // under its old spelling. Readdir is authoritative for literal paths.
+        for (end, _) in path
+            .match_indices('/')
+            .chain(std::iter::once((path.len(), "")))
+        {
+            let (directory, name) = split_entry(&path[..end]);
+            let parent = self.directory(directory)?;
+            let mut found = false;
+            for entry in Dir::read_from(&parent)? {
+                if entry?.file_name().to_bytes() == name.as_bytes() {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(Some(absence(directory, name, &parent)?));
+            }
+        }
+        Ok(None)
+    }
+
+    fn audio(&self, path: &str) -> Result<AudioStamp> {
+        match self.probe(path)? {
+            ScanPath::Audio(stamp) => Ok(stamp),
+            _ => anyhow::bail!("music file is absent or unsafe"),
+        }
+    }
+
+    pub(crate) fn observe(&self, path: &str, initial: &AudioStamp) -> Result<FileObservation> {
+        let (version, file) = monitor::fingerprint(&self.root, path)?;
+        ensure!(
+            initial.file == file && *initial == self.audio(path)?,
+            "audio changed while verifying it"
+        );
+        Ok(FileObservation {
+            identity: initial.physical_identity(),
+            version,
+        })
+    }
+
+    pub(crate) fn read(
+        &self,
+        path: &str,
+        initial: &AudioStamp,
+    ) -> Result<(Media, FileObservation)> {
+        use activity::GuardResult;
+        let GuardResult::Ready(guard) = activity::try_guard(&self.root, path, Some(&initial.file))?
+        else {
+            anyhow::bail!("audio is locked or changed before reading");
+        };
+        let before = self.observe(path, initial)?;
+        let (media, actual) = audio::read_with_identity(&self.root, path)?;
+        ensure!(
+            actual == initial.file && guard.recheck()? && before == self.observe(path, initial)?,
+            "audio or lyrics changed while reading tags"
+        );
+        Ok((media, before))
+    }
+
+    pub(crate) fn walk(
+        &self,
+        directory: &str,
+        candidates: Option<&[String]>,
+        exclusions: &[String],
+        mut visit: impl FnMut(ScanEvent) -> bool,
+        running: impl Fn() -> bool,
+    ) {
+        let mut requested =
+            candidates.map_or_else(|| vec![directory.to_owned()], <[String]>::to_vec);
+        requested.sort_unstable_by(|a, b| Path::new(a).components().cmp(Path::new(b).components()));
+        requested.dedup();
+        let mut last_recursive = None::<String>;
+        for path in requested {
+            if !running() {
+                break;
+            }
+            if !in_scope(directory, &path)
+                || last_recursive
+                    .as_ref()
+                    .is_some_and(|last| in_scope(last, &path))
+            {
+                continue;
+            }
+            if excluded(exclusions, &path) {
+                if !visit(ScanEvent::Excluded(path)) {
+                    break;
+                }
+                continue;
+            }
+            let selection = if candidates.is_some() {
+                self.exact(&path)
+            } else {
+                self.probe(&path)
+            };
+            let continue_walk = match selection {
+                Ok(ScanPath::Directory(stamp)) => {
+                    let walked =
+                        self.walk_directory(path.clone(), stamp, exclusions, &mut visit, &running);
+                    last_recursive = Some(path);
+                    walked
+                }
+                Ok(ScanPath::Missing(proof)) if candidates.is_some() => {
+                    last_recursive = Some(path.clone());
+                    visit(ScanEvent::Missing(path, proof))
+                }
+                Ok(ScanPath::Audio(_)) if candidates.is_some() => visit(ScanEvent::Audio(path)),
+                Ok(ScanPath::Excluded) if candidates.is_some() => visit(ScanEvent::Excluded(path)),
+                Ok(ScanPath::Other) if candidates.is_some() => true,
+                _ => visit(ScanEvent::Problem(path)),
+            };
+            if !continue_walk {
+                break;
+            }
+        }
+    }
+
+    fn walk_directory(
+        &self,
+        path: String,
+        stamp: DirectoryStamp,
+        exclusions: &[String],
+        visit: &mut impl FnMut(ScanEvent) -> bool,
+        running: &impl Fn() -> bool,
+    ) -> bool {
+        let mut pending = Vec::new();
+        if !self.add_directory(path, stamp, &mut pending, visit, running) {
+            return false;
+        }
+        while running() {
+            let Some(entry) = pending.pop() else {
+                return true;
+            };
+            let proceed = match entry {
+                ScanEntry::Covered(path, stamp) => match self.probe(&path) {
+                    Ok(ScanPath::Directory(current)) if current == stamp => {
+                        visit(ScanEvent::Covered(path, stamp))
+                    }
+                    _ => visit(ScanEvent::Problem(path)),
+                },
+                ScanEntry::Child(path) if excluded(exclusions, &path) => {
+                    visit(ScanEvent::Excluded(path))
+                }
+                ScanEntry::Child(path) => match self.probe(&path) {
+                    Ok(ScanPath::Directory(stamp)) => {
+                        self.add_directory(path, stamp, &mut pending, visit, running)
+                    }
+                    Ok(ScanPath::Audio(_)) => visit(ScanEvent::Audio(path)),
+                    Ok(ScanPath::Excluded) => visit(ScanEvent::Excluded(path)),
+                    Ok(ScanPath::Other | ScanPath::Missing(_)) => true,
+                    Err(_) => visit(ScanEvent::Problem(path)),
+                },
+            };
+            if !proceed {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn add_directory(
+        &self,
+        path: String,
+        stamp: DirectoryStamp,
+        pending: &mut Vec<ScanEntry>,
+        visit: &mut impl FnMut(ScanEvent) -> bool,
+        running: &impl Fn() -> bool,
+    ) -> bool {
+        match self.children(&path, &stamp, running) {
+            Ok((children, complete)) => {
+                if complete {
+                    pending.push(ScanEntry::Covered(path, stamp));
+                } else if !visit(ScanEvent::Problem(path)) {
+                    return false;
+                }
+                pending.extend(children.into_iter().rev().map(ScanEntry::Child));
+                true
+            }
+            Err(_) if running() => visit(ScanEvent::Problem(path)),
+            Err(_) => false,
+        }
+    }
+
+    fn children(
+        &self,
+        path: &str,
+        stamp: &DirectoryStamp,
+        running: &impl Fn() -> bool,
+    ) -> Result<(Vec<String>, bool)> {
+        let directory = self.directory(path)?;
+        ensure!(
+            DirectoryStamp::new(&directory)? == *stamp,
+            "directory changed"
+        );
+        let mut paths = Vec::new();
+        let mut complete = true;
+        for entry in Dir::read_from(&directory)? {
+            ensure!(running(), "scan stopped");
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
+            };
+            let Ok(name) = entry.file_name().to_str() else {
+                complete = false;
+                continue;
+            };
+            if valid_segment(name) {
+                paths.push(join_entry(path, name));
+            }
+        }
+        paths.sort_unstable();
+        Ok((paths, complete))
+    }
+}
+
+enum ScanEntry {
+    Child(String),
+    Covered(String, DirectoryStamp),
+}
+
+fn split_entry(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn absence(directory: &str, name: &str, parent: &PinnedDirectory) -> Result<Absence> {
+    Ok(Absence {
+        directory: directory.to_owned(),
+        absent_entry: name.to_owned(),
+        stamp: DirectoryStamp::new(parent)?,
+    })
+}
+
+pub(crate) fn in_scope(directory: &str, path: &str) -> bool {
+    directory.is_empty()
+        || path == directory
+        || path
+            .strip_prefix(directory)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn excluded(exclusions: &[String], path: &str) -> bool {
+    exclusions.iter().any(|folder| in_scope(folder, path))
 }
 
 #[cfg(test)]
@@ -323,6 +729,131 @@ mod tests {
             true
         })?;
         assert_eq!(files, [Ok("a.mp3".into()), Err("b".into())]);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_reports_only_completed_directories_and_respects_exclusions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::create_dir_all(root.join("a/nested"))?;
+        fs::create_dir(root.join("b"))?;
+        fs::write(root.join("a/visible.wav"), [])?;
+        fs::write(root.join("a/nested/private.wav"), [])?;
+        fs::write(root.join("b/next.wav"), [])?;
+        symlink("b", root.join("alias"))?;
+        let scan = ScanRoot::open(&root)?;
+        let mut states = Vec::new();
+        scan.walk(
+            "",
+            None,
+            &["a/nested".into()],
+            |event| {
+                match event {
+                    ScanEvent::Audio(path) => states.push(("audio", path)),
+                    ScanEvent::Covered(path, _) => states.push(("covered", path)),
+                    ScanEvent::Excluded(path) => states.push(("excluded", path)),
+                    _ => panic!("unexpected event"),
+                }
+                true
+            },
+            || true,
+        );
+        assert_eq!(
+            states
+                .iter()
+                .map(|(kind, path)| (*kind, path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("excluded", "a/nested"),
+                ("audio", "a/visible.wav"),
+                ("covered", "a"),
+                ("excluded", "alias"),
+                ("audio", "b/next.wav"),
+                ("covered", "b"),
+                ("covered", ""),
+            ]
+        );
+        let mut completed = 0;
+        scan.walk(
+            "",
+            None,
+            &[],
+            |event| {
+                completed += usize::from(matches!(event, ScanEvent::Covered(..)));
+                !matches!(event, ScanEvent::Audio(_))
+            },
+            || true,
+        );
+        assert_eq!(completed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn watcher_absence_requires_a_rooted_missing_entry_and_cannot_follow_symlinks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let root = base.join("root");
+        fs::create_dir_all(root.join("inbox/alive"))?;
+        fs::write(root.join("inbox/alive/found.wav"), [])?;
+        symlink("alive", root.join("inbox/alias"))?;
+        let scan = ScanRoot::open(&root)?;
+        let mut missing = Vec::new();
+        let mut found = Vec::new();
+        scan.walk(
+            "inbox",
+            Some(&[
+                "inbox/gone".into(),
+                "inbox/gone/disc/lost.wav".into(),
+                "inbox/now-missing.wav".into(),
+                "inbox/alive".into(),
+                "inbox/alive/found.wav".into(),
+                "outside.wav".into(),
+            ]),
+            &[],
+            |event| {
+                match event {
+                    ScanEvent::Missing(path, proof) => missing.push((path, proof)),
+                    ScanEvent::Audio(path) => found.push(path),
+                    ScanEvent::Covered(..) => {}
+                    _ => panic!("unexpected event"),
+                }
+                true
+            },
+            || true,
+        );
+        assert_eq!(found, ["inbox/alive/found.wav"]);
+        assert_eq!(missing.len(), 2);
+        let (path, proof) = &missing[0];
+        assert_eq!(path, "inbox/gone");
+        assert_eq!(proof.directory, "inbox");
+        assert_eq!(proof.absent_entry, "gone");
+        assert!(
+            matches!(scan.exact("inbox/gone/disc/lost.wav")?, ScanPath::Missing(ref same) if same == proof)
+        );
+        assert!(scan.exact("inbox/alias/lost.wav").is_err());
+        fs::rename(&root, base.join("original"))?;
+        fs::create_dir(&root)?;
+        assert!(scan.exact("inbox/gone/disc/lost.wav").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_probe_uses_directory_entry_spelling() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::create_dir(root.join("Album"))?;
+        fs::write(root.join("Album/Track.wav"), [])?;
+        let scan = ScanRoot::open(&root)?;
+        assert!(matches!(scan.exact("Album/Track.wav")?, ScanPath::Audio(_)));
+        assert!(matches!(
+            scan.exact("album/Track.wav")?,
+            ScanPath::Missing(_)
+        ));
+        assert!(matches!(
+            scan.exact("Album/track.wav")?,
+            ScanPath::Missing(_)
+        ));
         Ok(())
     }
 

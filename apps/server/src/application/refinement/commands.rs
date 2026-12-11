@@ -1,0 +1,435 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
+use tokio::task::spawn_blocking;
+use uuid::Uuid;
+
+use crate::{
+    application::{Operation, queue, queued, telemetry::Stage},
+    domain::{
+        inventory::InventoryInput,
+        jobs::{Job, JobItem, JobKind},
+        refinement::{
+            EditField, RefinementFieldCount, RefinementPreview, RefinementRequest, ReleaseScope,
+            RevisionChanged, TagPatch,
+        },
+    },
+    infrastructure::audio::tagging,
+};
+
+use super::{Application, RefinementError, root_key, valid_id, valid_revision};
+
+const CONFIRMATION_TTL_MS: i64 = 30 * 60 * 1_000;
+
+#[derive(Debug)]
+struct Candidate {
+    id: String,
+    patch: Option<TagPatch>,
+    matched: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedEdit {
+    patch: Option<TagPatch>,
+    expected: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Target {
+    input: InventoryInput,
+    edit: SavedEdit,
+}
+
+struct PreviewPlan {
+    candidates: Vec<Candidate>,
+    common_patch: Option<Arc<TagPatch>>,
+    revision: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Confirmation {
+    common_patch: Option<TagPatch>,
+    targets: Vec<Target>,
+}
+
+fn valid_ids(ids: &[String]) -> bool {
+    let unique: HashSet<_> = ids.iter().collect();
+    !ids.is_empty() && unique.len() == ids.len() && ids.iter().all(|id| valid_id(id))
+}
+
+impl Application {
+    async fn refinement_candidates(&self, request: RefinementRequest) -> Result<PreviewPlan> {
+        match request {
+            RefinementRequest::BulkPatch { file_ids, patch } => {
+                ensure!(
+                    valid_ids(&file_ids) && patch.valid(),
+                    RefinementError::Invalid
+                );
+                Ok(PreviewPlan {
+                    candidates: file_ids
+                        .into_iter()
+                        .map(|id| Candidate {
+                            id,
+                            patch: None,
+                            matched: false,
+                        })
+                        .collect(),
+                    common_patch: Some(Arc::new(patch)),
+                    revision: None,
+                })
+            }
+            RefinementRequest::SingleFile {
+                file_id,
+                revision,
+                patch,
+            } => {
+                ensure!(
+                    valid_id(&file_id) && valid_revision(&revision) && patch.valid(),
+                    RefinementError::Invalid
+                );
+                Ok(PreviewPlan {
+                    candidates: vec![Candidate {
+                        id: file_id,
+                        patch: None,
+                        matched: false,
+                    }],
+                    common_patch: Some(Arc::new(patch)),
+                    revision: Some(revision),
+                })
+            }
+            RefinementRequest::Release {
+                file_ids,
+                release,
+                matches,
+                scope,
+                fields,
+            } => {
+                let field_count = fields.len();
+                let fields: HashSet<_> = fields.into_iter().collect();
+                ensure!(
+                    valid_ids(&file_ids)
+                        && valid_revision(&release.revision)
+                        && !fields.is_empty()
+                        && fields.len() == field_count,
+                    RefinementError::Invalid
+                );
+                let match_count = matches.len();
+                let matches: HashMap<_, _> = matches
+                    .into_iter()
+                    .map(|mapping| (mapping.file_id, mapping.track_index))
+                    .collect();
+                let selected: HashSet<_> = file_ids.iter().map(String::as_str).collect();
+                ensure!(
+                    matches.len() == match_count
+                        && matches.keys().all(|id| selected.contains(id.as_str())),
+                    RefinementError::Invalid
+                );
+                let detail = self.release_detail(release.source, &release.id).await?;
+                ensure!(
+                    detail.revision == release.revision,
+                    RefinementError::ReleaseChanged
+                );
+                ensure!(
+                    matches.values().all(|&index| index < detail.tracks.len()),
+                    RefinementError::Invalid
+                );
+                Ok(PreviewPlan {
+                    candidates: file_ids
+                        .into_iter()
+                        .map(|id| {
+                            let track = matches.get(&id).copied();
+                            let patch = if track.is_some() || scope == ReleaseScope::All {
+                                let patch = detail.patch(track, &fields);
+                                patch.valid().then_some(patch)
+                            } else {
+                                None
+                            };
+                            Candidate {
+                                id,
+                                patch,
+                                matched: track.is_some(),
+                            }
+                        })
+                        .collect(),
+                    common_patch: None,
+                    revision: None,
+                })
+            }
+        }
+    }
+
+    pub(crate) async fn preview_refinement(
+        &self,
+        request: RefinementRequest,
+    ) -> Result<RefinementPreview> {
+        let key = root_key(&self.root)?;
+        let PreviewPlan {
+            candidates,
+            common_patch,
+            revision,
+        } = self.refinement_candidates(request).await?;
+        let mut preview = RefinementPreview {
+            confirmation_id: None,
+            selected_count: candidates.len(),
+            target_count: 0,
+            matched_count: 0,
+            unavailable_file_ids: Vec::new(),
+            field_counts: Vec::new(),
+        };
+        let observed = stream::iter(candidates)
+            .map(|candidate| {
+                self.inspect_refinement_candidate(&key, candidate, &revision, &common_patch)
+            })
+            .buffered(4);
+        tokio::pin!(observed);
+        let mut counts = HashMap::<EditField, (usize, usize)>::new();
+        let mut paths = HashSet::new();
+        let mut targets = Vec::new();
+        while let Some((candidate, observation)) = observed.next().await {
+            let observation = match observation {
+                Ok(observation) => observation,
+                Err(error)
+                    if revision.is_none()
+                        && matches!(
+                            error.downcast_ref::<RefinementError>(),
+                            Some(RefinementError::FileUnavailable | RefinementError::Changed)
+                        ) =>
+                {
+                    preview.unavailable_file_ids.push(candidate.id);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if candidate.matched {
+                preview.matched_count += 1;
+            }
+            if let Some((input, expected)) = observation {
+                let patch = candidate
+                    .patch
+                    .as_ref()
+                    .or(common_patch.as_deref())
+                    .context("missing reviewed fields for candidate")?;
+                ensure!(paths.insert(input.path.clone()), RefinementError::Changed);
+                for field in EditField::ALL
+                    .into_iter()
+                    .filter(|&field| patch.touches(field))
+                {
+                    let (count, replaced_count) = counts.entry(field).or_default();
+                    *count += 1;
+                    *replaced_count += usize::from(expected.replaced.contains(&field));
+                }
+                targets.push(Target {
+                    input,
+                    edit: SavedEdit {
+                        patch: candidate.patch,
+                        expected: expected.signature,
+                    },
+                });
+            }
+        }
+        preview.target_count = targets.len();
+        preview.field_counts = EditField::ALL
+            .into_iter()
+            .filter_map(|field| {
+                counts
+                    .get(&field)
+                    .map(|&(count, replaced_count)| RefinementFieldCount {
+                        field,
+                        count,
+                        replaced_count,
+                    })
+            })
+            .collect();
+        if !targets.is_empty() {
+            let confirmation = Uuid::new_v4().to_string();
+            let now = jiff::Timestamp::now().as_millisecond();
+            let payload = Confirmation {
+                common_patch: common_patch.as_deref().cloned(),
+                targets,
+            };
+            self.store
+                .save_refinement_confirmation(
+                    &confirmation,
+                    &key,
+                    &serde_json::to_string(&payload)?,
+                    now + CONFIRMATION_TTL_MS,
+                    now,
+                )
+                .await?;
+            preview.confirmation_id = Some(confirmation);
+        }
+        Ok(preview)
+    }
+
+    async fn inspect_refinement_candidate(
+        &self,
+        key: &str,
+        candidate: Candidate,
+        revision: &Option<String>,
+        common_patch: &Option<Arc<TagPatch>>,
+    ) -> (
+        Candidate,
+        Result<Option<(InventoryInput, tagging::EditPrecondition)>>,
+    ) {
+        let inspected = async {
+            let input = self
+                .store
+                .inventory_input(key, &candidate.id)
+                .await?
+                .ok_or(RefinementError::FileUnavailable)?;
+            let patch = candidate.patch.clone();
+            let common_patch = common_patch.clone();
+            let revision = revision.clone();
+            self.read_refinement(move |root| {
+                let expected = tagging::inspect_edit_precondition(
+                    root,
+                    &input.path,
+                    &input.file.identity,
+                    revision.as_deref(),
+                    patch.as_ref().or(common_patch.as_deref()),
+                )?;
+                Ok(expected.map(|expected| (input, expected)))
+            })
+            .await
+        }
+        .await;
+        (candidate, inspected)
+    }
+
+    pub(crate) async fn submit_refinement(&self, confirmation: &str) -> Result<Job> {
+        ensure!(
+            Uuid::parse_str(confirmation).is_ok(),
+            RefinementError::Invalid
+        );
+        let root = root_key(&self.root)?;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let (accepted, payload) = self
+            .store
+            .refinement_confirmation(confirmation, &root, now)
+            .await?
+            .ok_or(RefinementError::ConfirmationUnavailable)?;
+        let id = match accepted {
+            Some(id) => id,
+            None => {
+                let Confirmation {
+                    common_patch,
+                    targets,
+                } = serde_json::from_str(&payload)?;
+                let inputs = targets
+                    .into_iter()
+                    .map(|target| Ok((target.input, serde_json::to_string(&target.edit)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let job = queued(JobKind::Refine, String::new())?;
+                self.store
+                    .accept_refinement(
+                        confirmation,
+                        &root,
+                        &job,
+                        &inputs,
+                        &serde_json::to_string(&common_patch)?,
+                        now,
+                    )
+                    .await?
+                    .ok_or(RefinementError::ConfirmationUnavailable)?
+            }
+        };
+        self.wake.notify_one();
+        self.store
+            .snapshot(&id)
+            .await?
+            .ok_or_else(|| RefinementError::ConfirmationUnavailable.into())
+    }
+
+    pub(in crate::application) async fn run_refinement(&self, job: &Job) -> Result<()> {
+        self.process_paths(job, |sender| async move {
+            let mut after = None;
+            loop {
+                queue::check_cancelled()?;
+                let page = self
+                    .store
+                    .refinement_paths(&job.id, after.as_deref())
+                    .await?;
+                if page.is_empty() {
+                    return Ok(());
+                }
+                after = page.last().cloned();
+                for path in page {
+                    if sender.send(path).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        })
+        .await
+    }
+
+    pub(in crate::application) async fn refine(&self, job: &Job, path: String) -> Result<()> {
+        let (file_id, payload, common_patch) = self
+            .store
+            .refinement_input(&job.id, &path)
+            .await?
+            .context("missing tag edit for accepted target")?;
+        let Some(input) = self
+            .store
+            .inventory_input(&root_key(&self.root)?, &file_id)
+            .await?
+        else {
+            let mut item = JobItem::failed(path, "refinement_changed");
+            item.actual_path.clear();
+            return self.store.put_item(&job.id, &item).await;
+        };
+        let _lease = self.queue.reserve(&job.id, &path, &[&input.path])?;
+        let edit: SavedEdit = serde_json::from_str(&payload)?;
+        let patch = match edit.patch {
+            Some(patch) => patch,
+            None => serde_json::from_str::<Option<TagPatch>>(&common_patch)?
+                .context("missing shared patch for accepted target")?,
+        };
+        let root = self.root.clone();
+        let inventory = input.file.clone();
+        let plan = self
+            .telemetry
+            .track(&job.id, &path)
+            .stage(
+                Stage::Read,
+                spawn_blocking(move || {
+                    tagging::plan_inventory_edit(
+                        &root,
+                        &input.path,
+                        &input.file.identity,
+                        &edit.expected,
+                        &patch,
+                    )
+                }),
+            )
+            .await?;
+        queue::check_cancelled()?;
+        match plan {
+            Ok(tagging::Plan::Write(mut intent)) => {
+                intent.inventory = Some(inventory);
+                self.store
+                    .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
+                    .await?;
+                self.apply(job, path, Operation::Tag(intent)).await
+            }
+            Ok(tagging::Plan::Done(item)) => self.put_input_item(&job.id, &path, item).await,
+            Err(error) if error.is::<tagging::TagBusy>() => Err(error),
+            Err(error) => {
+                tracing::debug!(job=%job.id, %path, %error, "could not plan tag edit");
+                let reason = if error.is::<RevisionChanged>() {
+                    "refinement_changed"
+                } else {
+                    "tag_failed"
+                };
+                let mut item = JobItem::failed(path, reason);
+                item.actual_path.clear();
+                self.store.put_item(&job.id, &item).await
+            }
+        }
+    }
+}

@@ -9,7 +9,14 @@ use musicdrawer::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicateState,
         },
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
+        inventory::{
+            FileAvailability, FileFilter, InventoryChange, InventoryObservation, ObservationChange,
+            Publish, TagFilter,
+        },
+        jobs::{
+            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
+            WatchBatch,
+        },
         media::Media,
         organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
         refinement::Catalog,
@@ -21,7 +28,7 @@ use musicdrawer::{
     },
     infrastructure::{
         filesystem::observe_identity,
-        storage::{ManagedLink, Store},
+        storage::{InventorySelectionChanged, ManagedLink, Store},
     },
 };
 use sqlx::{Connection, PgConnection, SqliteConnection, postgres::PgConnectOptions};
@@ -67,6 +74,10 @@ fn job(id: &str, created_at: i64) -> Job {
         archive_albums: None,
         duplicates: None,
         origin: None,
+        trigger: JobTrigger::Manual,
+        watch_batch: None,
+        can_resume: false,
+        revision: 0,
         status: JobStatus::Queued,
         reason: None,
         updated: 0,
@@ -84,11 +95,7 @@ fn item(path: &str) -> JobItem {
         status: ItemStatus::Skipped,
         reason: Some("missing_tags".into()),
         missing: vec!["title".into(), "artist".into()],
-        media: Some(Media {
-            album: Some("现场'录音".into()),
-            has_cover: true,
-            ..Default::default()
-        }),
+        media: None,
         links: Vec::new(),
         updated_fields: Vec::new(),
     }
@@ -113,35 +120,53 @@ async fn competing_starters(url: &str) -> Result<Store> {
 }
 
 async fn migration_contract(url: &str, fixture: &mut Fixture) -> Result<Store> {
-    // Obstruct a late statement in the actual first-install migration chain.
     fixture
-        .execute("CREATE TABLE job_move_receipts (obstruction TEXT)")
+        .execute("CREATE TABLE unknown_table (probe TEXT)")
         .await?;
-    let err = Store::connect(url)
+    let rejected = Store::connect(url)
         .await
         .err()
-        .context("obstructed first install should fail")?;
+        .context("nonempty schema accepted")?;
     assert!(
-        format!("{err:#}").contains("applying migration 12"),
-        "{err:#}"
+        format!("{rejected:#}").contains("database schema mismatch"),
+        "{rejected:#}"
     );
+    fixture.execute("DROP TABLE unknown_table").await?;
+    fixture.execute(
+        "CREATE TABLE musicdrawer_migrations (version BIGINT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL);
+         INSERT INTO musicdrawer_migrations VALUES (1, 'old pre-release checksum');
+         CREATE TABLE jobs (old_shape TEXT)"
+    ).await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("pre-release schema accepted")?;
+    assert!(
+        format!("{rejected:#}").contains("new, empty database"),
+        "{rejected:#}"
+    );
+    fixture
+        .execute("DROP TABLE jobs; DROP TABLE musicdrawer_migrations")
+        .await?;
 
-    // These names can only be created if the schema, migration history and
-    // earlier statements of the failing migration were all rolled back.
+    let script = match fixture {
+        Fixture::Sqlite(_) => include_str!("../migrations/sqlite/0001_initial.sql"),
+        Fixture::Postgres(_) => include_str!("../migrations/postgres/0001_initial.sql"),
+    };
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
-        sqlx::raw_sql(
-            "CREATE TABLE musicdrawer_migrations (probe TEXT);
-             CREATE TABLE jobs (probe TEXT);
-             CREATE TABLE job_deferred_files (probe TEXT)",
-        )
-        .execute(&mut *tx)
-        .await?;
+        // A failure after the entire real DDL leaves no partially created schema.
+        sqlx::raw_sql(script).execute(&mut *tx).await?;
+        assert!(
+            sqlx::raw_sql("CREATE TABLE jobs (obstruction TEXT)")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
         tx.rollback().await?;
     });
-    fixture.execute("DROP TABLE job_move_receipts").await?;
     let store = competing_starters(url).await?;
-    assert!(store.list().await?.is_empty());
+    assert!(store.list_job_page(0, 1).await?.is_empty());
     Ok(store)
 }
 
@@ -159,26 +184,13 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
     });
     store.create_scoped(&by_path, "tag-root").await?;
-    let mut by_missing = job("tag-missing", 49);
-    by_missing.kind = JobKind::Tag;
-    by_missing.selection = Some(TagSelection::MissingTags {
-        job_id: "unrelated-job".into(),
-    });
-    store.create(&by_missing).await?;
-
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(id).await?, Some(by_path.clone()));
-    assert_eq!(reopened.pending_ids().await?, [by_missing.id.as_str(), id]);
-    assert_eq!(
-        reopened.get(&by_missing.id).await?,
-        Some(by_missing.clone())
-    );
+    assert_eq!(reopened.pending_ids().await?, [id]);
     by_path.selection = None;
-    by_missing.selection = None;
     assert_eq!(reopened.snapshot(id).await?, Some(by_path.clone()));
     assert_eq!(reopened.snapshot("absent").await?, None);
-    let recent = reopened.list().await?;
-    assert_eq!(recent[..2], [by_path, by_missing]);
+    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&by_path));
 
     assert_eq!(reopened.root_key(id).await?.as_deref(), Some("tag-root"));
     let tagged = JobItem {
@@ -230,16 +242,56 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     });
     let id = refine.id.as_str();
     let root = "refine-root";
+    let mut frozen = Vec::new();
+    for (path, payload) in &inputs {
+        let obs = read_observation(path, None, path, "initial", Media::default());
+        let id = published_id(store.observe_file(root, &obs).await?);
+        frozen.push((
+            store.inventory_input(root, &id).await?.unwrap(),
+            payload.clone(),
+        ));
+    }
+    let confirmation = "refinement-token";
+    let patch = "shared edit";
+    store
+        .save_refinement_confirmation(confirmation, root, "preview", 500, 100)
+        .await?;
     assert!(
         store
-            .create_refinement(&refine, root, &[edit.clone(), edit.clone()])
+            .accept_refinement(
+                confirmation,
+                root,
+                &refine,
+                &[frozen[0].clone(), frozen[0].clone()],
+                patch,
+                100
+            )
             .await
             .is_err()
     );
     assert_eq!(store.get(id).await?, None);
     assert_eq!(store.refinement_input(id, &edit.0).await?, None);
-
-    store.create_refinement(&refine, root, &inputs).await?;
+    assert_eq!(
+        store
+            .accept_refinement(confirmation, root, &refine, &frozen, patch, 100)
+            .await?
+            .as_deref(),
+        Some(id)
+    );
+    let retry = job("refine-retry", 55);
+    let mut retry = Job {
+        kind: JobKind::Refine,
+        ..retry
+    };
+    retry.directory.clone_from(&refine.directory);
+    assert_eq!(
+        store
+            .accept_refinement(confirmation, root, &retry, &frozen, patch, 600)
+            .await?
+            .as_deref(),
+        Some(id)
+    );
+    assert!(store.get(&retry.id).await?.is_none());
     let reopened = Store::connect(url).await?;
     assert!(reopened.pending_ids().await?.contains(&refine.id));
     assert_eq!(reopened.root_key(id).await?.as_deref(), Some(root));
@@ -286,10 +338,10 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         reopened.snapshot(id).await?.unwrap().status,
         JobStatus::Running
     );
-    for (path, payload) in &inputs {
+    for (input, payload) in &frozen {
         assert_eq!(
-            reopened.refinement_input(id, path).await?,
-            Some(payload.clone())
+            reopened.refinement_input(id, &input.path).await?,
+            Some((input.file.id.clone(), payload.clone(), patch.into()))
         );
     }
     fixture.execute(unblock_cleanup).await?;
@@ -300,10 +352,10 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         JobStatus::Completed
     );
     assert_eq!(reopened.refinement_input(id, &edit.0).await?, None);
-    for (path, payload) in [&interrupted, &other] {
+    for (input, payload) in &frozen[1..] {
         assert_eq!(
-            reopened.refinement_input(id, path).await?,
-            Some(payload.clone())
+            reopened.refinement_input(id, &input.path).await?,
+            Some((input.file.id.clone(), payload.clone(), patch.into()))
         );
     }
     assert_eq!(
@@ -319,6 +371,465 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     }
     assert_eq!(store.get(id).await?.unwrap().selection, refine.selection);
     assert_eq!(store.items(id, 0, 10, None).await?.len(), inputs.len());
+    Ok(())
+}
+
+fn read_observation(
+    path: &str,
+    expected: Option<musicdrawer::domain::inventory::FileVersion>,
+    identity: &str,
+    version: &str,
+    media: Media,
+) -> InventoryObservation {
+    InventoryObservation {
+        path: path.into(),
+        expected,
+        change: ObservationChange::Read {
+            identity: identity.into(),
+            version: version.into(),
+            media,
+        },
+    }
+}
+
+fn published_id(receipt: Publish) -> String {
+    match receipt {
+        Publish::Applied {
+            file_id: Some(id), ..
+        } => id,
+        invalid => panic!("missing inventory ID: {invalid:?}"),
+    }
+}
+
+// This runs unchanged through SQLite, PostgreSQL and both PgBouncer modes.
+async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
+    let root = "inventory-contract-root";
+    let scan = Job {
+        kind: JobKind::Scan,
+        ..job("inventory-contract-scan", 80)
+    };
+    store.create_scoped(&scan, root).await?;
+    let path = "Album/50%_!.flac";
+    let media = Media {
+        title: Some(" First ".into()),
+        album: Some("世界 Ä".into()),
+        artist: Some("A".into()),
+        track: Some(2),
+        has_cover: true,
+        ..Media::default()
+    };
+    let first = read_observation(path, None, "physical-1", "one", media.clone());
+
+    // An SQL failure after inventory publication cannot leave an inventory row,
+    // result, revision, counters or first-discovery candidate behind.
+    let (block, unblock) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER block_inventory_result BEFORE INSERT ON job_items
+             BEGIN SELECT RAISE(ABORT, 'inventory result blocked'); END",
+            "DROP TRIGGER block_inventory_result",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION block_inventory_result() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'inventory result blocked'; END; $$;
+             CREATE TRIGGER block_inventory_result BEFORE INSERT ON job_items
+             FOR EACH ROW EXECUTE FUNCTION block_inventory_result()",
+            "DROP TRIGGER block_inventory_result ON job_items; DROP FUNCTION block_inventory_result()",
+        ),
+    };
+    fixture.execute(block).await?;
+    assert!(
+        store
+            .record_scan_observation(root, &scan.id, &first, &item(path), Some("event-one"))
+            .await
+            .is_err()
+    );
+    assert_eq!(store.inventory_revision(root).await?, 0);
+    assert_eq!(store.job_revision(&scan.id).await?, 0);
+    assert!(store.inventory_path(root, path).await?.is_none());
+    fixture.execute(unblock).await?;
+
+    let file_id = published_id(
+        store
+            .record_scan_observation(root, &scan.id, &first, &item(path), Some("event-one"))
+            .await?,
+    );
+    let before = store.inventory_path(root, path).await?.unwrap();
+    let mut filters = FileFilter {
+        directory: Some("Album".into()),
+        q: Some("50%_!".into()),
+        tags: TagFilter {
+            album: Some("世界 ä".into()),
+            title: Some("first".into()),
+            track: Some(2),
+            ..TagFilter::default()
+        },
+        ..FileFilter::default()
+    };
+    assert_eq!(
+        store.matching_file_ids(root, None, &filters).await?,
+        std::slice::from_ref(&file_id)
+    );
+    assert_eq!(store.inventory_files(root, &filters, 1, 1).await?, []);
+    assert_eq!(
+        store.inventory_files(root, &filters, 0, 1).await?[0]
+            .media
+            .as_ref(),
+        Some(&media)
+    );
+    assert_eq!(
+        store
+            .inventory_descendants(root, "Album", false, None, 5)
+            .await?[0]
+            .file,
+        before
+    );
+    assert_eq!(
+        store.inventory_identity(root, "physical-1").await?,
+        [(path.into(), before.clone())]
+    );
+    assert_eq!(
+        store
+            .selection_review(root, None, &filters, &[])
+            .await?
+            .matching,
+        1
+    );
+    filters.tags.track = Some(1);
+    let review = store
+        .selection_review(root, None, &filters, &[file_id.clone(), "bogus".into()])
+        .await?;
+    assert_eq!(
+        (
+            review.total,
+            review.hidden,
+            review.unavailable,
+            review.matching
+        ),
+        (2, 1, 1, 0)
+    );
+    assert_eq!(review.unavailable_ids, ["bogus"]);
+    filters.tags.track = Some(2);
+
+    let chosen = Job {
+        directory: "Album".into(),
+        ..job("inventory-contract-picked", 83)
+    };
+    store
+        .create_inventory_job(&chosen, root, &[file_id.clone(), file_id.clone()])
+        .await?;
+    assert_eq!(
+        store.get(&chosen.id).await?.unwrap().selection,
+        Some(TagSelection::Paths {
+            paths: vec![path.into()]
+        })
+    );
+    let frozen = store.job_inventory_inputs(&chosen.id, None, 5).await?;
+    assert_eq!(frozen.len(), 1);
+    assert_eq!(frozen[0].file, before);
+    assert!(
+        store
+            .job_inventory_inputs(&chosen.id, Some(path), 1)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        store.job_inventory_input(&chosen.id, path).await?,
+        Some(frozen[0].clone())
+    );
+
+    let before_change = store.job_files(root, &scan.id, &filters, 0, 5).await?;
+    assert_eq!(before_change.len(), 1);
+    assert_eq!(
+        before_change[0].result.observation,
+        Some(InventoryChange::Discovered)
+    );
+    let row = &before_change[0].id;
+    let revision = store.job_revision(&scan.id).await?;
+
+    let retry = read_observation(
+        path,
+        Some(before.clone()),
+        "physical-1",
+        "one",
+        media.clone(),
+    );
+    store
+        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .await?;
+    assert!(store.job_revision(&scan.id).await? > revision);
+    assert!(
+        store
+            .job_files(root, &scan.id, &filters, 0, 5)
+            .await?
+            .is_empty()
+    );
+    filters.include_normal = true;
+    let unchanged = store.job_files(root, &scan.id, &filters, 0, 5).await?;
+    assert_eq!(&unchanged[0].id, row);
+    assert_eq!(
+        unchanged[0].result.observation,
+        Some(InventoryChange::Unchanged)
+    );
+    let same_result = store.job_revision(&scan.id).await?;
+    store
+        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .await?;
+    assert_eq!(store.job_revision(&scan.id).await?, same_result);
+
+    let mut changed_reason = item(path);
+    changed_reason.reason = Some("read_unchanged".into());
+    store
+        .record_scan_observation(root, &scan.id, &retry, &changed_reason, Some("event-one"))
+        .await?;
+    assert!(store.job_revision(&scan.id).await? > same_result);
+    assert_eq!(store.snapshot(&scan.id).await?.unwrap().unchanged, 1);
+    store
+        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .await?;
+
+    let writer = Job {
+        kind: JobKind::Tag,
+        ..job("inventory-contract-writer", 82)
+    };
+    store.create_scoped(&writer, root).await?;
+    let read_id = published_id(
+        store
+            .observe_job_file(root, &writer.id, path, &retry)
+            .await?,
+    );
+    assert_eq!(read_id, file_id);
+    let mut prior_failure = JobItem::failed(path.into(), "staging_failed");
+    prior_failure.actual_path.clear();
+    store.put_item(&writer.id, &prior_failure).await?;
+    let failed = store.job_files(root, &writer.id, &filters, 0, 5).await?;
+    assert_eq!(failed[0].file_id.as_deref(), Some(file_id.as_str()));
+    assert_eq!(failed[0].result.reason.as_deref(), Some("staging_failed"));
+
+    assert!(
+        store
+            .mark_file_inventory_scope(&writer.id, path, path, "Album/new.flac")
+            .await
+            .is_err()
+    );
+    store
+        .save_intent(&writer.id, path, "about to publish")
+        .await?;
+    store
+        .mark_file_inventory_scope(&writer.id, path, path, "Album/new.flac")
+        .await?;
+    store.save_intent(&writer.id, path, "checkpointed").await?;
+    assert!(store.inventory_path_pending(root, path).await?);
+    assert!(store.inventory_path_pending(root, "Album/new.flac").await?);
+    assert!(!store.inventory_path_pending("other-root", path).await?);
+    assert_eq!(
+        store
+            .record_scan_observation(root, &scan.id, &retry, &item(path), None)
+            .await?,
+        Publish::Stale
+    );
+    store.clear_intent(&writer.id, path).await?;
+    assert!(!store.inventory_path_pending(root, path).await?);
+
+    let write = InventoryObservation {
+        path: path.into(),
+        expected: Some(before.clone()),
+        change: ObservationChange::Write {
+            identity: "app-selected-inode".into(),
+            version: "two".into(),
+            media: Media {
+                title: Some("New title".into()),
+                ..media.clone()
+            },
+        },
+    };
+    let written = published_id(
+        store
+            .record_observation(root, &writer.id, &write, &item(path), false)
+            .await?,
+    );
+    assert_eq!(written, file_id);
+    assert_eq!(
+        store
+            .record_scan_observation(root, &scan.id, &retry, &item(path), None)
+            .await?,
+        Publish::Stale
+    );
+    filters.tags.title = Some("NEW TITLE".into());
+    let after_write = store.job_files(root, &scan.id, &filters, 0, 5).await?;
+    assert_eq!(&after_write[0].id, row);
+    assert_eq!(
+        after_write[0].result.observation,
+        Some(InventoryChange::Unchanged)
+    );
+    assert_eq!(
+        after_write[0].result.reason.as_deref(),
+        Some("missing_tags")
+    );
+    assert_eq!(
+        store.job_files(root, &writer.id, &filters, 0, 5).await?[0]
+            .result
+            .observation,
+        None
+    );
+
+    let latest = store.inventory_path(root, path).await?.unwrap();
+    let unavailable = InventoryObservation {
+        path: path.into(),
+        expected: Some(latest.clone()),
+        change: ObservationChange::Unreadable {
+            identity: Some(latest.identity.clone()),
+        },
+    };
+    assert_eq!(
+        published_id(store.observe_file(root, &unavailable).await?),
+        file_id
+    );
+    let current = store.inventory_file(root, &file_id).await?.unwrap();
+    assert_eq!(current.availability, FileAvailability::Unreadable);
+    assert_eq!(current.media.unwrap().title.as_deref(), Some("New title"));
+
+    let latest = store.inventory_path(root, path).await?.unwrap();
+    let out = "Sorted/inside.flac";
+    let move_obs = InventoryObservation {
+        path: out.into(),
+        expected: None,
+        change: ObservationChange::Move {
+            source: path.into(),
+            prior: latest.clone(),
+            identity: latest.identity.clone(),
+            version: "three".into(),
+            media: media.clone(),
+        },
+    };
+    let moved_item = JobItem {
+        actual_path: out.into(),
+        ..item(path)
+    };
+    assert_eq!(
+        published_id(
+            store
+                .record_scan_observation(root, &scan.id, &move_obs, &moved_item, Some("moved"))
+                .await?
+        ),
+        file_id
+    );
+    assert_eq!(
+        store.inventory_input(root, &file_id).await?.unwrap().path,
+        out
+    );
+    assert!(store.inventory_path(root, path).await?.is_none());
+
+    let reimport = read_observation(path, None, "new-source-occupant", "reimport", media.clone());
+    let reimport_id = published_id(
+        store
+            .record_scan_observation(root, &scan.id, &reimport, &item(path), None)
+            .await?,
+    );
+    let results = store
+        .job_files(
+            root,
+            &scan.id,
+            &FileFilter {
+                include_normal: true,
+                ..FileFilter::default()
+            },
+            0,
+            10,
+        )
+        .await?;
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| result.result.path == path));
+    assert!(
+        results
+            .iter()
+            .any(|result| result.id == *row && result.file_id.as_deref() == Some(file_id.as_str()))
+    );
+    assert!(
+        results
+            .iter()
+            .any(|result| result.file_id.as_deref() == Some(reimport_id.as_str()))
+    );
+
+    let other_scan = Job {
+        kind: JobKind::Scan,
+        ..job("inventory-contract-replacement", 81)
+    };
+    store.create_scoped(&other_scan, root).await?;
+    let moved_version = store.inventory_path(root, out).await?.unwrap();
+    let replacement = read_observation(
+        out,
+        Some(moved_version),
+        "different-physical",
+        "four",
+        media,
+    );
+    let new_id = published_id(
+        store
+            .record_scan_observation(
+                root,
+                &other_scan.id,
+                &replacement,
+                &item(out),
+                Some("replacement-event"),
+            )
+            .await?,
+    );
+    assert_ne!(file_id, new_id);
+    assert_eq!(
+        store
+            .inventory_records(root, &[file_id.clone(), new_id.clone()])
+            .await?
+            .len(),
+        2
+    );
+    let historical = store
+        .job_files(
+            root,
+            &scan.id,
+            &FileFilter {
+                include_normal: true,
+                ..FileFilter::default()
+            },
+            0,
+            5,
+        )
+        .await?;
+    let original = historical.iter().find(|item| item.id == *row).unwrap();
+    assert_eq!(original.result.path, path);
+    let retired = original.current.as_ref().unwrap();
+    assert_eq!(retired.id, file_id);
+    assert_eq!(retired.availability, FileAvailability::Replaced);
+    assert!(retired.media.is_none());
+    let history = store
+        .job_files(root, &other_scan.id, &FileFilter::default(), 0, 5)
+        .await?;
+    assert_eq!(history[0].file_id.as_deref(), Some(new_id.as_str()));
+    assert_eq!(
+        history[0].result.replaced_file_id.as_deref(),
+        Some(file_id.as_str())
+    );
+    assert_eq!(
+        history[0].result.observation,
+        Some(InventoryChange::Replaced)
+    );
+
+    let wrong = Job {
+        directory: String::new(),
+        ..job("inventory-contract-stale", 84)
+    };
+    let err = store
+        .create_inventory_job(&wrong, root, &[file_id.clone(), new_id.clone()])
+        .await
+        .unwrap_err();
+    assert!(err.is::<InventorySelectionChanged>());
+    assert!(store.get(&wrong.id).await?.is_none());
+    assert_eq!(store.prune_inventory(10).await?, 0);
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'inventory-contract-root'")
+        .await?;
+    assert_eq!(store.prune_inventory(10).await?, 1);
+    assert!(store.inventory_file(root, &file_id).await?.is_none());
+    assert!(store.inventory_file(root, &new_id).await?.is_some());
     Ok(())
 }
 
@@ -345,7 +856,7 @@ async fn archive_contract(url: &str, store: &Store) -> Result<()> {
     );
     archive.selection = None;
     assert_eq!(reopened.snapshot(&archive.id).await?, Some(archive.clone()));
-    assert_eq!(reopened.list().await?.first(), Some(&archive));
+    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&archive));
     reopened
         .set_status(&archive.id, JobStatus::Completed, None)
         .await?;
@@ -374,7 +885,7 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
     );
     group.selection = None;
     assert_eq!(reopened.snapshot(&group.id).await?, Some(group.clone()));
-    assert_eq!(reopened.list().await?.first(), Some(&group));
+    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&group));
     reopened
         .set_status(&group.id, JobStatus::Completed, None)
         .await?;
@@ -399,7 +910,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(reopened.pending_ids().await?, [archive.id.as_str()]);
     archive.selection = None;
     assert_eq!(reopened.snapshot(id).await?, Some(archive.clone()));
-    assert_eq!(reopened.list().await?.first(), Some(&archive));
+    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&archive));
     assert!(!reopened.archive_inputs_sealed(id).await?);
     assert!(store.seal_archive_inputs("unrelated-job").await.is_err());
 
@@ -475,6 +986,38 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
     store
         .save_archive_group_intent(id, "Album", "renamed")
         .await?;
+    assert!(
+        !store
+            .inventory_path_pending(root, "Album/CD1/a.flac")
+            .await?
+    );
+    store
+        .mark_archive_inventory_scope(id, "Album", "Album", "Library/Album")
+        .await?;
+    assert!(
+        store
+            .inventory_path_pending(root, "Album/CD1/a.flac")
+            .await?
+    );
+    assert!(
+        store
+            .inventory_path_pending(root, "Library/Album/CD2/a.flac")
+            .await?
+    );
+    assert!(
+        !store
+            .inventory_path_pending(root, "Album Other/a.flac")
+            .await?
+    );
+    store.clear_archive_inventory_scope(id, "Album").await?;
+    assert!(
+        !store
+            .inventory_path_pending(root, "Album/CD1/a.flac")
+            .await?
+    );
+    store
+        .mark_archive_inventory_scope(id, "Album", "Album", "Library/Album")
+        .await?;
     store
         .save_archive_group_intent(id, "", "root group")
         .await?;
@@ -501,7 +1044,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
     );
     assert_eq!(
         restarted.next_archive_repair(root, None).await?,
-        Some((id.into(), "".into(), "root group".into()))
+        Some((id.into(), "Album".into(), "renamed".into()))
     );
     assert_eq!(
         restarted.next_archive_repair(root, Some((id, ""))).await?,
@@ -585,6 +1128,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
 fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup, String) {
     let files = (0..=evidence.len())
         .map(|index| DuplicateFile {
+            file_id: None,
             path: format!("音楽/{id}-{index}.flac"),
             media: Media::default(),
             codec: Some("FLAC".into()),
@@ -638,7 +1182,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let mut snapshot = scan.clone();
     snapshot.selection = None;
     assert_eq!(reopened.snapshot(id).await?, Some(snapshot.clone()));
-    assert!(reopened.list().await?.contains(&snapshot));
+    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&snapshot));
     assert!(store.reset_duplicate_scan(id).await.is_err());
     assert!(store.reset_duplicate_scan("unrelated-job").await.is_err());
     assert!(store.publish_duplicate_groups(id, &[]).await.is_err());
@@ -650,7 +1194,10 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     store.reset_duplicate_scan(id).await?;
     assert!(reopened.items(id, 0, 10, None).await?.is_empty());
     snapshot.status = JobStatus::Running;
-    assert_eq!(reopened.snapshot(id).await?, Some(snapshot.clone()));
+    let after_reset = reopened.snapshot(id).await?.unwrap();
+    assert!(after_reset.revision > snapshot.revision);
+    snapshot.revision = after_reset.revision;
+    assert_eq!(after_reset, snapshot);
 
     let strict = duplicate_group("a'strict", &[IdenticalFile, IdenticalPcm]);
     let weak = duplicate_group("b-weak", &[SimilarAudio]);
@@ -1356,12 +1903,10 @@ async fn album_directory_relocation_contract(store: &Store) -> Result<()> {
 async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let j = job("job'一", 100);
     let id = &j.id;
-    store.create_scoped(&j, "device:inode:现场").await?;
+    let root = "device:inode:现场";
+    store.create_scoped(&j, root).await?;
     assert!(store.create_scoped(&j, "replacement").await.is_err());
-    assert_eq!(
-        store.root_key(id).await?.as_deref(),
-        Some("device:inode:现场")
-    );
+    assert_eq!(store.root_key(id).await?.as_deref(), Some(root));
     assert_eq!(store.get(id).await?, Some(j.clone()));
     assert_eq!(store.get("absent").await?, None);
     assert!(
@@ -1371,7 +1916,6 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
             .is_err()
     );
     assert_eq!(store.pending_ids().await?, [id.as_str()]);
-    // The source query uses $2 and $3 before $1.
     store
         .set_status(id, JobStatus::Running, Some("resuming"))
         .await?;
@@ -1382,33 +1926,22 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
 
     let mut first = item("a'一.flac");
     first.links = vec!["Compilations/old.flac".into()];
-    let media = first.media.as_mut().unwrap();
-    media.title = Some("Track 50%_!".into());
-    media.artist = Some("Only Artist".into());
     let mut next = item("c.flac");
     let after = item("é.flac");
     for result in [&after, &next, &first] {
         store.put_item(id, result).await?;
     }
-    assert_eq!(store.items(id, 0, 0, None).await?, vec![]);
-    assert_eq!(
-        store.items(id, 1, 1, Some("missing_tags")).await?,
-        vec![next.clone()]
-    );
-    assert_eq!(store.items(id, 0, 2, Some("other")).await?, vec![]);
-    assert_eq!(
-        store
-            .search_items(id, 1, 1, Some("missing_tags"), " 录音 ")
-            .await?,
-        [next.clone()]
-    );
-    for query in ["A'一", "TRACK 50%_!", "ONLY ARTIST", "%", "_", "!"] {
-        assert_eq!(
-            store.search_items(id, 0, 10, None, query).await?,
-            [first.clone()]
-        );
-    }
-    assert!(store.search_items(id, 0, 10, None, "%_x").await?.is_empty());
+    let mut filter = FileFilter {
+        reason: Some("missing_tags".into()),
+        ..Default::default()
+    };
+    assert!(store.job_files(root, id, &filter, 0, 0).await?.is_empty());
+    let page = store.job_files(root, id, &filter, 1, 1).await?;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].result.path, next.path);
+    assert_eq!(page[0].result.missing, next.missing);
+    filter.reason = Some("other".into());
+    assert!(store.job_files(root, id, &filter, 0, 2).await?.is_empty());
     next.status = ItemStatus::Failed;
     next.reason = Some("decode_failed".into());
     next.missing.clear();
@@ -1445,28 +1978,19 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
         reopened.complete_intent(id, &moved).await?;
     }
     assert_eq!(store.items(id, 0, 1, None).await?, vec![moved.clone()]);
-    assert_eq!(
-        store.search_items(id, 0, 5, None, "MOVED/现场").await?,
-        [moved.clone()]
-    );
-    assert!(
-        store
-            .search_items(id, 0, 5, Some("missing_tags"), "MOVED/现场")
-            .await?
-            .is_empty()
-    );
     assert_eq!(store.next_intent(id, None).await?, None);
-    assert!(store.has_item(id, &moved.path).await?);
-    assert!(store.has_item(id, &moved.actual_path).await?);
-    assert!(!store.has_item("unrelated-job", &moved.actual_path).await?);
+    assert!(store.has_input_item(id, &moved.path).await?);
+    assert!(!store.has_input_item(id, &moved.actual_path).await?);
+    assert!(!store.has_input_item("unrelated-job", &moved.path).await?);
     assert_eq!(
         store.items(id, 1, 2, None).await?,
         vec![next, after.clone()]
     );
-    assert_eq!(
-        store.items(id, 0, 10, Some("missing_tags")).await?,
-        vec![after]
-    );
+    filter.reason = Some("missing_tags".into());
+    let remaining = store.job_files(root, id, &filter, 0, 10).await?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].result.path, after.path);
+    assert_eq!(remaining[0].result.missing, after.missing);
     let result = store.get(id).await?.unwrap();
     assert_eq!(
         (
@@ -1496,7 +2020,7 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
                 let mut output = item(&format!("file-{client}-{turn}"));
                 output.status = ItemStatus::Unchanged;
                 store.put_item("parallel", &output).await?;
-                assert!(store.has_item("parallel", &output.path).await?);
+                assert!(store.has_input_item("parallel", &output.path).await?);
                 // Writers contend on both a common path and the job counters.
                 output.path = "common".into();
                 store.put_item("parallel", &output).await?;
@@ -1516,11 +2040,17 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
         recent.status = JobStatus::Completed;
         store.create(&recent).await?;
     }
-    let list = store.list().await?;
-    assert_eq!(list.len(), 101);
-    assert_eq!(list[0].id, "recent-100");
-    assert_eq!(list[99].id, "recent-001");
-    assert_eq!(list[100].id, shared.id);
+    let first_page = store.list_job_page(0, 100).await?;
+    assert_eq!(first_page.len(), 100);
+    assert_eq!(first_page[0].id, shared.id);
+    assert_eq!(first_page[1].id, "recent-100");
+    assert_eq!(first_page[2].id, "recent-099");
+    assert_eq!(first_page[3].id, "recent-098");
+    assert_eq!(first_page[99].id, "recent-002");
+
+    let second_page = store.list_job_page(100, 2).await?;
+    assert_eq!(second_page[0].id, "recent-001");
+    assert_eq!(second_page[1].id, "recent-000");
     assert_eq!(store.pending_ids().await?, [shared.id]);
     Ok(())
 }
@@ -1744,7 +2274,7 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         ..item("original.flac")
     };
     store
-        .put_item_observed_move_from_retaining_intent(id, &result, None, "original.flac", identity)
+        .complete_inventory_move(id, &result, ("original.flac", identity), None, None, true)
         .await?;
     assert!(store.file_intent(id, "original.flac").await?.is_some());
     let reopened = Store::connect(url).await?;
@@ -1801,7 +2331,14 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         );
     }
     reopened
-        .complete_intent_observed_move_from(id, &result, Some("version"), "original.flac", identity)
+        .complete_inventory_move(
+            id,
+            &result,
+            ("original.flac", identity),
+            Some("version"),
+            None,
+            false,
+        )
         .await?;
     assert_eq!(store.file_intent(id, "original.flac").await?, None);
     assert_eq!(store.items(id, 0, 1, None).await?, [result]);
@@ -1918,7 +2455,17 @@ fn source_job(id: &str, source: &Source, trigger: Trigger) -> Job {
     queued.origin = Some(JobOrigin {
         source_id: source.id.clone(),
         trigger,
+        batch_id: (trigger == Trigger::Watch).then(|| id.into()),
     });
+    if trigger == Trigger::Watch {
+        queued.trigger = JobTrigger::Watch;
+        queued.status = JobStatus::WaitingForWrites;
+        queued.watch_batch = Some(WatchBatch {
+            first_event_at: 0,
+            last_event_at: 0,
+            file_count: 0,
+        });
+    }
     queued
 }
 
@@ -1928,6 +2475,7 @@ fn candidate(path: &str, version: &str) -> (String, String) {
 
 async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
     let mut original = source("original", "library", "incoming/现场");
+    original.config.watch = false;
     let independent = source("independent", "another-library", "incoming/现场");
     let duplicate = source("duplicate", "library", "incoming/现场");
     let reopened = Store::connect(url).await?;
@@ -1950,32 +2498,16 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
 
     let id = "first-watch";
     let same_path = "incoming/现场/a.flac";
-    let inputs = [candidate(same_path, "old"), candidate(same_path, "v1")];
     let queued = source_job(id, &original, Trigger::Watch);
     assert!(
         store
-            .enqueue_watch_scan(&original, &queued, &inputs)
+            .collect_watch_batch(&original, &queued, &[(same_path.into(), true)], 0, 0)
             .await?
-    );
-    assert_eq!(store.root_key(id).await?.as_deref(), Some("library"));
-    assert_eq!(reopened.get(id).await?, Some(queued.clone()));
-    assert_eq!(reopened.snapshot(id).await?.unwrap().origin, queued.origin);
-    assert_eq!(
-        reopened.unprocessed_source_paths(id, None, 10).await?,
-        [same_path]
-    );
-    assert_eq!(
-        reopened.source_version(id, same_path).await?.as_deref(),
-        Some("v1")
-    );
-    assert!(
-        reopened
-            .claim_source_page(&queued, "library", &[candidate("late.flac", "v1")])
-            .await?
-            .is_empty()
+            .is_none()
     );
 
     let stale = original.clone();
+    original.config.watch = true;
     original.config.actions = vec![SourceRule {
         action: SourceAction::Scan,
         enabled: true,
@@ -1986,72 +2518,68 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
     original.revision += 1;
     assert_eq!(reopened.source(&original.id).await?, Some(original.clone()));
 
-    let post_edit = source_job("after-edit", &original, Trigger::Watch);
-    assert!(
-        !store
-            .enqueue_watch_scan(&original, &post_edit, &inputs)
+    let paths = [
+        (same_path.into(), true),
+        ("incoming/现场/album".into(), false),
+    ];
+    assert_eq!(
+        store
+            .collect_watch_batch(&original, &queued, &paths, 0, 4_000)
             .await?
+            .as_deref(),
+        Some(id)
     );
-    let v2 = [candidate(same_path, "v2")];
+    let subsequent = source_job("after-edit", &original, Trigger::Watch);
+    assert_eq!(
+        reopened
+            .collect_watch_batch(&original, &subsequent, &paths, 8_000, 12_000)
+            .await?
+            .as_deref(),
+        Some(id)
+    );
+    assert_eq!(
+        store.watch_batch_paths(id).await?,
+        [same_path, "incoming/现场/album"]
+    );
+    let snapshot = reopened.snapshot(id).await?.unwrap();
+    assert_eq!(snapshot.status, JobStatus::WaitingForWrites);
+    assert_eq!(
+        snapshot.watch_batch,
+        Some(WatchBatch {
+            first_event_at: 0,
+            last_event_at: 12_000,
+            file_count: 1
+        })
+    );
+    assert_eq!(snapshot.origin, queued.origin);
+    assert!(reopened.get(&subsequent.id).await?.is_none());
+    assert!(store.seal_watch_batch(&original, id).await?);
+    assert!(!store.seal_watch_batch(&original, id).await?);
+    assert_eq!(store.snapshot(id).await?.unwrap().status, JobStatus::Queued);
     let mut wrong_root = original.clone();
     wrong_root.root_key = "other".into();
     for invalid in [&stale, &wrong_root] {
-        assert!(!store.enqueue_watch_scan(invalid, &post_edit, &v2).await?);
+        assert!(
+            store
+                .collect_watch_batch(invalid, &subsequent, &paths, 13_000, 13_000)
+                .await?
+                .is_none()
+        );
+        let manual = source_job("invalid-source", invalid, Trigger::Manual);
         assert!(
             !store
-                .start_automation(invalid, &post_edit, SourceRunMode::Incremental)
+                .start_automation(invalid, &manual, SourceRunMode::Incremental)
                 .await?
         );
     }
-
-    // The job insert fails after claiming v2. A fresh ID can still claim it.
-    assert!(
-        store
-            .enqueue_watch_scan(&original, &queued, &v2)
-            .await
-            .is_err()
-    );
-    assert!(
-        reopened
-            .enqueue_watch_scan(&original, &post_edit, &v2)
-            .await?
-    );
-    assert_eq!(
-        store.source_version(id, same_path).await?.as_deref(),
-        Some("v1")
-    );
     assert_eq!(
         store
-            .source_version(&post_edit.id, same_path)
+            .collect_watch_batch(&original, &subsequent, &paths, 13_000, 13_000)
             .await?
             .as_deref(),
-        Some("v2")
+        Some(subsequent.id.as_str())
     );
 
-    let alternate = source_job("independent-watch", &independent, Trigger::Watch);
-    assert!(
-        store
-            .enqueue_watch_scan(&independent, &alternate, &v2)
-            .await?
-    );
-    let empty = source_job("empty-watch", &original, Trigger::Watch);
-    assert!(!store.enqueue_watch_scan(&original, &empty, &[]).await?);
-    assert!(reopened.get(&empty.id).await?.is_none());
-
-    let stale = original.clone();
-    original.config.actions[0].enabled = false;
-    assert!(store.update_source(&original).await?);
-    original.revision += 1;
-    assert_eq!(reopened.source(&original.id).await?, Some(original.clone()));
-    let disabled = source_job("disabled-watch", &original, Trigger::Watch);
-    for settings in [&stale, &original] {
-        assert!(
-            !store
-                .enqueue_watch_scan(settings, &disabled, &[candidate(same_path, "v3")])
-                .await?
-        );
-    }
-    assert!(store.get(&disabled.id).await?.is_none());
     Ok(())
 }
 
@@ -2066,14 +2594,14 @@ async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
     );
     assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
 
-    let watch = source_job("paged-watch", &source, Trigger::Watch);
     let contested = [candidate("contested.flac", "v1")];
     let contender = Store::connect(url).await?;
-    let (watch_claim, scan_claim) = tokio::join!(
-        contender.enqueue_watch_scan(&source, &watch, &contested),
+    let (a, b) = tokio::try_join!(
+        contender.claim_source_page(&scan, "library", &contested),
         store.claim_source_page(&scan, "library", &contested)
-    );
-    assert_eq!(watch_claim?, scan_claim?.is_empty());
+    )?;
+    assert_eq!(a, ["contested.flac"]);
+    assert_eq!(b, a);
     // The job retains its submitted options after an edit, and can still claim pages.
     source.config.actions[0].action = SourceAction::Scan;
     assert!(store.update_source(&source).await?);
@@ -2129,9 +2657,8 @@ async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
     moved.actual_path = "z.flac".into();
     store.put_item(&scan.id, &moved).await?;
     let reopened = Store::connect(url).await?;
-    assert!(reopened.has_source_item(&scan.id, "a.flac").await?);
-    assert!(reopened.has_item(&scan.id, "z.flac").await?);
-    assert!(!reopened.has_source_item(&scan.id, "z.flac").await?);
+    assert!(reopened.has_input_item(&scan.id, "a.flac").await?);
+    assert!(!reopened.has_input_item(&scan.id, "z.flac").await?);
     assert_eq!(
         reopened.unprocessed_source_paths(&scan.id, None, 1).await?,
         ["b.flac"]
@@ -2182,9 +2709,16 @@ async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
     );
     assert_eq!(reopened.get(&scan.id).await?.unwrap().origin, scan.origin);
     assert_eq!(reopened.source_version(&scan.id, "new.flac").await?, None);
+    source.revision = 1;
     assert!(store.create_folder_automation(&source).await?);
     let reset = source_job("recreated-source", &source, Trigger::Watch);
-    assert!(reopened.enqueue_watch_scan(&source, &reset, &page).await?);
+    assert_eq!(
+        reopened
+            .collect_watch_batch(&source, &reset, &[(page[0].0.clone(), true)], 1, 1)
+            .await?
+            .as_deref(),
+        Some(reset.id.as_str())
+    );
     Ok(())
 }
 
@@ -2223,22 +2757,6 @@ async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
             .is_own_output(&other_root.root_key, output, "recorded")
             .await?
     );
-    let notification = source_job("output-notification", &target, Trigger::Watch);
-    assert!(
-        !reopened
-            .enqueue_watch_scan(&target, &notification, &[candidate(output, "recorded")])
-            .await?
-    );
-    assert!(
-        reopened
-            .enqueue_watch_scan(
-                &target,
-                &notification,
-                &[candidate(output, "external-edit")]
-            )
-            .await?
-    );
-
     for outside in [
         "target/现场%_X/wrong.flac",
         "target/现场XY/wrong.flac",
@@ -2277,12 +2795,6 @@ async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
     assert!(
         reopened
             .is_own_output(&other_root.root_key, root_level, "root")
-            .await?
-    );
-    let scan = source_job("root-watch", &other_root, Trigger::Watch);
-    assert!(
-        !store
-            .enqueue_watch_scan(&other_root, &scan, &[candidate(root_level, "root")])
             .await?
     );
     Ok(())
@@ -2429,6 +2941,7 @@ async fn storage_contract() -> Result<()> {
     album_directory_contract(url, &store).await?;
     album_directory_relocation_contract(&store).await?;
     item_contract(url, &store, &mut fixture).await?;
+    inventory_contract(&store, &mut fixture).await?;
     concurrency_contract(&store).await?;
     source_queue_contract(url, &store).await?;
     source_scan_contract(url, &store).await?;
@@ -2446,7 +2959,7 @@ async fn storage_contract() -> Result<()> {
         .err()
         .context("changed checksum should fail")?;
     assert!(
-        format!("{err:#}").contains("migration history mismatch"),
+        format!("{err:#}").contains("database schema mismatch"),
         "{err:#}"
     );
     Ok(())

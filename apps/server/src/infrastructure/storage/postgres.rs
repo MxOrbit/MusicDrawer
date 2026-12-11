@@ -5,56 +5,7 @@ use sqlx::{
 };
 use url::Url;
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (
-        1,
-        include_str!("../../../migrations/postgres/0001_jobs.sql"),
-    ),
-    (
-        2,
-        include_str!("../../../migrations/postgres/0002_file_intents.sql"),
-    ),
-    (
-        3,
-        include_str!("../../../migrations/postgres/0003_tag_jobs.sql"),
-    ),
-    (
-        4,
-        include_str!("../../../migrations/postgres/0004_archive_tracks.sql"),
-    ),
-    (
-        5,
-        include_str!("../../../migrations/postgres/0005_sources.sql"),
-    ),
-    (
-        6,
-        include_str!("../../../migrations/postgres/0006_group_albums.sql"),
-    ),
-    (
-        7,
-        include_str!("../../../migrations/postgres/0007_archive_albums.sql"),
-    ),
-    (
-        8,
-        include_str!("../../../migrations/postgres/0008_find_duplicates.sql"),
-    ),
-    (
-        9,
-        include_str!("../../../migrations/postgres/0009_refine.sql"),
-    ),
-    (
-        10,
-        include_str!("../../../migrations/postgres/0010_automation.sql"),
-    ),
-    (
-        11,
-        include_str!("../../../migrations/postgres/0011_job_statistics.sql"),
-    ),
-    (
-        12,
-        include_str!("../../../migrations/postgres/0012_queue.sql"),
-    ),
-];
+const INITIAL_SCHEMA: &str = include_str!("../../../migrations/postgres/0001_initial.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
@@ -89,7 +40,25 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .bind(i64::from_be_bytes(*b"MusicDrw"))
         .execute(&mut *tx)
         .await?;
-    super::migrate::apply(&mut tx, MIGRATIONS).await?;
+    let initialized: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class
+            WHERE relnamespace = current_schema()::regnamespace AND relname = 'musicdrawer_migrations'
+              AND relkind = 'r'
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = current_schema()::regnamespace
+            UNION ALL SELECT 1 FROM pg_catalog.pg_proc WHERE pronamespace = current_schema()::regnamespace
+            UNION ALL SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace = current_schema()::regnamespace
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    super::migrate::apply(&mut tx, INITIAL_SCHEMA, initialized, empty).await?;
     tx.commit().await?;
     Ok(pool)
 }

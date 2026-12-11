@@ -1,0 +1,45 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--md-rule);
+}
+
+.item:last-child {
+  border-bottom: 0;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 700;
+}
+
+.note {
+  margin: 0 0 var(--mantine-spacing-xs);
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.reach {
+  margin: 0 0 0 1.75rem;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}

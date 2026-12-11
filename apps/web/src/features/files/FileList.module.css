@@ -1,0 +1,43 @@
+.list {
+  position: relative;
+  width: 100%;
+}
+
+.virtual {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  padding: var(--mantine-spacing-md);
+}
+
+.frame {
+  transition: opacity 120ms ease-out;
+}
+
+.frame[data-stale] {
+  opacity: 0.6;
+}
+
+.sticky {
+  position: sticky;
+  top: 4.25rem;
+  z-index: 3;
+  background: var(--md-surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame {
+    transition: none;
+  }
+}
+
+.virtual:focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: -2px;
+}

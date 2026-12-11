@@ -1,53 +1,11 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expectJobCounts, inspector, knownJobIds, newJobSince, openJob, openLibrary, queueRow, startFolderJob, startSelectionAction, submitAction } from './support/console.ts';
 import { EXPECTED_RENAME, FIXTURE_ALBUM, FIXTURE_DIRECTORY, SINGLES, SINGLES_DIRECTORY } from './support/fixture.ts';
-import { chooseDirectory, expectCount } from './support/ui.ts';
-
-interface ApiJob {
-  id: string;
-  status: string;
-}
-
-interface ApiItem {
-  path: string;
-  actual_path: string;
-  status: string;
-  media?: { album?: string | null; track?: number | null } | null;
-}
-
-const ITEMS_PER_REQUEST = 500;
-
-function openedJobId(page: Page): string {
-  const jobId = new URL(page.url()).searchParams.get('job');
-  expect(jobId).not.toBeNull();
-  return jobId as string;
-}
-
-async function waitForCompletion(request: APIRequestContext, jobId: string) {
-  await expect
-    .poll(async () => ((await (await request.get(`/api/jobs/${jobId}`)).json()) as ApiJob).status, { timeout: 60_000 })
-    .toBe('completed');
-}
-
-async function allItems(request: APIRequestContext, jobId: string, reason?: string): Promise<ApiItem[]> {
-  const items: ApiItem[] = [];
-  for (;;) {
-    const response = await request.get(`/api/jobs/${jobId}/items`, {
-      params: { offset: items.length, limit: ITEMS_PER_REQUEST, ...(reason === undefined ? {} : { reason }) },
-    });
-    expect(response.ok()).toBe(true);
-    const batch = (await response.json()) as ApiItem[];
-    items.push(...batch);
-    if (batch.length < ITEMS_PER_REQUEST) {
-      return items;
-    }
-  }
-}
+import { allItems, createJob, scanFolder, type ApiItem, type ApiJob } from './support/jobs.ts';
+import { text } from './support/text.ts';
 
 async function readSingles(request: APIRequestContext): Promise<Map<string, ApiItem>> {
-  const created = await request.post('/api/jobs', { data: { kind: 'scan', directory: SINGLES_DIRECTORY } });
-  expect(created.ok()).toBe(true);
-  const { id } = (await created.json()) as ApiJob;
-  await waitForCompletion(request, id);
+  const { id } = await scanFolder(request, SINGLES_DIRECTORY);
   const items = await allItems(request, id);
   return new Map(items.map((item) => [item.actual_path.split('/').pop() ?? item.actual_path, item]));
 }
@@ -60,24 +18,16 @@ function single(name: string) {
 
 test.describe.configure({ mode: 'serial' });
 
-test('tags only the files selected from scan results', async ({ page, request }) => {
-  await page.goto('/');
-  await chooseDirectory(page, SINGLES_DIRECTORY);
-  await page.getByRole('button', { name: 'Start scan' }).click();
-  await expectCount(page, 'Files read', SINGLES.length);
+test('tags only the files selected in the library', async ({ page, request }) => {
+  await scanFolder(request, SINGLES_DIRECTORY);
+  await openLibrary(page, SINGLES_DIRECTORY);
 
-  const files = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem');
-  await files.filter({ hasText: 'Alpha' }).getByRole('checkbox').check();
-  await files.filter({ hasText: 'Beta' }).getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Tag 2 selected files' }).click();
-
-  const dialog = page.getByRole('dialog', { name: 'Tag files' });
-  await expect(dialog.getByText(`Tag 2 selected files in /${SINGLES_DIRECTORY}.`)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Start tagging' }).click();
-
-  await expect(page.getByRole('heading', { level: 2, name: 'Tag files' })).toBeFocused();
-  await expectCount(page, 'Updated', 2);
-  await expectCount(page, 'Failed', 0);
+  const panel = await startSelectionAction(page, [single('Alpha').file, single('Beta').file], text('selection.tagFromSources'));
+  await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'tag');
+  const tagJobId = await newJobSince(request, before, 'tag');
+  await expectJobCounts(request, tagJobId, { updated: 2, failed: 0 });
 
   const tagged = await readSingles(request);
   for (const title of ['Alpha', 'Beta']) {
@@ -88,19 +38,17 @@ test('tags only the files selected from scan results', async ({ page, request })
 });
 
 test('tags a whole folder with the chosen match mode', async ({ page, request }) => {
-  await page.goto('/');
-  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Tag files' });
-  await expect(page.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
-  await page.getByRole('radiogroup', { name: 'Match mode' }).getByText('Relaxed', { exact: true }).click();
-  await chooseDirectory(page, SINGLES_DIRECTORY);
-  await page.getByRole('button', { name: 'Start tagging' }).click();
+  const tagJobId = await startFolderJob(page, request, SINGLES_DIRECTORY, 'tag', async (panel) => {
+    await expect(panel.getByRole('checkbox', { name: text('tagging.overwrite') })).not.toBeChecked();
+    await panel.getByRole('radiogroup', { name: text('tagging.matchMode') }).getByText(text('tagging.matchModes.relaxed'), { exact: true }).click();
+  });
+  await expectJobCounts(request, tagJobId, { failed: 0 });
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Tag files' })).toBeFocused();
-  await expect(page.locator('dd', { hasText: /^Relaxed$/ })).toBeVisible();
-  await waitForCompletion(request, openedJobId(page));
-  await expectCount(page, 'Failed', 0);
+  await openJob(page, tagJobId);
+  await page.getByRole('button', { name: text('inspector.details') }).click();
+  await expect(inspector(page).locator('dd', { hasText: text('tagging.matchModes.relaxed') })).toBeVisible();
 
-  const items = await allItems(request, openedJobId(page));
+  const items = await allItems(request, tagJobId);
   const statusOf = (title: string) => items.find((item) => item.path.endsWith(single(title).file))?.status;
   expect(statusOf('Gamma')).toBe('updated');
   expect(statusOf('Unlisted')).not.toBe('updated');
@@ -110,28 +58,24 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
   expect(tagged.get(single('Unlisted').file)?.media?.album ?? null).toBeNull();
 });
 
-test('tags every missing-tag file of a rename job without listing the files', async ({ page, request }) => {
-  await page.goto('/');
-  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Filename rename' });
-  await chooseDirectory(page, FIXTURE_DIRECTORY);
-  await page.getByRole('button', { name: 'Start renaming' }).click();
-  await expectCount(page, 'Missing tags', EXPECTED_RENAME.missingTags);
-  const renameJobId = openedJobId(page);
-  await waitForCompletion(request, renameJobId);
+test('tags every missing-tag file of a rename job from the job page', async ({ page, request }) => {
+  const jobs = (await (await request.get('/api/jobs')).json()) as ApiJob[];
+  const existing = jobs.find((job) => job.kind === 'rename' && job.directory === FIXTURE_DIRECTORY && job.status === 'completed');
+  const rename = existing ?? await createJob(request, { kind: 'rename', directory: FIXTURE_DIRECTORY });
+  await expectJobCounts(request, rename.id, { missing_tags: EXPECTED_RENAME.missingTags });
+  await openJob(page, rename.id);
 
-  const tagAll = page.getByRole('button', { name: `Tag all ${EXPECTED_RENAME.missingTags} files missing tags` });
-  await expect(tagAll).toBeEnabled();
-  await tagAll.click();
-  const dialog = page.getByRole('dialog', { name: 'Tag files' });
-  await expect(dialog.getByText(`Tag the ${EXPECTED_RENAME.missingTags} files missing tags in /${FIXTURE_DIRECTORY}.`)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Start tagging' }).click();
+  await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: EXPECTED_RENAME.missingTags }) }).click();
+  const panel = inspector(page);
+  await expect(panel.getByText(text('tagging.scopeMissing', { count: EXPECTED_RENAME.missingTags, folder: `/${FIXTURE_DIRECTORY}` }))).toBeVisible();
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'tag');
+  const tagJobId = await newJobSince(request, before, 'tag');
+  expect(tagJobId).not.toBe(rename.id);
+  await expect(queueRow(page, 'tag', FIXTURE_DIRECTORY)).toBeVisible();
+  await expectJobCounts(request, tagJobId, {});
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Tag files' })).toBeFocused();
-  const tagJobId = openedJobId(page);
-  expect(tagJobId).not.toBe(renameJobId);
-  await waitForCompletion(request, tagJobId);
-
-  const missing = await allItems(request, renameJobId, 'missing_tags');
+  const missing = await allItems(request, rename.id, { reason: 'missing_tags' });
   const processed = await allItems(request, tagJobId);
   expect(missing).toHaveLength(EXPECTED_RENAME.missingTags);
   expect(processed.map((item) => item.path).sort()).toEqual(missing.map((item) => item.actual_path).sort());

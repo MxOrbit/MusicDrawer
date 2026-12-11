@@ -412,6 +412,7 @@ mod tests {
         Candidate {
             file: DuplicateFile {
                 path: path.into(),
+                file_id: None,
                 media: Media {
                     title: Some("Same title".into()),
                     ..Media::default()

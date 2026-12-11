@@ -21,6 +21,7 @@ describe('source form', () => {
     expect(toSourceConfig({ ...form, directory: '' })).toEqual({
       directory: '',
       watch: false,
+      watch_quiet_seconds: 10,
       grace_seconds: 300,
       actions: [],
     });
@@ -30,7 +31,7 @@ describe('source form', () => {
     const form = createSourceForm();
     form.rules.archive_albums = { ...form.rules.archive_albums, enabled: false };
     form.rules.tag = { ...form.rules.tag, enabled: false };
-    expect(getSourceFormErrors(form, tagging, [])).toEqual({ grace: false, actions: [] });
+    expect(getSourceFormErrors(form, tagging, [])).toEqual({ grace: false, quiet: false, actions: [] });
     const config = toSourceConfig({ ...form, directory: 'Inbox' });
     expect(config.actions).toEqual([]);
     expect(config.disabled_unconfigured_actions).toEqual(['tag', 'archive_albums']);
@@ -57,6 +58,7 @@ describe('source form', () => {
     const source = makeSource({
       directory: '',
       watch: true,
+      watch_quiet_seconds: 25,
       grace_seconds: 0,
       actions: actions.map((action) => ({
         action,
@@ -77,9 +79,26 @@ describe('source form', () => {
     expect(toSourceConfig(form, tagging)).toEqual({
       directory: 'Inbox',
       watch: false,
+      watch_quiet_seconds: 10,
       grace_seconds: 300,
       actions: [{ action: { kind: 'tag', tagging }, enabled: true, on_discovery: false, scope: 'incremental', schedules: [] }],
     });
+  });
+
+  it('checks the watch quiet period only while watching and saves it with the folder', () => {
+    const form = { ...createSourceForm(), directory: 'Inbox' };
+    form.watchQuietSeconds = '';
+    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(false);
+
+    form.watch = true;
+    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(true);
+    expect(() => toSourceConfig(form)).toThrow('Invalid watch quiet period');
+    form.watchQuietSeconds = 0;
+    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(true);
+
+    form.watchQuietSeconds = 25;
+    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(false);
+    expect(toSourceConfig(form)).toMatchObject({ watch: true, watch_quiet_seconds: 25 });
   });
 
   it('flags repeated schedule slots, invalid grace, incomplete actions and unavailable sources', () => {
@@ -95,6 +114,7 @@ describe('source form', () => {
 
     expect(getSourceFormErrors(form, tagging, ['musicbrainz'])).toEqual({
       grace: true,
+      quiet: false,
       actions: ['scan', 'tag', 'archive_tracks', 'find_duplicates'],
     });
   });

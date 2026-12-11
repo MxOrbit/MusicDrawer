@@ -33,6 +33,9 @@ pub struct SourceConfig {
     pub directory: String,
     #[serde(default)]
     pub watch: bool,
+    #[serde(default = "default_watch_quiet_seconds")]
+    #[schema(default = 10, minimum = 1)]
+    pub watch_quiet_seconds: u32,
     #[serde(default = "default_grace_seconds")]
     #[schema(default = 300)]
     pub grace_seconds: u32,
@@ -47,11 +50,16 @@ const fn default_grace_seconds() -> u32 {
     300
 }
 
+const fn default_watch_quiet_seconds() -> u32 {
+    10
+}
+
 impl Default for SourceConfig {
     fn default() -> Self {
         Self {
             directory: String::new(),
             watch: false,
+            watch_quiet_seconds: default_watch_quiet_seconds(),
             grace_seconds: default_grace_seconds(),
             actions: Vec::new(),
             disabled_unconfigured_actions: Vec::new(),
@@ -238,6 +246,8 @@ pub enum Trigger {
 pub struct JobOrigin {
     pub source_id: String,
     pub trigger: Trigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -264,6 +274,7 @@ mod tests {
         assert!(config.action_enabled(JobKind::Scan));
         assert!(config.action_enabled(JobKind::Tag));
         assert_eq!(config.grace_seconds, 300);
+        assert_eq!(config.watch_quiet_seconds, 10);
         let mut schedule: DailySchedule = serde_json::from_str(r#"{"time":"05:00"}"#)?;
         assert_eq!(schedule.timezone, "UTC");
         assert_eq!(

@@ -8,7 +8,11 @@ use axum::{
 };
 use musicdrawer::{
     application::Application,
-    domain::duplicates::DuplicateState,
+    domain::{
+        duplicates::DuplicateState,
+        inventory::FileAvailability,
+        jobs::{Job, JobStatus},
+    },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
@@ -63,7 +67,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         fs::write(root.join(format!("{stem}.lrc")), stem)?;
     }
     let url = format!("sqlite://{}", base.join("jobs.db").display());
-    let (job_id, group_id) = runtime(async {
+    let (job_id, group_id, file_id, root_key) = runtime(async {
         let store = Store::connect(&url).await?;
         let app = start(&root, &store)?;
         let job = post(
@@ -83,6 +87,13 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             }
         })
         .await??;
+        let file_id = group
+            .files
+            .iter()
+            .find(|file| file.path == "remove.wav")
+            .and_then(|file| file.file_id.clone())
+            .context("scanned duplicate ID")?;
+        let root_key = store.root_key(id).await?.context("duplicate root")?;
         let endpoint = format!("/api/jobs/{id}/duplicates/{}", group.id);
         let choice = json!({"paths":["remove.wav"]});
         let preview = post(
@@ -110,10 +121,17 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             store.duplicate_group(id, &group.id).await?.unwrap().0.state,
             DuplicateState::Deleting
         );
-        Ok((id.to_owned(), group.id))
+        let retired = store
+            .inventory_file(&root_key, &file_id)
+            .await?
+            .context("retired duplicate")?;
+        assert_eq!(retired.availability, FileAvailability::Removed);
+        Ok((id.to_owned(), group.id, file_id, root_key))
     })?;
 
-    fs::write(root.join("remove.wav"), b"another import")?;
+    let mut new_audio = wav.to_vec();
+    *new_audio.last_mut().unwrap() = 1;
+    fs::write(root.join("remove.wav"), &new_audio)?;
     fs::write(root.join("remove.lrc"), b"foreign lyrics")?;
     runtime(async {
         let mut db = SqliteConnection::connect(&url).await?;
@@ -121,7 +139,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             .execute(&mut db)
             .await?;
         let store = Store::connect(&url).await?;
-        let _app = start(&root, &store)?;
+        let app = start(&root, &store)?;
         let group = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let (group, _) = store
@@ -139,8 +157,40 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         assert_eq!(group.deleted, ["remove.wav"]);
         assert_eq!(fs::read(root.join("keep.wav"))?, wav);
         assert_eq!(fs::read(root.join("keep.lrc"))?, b"keep");
-        assert_eq!(fs::read(root.join("remove.wav"))?, b"another import");
+        assert_eq!(fs::read(root.join("remove.wav"))?, new_audio);
         assert_eq!(fs::read(root.join("remove.lrc"))?, b"foreign lyrics");
+        let scan: Job = serde_json::from_value(
+            post(
+                &app,
+                "/api/jobs",
+                json!({"kind":"scan"}),
+                StatusCode::ACCEPTED,
+            )
+            .await?,
+        )?;
+        let current = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if store
+                    .snapshot(&scan.id)
+                    .await?
+                    .is_some_and(|scan| scan.status == JobStatus::Completed)
+                {
+                    return store.inventory_path(&root_key, "remove.wav").await;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??
+        .context("new import inventory")?;
+        assert_ne!(current.id, file_id);
+        assert_eq!(
+            store
+                .inventory_file(&root_key, &file_id)
+                .await?
+                .context("historical duplicate")?
+                .availability,
+            FileAvailability::Removed
+        );
         Ok(())
     })
 }

@@ -1,0 +1,56 @@
+.layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+}
+
+.top {
+  display: flex;
+  gap: var(--mantine-spacing-md);
+  align-items: flex-start;
+}
+
+.coverNote {
+  margin: 0;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 2px var(--mantine-spacing-xs);
+}
+
+/* The marker sits in the margin of the panel, so a changed field does not shift or narrow. */
+.field[data-changed] {
+  box-shadow: -4px 0 0 var(--md-accent);
+}
+
+.actions {
+  display: flex;
+  gap: 2px;
+}
+
+.note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.statusLine {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}

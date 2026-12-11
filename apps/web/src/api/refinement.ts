@@ -8,9 +8,8 @@ export type EditField = Schemas['EditField'];
 export type EditableTags = Schemas['EditableTags'];
 export type ReleaseSummary = Schemas['ReleaseSummary'];
 
-export type RefinementEdit = Schemas['RefinementEdit'];
-export type ApiRefinementFile = Schemas['RefinementFile'];
-export type ApiReleaseDetail = Schemas['ReleaseDetail'];
+export type ApiRefinementFile = Schemas['RefinementFileView'];
+export type ApiReleaseDetail = Schemas['VersionedRelease'];
 
 /** Tags prepared for editing. A tag the file does not have is the empty string, or null for numbers and lyrics. */
 export interface TagValues {
@@ -27,6 +26,7 @@ export interface TagValues {
 }
 
 export interface RefinementFile {
+  file_id: string;
   path: string;
   revision: string;
   tags: TagValues;
@@ -37,6 +37,8 @@ export interface RefinementFile {
 export interface ReleaseDetail {
   release: ReleaseSummary;
   tracks: TagValues[];
+  /** Pins the release content that the user reviewed. */
+  revision: string;
 }
 
 /** Every tag the API sends may be null, which the editor shows as an empty field. */
@@ -60,5 +62,5 @@ export function normalizeFile(raw: ApiRefinementFile): RefinementFile {
 }
 
 export function normalizeDetail(raw: ApiReleaseDetail): ReleaseDetail {
-  return { release: raw.release, tracks: raw.tracks.map(normalizeTags) };
+  return { release: raw.release, tracks: raw.tracks.map(normalizeTags), revision: raw.revision };
 }

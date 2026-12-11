@@ -143,12 +143,16 @@ impl GroupedTrack {
 }
 
 fn group_request(path: &str) -> Value {
+    let directory = Path::new(path)
+        .parent()
+        .and_then(Path::to_str)
+        .unwrap_or_default();
     json!({
         "kind":"group_albums",
         "group_albums":{
             "destination":"Albums", "link_other_releases":true, "additional_directory":"Extras"
         },
-        "selection":{"mode":"paths","paths":[path]}
+        "directory":directory
     })
 }
 
@@ -157,6 +161,11 @@ async fn submit(app: &Router, body: Value) -> Result<String> {
 }
 
 async fn submit_at(app: &Router, endpoint: &str, body: Value) -> Result<String> {
+    let body = post(app, endpoint, body, StatusCode::ACCEPTED).await?;
+    Ok(serde_json::from_value::<Job>(body)?.id)
+}
+
+async fn post(app: &Router, endpoint: &str, body: Value, expected: StatusCode) -> Result<Value> {
     let response = app
         .clone()
         .oneshot(
@@ -168,11 +177,11 @@ async fn submit_at(app: &Router, endpoint: &str, body: Value) -> Result<String> 
     let status = response.status();
     let body = to_bytes(response.into_body(), 64 * 1024).await?;
     ensure!(
-        status == StatusCode::ACCEPTED,
+        status == expected,
         "submit failed: {status} {}",
         String::from_utf8_lossy(&body)
     );
-    Ok(serde_json::from_slice::<Job>(&body)?.id)
+    Ok(serde_json::from_slice(&body)?)
 }
 
 async fn wait_for<T>(
@@ -213,24 +222,49 @@ fn restart_acknowledges_published_manual_edits_without_rewriting_the_album_track
     let primary = library.root.join(&track.primary);
     let alias = library.root.join(&track.alias);
     let alias_inode = fs::symlink_metadata(&alias)?.ino();
-    let (id, inode) = library.run(async {
+    let (id, inode, file_id) = library.run(async {
         let store = Store::connect(&library.url).await?;
         let app = library.start(&store)?;
         let before = tagging::inspect_edit(&library.root, &track.primary)?;
-        library.sql("CREATE TRIGGER interrupt_edit_ack BEFORE INSERT ON job_items
+        let file_id = store
+            .inventory_path(&track.scope, &track.primary)
+            .await?
+            .context("inventory file before edit")?
+            .id;
+        let preview = post(
+            &app,
+            "/api/refinement/preview",
+            json!({
+                "kind":"single_file", "file_id":file_id, "revision":before.revision,
+                "patch":{"set":{"title":"Edited title"},"clear":["artist"]}
+            }),
+            StatusCode::OK,
+        )
+        .await?;
+        library
+            .sql(
+                "CREATE TRIGGER interrupt_edit_ack BEFORE INSERT ON job_items
             WHEN (SELECT kind FROM jobs WHERE id = NEW.job_id) = 'refine'
-            BEGIN SELECT RAISE(ABORT, 'interrupt after tag replacement'); END").await?;
-        let id = submit_at(&app, "/api/refinement/jobs", json!({"files":[{
-            "path": track.primary, "revision": before.revision, "set":{"title":"Edited title"}, "clear":["artist"]
-        }]})).await?;
+            BEGIN SELECT RAISE(ABORT, 'interrupt after tag replacement'); END",
+            )
+            .await?;
+        let id = submit_at(
+            &app,
+            "/api/refinement/jobs",
+            json!({"confirmation_id":preview["confirmation_id"]}),
+        )
+        .await?;
         let inode = wait_for("published tag replacement", async || {
             let live = tagging::inspect_edit(&library.root, &track.primary)?;
-            Ok((live.tags.title.as_deref() == Some("Edited title") && live.tags.artist.is_none())
-                .then_some(fs::metadata(&primary)?.ino()))
-        }).await?;
+            Ok(
+                (live.tags.title.as_deref() == Some("Edited title") && live.tags.artist.is_none())
+                    .then_some(fs::metadata(&primary)?.ino()),
+            )
+        })
+        .await?;
         assert!(store.file_intent(&id, &track.primary).await?.is_some());
         assert!(store.items(&id, 0, 10, None).await?.is_empty());
-        Ok((id, inode))
+        Ok((id, inode, file_id))
     })?;
     library.run(async {
         library.sql("DROP TRIGGER interrupt_edit_ack").await?;
@@ -246,7 +280,14 @@ fn restart_acknowledges_published_manual_edits_without_rewriting_the_album_track
         assert_eq!(fs::metadata(&alias)?.ino(), inode);
         assert_eq!(fs::symlink_metadata(&alias)?.ino(), alias_inode);
         assert_eq!(fs::read(primary.with_extension("lrc"))?, LYRICS);
-        assert!(store.refinement_input(&id, &track.primary).await?.is_none());
+        let record = store
+            .inventory_file(&track.scope, &file_id)
+            .await?
+            .context("inventory file after replay")?;
+        assert_eq!(record.path, track.primary);
+        let media = record.media.context("live tags")?;
+        assert_eq!(media.title.as_deref(), Some("Edited title"));
+        assert!(media.artist.is_none());
         Ok(())
     })
 }
@@ -276,6 +317,10 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             archive_albums: None,
             group_albums: None,
             origin: None,
+            trigger: Default::default(),
+            watch_batch: None,
+            can_resume: false,
+            revision: 0,
             selection: Some(TagSelection::Paths {
                 paths: vec![track.primary.clone()],
             }),
@@ -298,7 +343,13 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
         else {
             anyhow::bail!("expected a planned tag write");
         };
-        store.create_scoped(&job, &track.scope).await?;
+        let file = store
+            .inventory_path(&track.scope, &track.primary)
+            .await?
+            .context("tag fixture inventory")?;
+        store
+            .create_inventory_job(&job, &track.scope, &[file.id])
+            .await?;
         store
             .save_intent(&job.id, &track.primary, &serde_json::to_string(&intent)?)
             .await?;
@@ -374,7 +425,8 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
         // Leave the physical rename intent in SQLite after moving audio and LRC.
         library
             .sql(
-                "CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE ON file_intents
+                "CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE OF payload ON file_intents
+                     WHEN NEW.payload IS DISTINCT FROM OLD.payload
                      BEGIN SELECT RAISE(ABORT, 'interrupt after physical move'); END",
             )
             .await?;
@@ -441,12 +493,17 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
         )
         .await?;
         let (scan_job, scanned) = completed(&store, &scan).await?;
-        assert_eq!((scan_job.unchanged, scan_job.failed), (1, 0), "{scanned:?}");
+        assert_eq!((scan_job.updated, scan_job.failed), (1, 0), "{scanned:?}");
         assert_eq!(scanned.path, "Inbox/independent.wav");
         let job = store.snapshot(&id).await?.context("pending job")?;
         assert_eq!(job.status, JobStatus::Completed);
         assert_eq!((job.updated, job.failed), (0, 1));
-        assert_eq!(store.items(&id, 0, 10, None).await?, [pending]);
+        let items = store.items(&id, 0, 10, None).await?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path, pending.path);
+        assert_eq!(items[0].actual_path, pending.actual_path);
+        assert_eq!(items[0].status, pending.status);
+        assert_eq!(items[0].reason, pending.reason);
         assert_eq!(store.next_intent(&id, None).await?, Some(checkpoint));
         assert_eq!(track.managed_link(&store).await?.target_path, track.primary);
         Ok(())

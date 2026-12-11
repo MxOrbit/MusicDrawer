@@ -1,3 +1,5 @@
+use std::{collections::BTreeSet, path::Path};
+
 use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
@@ -7,7 +9,13 @@ use crate::{
         jobs::{Job, JobItem, TagSelection},
         organization::album_root_for,
     },
-    infrastructure::discovery,
+    infrastructure::{
+        discovery,
+        filesystem::{
+            self,
+            release_archive::{self, Inspection},
+        },
+    },
 };
 
 const PAGE: usize = 256;
@@ -18,15 +26,66 @@ impl Application {
             .iter()
             .map(|path| (album_root_for(path), path.clone()))
             .collect::<Vec<_>>();
-        self.store.add_archive_inputs(&job.id, &groups).await
+        self.store.add_archive_inputs(&job.id, &groups).await?;
+        let root = self.root.clone();
+        let paths = paths.to_owned();
+        let mut inputs = spawn_blocking(move || {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let observation = filesystem::observe_identity(&root, &path).ok();
+                    (path, observation)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        if job.origin.is_some() {
+            for (path, observed) in &mut inputs {
+                if self.store.source_version(&job.id, path).await?.is_some()
+                    && observed.as_ref().map(|file| &file.identity)
+                        != self.current_claim(job, path).await?.as_ref()
+                {
+                    *observed = None;
+                }
+            }
+        }
+        self.store.freeze_file_inputs(&job.id, &inputs).await
+    }
+
+    // Scheduled incremental runs select the album with a changed track. Freeze
+    // all eligible peers now so a later arrival cannot enter the saved move.
+    async fn stage_source_album_peers(&self, job: &Job, album: String) -> Result<()> {
+        if album.is_empty()
+            || !Path::new(&album).starts_with(&job.directory)
+            || !self.source_path_owned(job, &album).await?
+        {
+            return Ok(());
+        }
+        let root = self.root.clone();
+        let paths = spawn_blocking(move || match release_archive::inventory(&root, &album) {
+            Ok(Inspection::Ready(tree)) => tree
+                .audio()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .await?;
+        for page in paths.chunks(PAGE) {
+            super::super::queue::check_cancelled()?;
+            self.stage_album_paths(job, page).await?;
+        }
+        Ok(())
     }
 
     // Finish discovery before moving the first folder. Restarts replay partial
     // pages until the input set is sealed, then use only the durable snapshot.
     pub(super) async fn capture_album_inputs(&self, job: &Job) -> Result<Result<()>> {
+        let mut albums = BTreeSet::new();
         match &job.selection {
             Some(TagSelection::Paths { paths }) => {
                 for page in paths.chunks(PAGE) {
+                    super::super::queue::check_cancelled()?;
                     let mut included = Vec::new();
                     for path in page {
                         if self.source_path_owned(job, path).await? {
@@ -34,10 +93,15 @@ impl Application {
                         }
                     }
                     self.stage_album_paths(job, &included).await?;
+                    if job.origin.is_some() {
+                        for path in &included {
+                            let album = album_root_for(path);
+                            if albums.insert(album.clone()) {
+                                self.stage_source_album_peers(job, album).await?;
+                            }
+                        }
+                    }
                 }
-            }
-            Some(TagSelection::MissingTags { .. }) => {
-                anyhow::bail!("invalid album archive selection")
             }
             None if job.origin.is_some() => {
                 if let Err(error) = self.capture_source_versions(job).await? {
@@ -52,7 +116,14 @@ impl Application {
                     if paths.is_empty() {
                         break;
                     }
+                    super::super::queue::check_cancelled()?;
                     self.stage_album_paths(job, &paths).await?;
+                    for path in &paths {
+                        let album = album_root_for(path);
+                        if albums.insert(album.clone()) {
+                            self.stage_source_album_peers(job, album).await?;
+                        }
+                    }
                     after = paths.last().cloned();
                 }
             }
@@ -65,6 +136,7 @@ impl Application {
                 });
                 let mut page = Vec::with_capacity(PAGE);
                 while let Some(entry) = rx.recv().await {
+                    super::super::queue::check_cancelled()?;
                     match entry {
                         Ok(path) => page.push(path),
                         Err(path) => {
@@ -86,6 +158,7 @@ impl Application {
                 }
             }
         }
+        self.store.seal_job_inputs(&job.id).await?;
         self.store.seal_archive_inputs(&job.id).await?;
         Ok(Ok(()))
     }

@@ -19,7 +19,8 @@ use musicdrawer::{
     application::Application,
     domain::{
         duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        inventory::{FileRecord, JobFile},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
     infrastructure::{audio::duplicates::weak_available, providers::Providers, storage::Store},
@@ -88,6 +89,28 @@ impl Fixture {
             }
         })
         .await?
+    }
+
+    async fn select_files(&self, paths: &[&str]) -> Result<Value> {
+        self.submit(json!({"kind":"scan"})).await?;
+        let files = self.files().await?;
+        let ids = paths
+            .iter()
+            .map(|path| {
+                files
+                    .iter()
+                    .find(|file| file.path == *path)
+                    .map(|file| &file.id)
+                    .with_context(|| format!("missing inventory file {path}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"mode":"files", "ids":ids}))
+    }
+
+    async fn files(&self) -> Result<Vec<FileRecord>> {
+        let (status, body) = self.request("GET", "/api/library/files", None).await?;
+        ensure!(status == StatusCode::OK, "inventory: {status} {body}");
+        Ok(serde_json::from_value(body)?)
     }
 
     async fn groups(&self, job: &Job, suffix: &str) -> Result<Vec<DuplicateGroup>> {
@@ -279,19 +302,20 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
     const A: &str = "Inbox/one.wav";
     const B: &str = "Inbox/two.wav";
     const SYMLINK: &str = "Inbox/explicit-symlink.wav";
-    const HARD_LINK: &str = "Inbox/explicit-hard-link.wav";
+    const HARD_LINK: &str = "Inbox/zz-explicit-hard-link.wav";
     let f = Fixture::new().await?;
     f.wav(A, 17)?;
     f.copy(A, B)?;
     f.copy(A, "Inbox/unselected.wav")?;
     symlink("one.wav", f.root.join(SYMLINK))?;
     fs::hard_link(f.root.join(A), f.root.join(HARD_LINK))?;
+    let selection = f.select_files(&[A, B, HARD_LINK]).await?;
     let job = f
         .submit(json!({
             "kind":"find_duplicates",
             "directory":"Inbox",
             "duplicates": {},
-            "selection": {"mode":"paths", "paths":[A,B,SYMLINK,HARD_LINK]}
+            "selection": selection
         }))
         .await?;
     let group = f.only_group(&job).await?;
@@ -303,15 +327,22 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
             .all(|file| [A, B].contains(&file.path.as_str()))
     );
     let (status, body) = f
-        .request("GET", &format!("/api/jobs/{}/items", job.id), None)
+        .request(
+            "GET",
+            &format!("/api/jobs/{}/items?include_unchanged=true", job.id),
+            None,
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let rows: Vec<JobItem> = serde_json::from_value(body)?;
-    for alias in [SYMLINK, HARD_LINK] {
-        let row = rows.iter().find(|row| row.path == alias).context(alias)?;
-        assert_eq!(row.status, ItemStatus::Skipped);
-        assert_eq!(row.reason.as_deref(), Some("duplicate_link_skipped"));
-    }
+    let rows: Vec<JobFile> = serde_json::from_value(body)?;
+    let row = rows
+        .iter()
+        .find(|row| row.result.path == HARD_LINK)
+        .context(HARD_LINK)?;
+    assert_eq!(row.result.status, ItemStatus::Skipped);
+    assert_eq!(row.result.reason.as_deref(), Some("duplicate_link_skipped"));
+    assert!(rows.iter().all(|row| row.result.path != SYMLINK));
+    assert!(group.files.iter().all(|file| file.file_id.is_some()));
     let url = group_url(&job, &group);
 
     for paths in [
@@ -398,6 +429,8 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
         error(StatusCode::BAD_REQUEST, "invalid_job")
     );
 
+    f.wav("Outside/file.wav", 17)?;
+    let outside = f.select_files(&["Outside/file.wav"]).await?;
     for (body, code) in [
         (json!({"kind":"scan", "duplicates": {}}), "invalid_job"),
         (
@@ -405,8 +438,8 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
             "invalid_selection",
         ),
         (
-            json!({"kind":"find_duplicates", "directory":"Inbox", "selection":{"mode":"paths","paths":["Outside/file.wav"]}}),
-            "invalid_selection",
+            json!({"kind":"find_duplicates", "directory":"Inbox", "selection":outside}),
+            "selection_changed",
         ),
         (
             json!({"kind":"find_duplicates", "directory":"Absent"}),
@@ -415,7 +448,14 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
     ] {
         assert_eq!(
             f.request("POST", "/api/jobs", Some(body)).await?,
-            error(StatusCode::BAD_REQUEST, code)
+            error(
+                if code == "selection_changed" {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                code
+            )
         );
     }
     assert_eq!(
@@ -516,7 +556,7 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
 
     let job = f
         .submit(json!({
-            "kind":"find_duplicates", "selection":{"mode":"paths","paths":[A,B,C]}
+            "kind":"find_duplicates", "selection":f.select_files(&[A, B, C]).await?
         }))
         .await?;
     let url = group_url(&job, &f.only_group(&job).await?);
@@ -615,7 +655,8 @@ async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Resul
         .request("GET", &format!("/api/jobs/{}/items", grouped.id), None)
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let items: Vec<JobItem> = serde_json::from_value(body)?;
+    let result: Vec<JobFile> = serde_json::from_value(body)?;
+    let items: Vec<_> = result.into_iter().map(|file| file.result).collect();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].links.len(), 1, "{items:?}");
     let selected = items[0].actual_path.as_str();

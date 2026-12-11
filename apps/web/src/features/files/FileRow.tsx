@@ -1,0 +1,248 @@
+import { ActionIcon, Badge, Checkbox, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { IconArrowBackUp, IconCopy, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
+import { memo, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { FileResult, InventoryChange, JobKind } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { reasonLabel, tagFieldLabel } from '../jobs/labels';
+import { ItemStatusBadge } from '../jobs/StatusBadge';
+import { splitFilePath } from '../library/paths';
+import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
+import classes from './FileRow.module.css';
+
+const OBSERVATION_COLORS: Record<InventoryChange, string> = {
+  discovered: 'green',
+  updated: 'green',
+  moved: 'blue',
+  removed: 'gray',
+  replaced: 'violet',
+  unchanged: 'gray',
+  unreadable: 'orange',
+};
+
+export interface FileRowProps {
+  row: ListRow;
+  variant: 'console' | 'job';
+  kind?: JobKind;
+  selected: boolean;
+  /** The one row of the list that Tab reaches. Its controls are tabbable, the others are reached with the arrow keys. */
+  tabbable: boolean;
+  /** The row's content changed in the last moment. */
+  flash: boolean;
+  onToggle: (key: string, shiftKey: boolean) => void;
+  onView: (row: ListRow) => void;
+  onCopyPath: (path: string) => void;
+}
+
+export const FileRow = memo(function FileRow({ row, variant, kind, selected, tabbable, flash, onToggle, onView, onCopyPath }: FileRowProps) {
+  const { t } = useTranslation();
+  const path = rowPath(row);
+  const { name } = splitFilePath(path);
+  const state = rowState(row);
+  const tombstone = isTombstone(row);
+  const selectable = isSelectable(row);
+  const run = variant === 'job' && row.result !== null ? <RunZone result={row.result} kind={kind ?? 'scan'} /> : null;
+
+  const checkbox = (
+    <Checkbox
+      className={classes.check}
+      checked={selected}
+      disabled={!selectable}
+      tabIndex={tabbable ? 0 : -1}
+      onChange={() => undefined}
+      onClick={(event) => onToggle(row.key, event.shiftKey)}
+      aria-label={selectable ? t('files.selectFile', { name }) : t('fileList.noLongerAvailable', { name })}
+    />
+  );
+  const copyButton = (
+    <Tooltip label={t('fileList.copyPath', { name })} withArrow>
+      <ActionIcon
+        className={classes.copy}
+        variant="subtle"
+        color="gray"
+        size="sm"
+        tabIndex={tabbable ? 0 : -1}
+        aria-label={t('fileList.copyPath', { name })}
+        onClick={() => onCopyPath(path)}
+      >
+        <IconCopy size={14} aria-hidden />
+      </ActionIcon>
+    </Tooltip>
+  );
+
+  if (tombstone) {
+    return (
+      <div className={classes.row} data-variant={variant} data-tombstone data-state={state} data-flash={flash || undefined}>
+        {checkbox}
+        <div className={classes.main}>
+          <span className={classes.tombstoneName}>
+            <IconFileOff size={16} aria-hidden />
+            <UnstyledButton
+              className={classes.name}
+              data-view-key={row.key}
+              tabIndex={tabbable ? 0 : -1}
+              title={path}
+              aria-label={t('fileList.openRecord', { name })}
+              onClick={() => onView(row)}
+            >
+              {name}
+            </UnstyledButton>
+            {state === 'unidentified' ? null : (
+              <Badge variant="outline" color="gray" size="sm">
+                {state === 'replaced' ? t('fileList.replaced') : t('fileList.deleted')}
+              </Badge>
+            )}
+          </span>
+          <span className={classes.pathLine}>
+            <span className={classes.path}>{path}</span>
+            {copyButton}
+          </span>
+        </div>
+        {run}
+      </div>
+    );
+  }
+
+  return (
+    <div className={classes.row} data-variant={variant} data-selected={selected || undefined} data-state={state} data-flash={flash || undefined}>
+      {checkbox}
+      <CurrentFile row={row} path={path} name={name} tabbable={tabbable} onView={onView} copyButton={copyButton} />
+      {run}
+    </div>
+  );
+});
+
+function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: ListRow; path: string; name: string; tabbable: boolean; onView: (row: ListRow) => void; copyButton: ReactNode }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const media = row.current?.media ?? null;
+  const title = media?.title || name;
+  const album = [media?.album, media?.date].filter((part): part is string => !!part).join(' · ');
+  const numbers = media?.track == null
+    ? ''
+    : media.disc == null
+      ? String(media.track)
+      : `${media.disc}-${String(media.track).padStart(2, '0')}`;
+  const unreadable = row.current?.availability === 'unreadable';
+  const lyrics = media?.lyrics_bytes ?? null;
+
+  return (
+    <>
+      <div className={classes.main}>
+        <UnstyledButton
+          className={classes.name}
+          data-view-key={row.key}
+          tabIndex={tabbable ? 0 : -1}
+          title={path}
+          aria-label={t('viewer.open', { name })}
+          onClick={() => onView(row)}
+        >
+          {title}
+        </UnstyledButton>
+        <span className={classes.pathLine}>
+          <span className={classes.path}>{path}</span>
+          {copyButton}
+        </span>
+      </div>
+      <div className={classes.meta}>
+        {media === null ? (
+          <span>{t('files.noTags')}</span>
+        ) : (
+          <>
+            {media.artist ? <span className={classes.metaPrimary}>{media.artist}</span> : null}
+            {album === '' ? null : <span>{album}</span>}
+          </>
+        )}
+      </div>
+      <div className={classes.numbers}>{numbers}</div>
+      <div className={classes.flags}>
+        {unreadable ? (
+          <Tooltip label={t('fileList.cantReadHint')} withArrow>
+            <Badge variant="outline" color="yellow" size="sm" tabIndex={0}>
+              {t('fileList.cantRead')}
+            </Badge>
+          </Tooltip>
+        ) : null}
+        {media?.has_cover ? (
+          <span className={classes.flagIcon} title={t('files.cover')}>
+            <IconPhoto size={14} aria-hidden />
+            <VisuallyHidden>{t('files.cover')}</VisuallyHidden>
+          </span>
+        ) : null}
+        {lyrics === null ? null : (
+          <span className={classes.flagIcon} title={t('files.lyrics', { size: format.bytes(lyrics) })}>
+            <IconFileText size={14} aria-hidden />
+            <VisuallyHidden>{t('files.lyrics', { size: format.bytes(lyrics) })}</VisuallyHidden>
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function RunZone({ result, kind, block = false }: { result: FileResult; kind: JobKind; block?: boolean }) {
+  const { t } = useTranslation();
+  const original = splitFilePath(result.path);
+  const current = splitFilePath(result.actual_path === '' ? result.path : result.actual_path);
+  const previousName = current.name === original.name ? null : original.name;
+  const folderChanged = result.actual_path !== '' && current.directory !== original.directory;
+  const folderText = (directory: string) => (directory === '' ? t('directoryPicker.root') : `/${directory}`);
+  const tagResultField = (field: string) => (field === 'artwork' ? t('tagging.artwork') : t(`refinement.fields.${field}`));
+  const observation = result.observation ?? null;
+  const showObservation = observation !== null && observation !== 'unchanged' && kind === 'scan';
+
+  return (
+    <div className={classes.run} data-block={block || undefined}>
+      <span className={classes.runCaption}>{t('fileList.thisRun')}</span>
+      {showObservation ? (
+        <Badge variant="light" color={OBSERVATION_COLORS[observation]} size="sm">
+          {t(`observation.${observation}`)}
+        </Badge>
+      ) : (
+        <ItemStatusBadge status={result.status} kind={kind} />
+      )}
+      {result.reason ? <span className={classes.reason}>{reasonLabel(t, result.reason)}</span> : null}
+      {previousName === null ? null : (
+        <span className={classes.renamed} title={result.path}>
+          <IconArrowBackUp size={14} aria-hidden />
+          <span>{t('files.previousName', { name: previousName })}</span>
+        </span>
+      )}
+      {folderChanged ? (
+        <>
+          <span className={classes.folderChange} title={original.directory}>
+            <span className={classes.folderLabel}>{t('files.oldFolder')}</span>
+            <span className={classes.folderPath}>{folderText(original.directory)}</span>
+          </span>
+          <span className={classes.folderChange} title={current.directory}>
+            <span className={classes.folderLabel}>{t('files.newFolder')}</span>
+            <span className={classes.folderPath}>{folderText(current.directory)}</span>
+          </span>
+        </>
+      ) : null}
+      {result.links.map((link) => (
+        <span key={link} className={classes.folderChange} title={link}>
+          <span className={classes.folderLabel}>{t('files.linkedAs')}</span>
+          <span className={classes.folderPath}>{`/${link}`}</span>
+        </span>
+      ))}
+      {kind === 'tag' && result.updated_fields.length > 0 ? (
+        <span className={classes.muted}>
+          {t('files.updatedFields')}
+          {' · '}
+          {result.updated_fields.map(tagResultField).join(', ')}
+        </span>
+      ) : null}
+      {result.missing.length > 0 ? (
+        <span className={classes.fields}>
+          {kind === 'tag' ? <span className={classes.muted}>{t('files.remainingFields')}</span> : null}
+          {result.missing.map((field) => (
+            <span key={field} className={classes.field}>
+              {kind === 'tag' ? tagResultField(field) : t('files.missingField', { field: tagFieldLabel(t, field) })}
+            </span>
+          ))}
+        </span>
+      ) : null}
+    </div>
+  );
+}

@@ -21,7 +21,8 @@ function renderApp(catalogs: NonNullable<FakeApiState['refinement']>['catalogs']
 }
 
 async function openTagging(user: ReturnType<typeof userEvent.setup>) {
-  await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Tag files');
+  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Tag files', hidden: true }));
   const sources = screen.getByRole('combobox', { name: 'Metadata sources' });
   await waitFor(() => expect(sources).toBeEnabled());
   return sources;

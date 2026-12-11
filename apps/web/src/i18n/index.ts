@@ -1,6 +1,19 @@
 import i18next, { type BackendModule } from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { editorMessages, type EditorMessages } from '../features/console/editor/messages';
 import { en, type Messages } from './en';
+
+/** Merges a feature's messages into a catalog. The feature's keys win over the catalog's. */
+function withFeatureMessages<T extends object>(catalog: T, feature: EditorMessages): T {
+  const merged: Record<string, unknown> = { ...(catalog as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(feature)) {
+    const existing = merged[key];
+    merged[key] = typeof value === 'object' && typeof existing === 'object' && existing !== null
+      ? withFeatureMessages(existing as object, value)
+      : value;
+  }
+  return merged as T;
+}
 
 export const DEFAULT_LANGUAGE = 'en';
 const LANGUAGE_KEY = 'musicdrawer.language';
@@ -60,7 +73,7 @@ const backend: BackendModule = {
   async read(language) {
     const load = catalogs[`./locales/${language}.json`];
     if (!load) throw new Error(`Missing translation catalog for ${language}`);
-    return load();
+    return withFeatureMessages(await load(), editorMessages[language as Language]);
   },
 };
 
@@ -72,7 +85,7 @@ export const languageReady = appI18n.use(backend).use(initReactI18next).init({
   lng: initialLanguage(),
   fallbackLng: DEFAULT_LANGUAGE,
   supportedLngs: Object.keys(languageNames),
-  resources: { en: { translation: en } },
+  resources: { en: { translation: withFeatureMessages(en, editorMessages.en) } },
   partialBundledLanguages: true,
   load: 'currentOnly',
   interpolation: { escapeValue: false },

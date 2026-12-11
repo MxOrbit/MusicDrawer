@@ -32,6 +32,10 @@ use crate::infrastructure::filesystem::{
 
 mod manual;
 pub(super) use manual::cover as supported_cover;
+pub(crate) use manual::{
+    EditPrecondition, inspect_edit_precondition, inspect_inventory_edit, plan_inventory_edit,
+    read_inventory_cover,
+};
 pub use manual::{inspect_edit, plan_edit, read_cover};
 mod selection;
 pub use selection::TagBusy;
@@ -103,6 +107,8 @@ pub struct TagIntent {
     report: Option<Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_sidecar: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) inventory: Option<crate::domain::inventory::FileVersion>,
 }
 
 impl TagIntent {
@@ -658,6 +664,7 @@ fn plan_inner(
         patch: None,
         report,
         local_sidecar: sidecar_selected.then_some(sidecar),
+        inventory: None,
     }))
 }
 
@@ -823,7 +830,7 @@ fn stage(
     sidecar: bool,
 ) -> Result<Option<Vec<TagField>>> {
     let changed = match &intent.patch {
-        Some(patch) => manual::stage(source, temp, &intent.path, patch)?.then(Vec::new),
+        Some(patch) => manual::stage(source, temp, &intent.path, patch)?,
         None => {
             let fields = stage_provider(source, temp, intent, sidecar)?;
             (!fields.is_empty()).then_some(fields)
@@ -898,14 +905,43 @@ fn retry_from_source(dir: &PinnedDirectory, temp: &str, intent: &TagIntent) -> R
 
 /// Each checkpoint must be durable before the next call, including on restart.
 pub fn advance(root: &Path, intent: &TagIntent) -> Result<Step> {
-    advance_with(root, intent, |dir, temp, name| {
+    advance_write(root, intent, false)
+}
+
+#[derive(Debug)]
+pub(crate) struct UnpublishedTag;
+
+impl std::fmt::Display for UnpublishedTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tag write has not been published")
+    }
+}
+
+impl std::error::Error for UnpublishedTag {}
+
+pub(crate) fn reconcile(root: &Path, intent: &TagIntent) -> Result<Step> {
+    advance_write(root, intent, true)
+}
+
+fn advance_write(root: &Path, intent: &TagIntent, published_only: bool) -> Result<Step> {
+    advance_mode(root, intent, published_only, |dir, temp, name| {
         fs::renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE)
     })
 }
 
+#[cfg(test)]
 fn advance_with(
     root: &Path,
     intent: &TagIntent,
+    exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
+) -> Result<Step> {
+    advance_mode(root, intent, false, exchange)
+}
+
+fn advance_mode(
+    root: &Path,
+    intent: &TagIntent,
+    published_only: bool,
     exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
 ) -> Result<Step> {
     let (dir, name) = open_parent(root, &intent.path)?;
@@ -955,7 +991,8 @@ fn advance_with(
         let retry = || retry_from_source(&dir, &temp_name, intent);
         let mut source = match open_regular_file(&dir, name) {
             Err(error)
-                if intent.report.is_some()
+                if !published_only
+                    && intent.report.is_some()
                     && error
                         .downcast_ref::<Errno>()
                         .is_some_and(|e| matches!(*e, Errno::LOOP | Errno::NOENT)) =>
@@ -965,6 +1002,12 @@ fn advance_with(
             other => other?,
         };
         let source_id = FileIdentity::from_file(&source)?;
+        if published_only && intent.output_identity() != Some(&source_id) {
+            if source_id == intent.source {
+                return Err(UnpublishedTag.into());
+            }
+            anyhow::bail!("published tag output is not at the original path");
+        }
         let conflict = || Step::Done(JobItem::failed(intent.path.clone(), "tag_conflict"));
         let finished = |id| {
             result(root, &intent.path, id, ItemStatus::Updated, None)

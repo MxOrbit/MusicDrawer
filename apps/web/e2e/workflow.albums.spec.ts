@@ -1,37 +1,37 @@
 import { expect, test } from '@playwright/test';
+import { expectJobCounts, expectReasonCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { GROUP_FIXTURE } from './support/fixture.ts';
-import { allItems, openedJobId, readFolder, waitForCompletion } from './support/jobs.ts';
-import { chooseAlbumsFolder, chooseDirectory, chooseExtraAlbumFolder, expectCount } from './support/ui.ts';
+import { allItems, readFolder, scanFolder } from './support/jobs.ts';
+import { text } from './support/text.ts';
+import { chooseAlbumsFolder, chooseExtraAlbumFolder } from './support/ui.ts';
 
 const { source, picks, destination, extraFolder, batchAlbum, picksAlbum } = GROUP_FIXTURE;
 
 test('groups every tagged track of a folder into album folders, links them and retags the rest', async ({ page, request }) => {
-  await page.goto('/');
-  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Group into albums' });
-  await chooseDirectory(page, source, 'Source folder');
+  await openLibrary(page, source);
+  const panel = await openRunPanel(page, 'group_albums');
 
-  await page.getByRole('button', { name: 'Start grouping' }).click();
-  await expect(page.getByText('Choose an albums folder.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Choose link folder…' })).toHaveCount(0);
-  await chooseAlbumsFolder(page, page, destination);
-  await page.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
-  await chooseExtraAlbumFolder(page, page, extraFolder);
-  await page.getByRole('button', { name: 'Start grouping' }).click();
+  await submitAction(panel, 'group_albums');
+  await expect(panel.getByText('Choose an albums folder.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Choose link folder…' })).toHaveCount(0);
+  await chooseAlbumsFolder(panel, page, destination);
+  await panel.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
+  await chooseExtraAlbumFolder(panel, page, extraFolder);
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'group_albums');
+  const groupJobId = await newJobSince(request, before, 'group_albums');
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Group into albums' })).toBeFocused();
-  const groupJobId = openedJobId(page);
-  await waitForCompletion(request, groupJobId);
-  await expectCount(page, 'Grouped', GROUP_FIXTURE.moved);
+  await expectJobCounts(request, groupJobId, { updated: GROUP_FIXTURE.moved, failed: 0 });
+  await expectReasonCounts(request, groupJobId, { missing_tags: GROUP_FIXTURE.missingTags });
   const groupedItems = (await allItems(request, groupJobId)).filter((item) => item.status === 'updated');
   expect(groupedItems.map((item) => item.links).sort()).toEqual([
     [`${extraFolder}/Group A.wav`],
     [`${extraFolder}/Group B.wav`],
   ]);
-  await expectCount(page, 'Missing tags', GROUP_FIXTURE.missingTags);
-  await expectCount(page, 'Errors', 0);
 
-  const movedRow = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem').filter({ hasText: 'Group A.wav' });
-  await expect(movedRow.getByText('Old folder')).toBeVisible();
+  await openJob(page, groupJobId);
+  await showAllResults(page, request, groupJobId);
+  const movedRow = fileRow(page, 'Group A.wav');
   await expect(movedRow.getByText(`/${destination}/${batchAlbum}`, { exact: true })).toBeVisible();
 
   const grouped = await readFolder(request, destination);
@@ -42,40 +42,28 @@ test('groups every tagged track of a folder into album folders, links them and r
   expect(grouped.get(`${destination}/${batchAlbum}/Group A.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
   expect([...(await readFolder(request, source)).keys()]).toEqual([`${source}/g-loose.wav`]);
 
-  await page.getByRole('button', { name: 'Tag the file missing tags' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Tag files' });
-  await expect(dialog.getByText(`Tag the ${GROUP_FIXTURE.missingTags} file missing tags in /${source}.`)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Start tagging' }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Tag files' })).toBeFocused();
-  const tagJobId = openedJobId(page);
+  await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: GROUP_FIXTURE.missingTags }) }).click();
+  await expect(inspector(page).getByText(text('tagging.scopeMissing', { count: GROUP_FIXTURE.missingTags, folder: `/${source}` }))).toBeVisible();
+  const beforeTag = await knownJobIds(request);
+  await submitAction(inspector(page), 'tag');
+  const tagJobId = await newJobSince(request, beforeTag, 'tag');
   expect(tagJobId).not.toBe(groupJobId);
-  await waitForCompletion(request, tagJobId);
+  await expectJobCounts(request, tagJobId, {});
   expect((await allItems(request, tagJobId)).map((item) => item.path)).toEqual([`${source}/g-loose.wav`]);
 });
 
 test('groups only the selected files and links them into an extra album folder', async ({ page, request }) => {
-  await page.goto('/');
-  await chooseDirectory(page, picks);
-  await page.getByRole('button', { name: 'Start scan' }).click();
-  await expectCount(page, 'Files read', 3);
-
-  const files = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem');
-  await files.filter({ hasText: 'c-a.wav' }).getByRole('checkbox').check();
-  await files.filter({ hasText: 'c-b.wav' }).getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Group selected files into albums' }).click();
-
-  const dialog = page.getByRole('dialog', { name: 'Group into albums' });
-  await expect(dialog.getByText(`Group 2 selected files from /${picks} into albums.`)).toBeVisible();
-  await chooseAlbumsFolder(dialog, page, destination);
-  await dialog.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
-  await chooseExtraAlbumFolder(dialog, page, extraFolder);
-  await dialog.getByRole('button', { name: 'Start grouping' }).click();
-
-  await expect(page.getByRole('heading', { level: 2, name: 'Group into albums' })).toBeFocused();
-  const groupJobId = openedJobId(page);
-  await waitForCompletion(request, groupJobId);
-  await expectCount(page, 'Grouped', 2);
-  await expect(page.getByText(`/${extraFolder}`, { exact: true })).toBeVisible();
+  await scanFolder(request, picks);
+  await openLibrary(page, picks);
+  const panel = await startSelectionAction(page, ['c-a.wav', 'c-b.wav'], text('selection.organize'), text('jobKind.group_albums'));
+  await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
+  await chooseAlbumsFolder(panel, page, destination);
+  await panel.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
+  await chooseExtraAlbumFolder(panel, page, extraFolder);
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'group_albums');
+  const groupJobId = await newJobSince(request, before, 'group_albums');
+  await expectJobCounts(request, groupJobId, { updated: 2 });
 
   expect([...(await readFolder(request, picks)).keys()]).toEqual([`${picks}/c-c.wav`]);
   const grouped = await readFolder(request, destination);
@@ -84,5 +72,8 @@ test('groups only the selected files and links them into an extra album folder',
 
   const items = await allItems(request, groupJobId);
   expect(items.map((item) => item.links).sort()).toEqual([[`${extraFolder}/Choice A.wav`], [`${extraFolder}/Choice B.wav`]]);
-  await expect(files.filter({ hasText: 'Choice A.wav' }).getByText(`/${extraFolder}/Choice A.wav`)).toBeVisible();
+
+  await openJob(page, groupJobId);
+  await showAllResults(page, request, groupJobId);
+  await expect(fileRow(page, 'Choice A.wav').getByText(`/${extraFolder}/Choice A.wav`)).toBeVisible();
 });

@@ -210,6 +210,9 @@ async fn require_source_root(app: &Application, source: &Source) -> Result<(), A
 }
 
 async fn validate(app: &Application, config: &SourceConfig) -> Result<(), ApiError> {
+    if config.watch_quiet_seconds == 0 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_source"));
+    }
     require_directory(app, &config.directory).await?;
     let now = jiff::Timestamp::now().as_millisecond();
     let mut kinds = Vec::new();

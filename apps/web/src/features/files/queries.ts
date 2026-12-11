@@ -1,0 +1,116 @@
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDebouncedValue } from '@mantine/hooks';
+import { useEffect, useMemo } from 'react';
+import { useApi } from '../../api/ApiProvider';
+import type { ListQuery } from '../../api/query';
+import { consoleRow, jobRow, type ListRow } from './model';
+
+export const LIST_PAGE_SIZE = 100;
+const REVIEW_DEBOUNCE_MS = 300;
+
+export type FileSource = { kind: 'library' } | { kind: 'job'; jobId: string };
+
+/** Every query of a list starts with one of these, so a single invalidation refreshes the whole list. */
+export const libraryKeys = { all: ['library'] as const };
+export const jobFileKeys = { all: (jobId: string) => ['jobs', 'items', jobId] as const };
+
+function sourceKey(source: FileSource) {
+  return source.kind === 'library' ? libraryKeys.all : jobFileKeys.all(source.jobId);
+}
+
+function uniqueRows(pages: readonly (readonly ListRow[])[]): ListRow[] {
+  const seen = new Set<string>();
+  return pages.flat().filter((row) => !seen.has(row.key) && seen.add(row.key));
+}
+
+/** Pages of rows in server order. Offset paging can repeat a row when files change, so rows are deduplicated by key. */
+export function useListRows(source: FileSource, query: ListQuery, enabled = true) {
+  const api = useApi();
+  const result = useInfiniteQuery({
+    queryKey: [...sourceKey(source), 'rows', query],
+    enabled,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam, signal }): Promise<ListRow[]> =>
+      source.kind === 'library'
+        ? (await api.listLibraryFiles(query, pageParam, LIST_PAGE_SIZE, signal)).map(consoleRow)
+        : (await api.listJobFiles(source.jobId, query, pageParam, LIST_PAGE_SIZE, signal)).map(jobRow),
+    getNextPageParam: (lastPage, pages) => (lastPage.length < LIST_PAGE_SIZE ? undefined : pages.length * LIST_PAGE_SIZE),
+    // Keeping the previous rows on screen while a filter or a refresh loads avoids a flash of an empty list.
+    placeholderData: keepPreviousData,
+  });
+  const rows = useMemo(() => uniqueRows(result.data?.pages ?? []), [result.data]);
+  return { ...result, rows };
+}
+
+/** A short stable fingerprint of a list of IDs, used in query keys instead of the IDs themselves. */
+export function selectionKey(ids: readonly string[]): string {
+  let hash = 0x811c9dc5;
+  for (const id of ids) {
+    for (let index = 0; index < id.length; index += 1) {
+      hash = Math.imul(hash ^ id.charCodeAt(index), 0x01000193);
+    }
+    hash = Math.imul(hash ^ 0x7c, 0x01000193);
+  }
+  return `${ids.length}:${(hash >>> 0).toString(16)}`;
+}
+
+/** The current records of the files the user selected, in path order. */
+export function useSelectedRows(ids: readonly string[], enabled: boolean) {
+  const api = useApi();
+  const result = useQuery({
+    queryKey: [...libraryKeys.all, 'records', selectionKey(ids)],
+    enabled,
+    queryFn: ({ signal }) => api.lookupFiles(ids, signal),
+    select: (records) =>
+      records.map(consoleRow).sort((left, right) => (left.current?.path ?? '').localeCompare(right.current?.path ?? '')),
+  });
+  return { ...result, rows: result.data ?? [] };
+}
+
+/**
+ * Answers how many files the filters match, and how many of the selected files the filters hide or
+ * no longer exist. The selection is sent along even when empty, so the match count is always known.
+ */
+export function useSelectionReview(source: FileSource, query: ListQuery, selectedIds: readonly string[]) {
+  const api = useApi();
+  const [ids] = useDebouncedValue(selectedIds, REVIEW_DEBOUNCE_MS);
+  return useQuery({
+    queryKey: [...sourceKey(source), 'review', query, selectionKey(ids)],
+    queryFn: ({ signal }) =>
+      source.kind === 'library' ? api.selectLibraryFiles(query, ids, signal) : api.selectJobFiles(source.jobId, query, ids, signal),
+    select: (snapshot) => snapshot.review,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+/** Refreshes the file lists when the library changes on the server. */
+export function useLibraryEvents(enabled = true) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!enabled || typeof EventSource === 'undefined') {
+      return;
+    }
+    const events = new EventSource('/api/library/events');
+    let revision: number | null = null;
+    let hasOpened = false;
+    events.addEventListener('open', () => {
+      if (hasOpened) {
+        void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
+      }
+      hasOpened = true;
+    });
+    events.addEventListener('library', (event) => {
+      try {
+        const next = (JSON.parse((event as MessageEvent<string>).data) as { revision: number }).revision;
+        if (revision !== null && next !== revision) {
+          void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
+        }
+        revision = next;
+      } catch {
+        void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
+      }
+    });
+    return () => events.close();
+  }, [enabled, queryClient]);
+}

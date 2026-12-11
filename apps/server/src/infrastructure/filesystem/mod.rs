@@ -430,6 +430,25 @@ fn plan_move(
 /// Replay a persisted intent. An empty `actual_path` means the audio's location
 /// could not be verified. Keep the intent on an I/O error so it can be retried.
 pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
+    apply_rename(root, intent, false)
+}
+
+#[derive(Debug)]
+pub(crate) struct UnpublishedMove;
+
+impl std::fmt::Display for UnpublishedMove {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("file move has not been published")
+    }
+}
+
+impl std::error::Error for UnpublishedMove {}
+
+pub(crate) fn reconcile(root: &Path, intent: &Intent) -> Result<JobItem> {
+    apply_rename(root, intent, true)
+}
+
+fn apply_rename(root: &Path, intent: &Intent, published_only: bool) -> Result<JobItem> {
     let (parent, _) = split_path(&intent.path).context("invalid rename intent path")?;
     validate_move(intent, true)?;
     let Some(directory) = reopen(root, parent, &intent.ancestors)? else {
@@ -441,7 +460,15 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
             &intent.media,
         ));
     };
-    apply_move(root, intent, &directory, parent, &directory, RENAME)
+    apply_move(
+        root,
+        intent,
+        &directory,
+        parent,
+        &directory,
+        RENAME,
+        published_only,
+    )
 }
 
 fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
@@ -499,6 +526,7 @@ fn apply_move(
     parent: &str,
     target: &PinnedDirectory,
     reasons: Reasons,
+    published_only: bool,
 ) -> Result<JobItem> {
     let (source_parent, _) = split_path(&intent.path).context("invalid source path")?;
     let dest_path = relative_path(parent, &intent.audio.destination);
@@ -565,6 +593,9 @@ fn apply_move(
             return Ok(conflict);
         }
         let audio = intent.audio.observe(directory, target)?;
+        if published_only && audio.source_matches && !audio.destination_matches {
+            return Err(UnpublishedMove.into());
+        }
         let lyrics = intent
             .lyrics
             .as_ref()

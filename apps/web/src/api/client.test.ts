@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeItem, makeJob, makeSource } from '../test/fakeApi';
-import { createApi, MAX_ITEMS_PER_REQUEST } from './client';
+import { makeFile, makeJob, makeJobFile, makeSource } from '../test/fakeApi';
+import { createApi, MAX_PAGE } from './client';
 import { ApiError } from './errors';
 
 function stubFetch(response: Response) {
-  const fetchStub = vi.fn<(request: Request) => Promise<Response>>().mockResolvedValue(response);
+  const fetchStub = vi.fn<(request: Request) => Promise<Response>>().mockImplementation(async () => response.clone());
   vi.stubGlobal('fetch', fetchStub);
   return fetchStub;
 }
@@ -35,22 +35,134 @@ describe('job control endpoints', () => {
   });
 });
 
-describe('job item search', () => {
+describe('file listing and selection', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('sends the same literal query and outcome on every bulk page', async () => {
-    const api = createApi('http://localhost');
-    const first = Array.from({ length: MAX_ITEMS_PER_REQUEST }, (_, index) => makeItem(index));
-    const last = makeItem(first.length);
-    const fetchStub = stubFetch(jsonResponse([]));
-    fetchStub.mockResolvedValueOnce(jsonResponse(first)).mockResolvedValueOnce(jsonResponse([last]));
+  const params = (request: Request) => Object.fromEntries(new URL(request.url).searchParams);
 
+  it('sends the literal search text, tag conditions and outcome filter to a job list', async () => {
+    const api = createApi('http://localhost');
+    const rows = [makeJobFile(1)];
+    const fetchStub = stubFetch(jsonResponse(rows));
     const q = '現場 & 50%_!';
-    expect(await api.fetchAllJobItems('job-1', 'missing_tags', { q })).toEqual([...first, last]);
-    expect(fetchStub.mock.calls.map(([request]) => Object.fromEntries(new URL(request.url).searchParams))).toEqual([
-      { offset: '0', limit: String(MAX_ITEMS_PER_REQUEST), reason: 'missing_tags', q },
-      { offset: String(MAX_ITEMS_PER_REQUEST), limit: String(MAX_ITEMS_PER_REQUEST), reason: 'missing_tags', q },
-    ]);
+    const query = { q: `  ${q} `, conditions: [{ field: 'album', value: 'Blue Train' }, { field: 'track', value: '3' }] as const, reason: 'missing_tags', includeUnchanged: true };
+
+    expect(await api.listJobFiles('job-1', query, 100, 100)).toEqual(rows);
+    const request = fetchStub.mock.calls[0]?.[0] as Request;
+    expect([request.method, new URL(request.url).pathname]).toEqual(['GET', '/api/jobs/job-1/items']);
+    expect(params(request)).toEqual({ q, album: 'Blue Train', track: '3', reason: 'missing_tags', include_unchanged: 'true', offset: '100', limit: '100' });
+  });
+
+  it('lists the files of a folder and leaves the folder out for a job list', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse([makeFile(1)]));
+    await api.listLibraryFiles({ directory: 'Jazz/Coltrane', q: '', conditions: [] }, 0, 100);
+    expect(params(fetchStub.mock.calls[0]?.[0] as Request)).toEqual({ directory: 'Jazz/Coltrane', offset: '0', limit: '100' });
+    await api.listLibraryFiles({ directory: '', q: '', conditions: [] }, 0, 100);
+    expect(params(fetchStub.mock.calls[1]?.[0] as Request)).toEqual({ directory: '', offset: '0', limit: '100' });
+    await api.listJobFiles('job-1', { q: '', conditions: [] }, 0, 100);
+    expect(params(fetchStub.mock.calls[2]?.[0] as Request)).toEqual({ offset: '0', limit: '100' });
+  });
+
+  it('selects every matching file in one request and reviews a selection without asking for IDs', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse({ ids: ['file-1', 'file-2'] }));
+    const query = { directory: 'Inbox', q: 'live', conditions: [{ field: 'artist', value: 'Band' }] as const };
+
+    expect(await api.selectLibraryFiles(query)).toEqual({ ids: ['file-1', 'file-2'], review: null });
+    const all = fetchStub.mock.calls[0]?.[0] as Request;
+    expect([all.method, new URL(all.url).pathname]).toEqual(['POST', '/api/library/selection']);
+    expect(await all.json()).toEqual({ directory: 'Inbox', q: 'live', artist: 'Band' });
+
+    const review = { total: 1, hidden: 1, unavailable: 1, unavailable_ids: ['file-9'], matching: 2 };
+    fetchStub.mockResolvedValue(jsonResponse({ ids: [], review }));
+    expect(await api.selectJobFiles('job-1', { q: '', conditions: [], reason: 'missing_tags', includeUnchanged: true }, ['file-1', 'file-9'])).toEqual({ ids: [], review });
+    const reviewed = fetchStub.mock.calls[1]?.[0] as Request;
+    expect(new URL(reviewed.url).pathname).toBe('/api/jobs/job-1/selection');
+    expect(await reviewed.json()).toEqual({ reason: 'missing_tags', include_unchanged: true, selected_ids: ['file-1', 'file-9'] });
+  });
+
+  it('looks files up by ID in pages of at most 500 and keeps the answers in order', async () => {
+    const api = createApi('http://localhost');
+    const ids = Array.from({ length: MAX_PAGE + 1 }, (_, index) => `file-${index}`);
+    const fetchStub = vi.fn<(request: Request) => Promise<Response>>(async (request) => {
+      const { ids: asked } = (await request.json()) as { ids: string[] };
+      return jsonResponse(asked.map((id) => makeFile(Number(id.slice(5)))));
+    });
+    vi.stubGlobal('fetch', fetchStub);
+
+    const records = await api.lookupFiles(ids);
+    expect(records.map((record) => record.id)).toEqual(ids);
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    expect(new URL(fetchStub.mock.calls[0]![0].url).pathname).toBe('/api/library/records');
+  });
+
+  it('stops a long lookup when it is aborted', async () => {
+    const api = createApi('http://localhost');
+    const controller = new AbortController();
+    const fetchStub = vi.fn<(request: Request) => Promise<Response>>(async () => {
+      controller.abort();
+      return jsonResponse([]);
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    await expect(api.lookupFiles(Array.from({ length: MAX_PAGE * 3 }, (_, index) => `f${index}`), controller.signal)).rejects.toBeDefined();
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it('pages the job list and addresses viewer and cover files by ID', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse([makeJob()]));
+    await api.listJobs({ offset: 50, limit: 50 });
+    expect(params(fetchStub.mock.calls[0]?.[0] as Request)).toEqual({ offset: '50', limit: '50' });
+
+    expect(api.viewerAudioUrl('file-1', 'rev 1')).toBe('http://localhost/api/viewer/audio?file_id=file-1&revision=rev+1');
+    expect(api.viewerCoverUrl('file-1', 'rev-1')).toBe('http://localhost/api/viewer/cover?file_id=file-1&revision=rev-1');
+    expect(api.refinementCoverUrl('file-1', 'rev-1')).toBe('http://localhost/api/refinement/cover?file_id=file-1&revision=rev-1');
+  });
+});
+
+describe('manual edit and resume endpoints', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('previews a bulk edit and confirms it with the confirmation ID only', async () => {
+    const api = createApi('http://localhost');
+    const preview = { confirmation_id: 'c-1', selected_count: 2, target_count: 2, matched_count: 0, unavailable_file_ids: [], field_counts: [{ field: 'album', count: 2, replaced_count: 1 }] };
+    const fetchStub = stubFetch(jsonResponse(preview));
+    const body = { kind: 'bulk_patch' as const, file_ids: ['file-1', 'file-2'], patch: { set: { album: 'Blue Train' }, clear: ['date' as const] } };
+
+    expect(await api.previewRefinement(body)).toEqual(preview);
+    const previewRequest = fetchStub.mock.calls[0]?.[0] as Request;
+    expect([previewRequest.method, new URL(previewRequest.url).pathname]).toEqual(['POST', '/api/refinement/preview']);
+    expect(await previewRequest.json()).toEqual(body);
+
+    const job = makeJob({ kind: 'refine', status: 'queued' });
+    fetchStub.mockResolvedValue(jsonResponse(job, 202));
+    expect(await api.confirmRefinement('c-1')).toEqual(job);
+    const confirmRequest = fetchStub.mock.calls[1]?.[0] as Request;
+    expect(new URL(confirmRequest.url).pathname).toBe('/api/refinement/jobs');
+    expect(await confirmRequest.json()).toEqual({ confirmation_id: 'c-1' });
+
+    fetchStub.mockResolvedValue(jsonResponse({ code: 'refinement_release_changed' }, 409));
+    await expect(api.previewRefinement(body)).rejects.toMatchObject({ status: 409, code: 'refinement_release_changed' });
+  });
+
+  it('reads one file for the editor by its ID', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse({ file_id: 'file-1', path: 'Inbox/a.flac', revision: 'rev-1', tags: { title: 'Intro' }, has_cover: false }));
+    const file = await api.getRefinementFile('file-1');
+    expect(new URL((fetchStub.mock.calls[0]?.[0] as Request).url).searchParams.get('file_id')).toBe('file-1');
+    expect(file).toMatchObject({ file_id: 'file-1', tags: { title: 'Intro', artist: '', track: null } });
+  });
+
+  it('resumes a job and reports why it could not', async () => {
+    const api = createApi('http://localhost');
+    const job = makeJob({ status: 'queued', can_resume: false });
+    const fetchStub = stubFetch(jsonResponse(job, 202));
+    expect(await api.resumeJob('job-1')).toEqual(job);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs/job-1/resume' });
+
+    fetchStub.mockResolvedValue(jsonResponse({ code: 'job_not_resumable' }, 409));
+    await expect(api.resumeJob('job-1')).rejects.toMatchObject({ status: 409, code: 'job_not_resumable' });
   });
 });
 

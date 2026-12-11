@@ -9,11 +9,6 @@ export async function chooseDirectory(page: Page, directory: string, fieldLabel 
   await expect(page.getByRole('textbox', { name: fieldLabel, exact: true })).toHaveValue(`/${directory}`);
 }
 
-export async function expectCount(page: Page, label: string, value: number) {
-  const tile = page.locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('xpath=..');
-  await expect(tile.locator('dd')).toHaveText(value.toLocaleString('en'));
-}
-
 export async function chooseDestination(scope: Page | Locator, page: Page, directory: string) {
   await scope.getByRole('button', { name: 'Choose destination…' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose the destination folder' });
@@ -48,4 +43,9 @@ export async function chooseExtraAlbumFolder(scope: Page | Locator, page: Page, 
     field: 'Also link these tracks into',
     directory,
   });
+}
+
+/** A full path is exposed to hover and assistive tech through the `title` attribute when the visible text is shortened. */
+export async function expectPathTooltip(target: Locator, path: string) {
+  await expect(target).toHaveAttribute('title', path);
 }

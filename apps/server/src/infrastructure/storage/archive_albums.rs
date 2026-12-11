@@ -32,8 +32,9 @@ impl Store {
             let mut tx = pool.begin().await?;
             let mut query = sqlx::QueryBuilder::new(
                 "SELECT g.job_id, g.album_root, g.intent FROM archive_album_groups g
-                 WHERE g.intent IS NOT NULL AND (SELECT j.root_key FROM jobs j
-                    WHERE j.id = g.job_id AND j.status IN ('completed', 'failed', 'cancelled')) = ",
+                 WHERE g.intent IS NOT NULL AND g.inventory_source IS NOT NULL
+                   AND (SELECT j.root_key FROM jobs j WHERE j.id = g.job_id
+                        AND j.status IN ('completed', 'failed', 'cancelled', 'interrupted')) = ",
             );
             query.push_bind(root_key);
             if let Some((job_id, album_root)) = after {
@@ -245,7 +246,7 @@ impl Store {
     ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             sqlx::query(
-                "UPDATE archive_album_groups SET intent = NULL
+                "UPDATE archive_album_groups SET intent = NULL, inventory_source = NULL, inventory_target = NULL
                  WHERE job_id = $1 AND album_root = $2 AND intent = $3",
             )
             .bind(job_id)

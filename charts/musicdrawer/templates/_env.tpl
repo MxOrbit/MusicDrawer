@@ -9,6 +9,8 @@
   value: {{ .Values.server.staticDir | quote }}
 - name: MUSIC_ROOT
   value: {{ .Values.music.mountPath | quote }}
+- name: JOB_HISTORY_RETENTION_DAYS
+  value: {{ .Values.server.jobHistoryRetentionDays | quote }}
 - name: DATABASE_URL
   {{- if eq .Values.database.type "postgresql" }}
   valueFrom:

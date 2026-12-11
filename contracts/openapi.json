@@ -51,6 +51,28 @@
       "get": {
         "tags": [],
         "operationId": "jobs",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -61,6 +83,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Job"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -93,6 +125,16 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -577,6 +619,120 @@
             }
           },
           {
+            "name": "directory",
+            "in": "query",
+            "description": "Directory relative to the music root. Empty selects the root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring of the filename or path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "disc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Restrict job results by the reason recorded during the run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Restrict job results by their status during the run.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemStatus"
+            }
+          },
+          {
+            "name": "observation",
+            "in": "query",
+            "description": "Restrict library-scan results by their observed change.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/InventoryChange"
+            }
+          },
+          {
+            "name": "include_unchanged",
+            "in": "query",
+            "description": "Include normally hidden no-op job results.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -595,23 +751,6 @@
               "format": "int32",
               "minimum": 0
             }
-          },
-          {
-            "name": "reason",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "q",
-            "in": "query",
-            "description": "Literal substring of the original or current path, title, artist, or album.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -622,7 +761,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/JobItem"
+                    "$ref": "#/components/schemas/JobFile"
                   }
                 }
               }
@@ -696,6 +835,112 @@
         }
       }
     },
+    "/api/jobs/{id}/resume": {
+      "post": {
+        "tags": [],
+        "operationId": "resume",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/selection": {
+      "post": {
+        "tags": [],
+        "operationId": "select_items",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectionSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/stats": {
       "get": {
         "tags": [],
@@ -734,12 +979,32 @@
         }
       }
     },
+    "/api/library/events": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "Named library events carry the persistent inventory revision.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/library/files": {
       "get": {
         "tags": [
           "library"
         ],
-        "summary": "Browse audio paths recursively without reading tags or creating a job.",
+        "summary": "Browse the current inventory, including files verified by direct folder jobs.",
         "operationId": "files",
         "parameters": [
           {
@@ -754,25 +1019,121 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the root-relative path.",
+            "description": "Case-insensitive substring of the filename or path.",
             "required": false,
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "after",
+            "name": "title",
             "in": "query",
-            "description": "Exclusive cursor returned by the previous page for this directory and query.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "disc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Restrict job results by the reason recorded during the run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Restrict job results by their status during the run.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemStatus"
+            }
+          },
+          {
+            "name": "observation",
+            "in": "query",
+            "description": "Restrict library-scan results by their observed change.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/InventoryChange"
+            }
+          },
+          {
+            "name": "include_unchanged",
+            "in": "query",
+            "description": "Include normally hidden no-op job results.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
             }
           },
           {
             "name": "limit",
             "in": "query",
-            "description": "Page size from 1 through 200. Defaults to 100.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -787,7 +1148,95 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LibraryFilesPage"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileRecord"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/records": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Resolve explicit IDs against the inventory in one read, including retained tombstones.",
+        "operationId": "records",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileRecord"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/selection": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Capture all matching file IDs in one read, or review a current selection.",
+        "operationId": "selection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectionSnapshot"
                 }
               }
             }
@@ -836,9 +1285,9 @@
         "operationId": "get_refinement_cover",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the configured music root.",
+            "description": "Stable inventory file ID.",
             "required": true,
             "schema": {
               "type": "string"
@@ -919,9 +1368,9 @@
         "operationId": "get_refinement_file",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the configured music root.",
+            "description": "Stable inventory file ID.",
             "required": true,
             "schema": {
               "type": "string"
@@ -934,7 +1383,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefinementFile"
+                  "$ref": "#/components/schemas/RefinementFileView"
                 }
               }
             }
@@ -972,30 +1421,30 @@
         }
       }
     },
-    "/api/refinement/folder": {
-      "get": {
+    "/api/refinement/jobs": {
+      "post": {
         "tags": [
           "refinement"
         ],
-        "summary": "List immediate children of a music folder. An empty path selects the music root.",
-        "operationId": "get_refinement_folder",
-        "parameters": [
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
+        "summary": "Queue a reviewed change. Repeated submission returns the job created for this confirmation.",
+        "operationId": "create_refinement_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRefinementJob"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
+          "202": {
             "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefinementFolder"
+                  "$ref": "#/components/schemas/Job"
                 }
               }
             }
@@ -1023,35 +1472,85 @@
         }
       }
     },
-    "/api/refinement/jobs": {
+    "/api/refinement/preview": {
       "post": {
         "tags": [
           "refinement"
         ],
-        "summary": "Submit a durable refinement job. Revisions are checked for each file during execution.",
-        "operationId": "create_refinement_job",
+        "summary": "Freeze the selected files, selected fields, and current values for review.",
+        "operationId": "preview_refinement",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateRefinementJob"
+                "$ref": "#/components/schemas/RefinementRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "202": {
+          "200": {
             "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/RefinementPreview"
                 }
               }
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "description": "",
             "content": {
               "application/json": {
@@ -1183,7 +1682,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReleaseDetail"
+                  "$ref": "#/components/schemas/VersionedRelease"
                 }
               }
             }
@@ -1660,9 +2159,9 @@
         "operationId": "get_viewer_audio",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the music root.",
+            "description": "Stable ID of a current library file.",
             "required": true,
             "schema": {
               "type": "string"
@@ -1795,9 +2294,9 @@
         "operationId": "head_viewer_audio",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the music root.",
+            "description": "Stable ID of a current library file.",
             "required": true,
             "schema": {
               "type": "string"
@@ -1851,9 +2350,9 @@
         "operationId": "get_viewer_cover",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the music root.",
+            "description": "Stable ID of a current library file.",
             "required": true,
             "schema": {
               "type": "string"
@@ -1922,9 +2421,9 @@
         "operationId": "get_viewer_file",
         "parameters": [
           {
-            "name": "path",
+            "name": "file_id",
             "in": "query",
-            "description": "Path relative to the music root.",
+            "description": "Stable ID of a current library file.",
             "required": true,
             "schema": {
               "type": "string"
@@ -2023,6 +2522,123 @@
         },
         "additionalProperties": false
       },
+      "BrowseQuery": {
+        "type": "object",
+        "properties": {
+          "album": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Directory relative to the music root. Empty selects the root."
+          },
+          "disc": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "include_unchanged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Include normally hidden no-op job results."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "observation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InventoryChange",
+                "description": "Restrict library-scan results by their observed change."
+              }
+            ]
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Case-insensitive substring of the filename or path."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Restrict job results by the reason recorded during the run."
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemStatus",
+                "description": "Restrict job results by their status during the run."
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "Catalog": {
         "type": "string",
         "enum": [
@@ -2099,7 +2715,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/TagSelection"
+                "$ref": "#/components/schemas/JobSelection"
               }
             ]
           },
@@ -2119,15 +2735,11 @@
       "CreateRefinementJob": {
         "type": "object",
         "required": [
-          "files"
+          "confirmation_id"
         ],
         "properties": {
-          "files": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RefinementEdit"
-            },
-            "minItems": 1
+          "confirmation_id": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -2198,7 +2810,6 @@
         "type": "object",
         "required": [
           "path",
-          "media",
           "size",
           "modified_ms"
         ],
@@ -2240,6 +2851,12 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "lossless": {
             "type": [
@@ -2483,6 +3100,111 @@
           }
         }
       },
+      "FileAvailability": {
+        "type": "string",
+        "enum": [
+          "available",
+          "unreadable",
+          "removed",
+          "replaced"
+        ]
+      },
+      "FileRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "revision",
+          "availability"
+        ],
+        "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/FileAvailability"
+          },
+          "id": {
+            "type": "string"
+          },
+          "media": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Media"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "FileResult": {
+        "type": "object",
+        "required": [
+          "path",
+          "actual_path",
+          "status",
+          "missing",
+          "updated_fields",
+          "links"
+        ],
+        "properties": {
+          "actual_path": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "observation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InventoryChange"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replaced_file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ItemStatus"
+          },
+          "updated_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagField"
+            }
+          }
+        }
+      },
       "FileWaiting": {
         "type": "object",
         "required": [
@@ -2526,6 +3248,18 @@
         },
         "additionalProperties": false
       },
+      "InventoryChange": {
+        "type": "string",
+        "enum": [
+          "discovered",
+          "updated",
+          "moved",
+          "removed",
+          "replaced",
+          "unchanged",
+          "unreadable"
+        ]
+      },
       "ItemStatus": {
         "type": "string",
         "enum": [
@@ -2542,6 +3276,9 @@
           "kind",
           "directory",
           "options",
+          "trigger",
+          "can_resume",
+          "revision",
           "created_at",
           "status",
           "updated",
@@ -2570,6 +3307,9 @@
                 "$ref": "#/components/schemas/ArchiveAlbumsOptions"
               }
             ]
+          },
+          "can_resume": {
+            "type": "boolean"
           },
           "created_at": {
             "type": "integer",
@@ -2632,6 +3372,11 @@
               "null"
             ]
           },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Changes when persistent job results change, even when counts stay the same."
+          },
           "skipped": {
             "type": "integer",
             "format": "int64"
@@ -2642,6 +3387,9 @@
           "tagging": {
             "$ref": "#/components/schemas/TaggingOptions"
           },
+          "trigger": {
+            "$ref": "#/components/schemas/JobTrigger"
+          },
           "unchanged": {
             "type": "integer",
             "format": "int64"
@@ -2649,62 +3397,47 @@
           "updated": {
             "type": "integer",
             "format": "int64"
-          }
-        }
-      },
-      "JobItem": {
-        "type": "object",
-        "required": [
-          "path",
-          "actual_path",
-          "status",
-          "missing"
-        ],
-        "properties": {
-          "actual_path": {
-            "type": "string"
           },
-          "links": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Root-relative paths of verified album links at the end of this operation."
-          },
-          "media": {
+          "watch_batch": {
             "oneOf": [
               {
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/Media"
+                "$ref": "#/components/schemas/WatchBatch"
+              }
+            ]
+          }
+        }
+      },
+      "JobFile": {
+        "type": "object",
+        "required": [
+          "id",
+          "result"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileRecord"
               }
             ]
           },
-          "missing": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "path": {
-            "type": "string",
-            "description": "File path relative to the configured music root at discovery."
-          },
-          "reason": {
+          "file_id": {
             "type": [
               "string",
               "null"
             ]
           },
-          "status": {
-            "$ref": "#/components/schemas/ItemStatus"
+          "id": {
+            "type": "string"
           },
-          "updated_fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TagField"
-            }
+          "result": {
+            "$ref": "#/components/schemas/FileResult"
           }
         }
       },
@@ -2728,6 +3461,12 @@
           "trigger"
         ],
         "properties": {
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source_id": {
             "type": "string"
           },
@@ -2735,6 +3474,49 @@
             "$ref": "#/components/schemas/Trigger"
           }
         }
+      },
+      "JobSelection": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ids",
+              "mode"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "files"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "mode"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "missing_tags"
+                ]
+              }
+            }
+          }
+        ]
       },
       "JobStatistics": {
         "type": "object",
@@ -2847,38 +3629,22 @@
       "JobStatus": {
         "type": "string",
         "enum": [
+          "waiting_for_writes",
           "queued",
           "running",
           "completed",
           "failed",
-          "cancelled"
+          "cancelled",
+          "interrupted"
         ]
       },
-      "LibraryFilesPage": {
-        "type": "object",
-        "required": [
-          "files",
-          "has_more",
-          "next_cursor"
-        ],
-        "properties": {
-          "files": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Audio file paths relative to the music root in component-wise filename order."
-          },
-          "has_more": {
-            "type": "boolean"
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
+      "JobTrigger": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "automatic",
+          "watch"
+        ]
       },
       "MatchLevel": {
         "type": "string",
@@ -3114,30 +3880,40 @@
           }
         }
       },
-      "RefinementEdit": {
+      "RecordsRequest": {
         "type": "object",
         "required": [
-          "path",
-          "revision"
+          "ids"
         ],
         "properties": {
-          "clear": {
+          "ids": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/EditField"
+              "type": "string"
             }
-          },
-          "path": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "string"
-          },
-          "set": {
-            "$ref": "#/components/schemas/EditableTags"
           }
-        },
-        "additionalProperties": false
+        }
+      },
+      "RefinementFieldCount": {
+        "type": "object",
+        "required": [
+          "field",
+          "count",
+          "replaced_count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "field": {
+            "$ref": "#/components/schemas/EditField"
+          },
+          "replaced_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "RefinementFile": {
         "type": "object",
@@ -3171,20 +3947,60 @@
           }
         }
       },
-      "RefinementFolder": {
+      "RefinementFileView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RefinementFile"
+          },
+          {
+            "type": "object",
+            "required": [
+              "file_id"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "RefinementPreview": {
         "type": "object",
         "required": [
-          "directories",
-          "files"
+          "selected_count",
+          "target_count",
+          "matched_count",
+          "unavailable_file_ids",
+          "field_counts"
         ],
         "properties": {
-          "directories": {
+          "confirmation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Submit this exact confirmation to queue the reviewed change."
+          },
+          "field_counts": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/RefinementFieldCount"
             }
           },
-          "files": {
+          "matched_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "selected_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "target_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unavailable_file_ids": {
             "type": "array",
             "items": {
               "type": "string"
@@ -3192,23 +4008,151 @@
           }
         }
       },
-      "ReleaseDetail": {
-        "type": "object",
-        "required": [
-          "release",
-          "tracks"
-        ],
-        "properties": {
-          "release": {
-            "$ref": "#/components/schemas/ReleaseSummary"
+      "RefinementRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "file_ids",
+              "patch",
+              "kind"
+            ],
+            "properties": {
+              "file_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bulk_patch"
+                ]
+              },
+              "patch": {
+                "$ref": "#/components/schemas/TagPatch"
+              }
+            }
           },
-          "tracks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/EditableTags"
+          {
+            "type": "object",
+            "required": [
+              "file_ids",
+              "release",
+              "matches",
+              "scope",
+              "fields",
+              "kind"
+            ],
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EditField"
+                },
+                "minItems": 1
+              },
+              "file_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "release"
+                ]
+              },
+              "matches": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReleaseMatch"
+                }
+              },
+              "release": {
+                "$ref": "#/components/schemas/ReleaseReference"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/ReleaseScope"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "file_id",
+              "revision",
+              "patch",
+              "kind"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "single_file"
+                ]
+              },
+              "patch": {
+                "$ref": "#/components/schemas/TagPatch"
+              },
+              "revision": {
+                "type": "string"
+              }
             }
           }
-        }
+        ]
+      },
+      "ReleaseMatch": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "track_index"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "track_index": {
+            "type": "integer",
+            "description": "Zero-based index in the versioned release's track list.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReleaseReference": {
+        "type": "object",
+        "required": [
+          "source",
+          "id",
+          "revision"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Catalog"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReleaseScope": {
+        "type": "string",
+        "enum": [
+          "matched",
+          "all"
+        ]
       },
       "ReleaseSummary": {
         "type": "object",
@@ -3313,6 +4257,86 @@
           "album",
           "track"
         ]
+      },
+      "SelectionRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BrowseQuery"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "selected_ids": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "With explicit IDs, return their selection counts instead of a new selection."
+              }
+            }
+          }
+        ]
+      },
+      "SelectionReview": {
+        "type": "object",
+        "required": [
+          "total",
+          "hidden",
+          "unavailable",
+          "matching",
+          "unavailable_ids"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "matching": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unavailable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unavailable_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SelectionSnapshot": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "review": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionReview"
+              }
+            ]
+          }
+        }
       },
       "Source": {
         "type": "object",
@@ -3491,6 +4515,12 @@
           },
           "watch": {
             "type": "boolean"
+          },
+          "watch_quiet_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "default": 10,
+            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -3569,48 +4599,37 @@
           "artwork"
         ]
       },
-      "TagSelection": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "paths",
-              "mode"
-            ],
-            "properties": {
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "paths"
-                ]
-              },
-              "paths": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
+      "TagPatch": {
+        "type": "object",
+        "properties": {
+          "clear": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditField"
+            },
+            "default": []
           },
-          {
-            "type": "object",
-            "required": [
-              "job_id",
-              "mode"
-            ],
-            "properties": {
-              "job_id": {
-                "type": "string"
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "missing_tags"
-                ]
+          "set": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EditableTags"
               }
+            ],
+            "default": {
+              "album": null,
+              "album_artist": null,
+              "artist": null,
+              "date": null,
+              "disc": null,
+              "lyrics": null,
+              "recording_id": null,
+              "release_id": null,
+              "title": null,
+              "track": null
             }
           }
-        ]
+        },
+        "additionalProperties": false
       },
       "TaggingOptions": {
         "type": "object",
@@ -3670,9 +4689,32 @@
           "discovery"
         ]
       },
+      "VersionedRelease": {
+        "type": "object",
+        "required": [
+          "release",
+          "tracks",
+          "revision"
+        ],
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/ReleaseSummary"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditableTags"
+            }
+          }
+        }
+      },
       "ViewerFile": {
         "type": "object",
         "required": [
+          "file_id",
           "path",
           "revision",
           "media",
@@ -3712,6 +4754,9 @@
             "format": "int64",
             "minimum": 0
           },
+          "file_id": {
+            "type": "string"
+          },
           "format": {
             "type": "string",
             "description": "Audio container or format identified from the file."
@@ -3739,6 +4784,30 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "WatchBatch": {
+        "type": "object",
+        "required": [
+          "first_event_at",
+          "last_event_at",
+          "file_count"
+        ],
+        "properties": {
+          "file_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "first_event_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wall-clock time of the first observed change, in UTC epoch milliseconds."
+          },
+          "last_event_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wall-clock time of the latest observed change, in UTC epoch milliseconds."
           }
         }
       },

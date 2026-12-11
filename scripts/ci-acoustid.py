@@ -190,7 +190,10 @@ def verify_job(app_origin):
         assert job["status"] != "failed" and monotonic() < deadline, job
         sleep(0.2)
     items = request(job_path + "/items")
-    assert len(items) == 1 and items[0]["path"] == "original.wav" and items[0]["status"] == "updated", items
+    assert len(items) == 1, items
+    item = items[0]
+    assert item["result"]["path"] == "original.wav" and item["result"]["status"] == "updated", item
+    assert item["current"]["path"] == "original.wav" and item["file_id"] == item["current"]["id"], item
 
 
 def smoke(image, original):

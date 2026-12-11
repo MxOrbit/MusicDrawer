@@ -5,13 +5,14 @@ mod sources;
 mod viewer;
 
 use crate::{
-    application::{Application, queued, root_key},
+    application::{Application, queued},
     domain::{
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicatePreview, DuplicateState,
         },
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
+        inventory::{FileFilter, JobFile},
+        jobs::{Job, JobKind, JobStatus, RenameOptions},
         media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, valid_archive_albums_options,
@@ -20,7 +21,7 @@ use crate::{
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
-    infrastructure::{audio, discovery},
+    infrastructure::{audio, discovery, storage::InventorySelectionChanged},
 };
 use axum::{
     Json, Router,
@@ -66,7 +67,14 @@ struct CreateJob {
     archive_albums: Option<ArchiveAlbumsOptions>,
     /// Optional for `find_duplicates` jobs. Defaults to strict matching.
     duplicates: Option<DuplicateOptions>,
-    selection: Option<TagSelection>,
+    selection: Option<JobSelection>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+enum JobSelection {
+    Files { ids: Vec<String> },
+    MissingTags { job_id: String },
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -84,12 +92,9 @@ struct Directories {
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-struct ItemsQuery {
+struct JobsQuery {
     offset: Option<u32>,
     limit: Option<u32>,
-    reason: Option<String>,
-    /// Literal substring of the original or current path, title, artist, or album.
-    q: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -145,7 +150,8 @@ async fn directories(
 
 /// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
 #[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
-    (status=202, body=Job), (status=400, body=ErrorBody), (status=503, body=ErrorBody)))]
+    (status=202, body=Job), (status=400, body=ErrorBody), (status=409, body=ErrorBody),
+    (status=503, body=ErrorBody)))]
 async fn create_job(
     State(app): State<Application>,
     input: Result<Json<CreateJob>, JsonRejection>,
@@ -162,15 +168,19 @@ async fn create_job(
             JobKind::ArchiveTracks
                 | JobKind::GroupAlbums
                 | JobKind::ArchiveAlbums
+                | JobKind::Rename
                 | JobKind::Tag
                 | JobKind::FindDuplicates
         ) && input.selection.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
     }
-    if let Some(selection) = &mut input.selection {
-        validate_selection(&app, input.kind, &mut input.directory, selection).await?;
-    }
+    let selected = match input.selection {
+        Some(selection) => {
+            Some(resolve_selection(&app, input.kind, &mut input.directory, selection).await?)
+        }
+        None => None,
+    };
     if input.kind == JobKind::Tag && input.tagging.is_none() {
         input.tagging = Some(TaggingOptions::defaults_for(&app.catalogs()));
     }
@@ -189,7 +199,9 @@ async fn create_job(
     if let Some(archive_albums) = &input.archive_albums {
         validate_archive_albums(&app, archive_albums).await?;
     }
-    require_directory(&app, &input.directory).await?;
+    if selected.is_none() || !input.directory.is_empty() {
+        require_directory(&app, &input.directory).await?;
+    }
     let duplicates =
         (input.kind == JobKind::FindDuplicates).then(|| input.duplicates.unwrap_or_default());
     if duplicates
@@ -203,19 +215,25 @@ async fn create_job(
             crate::application::DuplicateError::WeakUnavailable.into(),
         ));
     }
-    let job = app
-        .submit(Job {
-            options: input.options,
-            tagging: input.tagging.unwrap_or_default(),
-            archive: input.archive,
-            group_albums: input.group_albums,
-            archive_albums: input.archive_albums,
-            duplicates,
-            selection: input.selection,
-            ..queued(input.kind, input.directory).map_err(internal)?
-        })
-        .await
-        .map_err(duplicates::error)?;
+    let job = Job {
+        options: input.options,
+        tagging: input.tagging.unwrap_or_default(),
+        archive: input.archive,
+        group_albums: input.group_albums,
+        archive_albums: input.archive_albums,
+        duplicates,
+        ..queued(input.kind, input.directory).map_err(internal)?
+    };
+    let job = match selected {
+        Some(ids) => app.submit_inventory(job, &ids).await,
+        None => app.submit_directory(job).await,
+    }
+    .map_err(|error| {
+        if error.is::<InventorySelectionChanged>() {
+            return ApiError(StatusCode::CONFLICT, "selection_changed");
+        }
+        duplicates::error(error)
+    })?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -285,44 +303,36 @@ async fn require_directory(app: &Application, path: &str) -> Result<(), ApiError
     Ok(())
 }
 
-async fn validate_selection(
+async fn resolve_selection(
     app: &Application,
     kind: JobKind,
     directory: &mut String,
-    selection: &mut TagSelection,
-) -> Result<(), ApiError> {
+    selection: JobSelection,
+) -> Result<Vec<String>, ApiError> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid_selection");
     match selection {
-        TagSelection::Paths { paths } => {
-            if paths.is_empty() {
+        JobSelection::Files { ids } => {
+            let mut seen = HashSet::with_capacity(ids.len());
+            if ids.is_empty()
+                || ids
+                    .iter()
+                    .any(|id| uuid::Uuid::parse_str(id).is_err() || !seen.insert(id))
+            {
                 return Err(invalid());
             }
-            let scope = std::path::Path::new(directory);
-            let mut seen = HashSet::new();
-            for path in paths {
-                let relative = std::path::Path::new(path);
-                if path
-                    .split('/')
-                    .any(|name| matches!(name, "" | "." | "..") || name.contains(['\\', '\0']))
-                    || !relative.starts_with(scope)
-                    || !audio::is_music(relative)
-                    || !seen.insert(path.as_str())
-                {
-                    return Err(invalid());
-                }
-            }
+            Ok(ids)
         }
-        TagSelection::MissingTags { job_id } => {
+        JobSelection::MissingTags { job_id } => {
             if kind != JobKind::Tag {
                 return Err(invalid());
             }
             let source = app
                 .store
-                .snapshot(job_id)
+                .snapshot(&job_id)
                 .await
                 .map_err(internal)?
                 .ok_or_else(invalid)?;
-            let key = root_key(&app.root).map_err(internal)?;
+            let key = app.inventory_root_key().map_err(internal)?;
             if !matches!(
                 source.kind,
                 JobKind::Rename
@@ -332,19 +342,60 @@ async fn validate_selection(
             ) || source.status != JobStatus::Completed
                 || source.missing_tags == 0
                 || (!directory.is_empty() && *directory != source.directory)
-                || app.store.root_key(job_id).await.map_err(internal)?.as_ref() != Some(&key)
+                || app
+                    .store
+                    .root_key(&job_id)
+                    .await
+                    .map_err(internal)?
+                    .as_deref()
+                    != Some(key)
             {
                 return Err(invalid());
             }
-            *directory = source.directory;
+            let filter = FileFilter {
+                reason: Some("missing_tags".into()),
+                include_normal: true,
+                ..FileFilter::default()
+            };
+            let files = app
+                .store
+                .matching_file_ids(key, Some(&job_id), &filter)
+                .await
+                .map_err(internal)?;
+            if files.is_empty() {
+                return Err(ApiError(StatusCode::CONFLICT, "selection_changed"));
+            }
+            if directory.is_empty() && !source.directory.is_empty() {
+                let current = app
+                    .store
+                    .inventory_records(key, &files)
+                    .await
+                    .map_err(internal)?;
+                if current.iter().all(|file| {
+                    crate::domain::sources::contains_path(&source.directory, &file.path)
+                }) {
+                    *directory = source.directory;
+                }
+            }
+            Ok(files)
         }
     }
-    Ok(())
 }
 
-#[utoipa::path(get, path="/api/jobs", responses((status=200, body=Vec<Job>)))]
-async fn jobs(State(app): State<Application>) -> Result<Json<Vec<Job>>, ApiError> {
-    Ok(Json(app.store.list().await.map_err(internal)?))
+#[utoipa::path(get, path="/api/jobs", params(JobsQuery), responses(
+    (status=200, body=Vec<Job>), (status=400, body=ErrorBody)))]
+async fn jobs(
+    State(app): State<Application>,
+    query: Result<Query<JobsQuery>, QueryRejection>,
+) -> Result<Json<Vec<Job>>, ApiError> {
+    let Query(query) = query.map_err(library::query_error)?;
+    let limit = library::page_size(query.limit)?;
+    Ok(Json(
+        app.store
+            .list_job_page(query.offset.unwrap_or_default(), limit)
+            .await
+            .map_err(internal)?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}", params(("id"=String, Path)), responses(
@@ -356,35 +407,36 @@ async fn job(
     Ok(Json(lookup(&app, &id).await?))
 }
 
-#[utoipa::path(get, path="/api/jobs/{id}/items", params(("id"=String, Path), ItemsQuery), responses(
-    (status=200, body=Vec<JobItem>), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+#[utoipa::path(get, path="/api/jobs/{id}/items", params(("id"=String, Path), library::BrowseQuery), responses(
+    (status=200, body=Vec<JobFile>), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
 async fn items(
     State(app): State<Application>,
     Path(id): Path<String>,
-    query: Result<Query<ItemsQuery>, QueryRejection>,
-) -> Result<Json<Vec<JobItem>>, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
-    let search = query.q.as_deref().unwrap_or_default();
-    if search.contains('\0') {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_query"));
-    }
-    let limit = query.limit.unwrap_or(100);
-    if !(1..=500).contains(&limit) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_page_size"));
-    }
+    query: Result<Query<library::BrowseQuery>, QueryRejection>,
+) -> Result<Json<Vec<JobFile>>, ApiError> {
+    let Query(query) = query.map_err(library::query_error)?;
+    let (filter, offset, limit) = query.page()?;
     lookup(&app, &id).await?;
-    Ok(Json(
-        app.store
-            .search_items(
-                &id,
-                query.offset.unwrap_or_default(),
-                limit,
-                query.reason.as_deref(),
-                search,
-            )
-            .await
-            .map_err(internal)?,
-    ))
+    let key = app.inventory_root_key().map_err(internal)?;
+    let files = app
+        .store
+        .job_files(key, &id, &filter, offset, limit)
+        .await
+        .map_err(internal)?;
+    Ok(Json(files))
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/selection", params(("id"=String, Path)),
+    request_body=library::SelectionRequest, responses(
+    (status=200, body=library::SelectionSnapshot), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+async fn select_items(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    request: Result<Json<library::SelectionRequest>, JsonRejection>,
+) -> Result<Json<library::SelectionSnapshot>, ApiError> {
+    let Json(request) = request.map_err(library::selection_error)?;
+    lookup(&app, &id).await?;
+    library::select(&app, Some(&id), request).await
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}/reason-counts", params(("id"=String, Path)), responses(
@@ -451,27 +503,46 @@ async fn cancel(
     Ok((StatusCode::ACCEPTED, Json(lookup(&app, &id).await?)))
 }
 
+#[utoipa::path(post, path="/api/jobs/{id}/resume", params(("id"=String, Path)), responses(
+    (status=202, body=Job), (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+async fn resume(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    lookup(&app, &id).await?;
+    let job = app
+        .resume_job(&id)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::CONFLICT, "job_cannot_resume"))?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
         directories,
         library::files,
+        library::selection,
+        library::records,
+        library::events,
         create_job,
         jobs,
         job,
         items,
+        select_items,
         reason_counts,
         events,
         duplicates::list,
         duplicates::preview,
         duplicates::delete,
         duplicates::keep,
-        refinement::folder,
         refinement::file,
         refinement::cover,
         refinement::catalogs,
         refinement::search_releases,
         refinement::release_detail,
+        refinement::preview,
         refinement::create_job,
         sources::list,
         sources::create,
@@ -485,18 +556,18 @@ async fn cancel(
         viewer::audio_head,
         viewer::cover,
         stats,
-        cancel
+        cancel,
+        resume
     ),
     components(schemas(
         CreateJob,
         Directories,
         ErrorBody,
         Job,
-        JobItem,
+        JobFile,
         Media,
         JobKind,
         JobStatus,
-        ItemStatus,
         RenameOptions,
         ArchiveOptions,
         GroupAlbumsOptions,
@@ -512,7 +583,7 @@ async fn cancel(
         duplicates::PreviewSelection,
         duplicates::DeleteSelection,
         crate::domain::refinement::SearchKind,
-        TagSelection,
+        JobSelection,
         TaggingOptions,
         MatchMode,
         Source,
@@ -538,10 +609,12 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .merge(viewer::routes())
         .route("/jobs/{id}/stats", get(stats))
         .route("/jobs/{id}/cancel", axum::routing::post(cancel))
+        .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
+        .route("/jobs/{id}/selection", axum::routing::post(select_items))
         .route("/jobs/{id}/reason-counts", get(reason_counts))
         .route("/jobs/{id}/events", get(events))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found") });

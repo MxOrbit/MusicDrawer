@@ -1,136 +1,109 @@
-import { expect, test, type Page } from '@playwright/test';
-import { chooseDirectory, expectCount } from './support/ui.ts';
+import { expect, test } from '@playwright/test';
+import { chooseOutcome, copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, knownJobIds, newJobSince, openJob, openLibrary, queueRow, queueSection, rowCheckbox, runSelectionAction, selectionBar, showAllResults, startFolderJob } from './support/console.ts';
 import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
-
-interface ApiJobItem {
-  path: string;
-  actual_path: string;
-}
-
-async function chooseFixtureDirectory(page: Page) {
-  await chooseDirectory(page, FIXTURE_DIRECTORY);
-}
+import { allItems } from './support/jobs.ts';
+import { text } from './support/text.ts';
 
 test.describe.configure({ mode: 'serial' });
 
-test('scans the library and reports read counts', async ({ page }) => {
-  await page.goto('/');
-  await chooseFixtureDirectory(page);
-  await page.getByRole('button', { name: 'Start scan' }).click();
+test('scans a folder that was never scanned and lists what the scan read', async ({ page, request }) => {
+  await openLibrary(page, FIXTURE_DIRECTORY);
+  await expect(page.getByText(text('library.neverScanned', { folder: `/${FIXTURE_DIRECTORY}` }))).toBeVisible();
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Library scan' })).toBeVisible();
-  await expect(page.getByText('Completed').first()).toBeVisible();
-  await expectCount(page, 'Files read', EXPECTED_SCAN.read);
-  await expectCount(page, 'Could not read', EXPECTED_SCAN.failed);
-  await expect(page.getByText('Missing tags')).toHaveCount(0);
-  await expect(page.getByText('No tags or cover found').first()).toBeVisible();
+  const before = await knownJobIds(request);
+  await fileBrowser(page).getByRole('button', { name: text('library.scanFolder'), exact: true }).click();
+  const scanId = await newJobSince(request, before, 'scan');
+  await expectJobCounts(request, scanId, { updated: EXPECTED_SCAN.read, failed: EXPECTED_SCAN.failed });
+  await expect(queueRow(page, 'scan', FIXTURE_DIRECTORY)).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('fileList.matching', { count: EXPECTED_SCAN.read }), { exact: true })).toBeVisible();
+
+  await openJob(page, scanId);
+  await expect(page.getByRole('heading', { level: 2, name: text('jobKind.scan') })).toBeVisible();
+  await showAllResults(page, request, scanId);
+  await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_SCAN.read }), { exact: true })).toBeVisible();
 });
 
 test('renames from existing tags and selects exactly the missing-tag files across pages', async ({ page, request }) => {
-  await page.goto('/');
-  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Filename rename' });
-  await chooseFixtureDirectory(page);
-  await page.getByRole('button', { name: 'Start renaming' }).click();
+  const renameId = await startFolderJob(page, request, FIXTURE_DIRECTORY, 'rename');
+  await expectJobCounts(request, renameId, {
+    updated: EXPECTED_RENAME.updated,
+    skipped: EXPECTED_RENAME.skipped,
+    failed: EXPECTED_RENAME.failed,
+    missing_tags: EXPECTED_RENAME.missingTags,
+  });
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Filename rename' })).toBeFocused();
-  await expectCount(page, 'Missing tags', EXPECTED_RENAME.missingTags);
-  await expectCount(page, 'Updated', EXPECTED_RENAME.updated);
-  await expectCount(page, 'Skipped', EXPECTED_RENAME.skipped);
-  await expectCount(page, 'Failed', EXPECTED_RENAME.failed);
+  await openJob(page, renameId);
+  await chooseOutcome(page, text('outcome.missingData', { count: EXPECTED_RENAME.missingTags, formatted: EXPECTED_RENAME.missingTags.toLocaleString('en') }));
+  await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
 
-  const jobId = new URL(page.url()).searchParams.get('job');
-  expect(jobId).not.toBeNull();
+  await rowCheckbox(page, 'untagged-0000.wav').check();
+  await page.getByRole('button', { name: text('fileList.selectAllSelectable', { total: EXPECTED_RENAME.missingTags }) }).click();
+  await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
 
-  const firstRowCheckbox = page.getByRole('list', { name: 'Files in this job' }).getByRole('checkbox').first();
-  await firstRowCheckbox.check();
-  await expect(page.getByText('1 file selected')).toBeVisible();
-
-  const selectMissing = page.getByRole('button', { name: `Select all ${EXPECTED_RENAME.missingTags} files missing tags` });
-  await expect(selectMissing).toBeEnabled();
-  await selectMissing.click();
-  await expect(page.getByText(`${EXPECTED_RENAME.missingTags} files selected`)).toBeVisible();
-  await expect(page).toHaveURL(/reason=missing_tags/);
-
-  await page.getByRole('button', { name: 'Copy selected paths' }).click();
-  await expect(page.getByText(`Copied ${EXPECTED_RENAME.missingTags} paths.`)).toBeVisible();
-  const copied = (await page.evaluate(() => navigator.clipboard.readText())).split('\n');
-
-  const expected: string[] = [];
-  for (let offset = 0; ; offset += 500) {
-    const response = await request.get(`/api/jobs/${jobId}/items`, { params: { reason: 'missing_tags', offset, limit: 500 } });
-    expect(response.ok()).toBe(true);
-    const page_ = (await response.json()) as ApiJobItem[];
-    expected.push(...page_.map((item) => item.actual_path));
-    if (page_.length < 500) {
-      break;
-    }
-  }
-  expect(copied).toHaveLength(EXPECTED_RENAME.missingTags);
-  expect(new Set(copied).size).toBe(EXPECTED_RENAME.missingTags);
-  expect([...copied].sort()).toEqual([...expected].sort());
+  const expected = (await allItems(request, renameId, { reason: 'missing_tags' })).map((item) => item.actual_path).sort();
+  expect(expected).toHaveLength(EXPECTED_RENAME.missingTags);
+  expect(new Set(expected).size).toBe(EXPECTED_RENAME.missingTags);
+  await runSelectionAction(page, text('selection.copyPaths'));
+  await expect.poll(async () => (await copiedPaths(page)).sort()).toEqual(expected);
 });
 
-test('opens a completed job from the global queue and restores its outcome filter after reload', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /^Job queue/ }).click();
-  const queue = page.getByRole('dialog', { name: 'Job queue' });
-  await queue.getByRole('button', { name: /Filename rename/ }).filter({ hasText: `/${FIXTURE_DIRECTORY}` }).click();
-  await expect(queue).toBeHidden();
+test('restores the library selection and job outcome filter when switching views', async ({ page }) => {
+  await openLibrary(page, FIXTURE_DIRECTORY);
+  const librarySearch = page.getByRole('searchbox', { name: text('libraryFiles.search') });
+  const selectedFile = 'untagged-0000.wav';
+  await librarySearch.fill(selectedFile);
+  await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(1);
+  await rowCheckbox(page, selectedFile).check();
+  await queueRow(page, 'rename', FIXTURE_DIRECTORY).getByRole('link').click();
+  const jobId = jobIdFromUrl(page);
+  await expect(page.getByRole('heading', { level: 2, name: text('jobKind.rename') })).toBeVisible();
 
-  const filter = page.getByRole('combobox', { name: 'Filter by outcome' });
-  await filter.selectOption({ label: 'Destination exists' });
-  await expect(page).toHaveURL(/reason=destination_exists/);
-  const filteredJobUrl = page.url();
+  const outcome = page.getByRole('combobox', { name: text('outcome.byReason') });
+  await outcome.selectOption({ label: text('reasons.destination_exists') });
+  await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(3);
+  await page.getByRole('link', { name: text('library.backLabel') }).click();
+  await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('dir') === FIXTURE_DIRECTORY);
+  await expect(librarySearch).toHaveValue(selectedFile);
+  await expect(rowCheckbox(page, selectedFile)).toBeChecked();
+  await queueRow(page, 'rename', FIXTURE_DIRECTORY).getByRole('link').click();
+  expect(jobIdFromUrl(page)).toBe(jobId);
+  await expect(outcome).toHaveValue('reason:destination_exists');
   await page.reload();
-  await expect(page).toHaveURL(filteredJobUrl);
-  await expect(page.getByRole('heading', { level: 2, name: 'Filename rename' })).toBeVisible();
-  await expect(filter).toHaveValue('destination_exists');
-  await expect(page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem')).not.toHaveCount(0);
+  await expect(outcome).toHaveValue('reason:destination_exists');
 
-  await page.getByRole('button', { name: 'Copy paths of all matching files' }).click();
-  await expect(page.getByText('Copied 3 paths.')).toBeVisible();
-  const copied = (await page.evaluate(() => navigator.clipboard.readText())).split('\n');
-  expect(copied).toHaveLength(3);
-  expect(copied.every((path) => path.startsWith(`${FIXTURE_DIRECTORY}/twin-`))).toBe(true);
-
-  await filter.focus();
-  await filter.pressSequentially('All');
-  await expect(filter).toHaveValue('');
-  await expect(page).not.toHaveURL(/reason=/);
-  await filter.click();
-  await expect(filter).toBeFocused();
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+  await rowCheckbox(page, 'twin-').first().check();
+  await expect(selectionBar(page)).toBeVisible();
+  await selectionBar(page).getByRole('button', { name: text('selection.clear') }).click();
+  await expect(selectionBar(page)).toBeHidden();
+  await expect(queueSection(page)).toBeVisible();
 });
 
-test('finds a missing-tag file beyond the first page and bulk-copies only the matches', async ({ page, request }) => {
+test('finds a missing-tag file beyond the first page and copies only the match', async ({ page, request }) => {
   const jobs = (await (await request.get('/api/jobs')).json()) as { id: string; kind: string }[];
   const rename = jobs.find((job) => job.kind === 'rename');
   expect(rename).toBeDefined();
-  await page.goto(`/?job=${rename?.id}&reason=missing_tags`);
+  await openJob(page, (rename as { id: string }).id);
+  await chooseOutcome(page, text('outcome.missingData', { count: UNTAGGED_FILES, formatted: UNTAGGED_FILES.toLocaleString('en') }));
 
   const name = `untagged-${String(UNTAGGED_FILES - 1).padStart(4, '0')}.wav`;
-  const file = page.getByRole('checkbox', { name: `Select ${name}` });
-  const results = page.getByRole('list', { name: 'Files in this job' });
-  await expect(results.getByRole('listitem').first()).toBeVisible();
-  await expect(file).toHaveCount(0);
+  await expect(fileBrowser(page).getByRole('listitem').first()).toBeVisible();
+  await expect(rowCheckbox(page, name)).toHaveCount(0);
 
-  await page.getByRole('searchbox', { name: 'Search job files' }).fill(name.toUpperCase());
-  await expect(file).toBeVisible();
-  await expect(page.getByRole('button', { name: `Tag all ${UNTAGGED_FILES} files missing tags` })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Select all matching files' }).click();
-  await expect(file).toBeChecked();
-  await expect(page.getByText('1 file selected')).toBeVisible();
-  await page.getByRole('button', { name: 'Copy paths of all matching files' }).click();
-  await expect(page.getByText('Copied 1 path.')).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${FIXTURE_DIRECTORY}/${name}`);
+  await page.getByRole('searchbox', { name: text('files.search') }).fill(name.toUpperCase());
+  await expect(fileRow(page, name)).toBeVisible();
+  await rowCheckbox(page, name).check();
+  await expect(selectionBar(page).getByText(text('selection.summary', { count: 1 }))).toBeVisible();
+  await runSelectionAction(page, text('selection.copyPaths'));
+  await expect(page.getByText(text('selection.copied', { count: 1 }))).toBeVisible();
+  expect(await copiedPaths(page)).toEqual([`${FIXTURE_DIRECTORY}/${name}`]);
 });
 
 test('switches the color theme from the keyboard', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('radio', { name: 'Dark' }).focus();
+  await page.getByRole('radio', { name: text('theme.dark') }).focus();
   await page.keyboard.press('Space');
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
-  await page.getByRole('radio', { name: 'Light' }).focus();
+  await page.getByRole('radio', { name: text('theme.light') }).focus();
   await page.keyboard.press('Space');
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'light');
   // Delay hydration indefinitely to check the saved preference on the first paint.

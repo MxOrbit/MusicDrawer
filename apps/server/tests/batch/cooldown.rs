@@ -104,7 +104,11 @@ async fn cooldown_does_not_block_discovery_or_selection_pages() -> Result<()> {
             "tagging":{"catalogs":["musicbrainz","netease"], "fields":["album"]}
         });
         if explicit {
-            body["selection"] = json!({"mode":"paths","paths":inputs});
+            let seed = submit(&app, "scan").await?;
+            assert_eq!(seed.status, JobStatus::Completed);
+            let ids = library_ids(&app, json!({"directory":"Inbox"})).await?;
+            assert_eq!(ids.len(), inputs.len());
+            body["selection"] = json!({"mode":"files","ids":ids});
         }
         let job = start_job(&app, body).await?;
         let stats = paused_stats(&app, &job.id, |stats| {
@@ -130,11 +134,14 @@ async fn cooldown_does_not_block_discovery_or_selection_pages() -> Result<()> {
         let (_, tail) = request(
             &app,
             "GET",
-            &format!("/api/jobs/{}/items?limit=1&offset=128", job.id),
+            &format!(
+                "/api/jobs/{}/items?include_unchanged=true&limit=1&offset=128",
+                job.id
+            ),
             Value::Null,
         )
         .await?;
-        assert_eq!(tail[0]["path"], inputs[140]);
+        assert_eq!(tail[0]["result"]["path"], inputs[140]);
 
         let (code, _) = request(
             &app,
@@ -376,7 +383,7 @@ fn restart_honors_cooldown_and_rechecks_unfinished_paths() -> Result<()> {
             Value::Null,
         )
         .await?;
-        assert_eq!(items[0]["reason"], "source_file_changed");
+        assert_eq!(items[0]["result"]["reason"], "source_file_changed");
         let snapshot = paused_stats(&router, &job.id, |stats| stats.finished_at.is_some()).await?;
         assert_eq!(snapshot.providers[0].rate_limited, 1);
         assert!(snapshot.provider_waiting.is_empty());

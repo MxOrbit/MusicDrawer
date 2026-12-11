@@ -15,6 +15,8 @@ pub struct DuplicateOptions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DuplicateFile {
     pub path: String,
+    pub file_id: Option<String>,
+    #[serde(default)]
     pub media: Media,
     pub codec: Option<String>,
     pub lossless: Option<bool>,

@@ -1,10 +1,10 @@
 import createClient from 'openapi-fetch';
 import { apiErrorFrom } from './errors';
+import { queryFields, type ListQuery } from './query';
 import {
   normalizeDetail,
   normalizeFile,
   type Catalog,
-  type RefinementEdit,
   type RefinementFile,
   type ReleaseDetail,
   type ReleaseSummary,
@@ -12,19 +12,31 @@ import {
 } from './refinement';
 import type { components, paths } from './schema';
 import type {
+  CreateJobRequest,
   DuplicateGroup,
   DuplicateMatchLevel,
   DuplicatePreview,
-  CreateJobRequest,
+  FileRecord,
   Job,
-  JobItem,
+  JobFile,
   ReasonCounts,
+  RefinementPreview,
+  RefinementRequest,
+  SelectionReview,
   Source,
   SourceConfig,
 } from './types';
 
-export const MAX_ITEMS_PER_REQUEST = 500;
 export type ViewerFile = components['schemas']['ViewerFile'];
+
+/** A file selection answer. Either every matching ID, or the review of a given selection. */
+export interface SelectionResult {
+  ids: string[];
+  review: SelectionReview | null;
+}
+
+/** The identity of a viewed file. The ID pins it across verified moves and blocks same-path replacements. */
+export const MAX_PAGE = 500;
 
 export function createApi(baseUrl: string = globalThis.location.origin) {
   const client = createClient<paths>({
@@ -44,12 +56,9 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/directories', { params: { query: { path } }, signal }));
     },
 
-    async libraryFiles(directory: string, query: { q?: string; after?: string; limit?: number }, signal?: AbortSignal) {
-      return unwrap(await client.GET('/api/library/files', { params: { query: { directory, ...query } }, signal }));
-    },
-
-    async listJobs(signal?: AbortSignal): Promise<Job[]> {
-      return unwrap(await client.GET('/api/jobs', { signal }));
+    /** Active jobs come first, then the most recent finished ones. */
+    async listJobs(query: { offset: number; limit: number }, signal?: AbortSignal): Promise<Job[]> {
+      return unwrap(await client.GET('/api/jobs', { params: { query }, signal }));
     },
 
     async getJob(id: string, signal?: AbortSignal): Promise<Job> {
@@ -65,24 +74,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
     },
 
     async createJob(body: CreateJobRequest): Promise<Job> {
-      return unwrap(await client.POST('/api/jobs', { body }));
-    },
-
-    async listJobItems(
-      id: string,
-      query: { offset: number; limit: number; reason?: string; q?: string },
-      signal?: AbortSignal,
-    ): Promise<JobItem[]> {
-      return unwrap(
-        await client.GET('/api/jobs/{id}/items', {
-          params: { path: { id }, query },
-          signal,
-        }),
-      );
-    },
-
-    async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
-      return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
+      return unwrap(await client.POST('/api/jobs', { body: body as components['schemas']['CreateJob'] }));
     },
 
     async listDuplicateGroups(
@@ -146,26 +138,26 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.POST('/api/sources/{id}/backfill', { params: { path: { id } } }));
     },
 
-    async getViewerFile(path: string, signal?: AbortSignal): Promise<ViewerFile> {
-      return unwrap(await client.GET('/api/viewer/file', { params: { query: { path } }, signal }));
+    async getViewerFile(fileId: string, signal?: AbortSignal): Promise<ViewerFile> {
+      return unwrap(await client.GET('/api/viewer/file', { params: { query: { file_id: fileId } }, signal }));
     },
 
-    viewerAudioUrl(path: string, revision: string): string {
-      return viewerUrl('audio', path, revision);
+    viewerAudioUrl(fileId: string, revision: string): string {
+      return viewerUrl('audio', fileId, revision);
     },
 
-    viewerCoverUrl(path: string, revision: string): string {
-      return viewerUrl('cover', path, revision);
+    viewerCoverUrl(fileId: string, revision: string): string {
+      return viewerUrl('cover', fileId, revision);
     },
 
-    async getRefinementFile(path: string, signal?: AbortSignal): Promise<RefinementFile> {
-      return normalizeFile(unwrap(await client.GET('/api/refinement/files', { params: { query: { path } }, signal })));
+    async getRefinementFile(fileId: string, signal?: AbortSignal): Promise<RefinementFile> {
+      return normalizeFile(unwrap(await client.GET('/api/refinement/files', { params: { query: { file_id: fileId } }, signal })));
     },
 
     /** The URL of the cover embedded in a file. It answers 404 without a cover and 409 for an outdated revision. */
-    refinementCoverUrl(path: string, revision: string): string {
+    refinementCoverUrl(fileId: string, revision: string): string {
       const url = new URL('/api/refinement/cover', baseUrl);
-      url.searchParams.set('path', path);
+      url.searchParams.set('file_id', fileId);
       url.searchParams.set('revision', revision);
       return url.toString();
     },
@@ -187,35 +179,60 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       );
     },
 
-    async createRefinementJob(files: RefinementEdit[]): Promise<Job> {
-      return unwrap(await client.POST('/api/refinement/jobs', { body: { files } }));
+    async listLibraryFiles(query: ListQuery, offset: number, limit: number, signal?: AbortSignal): Promise<FileRecord[]> {
+      return unwrap(await client.GET('/api/library/files', { params: { query: { ...queryFields(query), offset, limit } }, signal }));
     },
 
-    async fetchAllJobItems(
-      id: string,
-      reason: string | undefined,
-      options: { q?: string; signal?: AbortSignal; onProgress?: (loaded: number) => void } = {},
-    ): Promise<JobItem[]> {
-      const items: JobItem[] = [];
-      for (;;) {
-        const page = await api.listJobItems(
-          id,
-          { offset: items.length, limit: MAX_ITEMS_PER_REQUEST, reason, q: options.q },
-          options.signal,
-        );
-        options.signal?.throwIfAborted();
-        items.push(...page);
-        options.onProgress?.(items.length);
-        if (page.length < MAX_ITEMS_PER_REQUEST) {
-          return items;
-        }
+    /** Looks files up by ID. Unknown IDs are left out of the answer. */
+    async lookupFiles(ids: readonly string[], signal?: AbortSignal): Promise<FileRecord[]> {
+      const records: FileRecord[] = [];
+      for (let start = 0; start < ids.length; start += MAX_PAGE) {
+        signal?.throwIfAborted();
+        const body = { ids: ids.slice(start, start + MAX_PAGE) };
+        records.push(...unwrap(await client.POST('/api/library/records', { body, signal })));
       }
+      return records;
+    },
+
+    /** With `selectedIds`, answers the review of that selection and returns no IDs. */
+    async selectLibraryFiles(query: ListQuery, selectedIds?: readonly string[], signal?: AbortSignal): Promise<SelectionResult> {
+      const body = { ...queryFields(query), ...(selectedIds && { selected_ids: [...selectedIds] }) };
+      const snapshot = unwrap(await client.POST('/api/library/selection', { body, signal }));
+      return { ids: snapshot.ids, review: snapshot.review ?? null };
+    },
+
+    async listJobFiles(jobId: string, query: ListQuery, offset: number, limit: number, signal?: AbortSignal): Promise<JobFile[]> {
+      return unwrap(
+        await client.GET('/api/jobs/{id}/items', { params: { path: { id: jobId }, query: { ...queryFields(query), offset, limit } }, signal }),
+      );
+    },
+
+    async selectJobFiles(jobId: string, query: ListQuery, selectedIds?: readonly string[], signal?: AbortSignal): Promise<SelectionResult> {
+      const body = { ...queryFields(query), ...(selectedIds && { selected_ids: [...selectedIds] }) };
+      const snapshot = unwrap(await client.POST('/api/jobs/{id}/selection', { params: { path: { id: jobId } }, body, signal }));
+      return { ids: snapshot.ids, review: snapshot.review ?? null };
+    },
+
+    async previewRefinement(body: RefinementRequest, signal?: AbortSignal): Promise<RefinementPreview> {
+      return unwrap(await client.POST('/api/refinement/preview', { body, signal }));
+    },
+
+    async confirmRefinement(confirmationId: string): Promise<Job> {
+      return unwrap(await client.POST('/api/refinement/jobs', { body: { confirmation_id: confirmationId } }));
+    },
+
+    async resumeJob(id: string): Promise<Job> {
+      return unwrap(await client.POST('/api/jobs/{id}/resume', { params: { path: { id } } }));
+    },
+
+    async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
+      return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
     },
   };
 
-  function viewerUrl(kind: 'audio' | 'cover', path: string, revision: string): string {
+  function viewerUrl(kind: 'audio' | 'cover', fileId: string, revision: string): string {
     const url = new URL(`/api/viewer/${kind}`, baseUrl);
-    url.search = new URLSearchParams({ path, revision }).toString();
+    url.search = new URLSearchParams({ file_id: fileId, revision }).toString();
     return url.toString();
   }
 

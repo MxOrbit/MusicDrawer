@@ -1,0 +1,24 @@
+.cover,
+.empty {
+  width: 6.5rem;
+  height: 6.5rem;
+  flex: none;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  box-sizing: border-box;
+}
+
+.cover {
+  object-fit: contain;
+  background: var(--md-surface);
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--mantine-spacing-xs);
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  text-align: center;
+}

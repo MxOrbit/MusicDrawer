@@ -1,0 +1,56 @@
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  flex-wrap: wrap;
+}
+
+.seek {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-top: 1px solid var(--md-rule);
+  background: var(--md-raised);
+}
+
+.miniTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress {
+  display: block;
+  width: 100%;
+  height: 2px;
+  appearance: none;
+  border: 0;
+  background: var(--md-rule);
+}
+
+.progress::-webkit-progress-bar {
+  background: var(--md-rule);
+}
+
+.progress::-webkit-progress-value {
+  background: var(--md-accent);
+}
+
+.progress::-moz-progress-bar {
+  background: var(--md-accent);
+}

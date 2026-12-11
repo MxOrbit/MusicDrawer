@@ -31,6 +31,8 @@ async fn main() -> Result<()> {
     .canonicalize()
     .context("opening MUSIC_ROOT")?;
     anyhow::ensure!(root.is_dir(), "MUSIC_ROOT must be a directory");
+    let retention_days =
+        history_retention_days(&service_origin("JOB_HISTORY_RETENTION_DAYS", "30")?)?;
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = TcpListener::bind(&address).await?;
     let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://musicdrawer.db".into());
@@ -54,6 +56,7 @@ async fn main() -> Result<()> {
             .with_acoustid(&service_origin("ACOUSTID_BASE_URL", DEFAULT_ACOUSTID)?, key)?;
     }
     let app = Application::start(root, store, providers);
+    app.spawn_history_cleanup(retention_days);
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| "apps/web/dist".into());
@@ -69,6 +72,17 @@ async fn main() -> Result<()> {
     tracing::info!(address = %listener.local_addr()?, allocator, "serving MusicDrawer");
     axum::serve(listener, http::router(app, assets)).await?;
     Ok(())
+}
+
+fn history_retention_days(value: &str) -> Result<u64> {
+    let days = value
+        .parse::<u64>()
+        .context("JOB_HISTORY_RETENTION_DAYS must be a positive integer")?;
+    anyhow::ensure!(
+        days > 0,
+        "JOB_HISTORY_RETENTION_DAYS must be a positive integer"
+    );
+    Ok(days)
 }
 
 fn optional_credential(name: &str) -> Result<Option<String>> {

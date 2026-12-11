@@ -2,15 +2,17 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::{Member, SavedAlbum};
 use crate::{
+    application::relocation::verified_read,
     domain::{
         jobs::{ItemStatus, JobItem},
+        media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrackError, album_root_for,
             archive_albums_target, archive_release_track,
         },
     },
     infrastructure::{
-        audio,
+        audio, discovery,
         filesystem::{
             FileIdentity,
             release_archive::{self as fs, Inspection, Plan},
@@ -23,6 +25,8 @@ pub(super) enum Preparation {
     Move(Box<SavedAlbum>),
     Done(Vec<JobItem>),
 }
+
+pub(super) type TrackRead = (String, Media, discovery::FileObservation);
 
 pub(super) fn skipped(path: &str, reason: &str) -> JobItem {
     JobItem {
@@ -47,8 +51,9 @@ pub(super) fn plan(
     root: &Path,
     album: &str,
     selected: &[String],
-    claims: Option<&BTreeMap<String, FileIdentity>>,
+    claims: &BTreeMap<String, FileIdentity>,
     options: &ArchiveAlbumsOptions,
+    reads: &mut Vec<TrackRead>,
 ) -> Result<Preparation> {
     let skip =
         |reason: &str| Preparation::Done(selected.iter().map(|p| skipped(p, reason)).collect());
@@ -64,17 +69,17 @@ pub(super) fn plan(
     if selected.iter().any(|p| !audio.contains_key(p.as_str())) {
         return Ok(skip("source_changed"));
     }
-    if claims.is_some_and(|claims| {
-        claims
+    if claims.len() != selected.len()
+        || claims
             .iter()
             .any(|(p, id)| audio.get(p.as_str()).copied() != Some(id))
-    }) {
+    {
         return Ok(skip("source_changed"));
     }
     if audio.keys().any(|p| album_root_for(p) != album) {
         return Ok(skip("album_archive_unsafe"));
     }
-    if claims.is_none() && audio.len() != selected.len() {
+    if audio.len() != selected.len() {
         return Ok(skip("album_partial_selection"));
     }
     let mut tracks = vec![];
@@ -82,8 +87,8 @@ pub(super) fn plan(
     let mut items = vec![];
     for (path, expected) in audio {
         let mut item = skipped(path, "album_incomplete_metadata");
-        match audio::read_albums(root, path) {
-            Ok((media, id, tags)) if &id == expected => {
+        match verified_read(root, path, expected, || audio::read_albums(root, path)) {
+            Ok(((media, id, tags), observed)) if &id == expected => {
                 match archive_release_track(path, &media, &tags) {
                     Ok(track) => tracks.push(track),
                     Err(ArchiveReleaseTrackError::Missing(fields)) => {
@@ -95,6 +100,7 @@ pub(super) fn plan(
                     }
                 }
                 item.media = Some(media.clone());
+                reads.push((path.to_owned(), media.clone(), observed));
                 members.push(Member {
                     path: path.into(),
                     media,

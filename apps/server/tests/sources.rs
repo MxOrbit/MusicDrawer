@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{Seek, SeekFrom, Write},
+    io::Write,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,7 +20,8 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{Job, JobItem, JobKind, JobStatus},
+        inventory::{InventoryChange, JobFile},
+        jobs::{Job, JobKind, JobStatus, JobTrigger},
         sources::{JobOrigin, Trigger},
     },
     http::router,
@@ -87,8 +88,8 @@ async fn jobs(app: &Router) -> Result<Vec<Job>> {
     Ok(serde_json::from_value(body)?)
 }
 
-async fn items(app: &Router, job: &Job) -> Result<Vec<JobItem>> {
-    let path = format!("/api/jobs/{}/items", job.id);
+async fn items(app: &Router, job: &Job) -> Result<Vec<JobFile>> {
+    let path = format!("/api/jobs/{}/items?include_unchanged=true", job.id);
     let (status, body) = request(app, "GET", &path, Value::Null).await?;
     ensure!(status == StatusCode::OK, "list items: {status} {body}");
     Ok(serde_json::from_value(body)?)
@@ -124,20 +125,25 @@ async fn scan(app: &Router, id: &str) -> Result<Job> {
         Some(JobOrigin {
             source_id: id.into(),
             trigger: Trigger::Manual,
+            batch_id: None,
         })
     );
+    assert_eq!(job.trigger, JobTrigger::Manual);
     finish(app, &job.id).await
 }
 
 async fn watch_job(app: &Router, id: &str, previous: Option<&Job>) -> Result<Job> {
-    let origin = JobOrigin {
-        source_id: id.into(),
-        trigger: Trigger::Watch,
-    };
     let job = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(job) = jobs(app).await?.into_iter().find(|job| {
-                job.origin.as_ref() == Some(&origin) && previous.is_none_or(|old| job.id != old.id)
+                job.kind == JobKind::Scan
+                    && job.trigger == JobTrigger::Watch
+                    && job.origin.as_ref().is_some_and(|origin| {
+                        origin.source_id == id
+                            && origin.trigger == Trigger::Watch
+                            && origin.batch_id.as_deref() == Some(&job.id)
+                    })
+                    && previous.is_none_or(|old| job.id != old.id)
             }) {
                 return Ok::<_, anyhow::Error>(job);
             }
@@ -203,7 +209,7 @@ async fn sources_are_manual_by_default_and_scan_their_nested_directory() -> Resu
         json!({
             "id": id,
             "revision": 1,
-            "config": {"directory":"Inbox","watch":false,"grace_seconds":300,"actions":[]}
+            "config": {"directory":"Inbox","watch":false,"watch_quiet_seconds":10,"grace_seconds":300,"actions":[]}
         })
     );
     assert_eq!(
@@ -214,8 +220,11 @@ async fn sources_are_manual_by_default_and_scan_their_nested_directory() -> Resu
     let job = scan(&app, id).await?;
     let rows = items(&app, &job).await?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, "Inbox/Disc/first.wav");
-    assert_eq!(job.unchanged, 1);
+    assert_eq!(rows[0].result.path, "Inbox/Disc/first.wav");
+    assert_eq!(
+        rows[0].result.observation,
+        Some(InventoryChange::Discovered)
+    );
     Ok(())
 }
 
@@ -229,6 +238,10 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     let store = Store::connect("sqlite::memory:").await?;
     let primary = app(&root, store.clone())?;
     for (config, code) in [
+        (
+            json!({"directory":"Inbox","watch":true,"watch_quiet_seconds":0}),
+            "invalid_source",
+        ),
         (
             json!({"directory":"Inbox","root_key":"foreign"}),
             "invalid_source",
@@ -289,6 +302,7 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     let config = json!({
         "directory":"Inbox",
         "watch":false,
+        "watch_quiet_seconds":15,
         "grace_seconds":0,
         "disabled_unconfigured_actions":["scan","archive_tracks"],
         "actions":[{"action":{"kind":"tag","tagging":{
@@ -357,7 +371,7 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
     );
     let source = create_source(
         &app,
-        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+        json!({"directory":"Inbox","watch":true,"watch_quiet_seconds":2,"grace_seconds":0}),
     )
     .await?;
     let id = source["id"].as_str().unwrap();
@@ -373,9 +387,17 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
         .context("waiting for nested import")?;
     let rows = items(&app, &imported).await?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, relative);
+    assert_eq!(rows[0].result.path, relative);
     assert_eq!(
-        rows[0].media.as_ref().unwrap().title.as_deref(),
+        rows[0]
+            .current
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref(),
         Some("Imported")
     );
     assert_job_count_stays(&app, 1).await?;
@@ -386,14 +408,27 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
         .context("waiting for external edit")?;
     let rows = items(&app, &changed).await?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, relative);
+    assert_eq!(rows[0].result.path, relative);
     assert_eq!(
-        rows[0].media.as_ref().unwrap().title.as_deref(),
+        rows[0]
+            .current
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref(),
         Some("Revised externally")
     );
 
     let manual_scan = scan(&app, id).await?;
-    assert!(items(&app, &manual_scan).await?.is_empty());
+    let manual = items(&app, &manual_scan).await?;
+    assert_eq!(manual.len(), 1);
+    assert_eq!(
+        manual[0].result.observation,
+        Some(InventoryChange::Unchanged)
+    );
     let (status, body) = request(
         &app,
         "POST",
@@ -422,9 +457,17 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
     let rows = items(&app, &tag).await?;
     assert_eq!(tag.updated, 1, "{rows:?}");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, renamed);
+    assert_eq!(rows[0].result.path, renamed);
     assert_eq!(
-        rows[0].media.as_ref().unwrap().album.as_deref(),
+        rows[0]
+            .current
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .album
+            .as_deref(),
         Some("Fixture Album")
     );
     assert_ne!(fs::read(root.join(renamed))?, before_tag);
@@ -441,7 +484,7 @@ async fn scan_master_switch_detaches_and_reattaches_the_native_watch() -> Result
     let app = app(&root, Store::connect("sqlite::memory:").await?)?;
     let source = create_source(
         &app,
-        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+        json!({"directory":"Inbox","watch":true,"watch_quiet_seconds":2,"grace_seconds":0}),
     )
     .await?;
     let id = source["id"].as_str().unwrap();
@@ -449,7 +492,10 @@ async fn scan_master_switch_detaches_and_reattaches_the_native_watch() -> Result
 
     write_wav(&root.join("Inbox/watched.wav"), None)?;
     let initial = watch_job(&app, id, None).await?;
-    assert_eq!(items(&app, &initial).await?[0].path, "Inbox/watched.wav");
+    assert_eq!(
+        items(&app, &initial).await?[0].result.path,
+        "Inbox/watched.wav"
+    );
 
     let mut config = source["config"].clone();
     config["disabled_unconfigured_actions"] = json!(["scan"]);
@@ -461,8 +507,13 @@ async fn scan_master_switch_detaches_and_reattaches_the_native_watch() -> Result
     assert_job_count_stays(&app, 1).await?;
     let manual = scan(&app, id).await?;
     let rows = items(&app, &manual).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, "Inbox/manual.wav");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].result.path, "Inbox/manual.wav");
+    assert_eq!(
+        rows[0].result.observation,
+        Some(InventoryChange::Discovered)
+    );
+    assert_eq!(rows[1].result.observation, Some(InventoryChange::Unchanged));
 
     config["disabled_unconfigured_actions"] = json!([]);
     config["actions"] = json!([{"action":{"kind":"scan"}}]);
@@ -483,13 +534,13 @@ async fn scan_master_switch_detaches_and_reattaches_the_native_watch() -> Result
     let reattached = watch_job(&app, id, Some(&initial)).await?;
     let rows = items(&app, &reattached).await?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, "Inbox/watched again.wav");
+    assert_eq!(rows[0].result.path, "Inbox/watched again.wav");
     assert_eq!(jobs(&app).await?.len(), 3);
     Ok(())
 }
 
 #[tokio::test]
-async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> Result<()> {
+async fn watch_waits_for_all_writes_and_freezes_one_batch() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     fs::create_dir(root.join("Inbox"))?;
@@ -497,75 +548,92 @@ async fn watch_processes_a_stable_sibling_while_an_import_is_still_growing() -> 
     let app = app(&root, Store::connect("sqlite::memory:").await?)?;
     let source = create_source(
         &app,
-        json!({"directory":"Inbox","watch":true,"grace_seconds":0}),
+        json!({"directory":"Inbox","watch":true,"watch_quiet_seconds":2,"grace_seconds":0,
+            "actions":[{"on_discovery":true,"action":{"kind":"tag","tagging":{"fields":["title"]}}}]}),
     )
     .await?;
     let id = source["id"].as_str().unwrap();
 
-    let growing = "Inbox/growing.wav";
-    let stable = "Inbox/stable.wav";
-    write_wav(&root.join(growing), None)?;
-    let mut import = fs::OpenOptions::new()
-        .write(true)
-        .open(root.join(growing))?;
-    import.seek(SeekFrom::End(0))?;
-    let mut writes = tokio::time::interval(Duration::from_millis(100));
-    writes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Let the watcher observe the growing file before its sibling arrives.
-    for _ in 0..12 {
-        writes.tick().await;
-        import.write_all(&[0; 128])?;
-    }
-    write_wav(&root.join(stable), None)?;
-
-    let sibling = async {
-        // Let the native notification arrive while the sibling is still in its quiet period.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(jobs(&app).await?.is_empty());
-        let mut config = source["config"].clone();
-        config["actions"] = json!([{"action":{"kind":"find_duplicates","duplicates":{"include_weak":false}},
-            "enabled":false,"schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,
-            "scope":"incremental"}]);
-        let path = format!("/api/sources/{id}");
-        let (status, updated) = request(&app, "PUT", &path, config.clone()).await?;
-        assert_eq!(status, StatusCode::OK, "{updated}");
-        assert_eq!(updated, json!({"id":id,"revision":2,"config":config}));
-        watch_job(&app, id, None).await
-    };
-    tokio::pin!(sibling);
-    let sibling = loop {
-        tokio::select! {
-            result = &mut sibling => break result.context("waiting for the stable sibling during the import")?,
-            _ = writes.tick() => import.write_all(&[0; 128])?,
+    write_wav(&root.join("Inbox/growing.wav"), Some("Growing"))?;
+    let waiting = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(job) = jobs(&app).await?.into_iter().next() {
+                return Ok::<_, anyhow::Error>(job);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    };
-    let rows = items(&app, &sibling).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, stable);
-    assert_eq!(sibling.unchanged, 1);
-    assert_eq!(jobs(&app).await?.len(), 1);
-
-    // Finish the copy by updating the RIFF and PCM data lengths in the header.
-    let len = u32::try_from(import.stream_position()?)?;
-    let final_write = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    import.seek(SeekFrom::Start(4))?;
-    import.write_all(&(len - 8).to_le_bytes())?;
-    import.seek(SeekFrom::Start(40))?;
-    import.write_all(&(len - 44).to_le_bytes())?;
-    drop(import);
-
-    let grown = watch_job(&app, id, Some(&sibling))
-        .await
-        .context("waiting for the completed import")?;
-    assert!(
-        u128::try_from(grown.created_at)? >= final_write + 2_000,
-        "the growing file was queued before two quiet seconds elapsed"
+    })
+    .await??;
+    assert_eq!(waiting.status, JobStatus::WaitingForWrites);
+    assert_eq!(waiting.trigger, JobTrigger::Watch);
+    assert_eq!(
+        waiting.origin.as_ref().unwrap().batch_id.as_deref(),
+        Some(waiting.id.as_str())
     );
-    let rows = items(&app, &grown).await?;
+    let first = waiting.watch_batch.context("waiting metadata")?;
+    assert_eq!(first.file_count, 1);
+    assert!(items(&app, &waiting).await?.is_empty());
+
+    write_wav(&root.join("Inbox/stable.wav"), Some("Stable"))?;
+    // An unrelated attachment still contributes to the folder's quiet time.
+    // The extension is unsupported so it must never become a scan file row.
+    let mut hint = fs::File::create(root.join("Inbox/import.log"))?;
+    for tick in 0..5 {
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        hint.write_all(&[tick])?;
+        hint.flush()?;
+        let current = jobs(&app).await?;
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].id, waiting.id);
+        assert_eq!(current[0].status, JobStatus::WaitingForWrites);
+        assert!(items(&app, &waiting).await?.is_empty());
+    }
+    let last_write = tokio::time::Instant::now();
+    drop(hint);
+    let finished = finish(&app, &waiting.id).await?;
+    assert!(last_write.elapsed() >= Duration::from_millis(1850));
+    let batch = finished.watch_batch.context("completed watch metadata")?;
+    assert_eq!(batch.first_event_at, first.first_event_at);
+    assert!(batch.last_event_at > first.last_event_at + 2_000);
+    assert_eq!(batch.file_count, 2);
+    let rows = items(&app, &finished).await?;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.result.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Inbox/growing.wav", "Inbox/stable.wav"]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.result.observation == Some(InventoryChange::Discovered))
+    );
+    let jobs_after_scan = jobs(&app).await?;
+    assert_eq!(jobs_after_scan.len(), 2);
+    let child = jobs_after_scan
+        .iter()
+        .find(|job| job.kind == JobKind::Tag)
+        .context("watch child")?;
+    assert_eq!(child.trigger, JobTrigger::Watch);
+    let origin = child.origin.as_ref().context("watch child origin")?;
+    assert_eq!(origin.trigger, Trigger::Discovery);
+    assert_eq!(origin.batch_id.as_deref(), Some(finished.id.as_str()));
+    let child = finish(&app, &child.id).await?;
+    let tagged = items(&app, &child).await?;
+    assert_eq!(tagged.len(), 2);
+    assert!(
+        tagged
+            .iter()
+            .zip(&rows)
+            .all(|(observed, scanned)| observed.file_id == scanned.file_id)
+    );
+
+    fs::remove_file(root.join("Inbox/growing.wav"))?;
+    let removed = watch_job(&app, id, Some(&finished)).await?;
+    assert_ne!(removed.id, finished.id);
+    let rows = items(&app, &removed).await?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].path, growing);
-    assert_eq!(grown.unchanged, 1);
-    assert_job_count_stays(&app, 2).await?;
+    assert_eq!(rows[0].result.observation, Some(InventoryChange::Removed));
+    assert_eq!(jobs(&app).await?.len(), 3);
     Ok(())
 }
 
@@ -605,7 +673,7 @@ fn reopening_an_enabled_schedule_does_not_run_elapsed_occurrences() -> Result<()
         let job = scan(&app, source["id"].as_str().unwrap()).await?;
         let rows = items(&app, &job).await?;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].path, "Inbox/offline.wav");
+        assert_eq!(rows[0].result.path, "Inbox/offline.wav");
         Ok(())
     })
 }
@@ -653,7 +721,10 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     let backfill = finish(&app, queued["id"].as_str().unwrap()).await?;
     assert_eq!(backfill.kind, JobKind::Tag);
     assert_eq!(backfill.unchanged, 1);
-    assert_eq!(items(&app, &backfill).await?[0].path, "Inbox/old.wav");
+    assert_eq!(
+        items(&app, &backfill).await?[0].result.path,
+        "Inbox/old.wav"
+    );
 
     write_wav(&root.join("Inbox/new.wav"), Some("New"))?;
     write_wav(&root.join("Inbox/Child/child.wav"), Some("Child"))?;
@@ -662,7 +733,7 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     assert_eq!(
         scan_rows
             .iter()
-            .map(|item| item.path.as_str())
+            .map(|item| item.result.path.as_str())
             .collect::<Vec<_>>(),
         ["Inbox/new.wav", "Inbox/old.wav"]
     );
@@ -679,11 +750,11 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     assert_eq!(discovered.len(), 1, "{discovered:?}");
     assert_eq!(discovered[0].origin.as_ref().unwrap().source_id, id);
     let tag = finish(&app, &discovered[0].id).await?;
-    assert_eq!(items(&app, &tag).await?[0].path, "Inbox/new.wav");
+    assert_eq!(items(&app, &tag).await?[0].result.path, "Inbox/new.wav");
 
     let child_scan = scan(&app, child["id"].as_str().unwrap()).await?;
     assert_eq!(
-        items(&app, &child_scan).await?[0].path,
+        items(&app, &child_scan).await?[0].result.path,
         "Inbox/Child/child.wav"
     );
     write_wav(&root.join("Inbox/manually discovered.wav"), Some("Manual"))?;
@@ -702,7 +773,7 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     let manual_tag = discovered.into_iter().find(|job| job.id != tag.id).unwrap();
     let manual_tag = finish(&app, &manual_tag.id).await?;
     assert_eq!(
-        items(&app, &manual_tag).await?[0].path,
+        items(&app, &manual_tag).await?[0].result.path,
         "Inbox/manually discovered.wav"
     );
     Ok(())
@@ -740,7 +811,7 @@ async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Re
     let rows = items(&app, &job).await?;
     assert_eq!(
         rows.iter()
-            .map(|item| item.path.as_str())
+            .map(|item| item.result.path.as_str())
             .collect::<Vec<_>>(),
         ["Inbox/one.wav", "Inbox/two.wav"]
     );
@@ -806,8 +877,8 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
     assert_eq!(renamed.updated, 1, "{:?}", items(&app, &renamed).await?);
     let results = items(&app, &renamed).await?;
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].path, before);
-    assert_eq!(results[0].actual_path, after);
+    assert_eq!(results[0].result.path, before);
+    assert_eq!(results[0].result.actual_path, after);
     assert!(!root.join(before).exists());
     assert!(root.join(after).is_file());
     server.abort();
@@ -896,14 +967,22 @@ async fn source_tag_retry_reinspects_in_place_edits_and_leaves_replacements_alon
         let rows = items(&app, &job).await?;
         assert_eq!(rows.len(), 1);
         if in_place {
-            assert_eq!(rows[0].status, ItemStatus::Unchanged, "{rows:?}");
+            assert_eq!(rows[0].result.status, ItemStatus::Unchanged, "{rows:?}");
             assert_eq!(
-                rows[0].media.as_ref().unwrap().album.as_deref(),
+                rows[0]
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .media
+                    .as_ref()
+                    .unwrap()
+                    .album
+                    .as_deref(),
                 Some("External album")
             );
         } else {
             assert_eq!(
-                rows[0].reason.as_deref(),
+                rows[0].result.reason.as_deref(),
                 Some("source_file_changed"),
                 "{rows:?}"
             );

@@ -8,7 +8,7 @@ import { hasMetadata } from '../../api/types';
 import { useFormatters, type Formatters } from '../../i18n/format';
 import { errorLabel } from '../jobs/labels';
 import { splitFilePath } from '../library/paths';
-import { ViewerModal } from '../viewer/ViewerModal';
+import { ViewerModal, type ViewerTarget } from '../viewer/ViewerModal';
 import { DeleteDuplicatesModal } from './DeleteDuplicatesModal';
 import classes from './Duplicates.module.css';
 import { activeFiles, defaultDeletion, levelOf, matchesOf, unprotectedCopies, visibleFiles } from './groups';
@@ -33,7 +33,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const format = useFormatters();
   const keep = useKeepDuplicates(job.id, group.id);
   const [reviewing, setReviewing] = useState<string[] | null>(null);
-  const [viewing, setViewing] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<ViewerTarget | null>(null);
 
   const files = visibleFiles(group, filter);
   const deleted = new Set(group.deleted);
@@ -48,7 +48,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const copyNumber = (path: string) => group.files.findIndex((file) => file.path === path) + 1;
   const headingId = `duplicate-group-${group.id}`;
   const headingFile = files.find((file) => file.path === group.recommended) ?? files[0];
-  const headingName = headingFile === undefined ? '' : headingFile.media.title || splitFilePath(headingFile.path).name;
+  const headingName = headingFile === undefined ? '' : headingFile.media?.title || splitFilePath(headingFile.path).name;
 
   function toggle(path: string) {
     const next = new Set(chosen);
@@ -114,7 +114,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
                           </Badge>
                         ) : null}
                       </Group>
-                      {isDeleted ? (
+                      {isDeleted || !file.file_id ? (
                         <span className={classes.fileName} dir="auto">{splitFilePath(file.path).name}</span>
                       ) : (
                         <UnstyledButton
@@ -123,7 +123,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
                           dir="auto"
                           title={file.path}
                           aria-label={t('viewer.open', { name: splitFilePath(file.path).name })}
-                          onClick={() => setViewing(file.path)}
+                          onClick={() => file.file_id && setViewing({ fileId: file.file_id, name: splitFilePath(file.path).name })}
                         >
                           {splitFilePath(file.path).name}
                         </UnstyledButton>
@@ -226,7 +226,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
       </Group>
 
       <DeleteDuplicatesModal jobId={job.id} groupId={group.id} paths={canAct ? reviewing : null} onClose={() => setReviewing(null)} />
-      <ViewerModal path={viewing} onClose={() => setViewing(null)} />
+      <ViewerModal target={viewing} onClose={() => setViewing(null)} />
     </article>
   );
 }
@@ -319,7 +319,7 @@ function comparisonRows(t: ReturnType<typeof useTranslation>['t'], format: Forma
       key: 'lyrics',
       label: t('duplicates.row.lyrics'),
       cell: (file) =>
-        file.media.lyrics_bytes === null || file.media.lyrics_bytes === undefined
+        file.media?.lyrics_bytes == null
           ? t('duplicates.noLyrics')
           : t('duplicates.lyrics', { size: format.bytes(file.media.lyrics_bytes) }),
     },

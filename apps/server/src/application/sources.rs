@@ -1,7 +1,7 @@
 mod scheduler;
 mod watch;
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use tokio::{
@@ -12,7 +12,7 @@ use tokio::{
 use super::{Application, queue::check_cancelled, queued, root_key};
 use crate::{
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        jobs::{Job, JobItem, JobKind, JobStatus, JobTrigger},
         sources::{
             JobOrigin, Source, SourceAction, SourceRule, SourceRunMode, SourceScope, Trigger,
             contains_path,
@@ -26,7 +26,6 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 256;
-pub(super) const QUIET_TIME: Duration = Duration::from_secs(2);
 
 fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Result<Job> {
     let mut job = queued(action.kind(), source.config.directory.clone())?;
@@ -41,9 +40,15 @@ fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Resul
         SourceAction::ArchiveTracks { archive } => job.archive = Some(archive.clone()),
         SourceAction::FindDuplicates { duplicates } => job.duplicates = Some(duplicates.clone()),
     }
+    job.trigger = match trigger {
+        Trigger::Manual => JobTrigger::Manual,
+        Trigger::Watch => JobTrigger::Watch,
+        Trigger::Schedule | Trigger::Discovery => JobTrigger::Automatic,
+    };
     job.origin = Some(JobOrigin {
         source_id: source.id.clone(),
         trigger,
+        batch_id: None,
     });
     Ok(job)
 }
@@ -118,7 +123,7 @@ impl Application {
             .map(|source| u64::from(source.config.grace_seconds)))
     }
 
-    async fn source_exclusions(&self, job: &Job, key: &str) -> Result<Vec<String>> {
+    pub(super) async fn source_exclusions(&self, job: &Job, key: &str) -> Result<Vec<String>> {
         let Some(origin) = &job.origin else {
             return Ok(Vec::new());
         };
@@ -283,7 +288,7 @@ impl Application {
             match entry {
                 Ok(file) => page.push(file),
                 Err(path) => {
-                    if !self.store.has_source_item(&job.id, &path).await? {
+                    if !self.store.has_input_item(&job.id, &path).await? {
                         self.store
                             .put_item(&job.id, &JobItem::failed(path, "discovery_failed"))
                             .await?;
@@ -306,7 +311,13 @@ impl Application {
     }
 
     pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
-        let walked = self.capture_source_versions(job).await?;
+        if let Err(error) = self.capture_source_versions(job).await? {
+            tracing::warn!(job=%job.id, %error, "source folder unavailable");
+            return self
+                .store
+                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                .await;
+        }
         self.process_paths(job, |paths| async move {
             let mut after = None;
             loop {
@@ -327,15 +338,14 @@ impl Application {
             }
             Ok(())
         })
-        .await?;
-        if let Err(error) = walked {
-            tracing::warn!(job=%job.id, %error, "source folder unavailable");
-            return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
-                .await;
+        .await
+    }
+
+    pub(super) async fn watch_scan_paths(&self, job: &Job) -> Result<Option<Vec<String>>> {
+        if job.trigger == JobTrigger::Watch {
+            return self.store.watch_batch_paths(&job.id).await.map(Some);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Successful library reads are the only observations that count as
@@ -347,61 +357,6 @@ impl Application {
             .root_key(&job.id)
             .await?
             .context("scan missing root")?;
-        let mut offset = 0;
-        let exclusions = self.source_exclusions(job, &key).await?;
-        loop {
-            check_cancelled()?;
-            let items = self
-                .store
-                .items(&job.id, offset, PAGE_SIZE as u32, None)
-                .await?;
-            if items.is_empty() {
-                break;
-            }
-            offset += u32::try_from(items.len())?;
-            let mut candidates = Vec::new();
-            for item in items {
-                if item.status != ItemStatus::Unchanged
-                    || item.media.is_none()
-                    || exclusions.iter().any(|dir| contains_path(dir, &item.path))
-                {
-                    continue;
-                }
-                if item.actual_path.is_empty() {
-                    continue;
-                }
-                let identity = if job.origin.is_none() {
-                    self.store.bound_file_identity(&job.id, &item.path).await?
-                } else {
-                    None
-                };
-                candidates.push((item.path, item.actual_path, identity));
-            }
-            let root = self.root.clone();
-            let observed = spawn_blocking(move || {
-                candidates
-                    .into_iter()
-                    .filter_map(|(original, path, expected)| {
-                        let (version, id) = monitor::fingerprint(&root, &path).ok()?;
-                        expected
-                            .is_none_or(|expected| expected == id)
-                            .then_some((original, path, version))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await?;
-            let mut entries = Vec::new();
-            for (original, path, version) in observed {
-                if job.origin.is_none()
-                    || self
-                        .source_observation_matches(job, &original, &version)
-                        .await?
-                {
-                    entries.push((path, version));
-                }
-            }
-            self.store.stage_scan_entries(&job.id, &entries).await?;
-        }
         loop {
             check_cancelled()?;
             let mut runs = Vec::new();
@@ -413,7 +368,15 @@ impl Application {
                     .filter(|rule| {
                         rule.enabled && rule.on_discovery && rule.action.supports_discovery()
                     })
-                    .map(|rule| source_job(&source, &rule.action, Trigger::Discovery))
+                    .map(|rule| {
+                        let mut child = source_job(&source, &rule.action, Trigger::Discovery)?;
+                        if job.trigger == JobTrigger::Watch {
+                            child.trigger = JobTrigger::Watch;
+                            child.origin.as_mut().expect("discovery origin").batch_id =
+                                Some(job.id.clone());
+                        }
+                        Ok(child)
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 runs.push((source, actions));
             }

@@ -1,4 +1,4 @@
-use std::{fs, os::unix::fs::symlink, path::Path, time::Duration};
+use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -18,7 +18,8 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        inventory::{FileRecord, JobFile},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
         refinement::RefinementFile,
     },
     http::router,
@@ -29,8 +30,11 @@ use tower::ServiceExt;
 
 #[path = "refinement/catalogs.rs"]
 mod catalogs;
+#[path = "refinement/release.rs"]
+mod release;
 
 const JOBS: &str = "/api/refinement/jobs";
+const PREVIEW: &str = "/api/refinement/preview";
 const FIRST: &str = "Inbox/A & B.wav";
 const SECOND: &str = "Inbox/Z.wav";
 
@@ -76,15 +80,65 @@ impl Fixture {
         Ok((status, serde_json::from_slice(&bytes)?))
     }
 
-    async fn file(&self, path: &str) -> Result<RefinementFile> {
-        let (status, body) = self.json("GET", &file_uri(path), Value::Null).await?;
+    async fn file_id(&self, path: &str) -> Result<String> {
+        let uri = format!("/api/library/files?{}", query(&[("q", path)]));
+        let (status, body) = self.json("GET", &uri, Value::Null).await?;
+        ensure!(status == StatusCode::OK, "inventory: {status} {body}");
+        let records: Vec<FileRecord> = serde_json::from_value(body)?;
+        Ok(records
+            .into_iter()
+            .find(|row| row.path == path)
+            .context("missing inventory file")?
+            .id)
+    }
+
+    async fn file_by_id(&self, id: &str) -> Result<RefinementFile> {
+        let (status, body) = self.json("GET", &file_uri(id), Value::Null).await?;
         ensure!(status == StatusCode::OK, "inspect: {status} {body}");
+        assert_eq!(body["file_id"], id);
         Ok(serde_json::from_value(body)?)
     }
 
-    async fn submit(&self, edits: Value) -> Result<(Job, Vec<JobItem>)> {
-        self.submit_job(JOBS, json!({"files":edits}), JobKind::Refine)
-            .await
+    async fn file(&self, path: &str) -> Result<RefinementFile> {
+        self.file_by_id(&self.file_id(path).await?).await
+    }
+
+    async fn scan(&self) -> Result<Job> {
+        let (status, body) = self
+            .json(
+                "POST",
+                "/api/jobs",
+                json!({"kind":"scan","directory":"Inbox"}),
+            )
+            .await?;
+        ensure!(status == StatusCode::ACCEPTED, "scan: {status} {body}");
+        let accepted: Job = serde_json::from_value(body)?;
+        self.wait_job(&accepted.id).await
+    }
+
+    async fn preview(&self, edits: Value) -> Result<Value> {
+        let (status, body) = self.json("POST", PREVIEW, edits).await?;
+        ensure!(status == StatusCode::OK, "preview: {status} {body}");
+        Ok(body)
+    }
+
+    async fn accept(&self, preview: &Value) -> Result<Job> {
+        let (status, body) = self
+            .json(
+                "POST",
+                JOBS,
+                json!({"confirmation_id": preview["confirmation_id"]}),
+            )
+            .await?;
+        ensure!(status == StatusCode::ACCEPTED, "accept: {status} {body}");
+        Ok(serde_json::from_value(body)?)
+    }
+
+    async fn submit(&self, edits: Value) -> Result<(Job, Vec<JobFile>)> {
+        let preview = self.preview(edits).await?;
+        let accepted = self.accept(&preview).await?;
+        assert_eq!(accepted.kind, JobKind::Refine);
+        self.job_results(&accepted.id).await
     }
 
     async fn submit_job(
@@ -92,15 +146,20 @@ impl Fixture {
         endpoint: &str,
         request: Value,
         kind: JobKind,
-    ) -> Result<(Job, Vec<JobItem>)> {
+    ) -> Result<(Job, Vec<musicdrawer::domain::inventory::FileResult>)> {
         let (status, body) = self.json("POST", endpoint, request).await?;
         ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
         let accepted: Job = serde_json::from_value(body)?;
         assert_eq!(accepted.kind, kind);
         assert!(accepted.origin.is_none());
 
-        let uri = format!("/api/jobs/{}", accepted.id);
-        let job = tokio::time::timeout(Duration::from_secs(10), async {
+        let (job, rows) = self.job_results(&accepted.id).await?;
+        Ok((job, rows.into_iter().map(|row| row.result).collect()))
+    }
+
+    async fn wait_job(&self, id: &str) -> Result<Job> {
+        let uri = format!("/api/jobs/{id}");
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let (status, body) = self.json("GET", &uri, Value::Null).await?;
                 ensure!(status == StatusCode::OK, "job: {status} {body}");
@@ -112,23 +171,26 @@ impl Fixture {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await??;
-        let (status, body) = self
-            .json("GET", &format!("{uri}/items"), Value::Null)
-            .await?;
+        .await?
+    }
+
+    async fn job_results(&self, id: &str) -> Result<(Job, Vec<JobFile>)> {
+        let job = self.wait_job(id).await?;
+        let uri = format!("/api/jobs/{id}/items?include_unchanged=true");
+        let (status, body) = self.json("GET", &uri, Value::Null).await?;
         ensure!(status == StatusCode::OK, "items: {status} {body}");
         Ok((job, serde_json::from_value(body)?))
     }
 }
 
-fn file_uri(path: &str) -> String {
-    format!("/api/refinement/files?{}", query(&[("path", path)]))
+fn file_uri(id: &str) -> String {
+    format!("/api/refinement/files?{}", query(&[("file_id", id)]))
 }
 
-fn cover_uri(path: &str, revision: &str) -> String {
+fn cover_uri(id: &str, revision: &str) -> String {
     format!(
         "/api/refinement/cover?{}",
-        query(&[("path", path), ("revision", revision)])
+        query(&[("file_id", id), ("revision", revision)])
     )
 }
 
@@ -160,7 +222,7 @@ fn write_wav(path: &Path, title: &str, cover: Option<&[u8]>) -> Result<()> {
 }
 
 #[tokio::test]
-async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
+async fn edits_a_single_viewer_file_and_preserves_cover_and_sidecar() -> Result<()> {
     let fixture = Fixture::new(Providers::new()?).await?;
     let png = STANDARD.decode(concat!(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0",
@@ -171,7 +233,9 @@ async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
     let lrc = disk.with_extension("lrc");
     fs::write(&lrc, "[00:00.00]Sidecar lyrics")?;
 
-    let initial = fixture.file(FIRST).await?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let initial = fixture.file_by_id(&id).await?;
     assert_eq!(initial.path, FIRST);
     assert_eq!(initial.revision.len(), 64);
     assert!(initial.has_cover);
@@ -179,7 +243,7 @@ async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
     assert_eq!(initial.tags.lyrics.as_deref(), Some("Embedded lyrics"));
 
     let cover = fixture
-        .request("GET", &cover_uri(FIRST, &initial.revision), Value::Null)
+        .request("GET", &cover_uri(&id, &initial.revision), Value::Null)
         .await?;
     assert_eq!(cover.status(), StatusCode::OK);
     assert_eq!(cover.headers()[header::CONTENT_TYPE], "image/png");
@@ -188,17 +252,19 @@ async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
     assert_eq!(to_bytes(cover.into_body(), 1024 * 1024).await?, png);
 
     let (job, rows) = fixture
-        .submit(json!([{
-            "path":FIRST,"revision":initial.revision,
-            "set":{"title":"Edited title","track":3},"clear":["artist","lyrics"]
-        }]))
+        .submit(json!({
+            "kind":"single_file","file_id":id,"revision":initial.revision,
+            "patch":{"set":{"title":"Edited title","track":3},"clear":["artist","lyrics"]}
+        }))
         .await?;
     assert_eq!((job.updated, job.skipped, job.failed), (1, 0, 0));
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].actual_path, FIRST);
-    assert_eq!(rows[0].status, ItemStatus::Updated);
+    assert_eq!(rows[0].result.actual_path, FIRST);
+    assert_eq!(rows[0].result.status, ItemStatus::Updated);
+    assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
+    assert_eq!(rows[0].result.updated_fields.len(), 4);
 
-    let edited = fixture.file(FIRST).await?;
+    let edited = fixture.file_by_id(&id).await?;
     assert_ne!(edited.revision, initial.revision);
     assert_eq!(edited.tags.title.as_deref(), Some("Edited title"));
     assert_eq!(edited.tags.track, Some(3));
@@ -216,15 +282,13 @@ async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
 
     assert_eq!(
         fixture
-            .json("GET", &cover_uri(FIRST, &initial.revision), Value::Null)
+            .json("GET", &cover_uri(&id, &initial.revision), Value::Null)
             .await?,
         (StatusCode::CONFLICT, json!({"code":"refinement_changed"})),
     );
     fs::remove_file(disk)?;
     assert_eq!(
-        fixture
-            .json("GET", &file_uri(&rows[0].actual_path), Value::Null)
-            .await?,
+        fixture.json("GET", &file_uri(&id), Value::Null).await?,
         (
             StatusCode::NOT_FOUND,
             json!({"code":"refinement_file_unavailable"})
@@ -233,129 +297,188 @@ async fn opens_without_a_scan_and_saves_explicit_tag_changes() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn saves_an_album_and_skips_stale_revisions_per_file() -> Result<()> {
-    let fixture = Fixture::new(Providers::new()?).await?;
-    let first_path = fixture.root.path().join(FIRST);
-    let second_path = fixture.root.path().join(SECOND);
-    write_wav(&first_path, "First", None)?;
-    write_wav(&second_path, "Second", None)?;
-    let first = fixture.file(FIRST).await?;
-    let second = fixture.file(SECOND).await?;
+fn change_tags(path: &Path, update: impl FnOnce(&mut Tag)) -> Result<()> {
+    let inode = fs::metadata(path)?.ino();
+    let audio = Probe::open(path)?.read()?;
+    let mut tags = audio.primary_tag().context("primary WAV tag")?.clone();
+    update(&mut tags);
+    tags.save_to_path(path, WriteOptions::default())?;
     assert_eq!(
-        fixture
-            .json("GET", &cover_uri(FIRST, &first.revision), Value::Null)
-            .await?,
-        (StatusCode::NOT_FOUND, json!({"code":"cover_not_found"})),
+        fs::metadata(path)?.ino(),
+        inode,
+        "fixture changed physical file"
     );
-    let album = |first_revision: &str, second_revision: &str, title: &str| {
-        json!([
-            {"path":FIRST,"revision":first_revision,"set":{"album":title,"track":1}},
-            {"path":SECOND,"revision":second_revision,"set":{"album":title,"track":2}}
-        ])
-    };
-    let (job, rows) = fixture
-        .submit(album(&first.revision, &second.revision, "An album"))
-        .await?;
-    assert_eq!(
-        (job.updated, job.skipped, job.failed),
-        (2, 0, 0),
-        "{rows:?}"
-    );
-    let first = fixture.file(FIRST).await?;
-    let second = fixture.file(SECOND).await?;
-    for file in [&first, &second] {
-        assert_eq!(file.tags.album.as_deref(), Some("An album"));
-    }
-    assert_eq!((first.tags.track, second.tags.track), (Some(1), Some(2)));
+    Ok(())
+}
 
-    write_wav(&first_path, "Externally replaced", None)?;
-    let new_first = fs::read(&first_path)?;
-    let (job, rows) = fixture
-        .submit(album(&first.revision, &second.revision, "New album title"))
+#[tokio::test]
+async fn uniform_patch_checks_only_its_fields_and_accepts_once() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let disk = fixture.root.path();
+    let first = disk.join(FIRST);
+    let second = disk.join(SECOND);
+    write_wav(&first, "First", None)?;
+    write_wav(&second, "Second", None)?;
+    change_tags(&first, |tags| tags.set_album("First album".to_owned()))?;
+    fixture.scan().await?;
+    let first_id = fixture.file_id(FIRST).await?;
+    let second_id = fixture.file_id(SECOND).await?;
+    let gone_id = uuid::Uuid::new_v4().to_string();
+    let preview = fixture
+        .preview(json!({
+            "kind":"bulk_patch","file_ids":[first_id,second_id,gone_id],
+            "patch":{"set":{"album":"Unified","disc":2},"clear":["artist"]}
+        }))
         .await?;
+    assert_eq!(preview["selected_count"], 3);
+    assert_eq!(preview["target_count"], 2);
+    assert_eq!(preview["unavailable_file_ids"], json!([gone_id]));
     assert_eq!(
-        (job.updated, job.skipped, job.failed),
-        (1, 1, 0),
-        "{rows:?}"
+        preview["field_counts"],
+        json!([
+            {"field":"artist","count":2,"replaced_count":2},
+            {"field":"album","count":2,"replaced_count":1},
+            {"field":"disc","count":2,"replaced_count":0}
+        ])
     );
+
+    let first_lock = fs::File::open(&first)?;
+    let second_lock = fs::File::open(&second)?;
+    flock(&first_lock, FlockOperation::NonBlockingLockExclusive)?;
+    flock(&second_lock, FlockOperation::NonBlockingLockExclusive)?;
+    let (first_accept, second_accept) =
+        tokio::join!(fixture.accept(&preview), fixture.accept(&preview));
+    let accepted = first_accept?;
+    assert_eq!(accepted.id, second_accept?.id);
+    change_tags(&first, |tags| tags.set_title("Outside title edit".into()))?;
+    change_tags(&second, |tags| tags.set_album("Outside album edit".into()))?;
+    let unrelated = disk.join("Inbox/Unselected.wav");
+    write_wav(&unrelated, "Unselected", None)?;
+    let unrelated_bytes = fs::read(&unrelated)?;
+    let conflict_bytes = fs::read(&second)?;
+    flock(&first_lock, FlockOperation::Unlock)?;
+    flock(&second_lock, FlockOperation::Unlock)?;
+
+    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    assert_eq!((job.updated, job.failed), (1, 1), "{rows:?}");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(fixture.accept(&preview).await?.id, accepted.id);
+    let edited = fixture.file_by_id(&first_id).await?;
+    assert_eq!(edited.tags.title.as_deref(), Some("Outside title edit"));
+    assert_eq!(edited.tags.album.as_deref(), Some("Unified"));
+    assert_eq!(edited.tags.disc, Some(2));
+    assert_eq!(edited.tags.artist, None);
+    assert_eq!(fs::read(second)?, conflict_bytes);
+    assert_eq!(fs::read(unrelated)?, unrelated_bytes);
     let stale = rows
         .iter()
-        .find(|row| row.path == FIRST)
-        .context("stale row")?;
-    assert_eq!(stale.status, ItemStatus::Skipped);
-    assert_eq!(stale.reason.as_deref(), Some("refinement_changed"));
-    assert_eq!(fs::read(&first_path)?, new_first);
+        .find(|row| row.file_id.as_deref() == Some(&second_id))
+        .context("missing conflict for original file ID")?;
+    assert_eq!(stale.result.reason.as_deref(), Some("refinement_changed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn accepted_stable_id_does_not_write_a_same_path_replacement() -> Result<()> {
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let disk = fixture.root.path().join(FIRST);
+    write_wav(&disk, "Old", None)?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let preview = fixture
+        .preview(json!({
+            "kind":"bulk_patch","file_ids":[id],"patch":{"set":{"title":"Edit old"}}
+        }))
+        .await?;
+    // Keep the original inode allocated to make replacement deterministic.
+    let original = tempfile::tempdir()?;
+    fs::rename(&disk, original.path().join("Old.wav"))?;
+    write_wav(&disk, "New", None)?;
+    let old_read = fixture.json("GET", &file_uri(&id), Value::Null).await?;
     assert_eq!(
-        fixture.file(SECOND).await?.tags.album.as_deref(),
-        Some("New album title"),
+        old_read,
+        (StatusCode::CONFLICT, json!({"code":"refinement_changed"}))
+    );
+    fixture.scan().await?;
+    let replacement = fixture.file_id(FIRST).await?;
+    assert_ne!(id, replacement);
+    let accepted = fixture.accept(&preview).await?;
+    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+    assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
+    assert_eq!(rows[0].result.reason.as_deref(), Some("refinement_changed"));
+    assert_eq!(
+        fixture
+            .file_by_id(&replacement)
+            .await?
+            .tags
+            .title
+            .as_deref(),
+        Some("New")
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn folder_lists_sorted_immediate_audio_files_and_real_directories() -> Result<()> {
+async fn reviewed_file_follows_a_verified_move_with_its_original_result_path() -> Result<()> {
     let fixture = Fixture::new(Providers::new()?).await?;
     let root = fixture.root.path();
-    fs::create_dir(root.join("Inbox/Z"))?;
-    fs::create_dir(root.join("Inbox/A"))?;
-    write_wav(&root.join(SECOND), "Second", None)?;
-    write_wav(&root.join(FIRST), "First", None)?;
-    write_wav(&root.join("Inbox/A/Nested.wav"), "Nested", None)?;
-    fs::write(root.join("Inbox/A & B.lrc"), b"lyrics")?;
-    symlink("A", root.join("Inbox/Linked folder"))?;
-    symlink("Z.wav", root.join("Inbox/Linked track.wav"))?;
+    write_wav(&root.join(FIRST), "Old title", None)?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let preview = fixture
+        .preview(json!({
+            "kind":"bulk_patch","file_ids":[id],"patch":{"set":{"title":"New title"}}
+        }))
+        .await?;
+    fs::rename(root.join(FIRST), root.join(SECOND))?;
+    fixture.scan().await?;
+    assert_eq!(fixture.file_id(SECOND).await?, id);
 
-    for (path, expected) in [
-        ("", json!({"files":[],"directories":["Inbox"]})),
-        (
-            "Inbox",
-            json!({"files":[FIRST,SECOND],"directories":["Inbox/A","Inbox/Z"]}),
-        ),
-    ] {
-        let uri = format!("/api/refinement/folder?{}", query(&[("path", path)]));
-        assert_eq!(
-            fixture.json("GET", &uri, Value::Null).await?,
-            (StatusCode::OK, expected),
-        );
-    }
-    assert_eq!(
-        fixture
-            .json("GET", &file_uri("Inbox/Linked track.wav"), Value::Null)
-            .await?,
-        (
-            StatusCode::NOT_FOUND,
-            json!({"code":"refinement_file_unavailable"})
-        ),
-    );
+    let accepted = fixture.accept(&preview).await?;
+    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
+    assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
+    assert_eq!(rows[0].result.path, FIRST);
+    assert_eq!(rows[0].result.actual_path, SECOND);
+    let edited = fixture.file_by_id(&id).await?;
+    assert_eq!(edited.path, SECOND);
+    assert_eq!(edited.tags.title.as_deref(), Some("New title"));
     Ok(())
 }
 
 #[tokio::test]
 async fn rejects_invalid_requests_and_other_refinement_entry_points() -> Result<()> {
     let fixture = Fixture::new(Providers::new()?).await?;
-    write_wav(&fixture.root.path().join(FIRST), "Title", None)?;
-    let revision = fixture.file(FIRST).await?.revision;
-    let valid = json!({"path":FIRST,"revision":revision,"set":{"track":1}});
+    let file_id = uuid::Uuid::new_v4().to_string();
     for invalid in [
-        json!([]),
-        json!([valid, valid]),
-        json!([{"path":"../bad.wav","revision":revision,"set":{"title":"New"}}]),
-        json!([{"path":FIRST,"revision":"not-a-hash","set":{"title":"New"}}]),
-        json!([{"path":FIRST,"revision":revision,"set":{}}]),
-        json!([{"path":FIRST,"revision":revision,"set":{"track":"2"}}]),
-        json!([{"path":FIRST,"revision":revision,"set":{"track":1},"clear":["track"]}]),
-        json!([{"path":FIRST,"revision":revision,"clear":["unknown"]}]),
+        json!({"kind":"bulk_patch","file_ids":[],"patch":{"set":{"track":1}}}),
+        json!({"kind":"bulk_patch","file_ids":[file_id,file_id],"patch":{"set":{"track":1}}}),
+        json!({"kind":"single_file","file_id":file_id,"revision":"not-a-hash","patch":{"set":{"title":"t"}}}),
+        json!({"kind":"bulk_patch","file_ids":[file_id],"patch":{"set":{}}}),
+        json!({"kind":"bulk_patch","file_ids":[file_id],"patch":{"set":{"track":"2"}}}),
+        json!({"kind":"bulk_patch","file_ids":[file_id],"patch":{"set":{"track":1},"clear":["track"]}}),
+        json!({"kind":"bulk_patch","file_ids":[file_id],"patch":{"clear":["unknown"]}}),
     ] {
         assert_eq!(
-            fixture.json("POST", JOBS, json!({"files":invalid})).await?,
+            fixture.json("POST", PREVIEW, invalid.clone()).await?,
             (
                 StatusCode::BAD_REQUEST,
                 json!({"code":"invalid_refinement"})
             ),
-            "{invalid}",
+            "{invalid}"
         );
     }
+    assert_eq!(
+        fixture
+            .json("POST", JOBS, json!({"confirmation_id":file_id}))
+            .await?,
+        (
+            StatusCode::NOT_FOUND,
+            json!({"code":"refinement_confirmation_unavailable"})
+        )
+    );
     for (uri, payload, code) in [
         ("/api/jobs", json!({"kind":"refine"}), "invalid_job"),
         (

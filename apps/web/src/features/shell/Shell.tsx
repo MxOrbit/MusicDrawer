@@ -1,0 +1,123 @@
+import { ActionIcon, Badge } from '@mantine/core';
+import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
+import { LanguageSwitch } from '../../app/LanguageSwitch';
+import { ThemeSwitch } from '../../app/ThemeSwitch';
+import { isJobActive } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { useJobs } from '../jobs/queries';
+import { CONSOLE_VIEW, useViewState } from '../console/viewStore';
+import { MiniPlayer } from '../player/MiniPlayer';
+import { PlayerProvider } from '../player/PlayerContext';
+import { FolderTree } from './FolderTree';
+import { Inspector } from './Inspector';
+import { QueueSection } from './QueueSection';
+import { ShellProvider, useShell } from './ShellContext';
+import classes from './Shell.module.css';
+import sidebar from './Sidebar.module.css';
+
+/** The persistent frame of the app. The sidebar, the queue and the inspector stay while pages change. */
+export function Shell() {
+  return (
+    <PlayerProvider>
+      <ShellProvider onJobStarted={() => undefined}>
+        <ShellFrame />
+      </ShellProvider>
+    </PlayerProvider>
+  );
+}
+
+function ShellFrame() {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const jobMatch = useMatch('/jobs/:id');
+  const { request, announcement, close } = useShell();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const jobs = useJobs();
+  const activeCount = jobs.data?.filter(isJobActive).length ?? 0;
+  const [consoleView] = useViewState(CONSOLE_VIEW);
+  // The same fallback as the library page, so the tree highlights the folder the list shows.
+  const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? consoleView.directory) : '';
+  const closeMenu = () => setMenuOpen(false);
+
+  useEffect(() => setMenuOpen(false), [location.pathname]);
+
+  // A panel belongs to the page that opened it. Going to another page closes it.
+  const page = useRef(location.pathname);
+  useEffect(() => {
+    if (page.current !== location.pathname) {
+      page.current = location.pathname;
+      close();
+    }
+  }, [location.pathname, close]);
+
+  return (
+    <div className={classes.root}>
+      <a className="skip-link" href="#main">{t('app.skipToContent')}</a>
+      <aside className={sidebar.sidebar} data-open={menuOpen || undefined} aria-label={t('app.name')}>
+        <h1 className={sidebar.brand}>{t('app.name')}</h1>
+        <section className={`${sidebar.section} ${sidebar.folders}`} aria-label={t('folders.label')}>
+          <h2 className={sidebar.sectionTitle}>{t('folders.heading')}</h2>
+          <div className={sidebar.scroll}>
+            <FolderTree current={currentDirectory} onNavigate={closeMenu} />
+          </div>
+        </section>
+        <QueueSection selectedId={jobMatch?.params.id ?? null} onNavigate={closeMenu} />
+        <nav className={sidebar.nav} aria-label={t('nav.label')}>
+          <NavLink className={sidebar.navLink} to="/jobs" end onClick={closeMenu}>
+            <IconListDetails size={16} aria-hidden />
+            {t('nav.history')}
+          </NavLink>
+          <NavLink className={sidebar.navLink} to="/automation" onClick={closeMenu}>
+            <IconRobot size={16} aria-hidden />
+            {t('nav.sources')}
+          </NavLink>
+        </nav>
+        <div className={sidebar.footer}>
+          <div className={classes.mini}>
+            <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />
+          </div>
+          <ThemeSwitch />
+          <LanguageSwitch />
+        </div>
+      </aside>
+      <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
+      <div className={classes.main} id="main" tabIndex={-1}>
+        <div className={classes.topBar}>
+          <ActionIcon variant="subtle" aria-label={t('shell.menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+            <IconMenu2 size={20} aria-hidden />
+          </ActionIcon>
+          <p className={classes.topTitle}>{t('app.name')}</p>
+        </div>
+        <Outlet />
+      </div>
+      <Inspector />
+      <div className={classes.miniMobile}>
+        <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />
+      </div>
+      <nav className={classes.tabs} aria-label={t('shell.tabs')}>
+        <NavLink className={classes.tab} to="/" end>
+          <IconFolders size={20} aria-hidden />
+          {t('nav.library')}
+        </NavLink>
+        <NavLink className={classes.tab} to="/jobs">
+          <IconListDetails size={20} aria-hidden />
+          <span>
+            {t('nav.queue')}
+            {activeCount > 0 ? <Badge size="xs" ml={4} variant="filled" aria-label={t('queue.activeCount', { count: activeCount })}>{format.number(activeCount)}</Badge> : null}
+          </span>
+        </NavLink>
+        <NavLink className={classes.tab} to="/automation">
+          <IconRobot size={20} aria-hidden />
+          {t('nav.sources')}
+        </NavLink>
+      </nav>
+      <div role="status" aria-live="polite" className="visually-hidden">{announcement}</div>
+    </div>
+  );
+}

@@ -12,7 +12,7 @@ use super::*;
 use crate::domain::refinement::{
     EditField, EditableTags, RefinementFile, RevisionChanged, TagPatch,
 };
-use crate::domain::tagging::Artwork;
+use crate::{domain::tagging::Artwork, infrastructure::discovery::physical_identity};
 
 const MUSICBRAINZ_OWNER: &str = "http://musicbrainz.org";
 const LYRICS: &[ItemKey] = &[ItemKey::Lyrics, ItemKey::UnsyncLyrics];
@@ -73,6 +73,22 @@ impl<'a> Input<'a> {
         hasher.update_reader(file)?;
         self.check()?;
         Ok(hasher.finalize().to_hex().to_string())
+    }
+
+    fn open_inventory(root: &'a Path, path: &'a str, expected: &str) -> Result<Self> {
+        let input = Self::open(root, path)?;
+        ensure!(
+            physical_identity(&input.source, &input.identity)? == expected,
+            RevisionChanged
+        );
+        input.check()?;
+        Ok(input)
+    }
+
+    fn tagged(&self) -> Result<TaggedFile> {
+        let file = parse(&self.source, self.path);
+        self.check()?;
+        file
     }
 
     fn open_at_revision(root: &'a Path, path: &'a str, revision: &str) -> Result<Self> {
@@ -181,51 +197,134 @@ fn lyrics(file: &TaggedFile) -> Option<String> {
     })
 }
 
-pub fn inspect_edit(root: &Path, path: &str) -> Result<RefinementFile> {
-    let input = Input::open(root, path)?;
+fn editable_tags(file: &TaggedFile) -> EditableTags {
+    EditableTags {
+        title: local(file, &[ItemKey::TrackTitle]),
+        artist: local(file, &[ItemKey::TrackArtist, ItemKey::TrackArtists]),
+        album: local(file, &[ItemKey::AlbumTitle]),
+        album_artist: local(file, &[ItemKey::AlbumArtist, ItemKey::AlbumArtists]),
+        date: local(file, DATE),
+        recording_id: local(file, &[ItemKey::MusicBrainzRecordingId]),
+        release_id: local(file, &[ItemKey::MusicBrainzReleaseId]),
+        lyrics: lyrics(file),
+        track: tags(file).filter_map(Accessor::track).find(|&n| n != 0),
+        disc: tags(file).filter_map(Accessor::disk).find(|&n| n != 0),
+    }
+}
+
+fn inspect(input: Input<'_>) -> Result<RefinementFile> {
     let revision = input.revision()?;
-    let file = parse(&input.source, path);
-    input.check()?;
-    let file = file?;
-    let tags = EditableTags {
-        title: local(&file, &[ItemKey::TrackTitle]),
-        artist: local(&file, &[ItemKey::TrackArtist, ItemKey::TrackArtists]),
-        album: local(&file, &[ItemKey::AlbumTitle]),
-        album_artist: local(&file, &[ItemKey::AlbumArtist, ItemKey::AlbumArtists]),
-        date: local(&file, DATE),
-        recording_id: local(&file, &[ItemKey::MusicBrainzRecordingId]),
-        release_id: local(&file, &[ItemKey::MusicBrainzReleaseId]),
-        lyrics: lyrics(&file),
-        track: tags(&file).filter_map(Accessor::track).find(|&n| n != 0),
-        disc: tags(&file).filter_map(Accessor::disk).find(|&n| n != 0),
-    };
+    let file = input.tagged()?;
     let snapshot = RefinementFile {
-        path: path.into(),
+        path: input.path.into(),
         revision,
         lyrics_bytes: super::super::media_snapshot(&file, None).lyrics_bytes,
         has_cover: cover(&file).is_some(),
-        tags,
+        tags: editable_tags(&file),
     };
     input.check()?;
     Ok(snapshot)
 }
 
-pub fn read_cover(root: &Path, path: &str, revision: &str) -> Result<Option<Artwork>> {
-    let input = Input::open_at_revision(root, path, revision)?;
-    let file = parse(&input.source, path);
-    input.check()?;
-    Ok(cover(&file?).map(|(mime, data)| Artwork {
+pub fn inspect_edit(root: &Path, path: &str) -> Result<RefinementFile> {
+    inspect(Input::open(root, path)?)
+}
+
+pub(crate) fn inspect_inventory_edit(
+    root: &Path,
+    path: &str,
+    identity: &str,
+) -> Result<RefinementFile> {
+    inspect(Input::open_inventory(root, path, identity)?)
+}
+
+fn input_cover(input: Input<'_>) -> Result<Option<Artwork>> {
+    let file = input.tagged()?;
+    Ok(cover(&file).map(|(mime, data)| Artwork {
         mime: mime.into(),
         data: data.to_vec(),
     }))
 }
 
+pub fn read_cover(root: &Path, path: &str, revision: &str) -> Result<Option<Artwork>> {
+    input_cover(Input::open_at_revision(root, path, revision)?)
+}
+
+pub(crate) fn read_inventory_cover(
+    root: &Path,
+    path: &str,
+    identity: &str,
+    revision: &str,
+) -> Result<Option<Artwork>> {
+    let input = Input::open_inventory(root, path, identity)?;
+    ensure!(input.revision()? == revision, RevisionChanged);
+    input_cover(input)
+}
+
+pub(crate) struct EditPrecondition {
+    pub signature: String,
+    pub replaced: Vec<EditField>,
+}
+
+pub(crate) fn inspect_edit_precondition(
+    root: &Path,
+    path: &str,
+    identity: &str,
+    revision: Option<&str>,
+    patch: Option<&TagPatch>,
+) -> Result<Option<EditPrecondition>> {
+    let input = Input::open_inventory(root, path, identity)?;
+    if let Some(revision) = revision {
+        ensure!(input.revision()? == revision, RevisionChanged);
+    }
+    let Some(patch) = patch else { return Ok(None) };
+    let file = input.tagged()?;
+    let read = editable_tags(&file);
+    let replaced = EditField::ALL
+        .into_iter()
+        .filter(|&field| {
+            patch.touches(field)
+                && field.supplied_by(&read)
+                && read.select(|selected| selected == field)
+                    != patch.set.select(|selected| selected == field)
+        })
+        .collect();
+    let signature = edit_signature(&file, patch, &read)?;
+    input.check()?;
+    Ok(Some(EditPrecondition {
+        signature,
+        replaced,
+    }))
+}
+
 pub fn plan_edit(root: &Path, path: &str, revision: &str, patch: &TagPatch) -> Result<Plan> {
     let input = Input::open_at_revision(root, path, revision)?;
-    let tagged = parse(&input.source, path);
+    let tagged = input.tagged()?;
+    plan_from_input(input, &tagged, patch, None)
+}
+
+pub(crate) fn plan_inventory_edit(
+    root: &Path,
+    path: &str,
+    identity: &str,
+    expected: &str,
+    patch: &TagPatch,
+) -> Result<Plan> {
+    let input = Input::open_inventory(root, path, identity).map_err(stale_path)?;
+    let tagged = input.tagged()?;
+    let actual = edit_signature(&tagged, patch, &editable_tags(&tagged))?;
     input.check()?;
-    let tagged = tagged?;
-    let edit = ManualEdit::build(&input.source, &tagged, patch);
+    ensure!(actual == expected, RevisionChanged);
+    plan_from_input(input, &tagged, patch, Some(Report::new(&[], &[])))
+}
+
+fn plan_from_input(
+    input: Input<'_>,
+    tagged: &TaggedFile,
+    patch: &TagPatch,
+    report: Option<Report>,
+) -> Result<Plan> {
+    let edit = ManualEdit::build(&input.source, tagged, patch);
     // Revalidate even when preparation refuses a representation.
     input.check()?;
     let changed = edit?.is_some();
@@ -240,13 +339,13 @@ pub fn plan_edit(root: &Path, path: &str, revision: &str, patch: &TagPatch) -> R
         None
     };
     if let Some((status, reason)) = status {
-        let item = result(root, path, &input.identity, status, reason);
+        let item = result(input.root, input.path, &input.identity, status, reason);
         input.check()?;
         return item.map(Plan::Done);
     }
     input.check()?;
     Ok(Plan::Write(TagIntent {
-        path: path.into(),
+        path: input.path.into(),
         ancestors: input.directory.ancestors,
         source: input.identity,
         change_time: input.time,
@@ -255,8 +354,9 @@ pub fn plan_edit(root: &Path, path: &str, revision: &str, patch: &TagPatch) -> R
         phase: Phase::Planned,
         overwrite: true,
         patch: Some(Box::new(patch.clone())),
-        report: None,
+        report,
         local_sidecar: None,
+        inventory: None,
     }))
 }
 
@@ -508,6 +608,84 @@ fn changes(patch: &TagPatch) -> Vec<Change> {
     .collect()
 }
 
+// Keep the exact original values from every parsed tag carrying the field.
+fn field_signature(
+    file: &TaggedFile,
+    field: EditField,
+    read: &EditableTags,
+) -> Result<blake3::Hash> {
+    let target = Change { field, value: None };
+    let mut hash = blake3::Hasher::new();
+    hash.update(&serde_json::to_vec(
+        &read.select(|selected| selected == field),
+    )?);
+    for tag in tags(file) {
+        for item in tag
+            .items()
+            .filter(|item| target.keys().contains(&item.key()))
+        {
+            if target.numeric() {
+                // The other half of a track/disc pair is a total, not a position.
+                if let Some(value) = item
+                    .value()
+                    .text()
+                    .and_then(|value| value.split(['/', '\0']).next())
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|value| *value != 0)
+                {
+                    hash.update(&value.to_le_bytes());
+                }
+                continue;
+            }
+            let value = match item.value() {
+                ItemValue::Text(value) => (0, value.as_bytes()),
+                ItemValue::Locator(value) => (1, value.as_bytes()),
+                ItemValue::Binary(value) => (2, value.as_slice()),
+            };
+            let entry = serde_json::to_vec(&(item.lang(), item.description(), value.0))?;
+            hash.update(&(entry.len() as u64).to_le_bytes());
+            hash.update(&entry);
+            hash.update(&(value.1.len() as u64).to_le_bytes());
+            hash.update(value.1);
+        }
+        if field == EditField::Lyrics
+            && tag.tag_type() == TagType::Id3v2
+            && tag.has_format_specific_items()
+            && let Some(Frame::Binary(frame)) = Id3v2Tag::from(tag.clone()).get(&sync_id())
+        {
+            hash.update(&(frame.data.len() as u64).to_le_bytes());
+            hash.update(&frame.data);
+        }
+    }
+    Ok(hash.finalize())
+}
+
+fn edit_signature(file: &TaggedFile, patch: &TagPatch, read: &EditableTags) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    for field in EditField::ALL
+        .into_iter()
+        .filter(|&field| patch.touches(field))
+    {
+        hash.update(field_signature(file, field, read)?.as_bytes());
+    }
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+fn tag_field(field: EditField) -> TagField {
+    match field {
+        EditField::Title => TagField::Title,
+        EditField::Artist => TagField::Artist,
+        EditField::Album => TagField::Album,
+        EditField::AlbumArtist => TagField::AlbumArtist,
+        EditField::Date => TagField::Date,
+        EditField::RecordingId => TagField::RecordingId,
+        EditField::ReleaseId => TagField::ReleaseId,
+        EditField::Lyrics => TagField::Lyrics,
+        EditField::Track => TagField::Track,
+        EditField::Disc => TagField::Disc,
+    }
+}
+
 enum ManualEdit {
     Id3(Id3v2Tag),
     Vorbis(VorbisComments),
@@ -605,10 +783,10 @@ pub(super) fn stage(
     temp: &mut File,
     path: &str,
     patch: &TagPatch,
-) -> Result<bool> {
+) -> Result<Option<Vec<TagField>>> {
     let original = parse(source, path)?;
     let Some(edit) = ManualEdit::build(source, &original, patch)? else {
-        return Ok(false);
+        return Ok(None);
     };
     source.rewind()?;
     std::io::copy(source, temp)?;
@@ -624,7 +802,20 @@ pub(super) fn stage(
         "secondary metadata did not round-trip"
     );
     verify_changes(&written, patch)?;
-    Ok(true)
+    let original_tags = editable_tags(&original);
+    let written_tags = editable_tags(&written);
+    let mut changed = Vec::new();
+    for field in EditField::ALL
+        .into_iter()
+        .filter(|&field| patch.touches(field))
+    {
+        if field_signature(&original, field, &original_tags)?
+            != field_signature(&written, field, &written_tags)?
+        {
+            changed.push(tag_field(field));
+        }
+    }
+    Ok(Some(changed))
 }
 
 fn verify_changes(written: &TaggedFile, patch: &TagPatch) -> Result<()> {

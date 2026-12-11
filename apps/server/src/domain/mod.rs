@@ -1,4 +1,5 @@
 pub mod duplicates;
+pub mod inventory;
 pub mod jobs;
 pub mod media;
 pub mod organization;

@@ -113,6 +113,8 @@ check("existing music claim and default SQLite storage") do
   equal(0, resources(objects, "HTTPRoute").size, "default HTTPRoute count")
   credentials = container(objects).fetch("env", []).map { |entry| entry.fetch("name") }
   equal([], credentials & %w[DISCOGS_TOKEN ACOUSTID_API_KEY], "unconfigured provider credentials")
+  history = container(objects).fetch("env").find { |entry| entry["name"] == "JOB_HISTORY_RETENTION_DAYS" }
+  equal("30", history.fetch("value"), "default job history retention")
   app_version = YAML.safe_load(helm("show", "chart", chart)).fetch("appVersion")
   equal("#{image_repository}:#{app_version}", container(objects)["image"], "source chart image")
 end
@@ -211,7 +213,8 @@ check("first-class runtime settings reach the container, volumes and routes") do
   static_dir = "/opt/musicdrawer/web"
   proxy = "http://proxy.example.test:3128"
   settings = {
-    "server" => { "bindHost" => host, "port" => port, "logFilter" => log_filter, "staticDir" => static_dir },
+    "server" => { "bindHost" => host, "port" => port, "logFilter" => log_filter, "staticDir" => static_dir,
+      "jobHistoryRetentionDays" => 14 },
     "music.mountPath" => music_path, "database.sqlite.path" => sqlite_path, "providers" => providers,
     "httpRoute" => { "enabled" => true, "parentRefs" => parent_refs },
     "extraEnv" => [{ "name" => "HTTPS_PROXY", "value" => proxy }]
@@ -224,7 +227,8 @@ check("first-class runtime settings reach the container, volumes and routes") do
   equal(entries.size, env.size, "unique environment variable names")
   expected = {
     "BIND_ADDR" => "#{host}:#{port}", "RUST_LOG" => log_filter, "STATIC_DIR" => static_dir,
-    "MUSIC_ROOT" => music_path, "DATABASE_URL" => "sqlite://#{sqlite_path}", "HTTPS_PROXY" => proxy
+    "MUSIC_ROOT" => music_path, "DATABASE_URL" => "sqlite://#{sqlite_path}", "HTTPS_PROXY" => proxy,
+    "JOB_HISTORY_RETENTION_DAYS" => "14"
   }
   provider_env.each { |provider, variable| expected[variable] = providers.fetch(provider).fetch("baseUrl") }
   expected.each { |variable, value| equal(value, env.fetch(variable)["value"], variable) }

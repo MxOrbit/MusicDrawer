@@ -1,57 +1,11 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use sqlx::{
-    ConnectOptions, Connection, SqlitePool,
+    ConnectOptions, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use url::Url;
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../../../migrations/sqlite/0001_jobs.sql")),
-    (
-        2,
-        include_str!("../../../migrations/sqlite/0002_file_intents.sql"),
-    ),
-    (
-        3,
-        include_str!("../../../migrations/sqlite/0003_tag_jobs.sql"),
-    ),
-    (
-        4,
-        include_str!("../../../migrations/sqlite/0004_archive_tracks.sql"),
-    ),
-    (
-        5,
-        include_str!("../../../migrations/sqlite/0005_sources.sql"),
-    ),
-    (
-        6,
-        include_str!("../../../migrations/sqlite/0006_group_albums.sql"),
-    ),
-    (
-        7,
-        include_str!("../../../migrations/sqlite/0007_archive_albums.sql"),
-    ),
-    (
-        8,
-        include_str!("../../../migrations/sqlite/0008_find_duplicates.sql"),
-    ),
-    (
-        9,
-        include_str!("../../../migrations/sqlite/0009_refine.sql"),
-    ),
-    (
-        10,
-        include_str!("../../../migrations/sqlite/0010_automation.sql"),
-    ),
-    (
-        11,
-        include_str!("../../../migrations/sqlite/0011_job_statistics.sql"),
-    ),
-    (
-        12,
-        include_str!("../../../migrations/sqlite/0012_queue.sql"),
-    ),
-];
+const INITIAL_SCHEMA: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
@@ -84,40 +38,51 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
                 sqlx::raw_sql("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON")
                     .execute(&mut *conn)
                     .await?;
-                if !memory {
-                    let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
-                        .fetch_one(conn)
-                        .await?;
-                    if mode != "wal" {
-                        return Err(sqlx::Error::Protocol(format!(
-                            "SQLite journal mode is {mode}, expected wal"
-                        )));
-                    }
-                }
                 Ok(())
             })
         })
         .connect_with(options)
         .await?;
-    // SQLite only lets us change foreign_keys outside a transaction. Pin the
-    // migration to this connection and restore enforcement before sharing the pool.
-    let mut conn = pool.acquire().await?;
-    sqlx::raw_sql("PRAGMA foreign_keys = OFF")
-        .execute(&mut *conn)
-        .await?;
-    let mut tx = conn.begin_with(WRITE_BEGIN).await?;
-    if super::migrate::apply(&mut tx, MIGRATIONS).await? {
-        let violation = sqlx::raw_sql("PRAGMA foreign_key_check")
-            .fetch_optional(&mut *tx)
-            .await?;
-        ensure!(
-            violation.is_none(),
-            "SQLite migration violated foreign keys"
-        );
-    }
+    let mut tx = pool.begin_with(WRITE_BEGIN).await?;
+    let (initialized, empty): (bool, bool) = sqlx::query_as(
+        "SELECT
+            EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'musicdrawer_migrations'),
+            NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    super::migrate::apply(&mut tx, INITIAL_SCHEMA, initialized, empty).await?;
     tx.commit().await?;
-    sqlx::raw_sql("PRAGMA foreign_keys = ON")
-        .execute(&mut *conn)
-        .await?;
+    if !memory {
+        enable_wal(&pool).await?;
+    }
     Ok(pool)
+}
+
+async fn enable_wal(pool: &SqlitePool) -> Result<()> {
+    // Do not change a rejected database's persistent journal setting. Two
+    // valid starters may reach this PRAGMA while one still holds its schema lock.
+    use std::time::Duration;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let mode = sqlx::query_scalar::<_, String>("PRAGMA journal_mode = WAL")
+            .fetch_one(pool)
+            .await;
+        match mode {
+            Ok(mode) if mode == "wal" => return Ok(()),
+            Err(error)
+                if tokio::time::Instant::now() < deadline
+                    && error.as_database_error().is_some_and(|error| {
+                        error
+                            .code()
+                            .and_then(|code| code.parse::<u32>().ok())
+                            .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+                    }) =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ok(mode) => anyhow::bail!("SQLite journal mode is {mode}, expected wal"),
+            Err(error) => return Err(error.into()),
+        }
+    }
 }

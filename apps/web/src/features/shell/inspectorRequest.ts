@@ -1,0 +1,28 @@
+import type { Job, JobKind } from '../../api/types';
+import type { SelectionScope } from '../console/editor';
+import type { EditorRequest } from '../console/editorContract';
+import type { ActionScope } from '../files/ScopeSummary';
+import type { ListRow } from '../files/model';
+
+/** What a job started from the inspector works on. */
+export type ActionTarget =
+  | { kind: 'folder'; directory: string }
+  | { kind: 'files'; scope: ActionScope }
+  /** The files a finished job could not complete. They stay in the folder of that job. */
+  | { kind: 'missing_tags'; job: Job; count: number };
+
+/**
+ * What a list asks the inspector to show. `row` carries the list row that was activated, so the
+ * inspector can show what the job recorded without loading the list again.
+ */
+export type InspectorRequest =
+  | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind }
+  | { mode: 'record'; rowKey: string; jobId: string; row: ListRow; jobKind?: JobKind }
+  | { mode: 'editor'; request: Exclude<EditorRequest, { mode: 'single' }>; scope?: SelectionScope; rowKey?: string }
+  | { mode: 'action'; kind: JobKind; target: ActionTarget; rowKey?: string }
+  | { mode: 'job'; jobId: string };
+
+/** Whether the request needs the wide inspector that overlays the list. */
+export function isWide(request: InspectorRequest | null): boolean {
+  return request?.mode === 'editor' && request.request.mode === 'release';
+}

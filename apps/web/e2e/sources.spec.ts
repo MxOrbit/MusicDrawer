@@ -1,8 +1,10 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { Job, Source } from '../src/api/types';
 import { SOURCE_FIXTURE } from './support/fixture.ts';
-import { allItems, openedJobId, waitForCompletion } from './support/jobs.ts';
-import { chooseDirectory, expectCount } from './support/ui.ts';
+import { jobIdFromUrl } from './support/console.ts';
+import { allItems, waitForCompletion } from './support/jobs.ts';
+import { text } from './support/text.ts';
+import { chooseDirectory } from './support/ui.ts';
 
 async function listSources(request: APIRequestContext): Promise<Source[]> {
   const response = await request.get('/api/sources');
@@ -10,12 +12,24 @@ async function listSources(request: APIRequestContext): Promise<Source[]> {
   return (await response.json()) as Source[];
 }
 
+/** The scan now button starts a job. The test opens its page from the queue, as the sidebar offers. */
+async function openStartedJob(page: Page, request: APIRequestContext): Promise<string> {
+  const jobs = async () => (await (await request.get('/api/jobs')).json()) as Job[];
+  const known = new Set((await jobs()).map((job) => job.id));
+  await page.getByRole('button', { name: 'Scan now' }).click();
+  let started: Job | undefined;
+  await expect.poll(async () => (started = (await jobs()).find((job) => !known.has(job.id)))).toBeDefined();
+  await page.goto(`/jobs/${encodeURIComponent((started as Job).id)}`);
+  return jobIdFromUrl(page);
+}
+
 test('keeps schedules independent of a manual folder scan', async ({ page, request }) => {
   expect(await listSources(request)).toEqual([]);
 
   await page.goto('/');
-  const nav = page.getByRole('navigation', { name: 'Main' });
-  await nav.getByRole('button', { name: 'Folder Automation' }).click();
+  const openAutomation = () => page.getByRole('link', { name: text('nav.sources'), exact: true }).first().click();
+  await openAutomation();
+  await expect(page).toHaveURL(/\/automation/);
   await expect(page.getByText('No folders configured for automation yet.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Add folder' }).click();
@@ -35,7 +49,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await expect(page.getByRole('heading', { name: `/${SOURCE_FIXTURE.directory}` })).toBeVisible();
   const [created] = await listSources(request);
-  expect(created?.config).toEqual({ directory: SOURCE_FIXTURE.directory, watch: false, grace_seconds: 300, actions: [] });
+  expect(created?.config).toEqual({ directory: SOURCE_FIXTURE.directory, watch: false, grace_seconds: 300, watch_quiet_seconds: 10, actions: [] });
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit folder automation' });
@@ -113,17 +127,19 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editor).toBeHidden();
 
-  await page.getByRole('button', { name: 'Scan now' }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Library scan' })).toBeVisible();
+  const jobId = await openStartedJob(page, request);
+  await expect(page.getByRole('heading', { level: 2, name: text('jobKind.scan') })).toBeVisible();
+  await page.getByRole('button', { name: text('inspector.details') }).click();
   await expect(page.getByText(`Manual run on source /${SOURCE_FIXTURE.directory}`)).toBeVisible();
-  const jobId = openedJobId(page);
   await waitForCompletion(request, jobId);
-  await expectCount(page, 'Files read', SOURCE_FIXTURE.files);
+  expect(((await (await request.get(`/api/jobs/${jobId}`)).json()) as Job).updated).toBe(SOURCE_FIXTURE.files);
   expect(await allItems(request, jobId)).toHaveLength(SOURCE_FIXTURE.files);
   const job = (await (await request.get(`/api/jobs/${jobId}`)).json()) as Job;
   expect(job.origin).toEqual({ source_id: created?.id, trigger: 'manual' });
 
-  await nav.getByRole('button', { name: 'Folder Automation' }).click();
+  await page.keyboard.press('Escape');
+  await openAutomation();
+  await page.getByRole('link', { name: `/${SOURCE_FIXTURE.directory}`, exact: true }).click();
   await expect(page.getByRole('heading', { name: `/${SOURCE_FIXTURE.directory}` })).toBeVisible();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   const removeDialog = page.getByRole('dialog', { name: 'Remove folder automation' });

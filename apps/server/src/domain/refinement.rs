@@ -35,6 +35,67 @@ pub enum EditField {
     Disc,
 }
 
+impl EditField {
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::AlbumArtist,
+        Self::Date,
+        Self::RecordingId,
+        Self::ReleaseId,
+        Self::Lyrics,
+        Self::Track,
+        Self::Disc,
+    ];
+
+    pub(crate) fn supplied_by(self, tags: &EditableTags) -> bool {
+        match self {
+            Self::Title => tags.title.is_some(),
+            Self::Artist => tags.artist.is_some(),
+            Self::Album => tags.album.is_some(),
+            Self::AlbumArtist => tags.album_artist.is_some(),
+            Self::Date => tags.date.is_some(),
+            Self::RecordingId => tags.recording_id.is_some(),
+            Self::ReleaseId => tags.release_id.is_some(),
+            Self::Lyrics => tags.lyrics.is_some(),
+            Self::Track => tags.track.is_some(),
+            Self::Disc => tags.disc.is_some(),
+        }
+    }
+
+    pub(crate) const fn release_common(self) -> bool {
+        matches!(
+            self,
+            Self::Album | Self::AlbumArtist | Self::Date | Self::ReleaseId
+        )
+    }
+}
+
+impl EditableTags {
+    pub(crate) fn select(&self, included: impl Fn(EditField) -> bool) -> Self {
+        use EditField::*;
+        Self {
+            title: included(Title).then(|| self.title.clone()).flatten(),
+            artist: included(Artist).then(|| self.artist.clone()).flatten(),
+            album: included(Album).then(|| self.album.clone()).flatten(),
+            album_artist: included(AlbumArtist)
+                .then(|| self.album_artist.clone())
+                .flatten(),
+            date: included(Date).then(|| self.date.clone()).flatten(),
+            recording_id: included(RecordingId)
+                .then(|| self.recording_id.clone())
+                .flatten(),
+            release_id: included(ReleaseId)
+                .then(|| self.release_id.clone())
+                .flatten(),
+            lyrics: included(Lyrics).then(|| self.lyrics.clone()).flatten(),
+            track: self.track.filter(|_| included(Track)),
+            disc: self.disc.filter(|_| included(Disc)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TagPatch {
@@ -43,6 +104,10 @@ pub struct TagPatch {
 }
 
 impl TagPatch {
+    pub(crate) fn touches(&self, field: EditField) -> bool {
+        field.supplied_by(&self.set) || self.clear.contains(&field)
+    }
+
     pub fn valid(&self) -> bool {
         use EditField::*;
         let values = &self.set;
@@ -82,17 +147,6 @@ impl TagPatch {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RefinementEdit {
-    pub path: String,
-    pub revision: String,
-    #[serde(default)]
-    pub set: EditableTags,
-    #[serde(default)]
-    pub clear: Vec<EditField>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct RefinementFile {
     pub path: String,
     /// Opaque version of the inspected local file. Submit it with an edit.
@@ -102,10 +156,76 @@ pub struct RefinementFile {
     pub lyrics_bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
-pub struct RefinementFolder {
-    pub directories: Vec<String>,
-    pub files: Vec<String>,
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefinementFileView {
+    pub file_id: String,
+    #[serde(flatten)]
+    pub file: RefinementFile,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RefinementRequest {
+    BulkPatch {
+        #[schema(min_items = 1)]
+        file_ids: Vec<String>,
+        patch: TagPatch,
+    },
+    Release {
+        #[schema(min_items = 1)]
+        file_ids: Vec<String>,
+        release: ReleaseReference,
+        matches: Vec<ReleaseMatch>,
+        scope: ReleaseScope,
+        #[schema(min_items = 1)]
+        fields: Vec<EditField>,
+    },
+    SingleFile {
+        file_id: String,
+        revision: String,
+        patch: TagPatch,
+    },
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseReference {
+    pub source: Catalog,
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseMatch {
+    pub file_id: String,
+    /// Zero-based index in the versioned release's track list.
+    pub track_index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseScope {
+    Matched,
+    All,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefinementPreview {
+    /// Submit this exact confirmation to queue the reviewed change.
+    pub confirmation_id: Option<String>,
+    pub selected_count: usize,
+    pub target_count: usize,
+    pub matched_count: usize,
+    pub unavailable_file_ids: Vec<String>,
+    pub field_counts: Vec<RefinementFieldCount>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefinementFieldCount {
+    pub field: EditField,
+    pub count: usize,
+    pub replaced_count: usize,
 }
 
 #[derive(Debug)]
@@ -179,6 +299,57 @@ pub struct ReleaseDetail {
     pub tracks: Vec<EditableTags>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VersionedRelease {
+    pub release: ReleaseSummary,
+    pub tracks: Vec<EditableTags>,
+    pub revision: String,
+}
+
+impl ReleaseDetail {
+    pub(crate) fn versioned(self) -> anyhow::Result<VersionedRelease> {
+        let revision = blake3::hash(&serde_json::to_vec(&self)?)
+            .to_hex()
+            .to_string();
+        Ok(VersionedRelease {
+            release: self.release,
+            tracks: self.tracks,
+            revision,
+        })
+    }
+}
+
+impl VersionedRelease {
+    pub(crate) fn patch(
+        &self,
+        track_index: Option<usize>,
+        fields: &HashSet<EditField>,
+    ) -> TagPatch {
+        let common = EditableTags {
+            album: Some(self.release.title.clone()),
+            album_artist: self.release.artist.clone(),
+            date: self.release.date.clone(),
+            release_id: (self.release.source == Catalog::Musicbrainz)
+                .then(|| self.release.id.clone()),
+            ..Default::default()
+        };
+        let mut set = common.select(|field| fields.contains(&field));
+        if let Some(track) = track_index.and_then(|index| self.tracks.get(index)) {
+            let track = track.select(|field| !field.release_common() && fields.contains(&field));
+            set.title = track.title;
+            set.artist = track.artist;
+            set.recording_id = track.recording_id;
+            set.lyrics = track.lyrics;
+            set.track = track.track;
+            set.disc = track.disc;
+        }
+        TagPatch {
+            set,
+            clear: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,8 +370,8 @@ mod tests {
             assert!(!patch(invalid), "{invalid}");
         }
         assert!(
-            serde_json::from_str::<RefinementEdit>(
-                r#"{"path":"x.mp3","revision":"v","set":{"title":"t"},"unknown":"x"}"#
+            serde_json::from_str::<RefinementRequest>(
+                r#"{"kind":"single_file","file_id":"x","revision":"v","patch":{"set":{"title":"t"}},"unknown":"x"}"#
             )
             .is_err()
         );

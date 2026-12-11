@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { ItemStatus, JobKind, JobStatus } from '../../api/types';
 
 const JOB_STATUS_COLORS: Record<JobStatus, string> = {
+  waiting_for_writes: 'violet',
+  interrupted: 'orange',
   queued: 'gray',
   running: 'blue',
   completed: 'green',
@@ -21,12 +23,12 @@ export function StatusBadge({ status }: { status: JobStatus }) {
   const { t } = useTranslation();
   return (
     <Badge variant="light" color={JOB_STATUS_COLORS[status]} size="sm">
-      {status === 'cancelled' ? t('jobControl.cancelled') : t(`jobStatus.${status}`)}
+      {t(`jobStatus.${status}`)}
     </Badge>
   );
 }
 
-function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
+export function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
   if ((kind === 'scan' || kind === 'find_duplicates') && status === 'unchanged') {
     return 'read';
   }

@@ -9,15 +9,30 @@ use crate::{
     application::{Application, root_key},
     domain::{
         duplicates::{DuplicateGroup, DuplicatePreview, DuplicateState},
+        inventory::InventoryInput,
         jobs::Job,
     },
-    infrastructure::filesystem::duplicate_delete::{self as disk, Evidence, Intent, Step},
+    infrastructure::{
+        filesystem::duplicate_delete::{self as disk, Evidence, Intent, Step},
+        storage::ManagedLink,
+    },
 };
 
 #[derive(Serialize, Deserialize)]
 struct Removal {
     intent: Intent,
     audio: Vec<String>,
+    files: Vec<InventoryInput>,
+    links: Vec<ManagedLink>,
+}
+
+struct DeletionPlan {
+    group: DuplicateGroup,
+    selection: Selection,
+    preview: DuplicatePreview,
+    disk_token: String,
+    files: Vec<InventoryInput>,
+    links: Vec<ManagedLink>,
 }
 
 struct Selection {
@@ -80,14 +95,23 @@ impl Application {
         Ok((key, group, evidence))
     }
 
-    async fn deletion_plan(
-        &self,
-        job: &Job,
-        id: &str,
-        paths: &[String],
-    ) -> Result<(DuplicateGroup, Selection, DuplicatePreview, String)> {
+    async fn deletion_plan(&self, job: &Job, id: &str, paths: &[String]) -> Result<DeletionPlan> {
         let (key, group, evidence) = self.open_duplicate_group(job, id).await?;
         let selection = Selection::from_scan(&group, &evidence, paths)?;
+        let mut files = Vec::new();
+        for file in &group.files {
+            if let Some(id) = &file.file_id {
+                let current = self
+                    .store
+                    .inventory_input(&key, id)
+                    .await?
+                    .filter(|current| current.path == file.path)
+                    .ok_or(DuplicateError::Conflict)?;
+                if paths.contains(&file.path) {
+                    files.push(current);
+                }
+            }
+        }
         let root = self.root.clone();
         let (selection, mut preview) = spawn_blocking(move || -> Result<_> {
             let preview = disk::preview(&root, &selection.selected, &selection.kept)?
@@ -95,21 +119,23 @@ impl Application {
             Ok((selection, preview))
         })
         .await??;
+        let mut links = Vec::new();
         for path in &preview.audio {
-            preview.affected_links.extend(
-                self.store
-                    .managed_links(&key, path)
-                    .await?
-                    .into_iter()
-                    .map(|link| link.link_path),
-            );
+            links.extend(self.store.managed_links(&key, path).await?);
         }
-        preview.affected_links.sort();
-        let binding =
-            serde_json::to_vec(&(&key, &job.id, id, &preview.token, &preview.affected_links))?;
+        links.sort_by(|a, b| a.link_path.cmp(&b.link_path));
+        preview.affected_links = links.iter().map(|link| link.link_path.clone()).collect();
+        let binding = serde_json::to_vec(&(&key, &job.id, id, &preview.token, &files, &links))?;
         let public = blake3::hash(&binding).to_hex().to_string();
         let disk_token = std::mem::replace(&mut preview.token, public);
-        Ok((group, selection, preview, disk_token))
+        Ok(DeletionPlan {
+            group,
+            selection,
+            preview,
+            disk_token,
+            files,
+            links,
+        })
     }
 
     pub(crate) async fn preview_duplicates(
@@ -119,8 +145,7 @@ impl Application {
         paths: Vec<String>,
     ) -> Result<DuplicatePreview> {
         let _guard = self.mutation.lock().await;
-        let (_, _, preview, _) = self.deletion_plan(job, id, &paths).await?;
-        Ok(preview)
+        Ok(self.deletion_plan(job, id, &paths).await?.preview)
     }
 
     pub(crate) async fn keep_duplicates(&self, job: &Job, id: &str) -> Result<DuplicateGroup> {
@@ -162,8 +187,14 @@ impl Application {
             let scope: Vec<_> = names.iter().map(String::as_str).collect();
             let _lease = app.queue.wait_reserve(&job.id, &id, &scope).await?;
             let _guard = app.mutation.lock().await;
-            let (mut group, selection, preview, disk_token) =
-                app.deletion_plan(&job, &id, &paths).await?;
+            let DeletionPlan {
+                mut group,
+                selection,
+                preview,
+                disk_token,
+                files,
+                links,
+            } = app.deletion_plan(&job, &id, &paths).await?;
             if token != preview.token {
                 return Err(DuplicateError::Conflict.into());
             }
@@ -176,6 +207,8 @@ impl Application {
             let removal = Removal {
                 intent,
                 audio: preview.audio,
+                files,
+                links,
             };
             group.state = DuplicateState::Deleting;
             if !app
@@ -219,17 +252,19 @@ impl Application {
             .await?;
             match step? {
                 Step::Checkpoint(next) => {
+                    let previous_count = group.deleted.len();
                     let changed = group.deleted != next.deleted_audio();
                     if changed {
                         group.deleted = next.deleted_audio().to_vec();
                     }
                     removal.intent = *next;
                     self.store
-                        .save_duplicate_action(
+                        .save_duplicate_action_observed(
                             job,
                             &group.id,
                             &serde_json::to_string(&removal)?,
-                            changed.then_some(&group),
+                            changed.then(|| (&group, &group.deleted[previous_count..])),
+                            (&removal.files, &removal.links),
                         )
                         .await?;
                     check_content = false;
@@ -251,7 +286,12 @@ impl Application {
                 }
             }
         }
-        self.store.finish_duplicate_action(job, &group).await?;
+        self.store
+            .finish_duplicate_action_observed(job, &group, &removal.files, &removal.links)
+            .await?;
+        self.store
+            .hydrate_duplicate_group(Some(&key), &mut group)
+            .await?;
         Ok(group)
     }
 

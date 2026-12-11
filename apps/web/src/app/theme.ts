@@ -1,4 +1,4 @@
-import { Badge, createTheme, Drawer, Modal, type MantineColorsTuple } from '@mantine/core';
+import { Badge, createTheme, Modal, type MantineColorsTuple } from '@mantine/core';
 
 const vermilion: MantineColorsTuple = [
   '#fff1ec',
@@ -42,6 +42,5 @@ export const theme = createTheme({
       defaultProps: { radius: 'md', overlayProps: { backgroundOpacity: 0.45, blur: 2 } },
       styles: { title: { fontWeight: 600 } },
     }),
-    Drawer: Drawer.extend({ styles: { title: { fontWeight: 600 } } }),
   },
 });

@@ -6,14 +6,15 @@ use serde::Serialize;
 use tokio::task::spawn_blocking;
 use utoipa::ToSchema;
 
-use super::Application;
+use super::{Application, root_key};
 use crate::{
     domain::{media::Media, refinement::RevisionChanged, tagging::Artwork},
-    infrastructure::audio::{self, viewer::OpenedAudio},
+    infrastructure::audio::viewer::OpenedAudio,
 };
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct ViewerFile {
+    pub(crate) file_id: String,
     /// Path relative to the configured music root.
     pub(crate) path: String,
     /// Opaque version of this file, passed to the audio and cover endpoints.
@@ -53,25 +54,31 @@ impl std::error::Error for ViewerError {}
 impl Application {
     async fn read_viewer<T: Send + 'static>(
         &self,
-        path: String,
+        file_id: String,
         revision: Option<String>,
         read: impl FnOnce(OpenedAudio, &Path, String) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         ensure!(
-            audio::is_music(Path::new(&path))
-                && path.split('/').all(|part| {
-                    !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0'])
-                })
+            uuid::Uuid::parse_str(&file_id).is_ok()
                 && revision
                     .as_ref()
                     .is_none_or(|value| blake3::Hash::from_hex(value).is_ok()),
             ViewerError::Invalid
         );
+        let key = self.inventory_root_key()?.to_owned();
+        let (file, expected) = self
+            .store
+            .inventory_target(&key, &file_id)
+            .await?
+            .ok_or(ViewerError::Unavailable)?;
         let permit = self.refinement_reads.clone().acquire_owned().await?;
         let root = self.root.clone();
         spawn_blocking(move || {
             let _permit = permit;
+            ensure!(root_key(&root)? == key, RevisionChanged);
+            let path = file.path;
             let audio = OpenedAudio::open(&root, &path)?;
+            audio.verify_inventory(&root, &path, &expected)?;
             ensure!(
                 revision
                     .as_ref()
@@ -91,8 +98,9 @@ impl Application {
         })
     }
 
-    pub(crate) async fn viewer_file(&self, path: String) -> Result<ViewerFile> {
-        self.read_viewer(path, None, |audio, root, path| {
+    pub(crate) async fn viewer_file(&self, file_id: String) -> Result<ViewerFile> {
+        let id = file_id.clone();
+        self.read_viewer(file_id, None, move |audio, root, path| {
             let (media, kind, properties) = audio.details(root, &path)?;
             let format = match kind {
                 FileType::Mpeg => "MP3",
@@ -105,6 +113,7 @@ impl Application {
                 _ => anyhow::bail!("unsupported audio container"),
             };
             Ok(ViewerFile {
+                file_id: id,
                 path,
                 revision: audio.revision,
                 size: audio.size,
@@ -122,8 +131,8 @@ impl Application {
         .await
     }
 
-    pub(crate) async fn viewer_cover(&self, path: String, revision: String) -> Result<Artwork> {
-        self.read_viewer(path, Some(revision), |audio, root, path| {
+    pub(crate) async fn viewer_cover(&self, file_id: String, revision: String) -> Result<Artwork> {
+        self.read_viewer(file_id, Some(revision), |audio, root, path| {
             audio.cover(root, &path)
         })
         .await?
@@ -132,10 +141,10 @@ impl Application {
 
     pub(crate) async fn viewer_audio(
         &self,
-        path: String,
+        file_id: String,
         revision: String,
     ) -> Result<(OpenedAudio, &'static str)> {
-        self.read_viewer(path, Some(revision), |audio, root, path| {
+        self.read_viewer(file_id, Some(revision), |audio, root, path| {
             let mime = audio.mime(root, &path)?;
             Ok((audio, mime))
         })

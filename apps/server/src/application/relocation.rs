@@ -4,15 +4,20 @@ use anyhow::Result;
 use tokio::task::spawn_blocking;
 
 use crate::{
-    domain::jobs::{Job, JobItem, JobKind, TagSelection},
+    domain::{
+        inventory::{FileVersion, InventoryObservation, ObservationChange, Publish},
+        jobs::{Job, JobItem, JobKind},
+        media::Media,
+    },
     infrastructure::{
+        audio, discovery,
         filesystem::{self, FileIdentity, FileObservation},
         monitor,
         storage::Store,
     },
 };
 
-use super::{Application, root_key};
+use super::{Application, Operation, root_key};
 
 const MAX_MOVE_HOPS: usize = 64;
 
@@ -28,15 +33,148 @@ enum InputLocation {
     Unknown,
 }
 
+/// A read must describe the same audio and sidecar versions on both sides of
+/// the parse. The inventory CAS separately fences concurrent database updates.
+pub(super) fn verified_read<T>(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    read: impl FnOnce() -> Result<T>,
+) -> Result<(T, discovery::FileObservation)> {
+    let before = discovery::observe_file(root, path, expected)?;
+    let read = read()?;
+    let after = discovery::observe_file(root, path, expected)?;
+    anyhow::ensure!(
+        before.identity == after.identity && before.version == after.version,
+        "file or sidecar changed during read"
+    );
+    Ok((read, after))
+}
+
 impl Application {
+    pub(super) async fn reconcile_terminal_file_intent(
+        &self,
+        job: &Job,
+        path: String,
+        payload: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(job.status.is_terminal(), "expected a terminal file repair");
+        let operation = Operation::restore(job.kind, payload)?;
+        self.apply(job, path, operation).await
+    }
+    pub(super) async fn register_file_read(
+        &self,
+        job_id: &str,
+        original: &str,
+        path: &str,
+        expected: Option<FileVersion>,
+        observed: discovery::FileObservation,
+        media: Media,
+    ) -> Result<Publish> {
+        let _writer = self.mutation.lock().await;
+        let key = root_key(&self.root)?;
+        if self.store.inventory_path_pending(&key, path).await? {
+            return Ok(Publish::Stale);
+        }
+        let root = self.root.clone();
+        let name = path.to_owned();
+        let verified = spawn_blocking(move || {
+            let scan = discovery::ScanRoot::open(&root)?;
+            let discovery::ScanPath::Audio(stamp) = scan.exact(&name)? else {
+                anyhow::bail!("read path is no longer an audio file");
+            };
+            scan.observe(&name, &stamp)
+        })
+        .await?;
+        if verified.as_ref().ok() != Some(&observed) {
+            return Ok(Publish::Stale);
+        }
+        self.store
+            .observe_job_file(
+                &key,
+                job_id,
+                original,
+                &InventoryObservation {
+                    path: path.to_owned(),
+                    expected,
+                    change: ObservationChange::Read {
+                        identity: observed.identity,
+                        version: observed.version,
+                        media,
+                    },
+                },
+            )
+            .await
+    }
+
+    pub(super) async fn record_unreadable_input(
+        &self,
+        job: &str,
+        original: &str,
+        before: Option<FileVersion>,
+        item: JobItem,
+    ) -> Result<()> {
+        let mut file_id = None;
+        if let Some(before) = before {
+            let _writer = self.mutation.lock().await;
+            let key = root_key(&self.root)?;
+            if self
+                .store
+                .inventory_path_pending(&key, &item.actual_path)
+                .await?
+            {
+                return self.put_observed_item(job, original, None, item).await;
+            }
+            let root = self.root.clone();
+            let path = item.actual_path.clone();
+            let observed = spawn_blocking(move || -> Result<_> {
+                let scan = discovery::ScanRoot::open(&root)?;
+                Ok(match scan.exact(&path)? {
+                    discovery::ScanPath::Audio(stamp) => Some(stamp.physical_identity()),
+                    _ => None,
+                })
+            })
+            .await?
+            .ok()
+            .flatten();
+            if observed.as_ref() == Some(&before.identity)
+                && let Publish::Applied { file_id: id, .. } = self
+                    .store
+                    .observe_file(
+                        &key,
+                        &InventoryObservation {
+                            path: item.actual_path.clone(),
+                            expected: Some(before),
+                            change: ObservationChange::Unreadable { identity: observed },
+                        },
+                    )
+                    .await?
+            {
+                file_id = id;
+            }
+        }
+        self.put_observed_item(job, original, file_id.as_deref(), item)
+            .await
+    }
+
     pub(super) async fn put_input_item(
         &self,
         job: &str,
         original: &str,
+        item: JobItem,
+    ) -> Result<()> {
+        self.put_observed_item(job, original, None, item).await
+    }
+
+    pub(super) async fn put_observed_item(
+        &self,
+        job: &str,
+        original: &str,
+        file_id: Option<&str>,
         mut item: JobItem,
     ) -> Result<()> {
         item.path = original.to_owned();
-        self.store.put_item(job, &item).await
+        self.store.put_file_item(job, file_id, &item).await
     }
 
     pub(super) async fn complete_moved_input(
@@ -49,15 +187,63 @@ impl Application {
         retain_intent: bool,
     ) -> Result<()> {
         let moved = !item.actual_path.is_empty() && item.actual_path != source;
-        let verified = if moved {
+        let key = root_key(&self.root)?;
+        let (verified, observation) = if !item.actual_path.is_empty() {
+            let prior = if moved {
+                self.store.inventory_path(&key, source).await?
+            } else {
+                None
+            };
+            let destination = self.store.inventory_path(&key, &item.actual_path).await?;
             let root = self.root.clone();
             let target = item.actual_path.clone();
-            spawn_blocking(move || filesystem::identity(&root, &target).ok())
-                .await?
-                .as_ref()
-                == Some(expected)
+            let identity = expected.clone();
+            let read = spawn_blocking(move || {
+                let read = verified_read(&root, &target, &identity, || audio::read(&root, &target));
+                let verified = read.is_ok()
+                    || filesystem::identity(&root, &target).ok().as_ref() == Some(&identity);
+                (verified, read)
+            })
+            .await?;
+            let media_and_observation = match read.1 {
+                Ok(value) => Some(value),
+                Err(error) if moved && read.0 => {
+                    return Err(error.context("read verified move output"));
+                }
+                Err(_) => None,
+            };
+            let observation = media_and_observation.and_then(|(media, observed)| {
+                let change =
+                    if let Some(prior) = prior.filter(|row| row.identity == observed.identity) {
+                        ObservationChange::Move {
+                            source: source.to_owned(),
+                            prior,
+                            identity: observed.identity,
+                            version: observed.version,
+                            media,
+                        }
+                    } else if destination
+                        .as_ref()
+                        .is_some_and(|row| row.identity == observed.identity)
+                    {
+                        // A retained link intent may already have published this move.
+                        ObservationChange::Read {
+                            identity: observed.identity,
+                            version: observed.version,
+                            media,
+                        }
+                    } else {
+                        return None;
+                    };
+                Some(InventoryObservation {
+                    path: item.actual_path.clone(),
+                    expected: destination,
+                    change,
+                })
+            });
+            (read.0, observation)
         } else {
-            false
+            (false, None)
         };
         let mut unverified;
         let item = if moved && !verified {
@@ -72,16 +258,16 @@ impl Application {
             item
         };
         match (verified, retain_intent) {
-            (true, true) => {
+            (true, _) => {
                 self.store
-                    .put_item_observed_move_from_retaining_intent(
-                        job, item, version, source, expected,
+                    .complete_inventory_move(
+                        job,
+                        item,
+                        (source, expected),
+                        version,
+                        observation.as_ref(),
+                        retain_intent,
                     )
-                    .await
-            }
-            (true, false) => {
-                self.store
-                    .complete_intent_observed_move_from(job, item, version, source, expected)
                     .await
             }
             (false, true) => {
@@ -97,33 +283,8 @@ impl Application {
         }
     }
 
-    /// Publish the explicit selection and its identities together so dispatch
-    /// cannot claim it between job creation and input capture.
-    pub(super) async fn create_job_with_input_bindings(&self, job: &Job, key: &str) -> Result<()> {
-        let Some(TagSelection::Paths { paths }) = &job.selection else {
-            return self.store.create_scoped(job, key).await;
-        };
-        let _guard = self.mutation.lock().await;
-        let root = self.root.clone();
-        let paths = paths.clone();
-        let inputs = spawn_blocking(move || {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let observation = filesystem::observe_identity(&root, &path).ok();
-                    (path, observation)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await?;
-        self.store
-            .create_scoped_with_file_identities(job, key, &inputs)
-            .await
-    }
-
-    /// Resolve or bind the first observation of an original job path. Take the
-    /// resolved path's reservation and revalidate its identity before any I/O
-    /// that depends on this resolution.
+    /// Resolve a frozen file ID to its current verified path, or follow
+    /// physical receipts for inputs captured by directory and automation runs.
     pub(super) async fn resolve_job_path(
         &self,
         job: &Job,
@@ -138,6 +299,40 @@ impl Application {
             .is_some_and(|saved| saved != key)
         {
             return Ok(None);
+        }
+        if let Some(input) = self
+            .store
+            .job_inventory_input(&job.id, original_path)
+            .await?
+        {
+            let Some(current) = self.store.inventory_input(&key, &input.file.id).await? else {
+                return Ok(None);
+            };
+            let root = self.root.clone();
+            return spawn_blocking(move || {
+                use discovery::ScanPath;
+                let scan = discovery::ScanRoot::open(&root).ok()?;
+                let ScanPath::Audio(stamp) = scan.exact(&current.path).ok()? else {
+                    return None;
+                };
+                if stamp.physical_identity() != current.file.identity {
+                    return None;
+                }
+                let identity = filesystem::identity(&root, &current.path).ok()?;
+                let observed = discovery::observe_file(&root, &current.path, &identity).ok()?;
+                if observed.identity != current.file.identity
+                    || (observed.identity.ends_with(":-")
+                        && observed.version != current.file.version)
+                {
+                    return None;
+                }
+                Some(ResolvedInput {
+                    path: current.path,
+                    identity,
+                })
+            })
+            .await
+            .map_err(Into::into);
         }
         let (candidate, expected) =
             match resolve_input(&self.store, &self.root, &key, job, original_path).await? {
@@ -221,6 +416,9 @@ async fn resolve_input(
         .await?;
         if let Some(observed) = observed
             && observed.identity == expected.identity
+            && expected
+                .birth
+                .is_none_or(|birth| observed.birth == Some(birth))
         {
             return Ok(InputLocation::Resolved(ResolvedInput {
                 path,
@@ -333,27 +531,26 @@ mod tests {
         let missing = "missing.wav";
         fs::write(root.join(first), b"original audio")?;
         let old = filesystem::observe_identity(root, first)?;
-        let mut consumer = queued(JobKind::Rename, String::new())?;
-        consumer.selection = Some(TagSelection::Paths {
-            paths: vec![first.into(), missing.into()],
-        });
+        let consumer = queued(JobKind::Rename, String::new())?;
+        store.create_scoped(&consumer, &key).await?;
         store
-            .create_scoped_with_file_identities(
-                &consumer,
-                &key,
+            .freeze_file_inputs(
+                &consumer.id,
                 &[(first.into(), Some(old.clone())), (missing.into(), None)],
             )
             .await?;
+        store.seal_job_inputs(&consumer.id).await?;
         let writer = queued(JobKind::Rename, String::new())?;
         store.create_scoped(&writer, &key).await?;
         fs::rename(root.join(first), root.join(second))?;
         store
-            .complete_intent_observed_move_from(
+            .complete_inventory_move(
                 &writer.id,
                 &updated(first, second),
+                (first, &old.identity),
                 None,
-                first,
-                &old.identity,
+                None,
+                false,
             )
             .await?;
 
@@ -379,12 +576,13 @@ mod tests {
             .save_intent(&writer.id, second, "separate input")
             .await?;
         store
-            .complete_intent_observed_move_from(
+            .complete_inventory_move(
                 &writer.id,
                 &updated(first, last),
+                (second, &replacement.identity),
                 None,
-                second,
-                &replacement.identity,
+                None,
+                false,
             )
             .await?;
         assert_eq!(store.file_intent(&writer.id, first).await?, None);

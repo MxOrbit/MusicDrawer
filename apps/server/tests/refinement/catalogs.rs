@@ -83,14 +83,21 @@ async fn select_release(
     let uri = format!("/api/refinement/releases/{catalog}/{}", releases[0].id);
     let (status, body) = fixture.json("GET", &uri, Value::Null).await?;
     ensure!(status == StatusCode::OK, "catalog detail: {status} {body}");
+    let revision = body["revision"].clone();
     let detail: ReleaseDetail = serde_json::from_value(body)?;
     assert_eq!(detail.release, releases[0]);
     assert_eq!(detail.tracks.len(), 1);
     let tags = &detail.tracks[0];
     assert_tags(tags, position);
-    let previous = fixture.file(SECOND).await?;
+    fixture.scan().await?;
+    let file_id = fixture.file_id(SECOND).await?;
     let (job, rows) = fixture
-        .submit(json!([{"path":SECOND, "revision":previous.revision, "set":tags}]))
+        .submit(json!({
+            "kind":"release","file_ids":[file_id],
+            "release":{"source":catalog,"id":id,"revision":revision},
+            "matches":[{"file_id":file_id,"track_index":0}],
+            "scope":"matched","fields":["album","album_artist","date","title","artist","disc","track"]
+        }))
         .await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
@@ -137,7 +144,8 @@ async fn run_source(fixture: &Fixture, catalog: &str) -> Result<Job> {
         accepted.origin,
         Some(JobOrigin {
             source_id: source_id.into(),
-            trigger: Trigger::Manual
+            trigger: Trigger::Manual,
+            batch_id: None,
         })
     );
     let uri = format!("/api/jobs/{}", accepted.id);

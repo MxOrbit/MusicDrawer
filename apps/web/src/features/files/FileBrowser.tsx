@@ -1,0 +1,413 @@
+import { Alert, Button, Chip, Group, Loader, Text } from '@mantine/core';
+import {
+  IconArchive,
+  IconArrowsShuffle,
+  IconBox,
+  IconClipboardCopy,
+  IconCopy,
+  IconDiscountCheck,
+  IconEdit,
+  IconFolderPlus,
+  IconTag,
+  IconX,
+} from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router';
+import { useApi } from '../../api/ApiProvider';
+import type { ListQuery } from '../../api/query';
+import type { Job, JobKind } from '../../api/types';
+import { useViewState, useViewStore } from '../console/viewStore';
+import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
+import { useShell } from '../shell/ShellContext';
+import { useCopyPaths } from './copy';
+import { FileList } from './FileList';
+import { FilterBar } from './FilterBar';
+import classes from './FileBrowser.module.css';
+import { isSelectable, isTombstone, listQuery, type ListRow } from './model';
+import { jobFileKeys, libraryKeys, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
+import { useSelection } from './selection';
+import { SelectionBar, type BarAction } from './SelectionBar';
+import type { ActionScope } from './ScopeSummary';
+
+export interface FileBrowserProps {
+  /** Key of the view store entry that keeps this list's filters, selection and scroll. */
+  view: string;
+  source: FileSource;
+  /** Library only. The folder whose files the list shows. */
+  directory?: string;
+  /** The job whose results the list shows. Present for the job variant. */
+  job?: Job;
+  /** The outcome filter control of a job, placed next to the tag filters. */
+  outcomeControl?: ReactNode;
+  /** Shown when nothing matches because the list has no files at all. */
+  emptyState: ReactNode;
+  /** Rendered between the filter bar and the list, such as the "Tag N files missing tags" shortcut of a job. */
+  summary?: ReactNode;
+  searchLabel: string;
+}
+
+/**
+ * The list both the library and a job use. It owns paging, filtering and selecting. It never opens a
+ * dialog. What the user wants to see or do goes to the inspector as a request.
+ */
+export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, summary, searchLabel }: FileBrowserProps) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const store = useViewStore();
+  const [state, update] = useViewState(view);
+  const selection = useSelection(view);
+  const { open, close, request, lastStarted } = useShell();
+  const [params, setParams] = useSearchParams();
+  const variant = source.kind === 'job' ? 'job' : 'console';
+
+  const query: ListQuery = useMemo(() => listQuery(state, directory), [state, directory]);
+  const listing = useListRows(source, query);
+  const review = useSelectionReview(source, query, selection.ids);
+  const selectedOnly = state.selectedOnly;
+  const selectedRows = useSelectedRows(selection.ids, selectedOnly && selection.ids.length > 0);
+
+  const rows = selectedOnly ? selectedRows.rows : listing.rows;
+  const [selecting, setSelecting] = useState(false);
+  // One line of feedback for the latest action. A new action replaces what the previous one said.
+  const [message, setMessage] = useState('');
+  const { copy, dialog: copyDialog } = useCopyPaths(setMessage);
+  const controller = useRef<AbortController | null>(null);
+  const lastToggled = useRef<string | null>(null);
+  const jobKind: JobKind | null = job?.kind ?? null;
+
+  useEffect(() => () => controller.current?.abort(), []);
+
+  const selectableRows = useMemo(() => rows.filter(isSelectable), [rows]);
+  const selectedLoadedCount = useMemo(
+    () => selectableRows.filter((row) => selection.selected.has(row.fileId ?? '')).length,
+    [selectableRows, selection.selected],
+  );
+
+  const matching = review.data?.matching ?? null;
+  const hidden = review.data?.hidden ?? 0;
+  const unavailableIds = review.data?.unavailable_ids ?? [];
+  const unavailable = review.data?.unavailable ?? 0;
+  const filtersActive = state.search.trim() !== '' || state.conditions.length > 0;
+  const scroll = useMemo(
+    () => ({ initial: store.readScroll(view), onChange: (offset: number) => store.writeScroll(view, offset) }),
+    [store, view],
+  );
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: source.kind === 'library' ? libraryKeys.all : jobFileKeys.all(source.jobId) });
+  };
+
+  const openRow = (row: ListRow) => {
+    setParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.set('file', row.key);
+      return next;
+    }, { replace: request?.mode === 'file' || request?.mode === 'record' });
+    open(requestForRow(row, source, jobKind));
+  };
+
+  const fileParam = params.get('file');
+  const fileLike = (candidate: InspectorRequest | null) => candidate?.mode === 'file' || candidate?.mode === 'record';
+
+  // An address with `?file=` opens that row once its list has loaded, once for each value of the address.
+  const reopened = useRef<string | null>(null);
+  useEffect(() => {
+    if (fileParam === null) {
+      reopened.current = null;
+      return;
+    }
+    if (request !== null || reopened.current === fileParam) return;
+    const row = rows.find((candidate) => candidate.key === fileParam)
+      ?? (source.kind === 'library' ? { key: fileParam, fileId: fileParam, current: null, result: null } : undefined);
+    if (row !== undefined) {
+      reopened.current = fileParam;
+      open(requestForRow(row, source, jobKind));
+    }
+    // The panel is reopened by the address, so only the address and the loaded rows matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileParam, rows.length]);
+
+  // The browser's Back button removes `?file=`, which closes the panel the address had opened.
+  const hadFileParam = useRef(false);
+  useEffect(() => {
+    if (hadFileParam.current && fileParam === null && fileLike(request)) {
+      close();
+    }
+    hadFileParam.current = fileParam !== null;
+  }, [fileParam, request, close]);
+
+  // Closing the panel, or replacing it with something else, takes `?file=` out of the address. An
+  // address that has not opened its panel yet is left alone.
+  const hadFilePanel = useRef(false);
+  useEffect(() => {
+    const showing = fileLike(request);
+    if (hadFilePanel.current && !showing && fileParam !== null) {
+      setParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete('file');
+        return next;
+      }, { replace: true });
+    }
+    hadFilePanel.current = showing;
+    // Only a change of the panel matters here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request]);
+
+  function toggle(key: string, shiftKey: boolean) {
+    const row = rows.find((candidate) => candidate.key === key);
+    if (row === undefined || row.fileId === null || !isSelectable(row)) return;
+    const anchor = shiftKey ? rows.findIndex((candidate) => candidate.key === lastToggled.current) : -1;
+    lastToggled.current = key;
+    if (anchor !== -1) {
+      const index = rows.indexOf(row);
+      const [from, to] = anchor < index ? [anchor, index] : [index, anchor];
+      selection.add(rows.slice(from, to + 1).filter(isSelectable).map((candidate) => candidate.fileId as string));
+    } else {
+      selection.toggle(row.fileId);
+    }
+  }
+
+  function extend(fromKey: string, toKey: string) {
+    const from = rows.findIndex((candidate) => candidate.key === fromKey);
+    const to = rows.findIndex((candidate) => candidate.key === toKey);
+    if (from === -1 || to === -1) return;
+    const [start, end] = from < to ? [from, to] : [to, from];
+    selection.add(rows.slice(start, end + 1).filter(isSelectable).map((candidate) => candidate.fileId as string));
+  }
+
+  // While the inspector shows a file, moving through the list moves the inspector with it.
+  function follow(row: ListRow) {
+    if (request?.mode === 'file' || request?.mode === 'record') {
+      setParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.set('file', row.key);
+        return next;
+      }, { replace: true });
+      open(requestForRow(row, source, jobKind));
+    }
+  }
+
+  function toggleLoaded() {
+    const ids = selectableRows.map((row) => row.fileId as string);
+    if (selectedLoadedCount === selectableRows.length) selection.remove(ids);
+    else selection.add(ids);
+  }
+
+  async function selectAllMatching() {
+    controller.current?.abort();
+    const own = new AbortController();
+    controller.current = own;
+    setSelecting(true);
+    setMessage('');
+    try {
+      const snapshot = source.kind === 'library'
+        ? await api.selectLibraryFiles(query, undefined, own.signal)
+        : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
+      if (!own.signal.aborted) {
+        selection.add(snapshot.ids);
+        setMessage(t('selection.selected', { count: snapshot.ids.length }));
+      }
+    } catch {
+      if (!own.signal.aborted) setMessage(t('selection.failed'));
+    } finally {
+      if (controller.current === own) {
+        controller.current = null;
+        setSelecting(false);
+      }
+    }
+  }
+
+  function cancelSelecting() {
+    controller.current?.abort();
+    controller.current = null;
+    setSelecting(false);
+  }
+
+  /** The IDs and counts frozen for the panel that opens now. Unavailable files are left out. */
+  function actionScope(): ActionScope {
+    const gone = new Set(unavailableIds);
+    return { ids: selection.ids.filter((id) => !gone.has(id)), hidden, unavailable };
+  }
+
+  const openAction = (kind: JobKind) => {
+    const target: ActionTarget = { kind: 'files', scope: actionScope() };
+    open({ mode: 'action', kind, target });
+  };
+
+  async function copySelectedPaths() {
+    if (selection.ids.length === 0) return;
+    setMessage('');
+    const gone = new Set(unavailableIds);
+    try {
+      const records = await api.lookupFiles(selection.ids.filter((id) => !gone.has(id)));
+      await copy(records.map((record) => record.path).sort((left, right) => left.localeCompare(right)));
+    } catch {
+      setMessage(t('selection.failed'));
+    }
+  }
+
+  const files = selection.ids.length;
+  const busy = selecting;
+  const editorScope = { hidden, unavailable };
+  const actions: BarAction[] = [
+    {
+      id: 'edit',
+      label: files === 1 ? t('selection.editTags') : t('selection.editTagsMany'),
+      icon: IconEdit,
+      primary: true,
+      pinned: true,
+      disabled: busy,
+      run: () => {
+        const id = selection.ids[0];
+        if (files === 1 && id !== undefined) open({ mode: 'file', fileId: id, rowKey: id });
+        else open({ mode: 'editor', request: { mode: 'bulk', fileIds: selection.ids }, scope: editorScope });
+      },
+    },
+    { id: 'release', label: t('selection.matchRelease'), icon: IconDiscountCheck, disabled: busy, run: () => open({ mode: 'editor', request: { mode: 'release', fileIds: selection.ids }, scope: editorScope }) },
+    { id: 'tag', label: t('selection.tagFromSources'), icon: IconTag, disabled: busy, run: () => openAction('tag') },
+    {
+      id: 'organize',
+      label: t('selection.organize'),
+      icon: IconFolderPlus,
+      disabled: busy,
+      menu: [
+        { id: 'rename', label: t('jobKind.rename'), icon: IconArrowsShuffle, run: () => openAction('rename') },
+        { id: 'archive', label: t('jobKind.archive_tracks'), icon: IconArchive, run: () => openAction('archive_tracks') },
+        { id: 'group', label: t('jobKind.group_albums'), icon: IconFolderPlus, run: () => openAction('group_albums') },
+        { id: 'archiveAlbums', label: t('jobKind.archive_albums'), icon: IconBox, run: () => openAction('archive_albums') },
+      ],
+    },
+    { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => openAction('find_duplicates') },
+    { id: 'copy', label: t('selection.copyPaths'), icon: IconClipboardCopy, disabled: busy, run: () => void copySelectedPaths() },
+    { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, disabled: busy, run: () => { selection.clear(); setMessage(''); update({ selectedOnly: false }); } },
+  ];
+
+  const initialLoad = listing.isPending && !selectedOnly;
+  const emptyList = rows.length === 0 && !initialLoad && !listing.isError && !listing.isPlaceholderData;
+  const active = job !== undefined && (job.status === 'queued' || job.status === 'running' || job.status === 'waiting_for_writes');
+
+  return (
+    <section className={classes.panel} aria-label={t('fileList.label')}>
+      <div className={classes.toolbar}>
+        <FilterBar
+          search={state.search}
+          onSearch={(search) => update({ search })}
+          conditions={state.conditions}
+          onConditions={(conditions) => update({ conditions })}
+          conditionSource={variant === 'job' ? t('fileList.current') : undefined}
+          trailing={outcomeControl}
+          searchLabel={searchLabel}
+          onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
+          extraChips={files > 0 ? (
+            <Chip checked={selectedOnly} onChange={(checked) => update({ selectedOnly: checked })} size="xs" variant="light">
+              {t('filters.selectedOnly')}
+            </Chip>
+          ) : null}
+        />
+      </div>
+      <div className={classes.body}>
+        {summary}
+        <div className={classes.loadLine}>
+          {selecting ? (
+            <>
+              <Loader size="xs" />
+              <Text size="sm" role="status">{t('selection.loadingMatching', { total: matching ?? 0 })}</Text>
+              <Button size="compact-sm" variant="subtle" onClick={cancelSelecting}>{t('selection.cancel')}</Button>
+            </>
+          ) : (
+            <>
+              <Text size="sm" c="dimmed" role="status">
+                {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
+              </Text>
+              {matching !== null && matching > 0 && !selectedOnly && selection.ids.length < matching && selectedLoadedCount > 0 ? (
+                <>
+                  <Text size="sm" c="dimmed">{t('fileList.loadedSelected', { count: selectedLoadedCount })}</Text>
+                  <Button
+                    size="compact-sm"
+                    variant="subtle"
+                    styles={{ root: { height: 'auto', paddingBlock: 4 }, label: { whiteSpace: 'normal', textAlign: 'start' } }}
+                    onClick={() => void selectAllMatching()}
+                  >
+                    {t('fileList.selectAllSelectable', { total: matching })}
+                  </Button>
+                </>
+              ) : null}
+              {message ? <Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text> : null}
+            </>
+          )}
+          {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
+        </div>
+
+        {listing.isError ? (
+          <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{t('files.loadFailed')}</Text>
+              <Button size="compact-sm" variant="default" onClick={refresh}>{t('files.retry')}</Button>
+            </Group>
+          </Alert>
+        ) : null}
+
+        {emptyList ? (
+          filtersActive || selectedOnly ? (
+            <div className={classes.empty}>
+              <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : t('fileList.noMatches')}</Text>
+              <div className={classes.emptyActions}>
+                <Button variant="default" onClick={() => update({ search: '', conditions: [], selectedOnly: false })}>{t('filters.clear')}</Button>
+              </div>
+            </div>
+          ) : (
+            emptyState
+          )
+        ) : (
+          <FileList
+            variant={variant}
+            kind={job?.kind}
+            rows={rows}
+            selected={selection.selected}
+            selectableCount={selectableRows.length}
+            selectedLoadedCount={selectedLoadedCount}
+            onToggle={toggle}
+            onExtend={extend}
+            onActivate={follow}
+            onToggleLoaded={toggleLoaded}
+            onView={openRow}
+            onCopyPath={(path) => {
+              setMessage('');
+              void copy([path]);
+            }}
+            ready={!initialLoad}
+            stale={listing.isPlaceholderData}
+            hasNextPage={selectedOnly ? false : (listing.hasNextPage ?? false)}
+            isFetchingNextPage={listing.isFetchingNextPage}
+            fetchNextPage={() => void listing.fetchNextPage()}
+            scroll={scroll}
+          />
+        )}
+      </div>
+
+      {files > 0 ? (
+        <SelectionBar
+          count={files}
+          hidden={hidden}
+          unavailable={unavailable}
+          actions={actions}
+          started={lastStarted}
+          onViewStarted={(started) => open({ mode: 'job', jobId: started.id })}
+          onShowHidden={() => update({ selectedOnly: true })}
+          onRemoveUnavailable={() => selection.remove(unavailableIds)}
+        />
+      ) : null}
+      {copyDialog}
+    </section>
+  );
+}
+
+function requestForRow(row: ListRow, source: FileSource, jobKind: JobKind | null): InspectorRequest {
+  if (source.kind === 'job' && (isTombstone(row) || row.fileId === null)) {
+    return { mode: 'record', rowKey: row.key, jobId: source.jobId, row, jobKind: jobKind ?? undefined };
+  }
+  return { mode: 'file', fileId: row.fileId ?? row.key, rowKey: row.key, row, jobKind: jobKind ?? undefined };
+}

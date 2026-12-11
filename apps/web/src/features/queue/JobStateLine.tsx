@@ -1,0 +1,35 @@
+import { Text } from '@mantine/core';
+import { useTranslation } from 'react-i18next';
+import { isJobActive, type Job } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { useNow } from './useNow';
+import { JobProgress } from '../jobs/JobRunStatus';
+
+/** Says in words what a job is doing, such as a watched folder that is still collecting changes. */
+export function JobStateLine({ job, compact = false }: { job: Job; compact?: boolean }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const collecting = job.status === 'waiting_for_writes';
+  const now = useNow(collecting);
+
+  if (collecting) {
+    const batch = job.watch_batch;
+    return (
+      <Text size={compact ? 'xs' : 'sm'} c="dimmed" role="status">
+        {batch
+          ? t('jobState.collecting', { count: batch.file_count, when: format.relativeTime(batch.last_event_at, now) })
+          : t('jobState.collectingNoFiles')}
+      </Text>
+    );
+  }
+  if (isJobActive(job)) {
+    return <JobProgress job={job} compact={compact} />;
+  }
+  if (job.status === 'cancelled') {
+    return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{job.can_resume ? t('jobState.cancelledResumable') : t('jobState.cancelledKept')}</Text>;
+  }
+  if (job.status === 'interrupted') {
+    return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('jobState.interrupted')}</Text>;
+  }
+  return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('detail.processedSoFar', { count: job.updated + job.unchanged + job.skipped + job.failed })}</Text>;
+}

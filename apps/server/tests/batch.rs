@@ -14,8 +14,8 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
-        media::Media,
+        inventory::JobFile,
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger},
     },
     http::router,
     infrastructure::{audio, filesystem, providers::Providers, storage::Store},
@@ -98,6 +98,46 @@ async fn submit_job(app: &Router, body: Value) -> Result<Job> {
     finish(app, &job.id).await
 }
 
+async fn library_ids(app: &Router, filter: Value) -> Result<Vec<String>> {
+    let (status, value) = request(app, "POST", "/api/library/selection", filter).await?;
+    ensure!(status == StatusCode::OK, "library selection: {value}");
+    Ok(serde_json::from_value(value["ids"].clone())?)
+}
+
+async fn running_with_frozen_input(root: &Path, url: &str, job: &Job, path: &str) -> Result<Store> {
+    let (key, ids) = tokio::task::spawn_blocking({
+        let root = root.to_owned();
+        let url = url.to_owned();
+        let path = path.to_owned();
+        move || {
+            // Stop discovery's worker before inserting the job that simulates
+            // an already-running task at the point of process loss.
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    let store = Store::connect(&url).await?;
+                    let app = router(
+                        Application::start(root.clone(), store.clone(), Providers::new()?),
+                        root.join("web"),
+                    );
+                    let scan = submit_job(&app, json!({"kind":"scan"})).await?;
+                    let ids = library_ids(&app, json!({"q":path})).await?;
+                    ensure!(ids.len() == 1, "expected a single frozen input for {path}");
+                    let key = store
+                        .root_key(&scan.id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("scan job missing a root scope"))?;
+                    Ok::<_, anyhow::Error>((key, ids))
+                })
+        }
+    })
+    .await??;
+    let store = Store::connect(url).await?;
+    store.create_inventory_job(job, &key, &ids).await?;
+    Ok(store)
+}
+
 #[tokio::test]
 async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -154,8 +194,14 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         Value::Null,
     )
     .await?;
-    let items: Vec<JobItem> = serde_json::from_value(items)?;
-    let row = |path| items.iter().find(|item| item.path == path).unwrap();
+    let items: Vec<JobFile> = serde_json::from_value(items)?;
+    let row = |path| {
+        &items
+            .iter()
+            .find(|item| item.result.path == path)
+            .unwrap()
+            .result
+    };
     assert_eq!(
         row("Inbox/loose.wav").actual_path,
         "Inbox/Library/Artist/loose.wav"
@@ -198,14 +244,20 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     )
     .await?;
     assert_eq!(rows.as_array().unwrap().len(), 1);
-    assert_eq!(rows[0]["path"], "Inbox/unknown.wav");
+    assert_eq!(rows[0]["result"]["path"], "Inbox/unknown.wav");
 
+    write_wav(&root.join("outside.wav"), Some("Outside"))?;
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    let album_ids = library_ids(&app, json!({"q":"Inbox/album.wav"})).await?;
+    assert_eq!(album_ids.len(), 1);
+    let outside_ids = library_ids(&app, json!({"q":"outside.wav"})).await?;
+    assert_eq!(outside_ids.len(), 1);
     // This lyric is shared with an unselected sibling. Its bytes must not
     // appear on the moved track's result when the LRC stays in the inbox.
     fs::write(inbox.join("album.mp3"), b"unselected sibling")?;
     fs::write(inbox.join("album.lrc"), b"shared lyrics")?;
     let explicit = json!({"kind":"archive_tracks", "directory":"Inbox",
-        "selection":{"mode":"paths","paths":["Inbox/album.wav"]},
+        "selection":{"mode":"files","ids":album_ids},
         "archive":{"destination":"Inbox/Library","directory_template":"{artist}/{album}",
             "filename_template":"{title}", "include_album_tracks":true}});
     let selected = submit_job(&app, explicit).await?;
@@ -236,15 +288,14 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         Value::Null,
     )
     .await?;
-    assert_eq!(rows[0]["media"]["title"], "Track One");
-    assert!(rows[0]["media"]["lyrics_bytes"].is_null());
+    assert_eq!(rows[0]["current"]["media"]["title"], "Track One");
+    assert!(rows[0]["current"]["media"]["lyrics_bytes"].is_null());
     for body in [
         json!({"kind":"archive_tracks"}),
         json!({"kind":"archive_tracks","archive":{"destination":"not-present"}}),
         json!({"kind":"archive_tracks","archive":{"destination":"../"}}),
         json!({"kind":"archive_tracks","archive":{"destination":"","directory_template":"{bad}"}}),
         json!({"kind":"archive_tracks","archive":{"destination":""},"selection":missing}),
-        json!({"kind":"archive_tracks","directory":"Inbox","archive":{"destination":""},"selection":{"mode":"paths","paths":["outside.wav"]}}),
         json!({"kind":"tag","archive":{"destination":""}}),
     ] {
         assert_eq!(
@@ -252,6 +303,18 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
             StatusCode::BAD_REQUEST
         );
     }
+    let (status, error) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({
+            "kind":"archive_tracks","directory":"Inbox","archive":{"destination":""},
+            "selection":{"mode":"files","ids":outside_ids}
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "selection_changed");
     Ok(())
 }
 
@@ -318,10 +381,10 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     assert!(!inbox.join("01.wav").exists());
     let path = format!("/api/jobs/{}/items?reason=missing_tags", rename.id);
     let (_, value) = request(&app, "GET", &path, Value::Null).await?;
-    let rows: Vec<JobItem> = serde_json::from_value(value)?;
+    let rows: Vec<JobFile> = serde_json::from_value(value)?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].actual_path, "Inbox/02.wav");
-    assert!(rows[0].missing.contains(&"title".into()));
+    assert_eq!(rows[0].result.actual_path, "Inbox/02.wav");
+    assert!(rows[0].result.missing.contains(&"title".into()));
     let scan = submit(&app, "scan").await?;
     assert_eq!(scan.status, JobStatus::Completed);
     assert_eq!((scan.unchanged, scan.failed), (3, 1));
@@ -343,6 +406,10 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
     let job = Job {
         id: "interrupted".into(),
         kind: JobKind::Rename,
+        trigger: JobTrigger::Manual,
+        watch_batch: None,
+        can_resume: false,
+        revision: 0,
         directory: String::new(),
         options: Default::default(),
         tagging: Default::default(),
@@ -361,8 +428,7 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
         missing_tags: 0,
         reason: None,
     };
-    let store = Store::connect(&url).await?;
-    store.create(&job).await?;
+    let store = running_with_frozen_input(&root, &url, &job, "track.wav").await?;
     let (tags, identity) = audio::read_with_identity(&root, "track.wav")?;
     let filesystem::Decision::Move(intent) =
         filesystem::prepare_checked(&root, "track.wav", &tags, &job.options, &identity)?
@@ -422,6 +488,10 @@ async fn interrupted_archive_recovers_the_lyrics_and_counts_the_move_once() -> R
     let job = Job {
         id: "archive-recovery".into(),
         kind: JobKind::ArchiveTracks,
+        trigger: JobTrigger::Manual,
+        watch_batch: None,
+        can_resume: false,
+        revision: 0,
         directory: String::new(),
         options: Default::default(),
         tagging: Default::default(),
@@ -440,8 +510,7 @@ async fn interrupted_archive_recovers_the_lyrics_and_counts_the_move_once() -> R
         missing_tags: 0,
         reason: None,
     };
-    let store = Store::connect(&url).await?;
-    store.create(&job).await?;
+    let store = running_with_frozen_input(&root, &url, &job, "loose.wav").await?;
     store
         .save_intent(&job.id, "loose.wav", &serde_json::to_string(&intent)?)
         .await?;
@@ -495,16 +564,38 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     );
     let source = submit(&app, "rename").await?;
     assert_eq!((source.missing_tags, source.failed), (1, 1));
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    let outside_ids = library_ids(&app, json!({"q":"outside.wav"})).await?;
+    assert_eq!(outside_ids.len(), 1);
     let from_results = json!({"mode":"missing_tags", "job_id":source.id});
     for body in [
         json!({"kind":"scan", "selection":from_results}),
         json!({"kind":"tag", "selection":{"mode":"missing_tags", "job_id":"nonexistent"}}),
-        json!({"kind":"tag", "directory":"Inbox", "selection":{"mode":"paths", "paths":["outside.wav"]}}),
-        json!({"kind":"tag", "selection":{"mode":"paths","paths":["Inbox/../outside.wav"]}}),
+        json!({"kind":"tag", "selection":{"mode":"paths","paths":["outside.wav"]}}),
     ] {
         let (status, _) = request(&app, "POST", "/api/jobs", body).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+    let (status, error) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"tag", "directory":"Inbox/.."}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "directory_unavailable");
+    let (status, error) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({
+            "kind":"tag", "directory":"Inbox", "selection":{"mode":"files", "ids":outside_ids}
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "selection_changed");
     let (status, accepted) = request(
         &app,
         "POST",
@@ -528,16 +619,24 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     )
     .await?;
     assert_eq!(rows.as_array().unwrap().len(), 1);
-    assert_eq!(rows[0]["path"], "Inbox/unknown.wav");
-    assert_eq!(rows[0]["reason"], "insufficient_evidence");
+    assert_eq!(rows[0]["result"]["path"], "Inbox/unknown.wav");
+    assert_eq!(rows[0]["result"]["reason"], "insufficient_evidence");
 
-    let (status, accepted) = request(&app, "POST", "/api/jobs", json!({
-        "kind":"tag", "directory":"Inbox", "selection":{"mode":"paths","paths":["Inbox/broken.mp3","Inbox/unknown.wav"]}
-    })).await?;
+    let input = library_ids(&app, json!({"directory":"Inbox","q":"unknown.wav"})).await?;
+    assert_eq!(input.len(), 1);
+    let (status, accepted) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({
+            "kind":"tag", "directory":"Inbox", "selection":{"mode":"files","ids":input}
+        }),
+    )
+    .await?;
     assert_eq!(status, StatusCode::ACCEPTED);
     let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
     assert_eq!(job.status, JobStatus::Completed);
-    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 1));
+    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
     Ok(())
 }
 
@@ -545,33 +644,18 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
 async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let job = Job {
-        id: "search-results".into(),
-        created_at: 1,
-        kind: JobKind::Rename,
-        directory: "Inbox".into(),
-        options: Default::default(),
-        tagging: Default::default(),
-        selection: None,
-        archive: None,
-        group_albums: None,
-        archive_albums: None,
-        duplicates: None,
-        origin: None,
-        status: JobStatus::Completed,
-        reason: None,
-        updated: 0,
-        unchanged: 0,
-        skipped: 0,
-        failed: 0,
-        missing_tags: 0,
-    };
+    fs::create_dir(root.join("Inbox"))?;
     let store = Store::connect("sqlite::memory:").await?;
-    store.create(&job).await?;
-    for (path, title, reason) in [
-        ("Inbox/a.wav", None, Some("missing_tags")),
-        ("Inbox/b.wav", Some("Narrow 50%_ Night"), None),
-        ("Inbox/c.wav", Some("Narrow 50%_ Day"), Some("missing_tags")),
+    let app = router(
+        Application::start(root.clone(), store.clone(), Providers::new()?),
+        root.join("web"),
+    );
+    let job = submit(&app, "rename").await?;
+    assert_eq!(job.status, JobStatus::Completed);
+    for (path, reason) in [
+        ("Inbox/a.wav", Some("missing_tags")),
+        ("Inbox/b Narrow 50%_ Night.wav", None),
+        ("Inbox/c Narrow 50%_ Day.wav", Some("missing_tags")),
     ] {
         store
             .put_item(
@@ -588,31 +672,24 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
                     missing: Vec::new(),
                     updated_fields: Vec::new(),
                     links: Vec::new(),
-                    media: title.map(|title| Media {
-                        title: Some(title.into()),
-                        ..Default::default()
-                    }),
+                    media: None,
                 },
             )
             .await?;
     }
-    let app = router(
-        Application::start(root.clone(), store, Providers::new()?),
-        root.join("web"),
-    );
     let items_path = format!("/api/jobs/{}/items", job.id);
 
     let (status, value) = request(
         &app,
         "GET",
-        &format!("{items_path}?q=%20NARROW%2050%25_%20&limit=1&offset=1"),
+        &format!("{items_path}?q=%20NARROW%2050%25_%20&include_unchanged=true&limit=1&offset=1"),
         Value::Null,
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
-    let items: Vec<JobItem> = serde_json::from_value(value)?;
+    let items: Vec<JobFile> = serde_json::from_value(value)?;
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].path, "Inbox/c.wav");
+    assert_eq!(items[0].result.path, "Inbox/c Narrow 50%_ Day.wav");
 
     let (status, value) = request(
         &app,
@@ -622,9 +699,9 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
-    let items: Vec<JobItem> = serde_json::from_value(value)?;
+    let items: Vec<JobFile> = serde_json::from_value(value)?;
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].path, "Inbox/c.wav");
+    assert_eq!(items[0].result.path, "Inbox/c Narrow 50%_ Day.wav");
     Ok(())
 }
 

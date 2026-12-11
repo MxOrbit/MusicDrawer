@@ -11,6 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::{Application, Operation, now_millis, queue, root_key};
 use crate::{
     domain::{
+        inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobStatus},
         media::Media,
     },
@@ -220,20 +221,21 @@ impl Application {
         let paths = self.store.archive_group_paths(&job.id, album).await?;
         let skip =
             |reason: &str| Preparation::Done(paths.iter().map(|p| skipped(p, reason)).collect());
-        let mut claims = None;
+        let mut claims = BTreeMap::new();
+        let mut before = BTreeMap::new();
+        let key = root_key(&self.root)?;
         let mut changed = false;
-        if job.origin.is_some() {
-            let mut versions = BTreeMap::new();
-            for path in &paths {
-                if let Some(id) = self.current_claim(job, path).await? {
-                    versions.insert(path.clone(), id);
-                } else {
-                    changed = true;
-                    break;
-                }
+        for path in &paths {
+            if let Some(input) = self.resolve_job_path(job, path, false).await?
+                && input.path == *path
+            {
+                claims.insert(path.clone(), input.identity);
+                before.insert(path.clone(), self.store.inventory_path(&key, path).await?);
+            } else {
+                changed = true;
             }
-            claims = Some(versions);
         }
+        let mut reads = Vec::new();
         let prepared = if album.is_empty() {
             skip("album_archive_unsafe")
         } else if !Path::new(album).starts_with(&job.directory)
@@ -247,11 +249,15 @@ impl Application {
             let folder = album.to_owned();
             let selected = paths.clone();
             let options = options.clone();
-            match spawn_blocking(move || {
-                plan::plan(&root, &folder, &selected, claims.as_ref(), &options)
+            let (planned, observed) = spawn_blocking(move || {
+                let mut observed = Vec::new();
+                let result =
+                    plan::plan(&root, &folder, &selected, &claims, &options, &mut observed);
+                (result, observed)
             })
-            .await?
-            {
+            .await?;
+            reads = observed;
+            match planned {
                 Ok(plan) => plan,
                 Err(error) => {
                     tracing::warn!(job=%job.id,%album,%error,"album archive inspection failed");
@@ -265,6 +271,27 @@ impl Application {
                 }
             }
         };
+        let mut file_ids = BTreeMap::new();
+        for (path, media, observed) in reads {
+            match self
+                .register_file_read(
+                    &job.id,
+                    &path,
+                    &path,
+                    before.remove(&path).flatten(),
+                    observed,
+                    media,
+                )
+                .await?
+            {
+                Publish::Applied { file_id, .. } => {
+                    file_ids.insert(path, file_id);
+                }
+                Publish::Stale => {
+                    return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
+                }
+            }
+        }
         let items = match prepared {
             Preparation::Done(items) => items,
             Preparation::Move(saved) => {
@@ -298,7 +325,8 @@ impl Application {
             }
         };
         for item in items {
-            self.store.put_item(&job.id, &item).await?;
+            let id = file_ids.get(&item.path).and_then(Option::as_deref);
+            self.store.put_file_item(&job.id, id, &item).await?;
         }
         self.store.finish_archive_group(&job.id, album).await
     }
@@ -322,7 +350,7 @@ impl Application {
         let activity = self.activity.clone();
         let target = saved.intent.target_path().to_owned();
         let intent = saved.intent;
-        let (intent, evidence) = spawn_blocking(move || {
+        let (intent, mut evidence) = spawn_blocking(move || {
             let evidence = intent.activity(&root).ok();
             (intent, evidence)
         })
@@ -339,9 +367,14 @@ impl Application {
             }
             return Err(error);
         }
+        let published_only = job.status.is_terminal();
+        let confirmed_unpublished = evidence.is_some();
+        self.store
+            .mark_archive_inventory_scope(&job.id, album, album, &target)
+            .await?;
         let root = self.root.clone();
         let outcome = spawn_blocking(move || {
-            let outcome = fs::apply(&root, &intent)?;
+            let outcome = fs::apply_observed(&root, &intent, published_only, evidence.as_mut())?;
             if outcome == Outcome::Moved
                 && let Some(evidence) = evidence
             {
@@ -355,7 +388,18 @@ impl Application {
             Ok(Outcome::AtTarget(reason)) => (true, ItemStatus::Failed, Some(reason)),
             Ok(Outcome::AtSource(reason)) => (false, ItemStatus::Skipped, Some(reason)),
             Ok(Outcome::Conflict) => (false, ItemStatus::Failed, Some("album_archive_conflict")),
+            Err(error) if error.is::<filesystem::UnpublishedMove>() => {
+                return self
+                    .store
+                    .clear_archive_inventory_scope(&job.id, album)
+                    .await;
+            }
             Err(error) if error.is::<MoveBusy>() => {
+                if confirmed_unpublished {
+                    self.store
+                        .clear_archive_inventory_scope(&job.id, album)
+                        .await?;
+                }
                 return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             Err(error) => {

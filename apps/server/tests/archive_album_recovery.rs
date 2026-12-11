@@ -20,7 +20,8 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        inventory::{FileResult, JobFile},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
         sources::{JobOrigin, Source, Trigger},
     },
     http::router,
@@ -168,18 +169,19 @@ async fn wait_for<T>(
     .with_context(|| format!("timed out waiting for {description}"))?
 }
 
-async fn job_items(app: &Router, id: &str) -> Result<Vec<JobItem>> {
-    request(
+async fn job_items(app: &Router, id: &str) -> Result<Vec<FileResult>> {
+    let rows: Vec<JobFile> = request(
         app,
         "GET",
-        &format!("/api/jobs/{id}/items"),
+        &format!("/api/jobs/{id}/items?include_unchanged=true"),
         Value::Null,
         StatusCode::OK,
     )
-    .await
+    .await?;
+    Ok(rows.into_iter().map(|row| row.result).collect())
 }
 
-async fn completed(app: &Router, id: &str) -> Result<(Job, Vec<JobItem>)> {
+async fn completed(app: &Router, id: &str) -> Result<(Job, Vec<FileResult>)> {
     let path = format!("/api/jobs/{id}");
     let job: Job = wait_for("completed job", async || {
         let job: Job = request(app, "GET", &path, Value::Null, StatusCode::OK).await?;
@@ -190,20 +192,25 @@ async fn completed(app: &Router, id: &str) -> Result<(Job, Vec<JobItem>)> {
     Ok((job, job_items(app, id).await?))
 }
 
-async fn source_run(app: &Router, source: &Source, operation: &str) -> Result<(Job, Vec<JobItem>)> {
+async fn source_run(
+    app: &Router,
+    source: &Source,
+    operation: &str,
+) -> Result<(Job, Vec<FileResult>)> {
     let path = format!("/api/sources/{}/{operation}", source.id);
     let queued: Job = request(app, "POST", &path, Value::Null, StatusCode::ACCEPTED).await?;
     assert_eq!(
         queued.origin,
         Some(JobOrigin {
             source_id: source.id.clone(),
-            trigger: Trigger::Manual
+            trigger: Trigger::Manual,
+            batch_id: None,
         })
     );
     completed(app, &queued.id).await
 }
 
-fn assert_updated(job: &Job, items: &[JobItem], expected: &[(&str, &str)]) {
+fn assert_updated(job: &Job, items: &[FileResult], expected: &[(&str, &str)]) {
     assert_eq!(job.kind, JobKind::ArchiveAlbums);
     assert_eq!(
         (job.updated as usize, job.unchanged, job.skipped, job.failed),
@@ -233,8 +240,7 @@ fn restart_acknowledges_directory_rename_and_managed_alias_once() -> Result<()> 
         let app = library.start(&store)?;
         let grouping = submit(&app, json!({
             "kind":"group_albums", "directory":"Inbox",
-            "group_albums":{"destination":"Grouped", "link_other_releases":true, "additional_directory":"Extras"},
-            "selection":{"mode":"paths", "paths":[input]}
+            "group_albums":{"destination":"Grouped", "link_other_releases":true, "additional_directory":"Extras"}
         })).await?;
         let (job, items) = completed(&app, &grouping.id).await?;
         assert_eq!((job.updated, job.failed), (1, 0), "{items:?}");
@@ -552,13 +558,13 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
     )
     .await?;
     let (baseline, rows) = source_run(&app, &source, "scan").await?;
-    assert_eq!((baseline.unchanged, baseline.failed), (2, 0), "{rows:?}");
+    assert_eq!((baseline.updated, baseline.failed), (2, 0), "{rows:?}");
     let _: Source = request(
         &app,
         "PUT",
         &format!("/api/sources/{}", source.id),
         json!({
-            "directory":"Inbox", "watch":true, "grace_seconds":0,
+            "directory":"Inbox", "watch":true, "grace_seconds":0, "watch_quiet_seconds":1,
             "actions":[{"action":archive_action(),"enabled":true,"on_discovery":true}],
         }),
         StatusCode::OK,
@@ -567,15 +573,16 @@ async fn watch_archives_stable_sibling_after_one_track_changes_without_feedback(
     let stable_sibling = fs::read(library.root.join(DISC_TWO))?;
     write_track(&library.root.join(DISC_ONE), "Externally revised one", 1)?;
     let externally_revised = fs::read(library.root.join(DISC_ONE))?;
-    let origin = JobOrigin {
-        source_id: source.id.clone(),
-        trigger: Trigger::Discovery,
-    };
     let watched = wait_for("archive job from the native watch event", async || {
         let jobs: Vec<Job> = request(&app, "GET", "/api/jobs", Value::Null, StatusCode::OK).await?;
-        Ok(jobs
-            .into_iter()
-            .find(|job| job.origin.as_ref() == Some(&origin)))
+        Ok(jobs.into_iter().find(|job| {
+            job.kind == JobKind::ArchiveAlbums
+                && job.origin.as_ref().is_some_and(|origin| {
+                    origin.source_id == source.id
+                        && origin.trigger == Trigger::Discovery
+                        && origin.batch_id.is_some()
+                })
+        }))
     })
     .await?;
     let (job, rows) = completed(&app, &watched.id).await?;

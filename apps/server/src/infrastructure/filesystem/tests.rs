@@ -326,9 +326,13 @@ fn rename_yields_without_moving_audio_or_lyrics_when_directory_is_locked() -> Re
         assert!(apply(&root, &plan).unwrap_err().is::<activity::MoveBusy>());
         assert_eq!(fs::read(root.join("album/old.flac"))?, b"audio");
         assert_eq!(fs::read(root.join("album/old.lrc"))?, b"lyrics");
+        rustix::fs::flock(&locker, rustix::fs::FlockOperation::Unlock)?;
     }
+    assert!(reconcile(&root, &plan).unwrap_err().is::<UnpublishedMove>());
+    assert_eq!(fs::read(root.join("album/old.flac"))?, b"audio");
+    assert_eq!(fs::read(root.join("album/old.lrc"))?, b"lyrics");
     assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(reconcile(&root, &plan)?.status, ItemStatus::Updated);
     Ok(())
 }
 

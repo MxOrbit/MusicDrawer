@@ -3,6 +3,7 @@ mod albums;
 mod archive_albums;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
+mod library_scan;
 mod refinement;
 pub(crate) use refinement::RefinementError;
 mod queue;
@@ -14,7 +15,11 @@ pub(crate) mod viewer;
 
 use crate::{
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, RenameOptions, TagSelection},
+        inventory::{InventoryObservation, ObservationChange, Publish},
+        jobs::{
+            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
+        },
+        media::Media,
         organization::ArchiveOptions,
         tagging::TaggingOptions,
     },
@@ -49,6 +54,7 @@ impl std::error::Error for SourceChanged {}
 pub struct Application {
     pub(crate) root: Arc<PathBuf>,
     pub(crate) store: Store,
+    inventory_root: Option<Arc<str>>,
     wake: Arc<Notify>,
     queue: queue::Queue,
     activity: activity::Activity,
@@ -66,6 +72,7 @@ impl Application {
         providers.use_cooldown_store(store.clone());
         let (reload_sources, reload) = mpsc::channel(8);
         let app = Self {
+            inventory_root: root_key(&root).ok().map(Arc::from),
             root: Arc::new(root),
             telemetry: telemetry::Telemetry::new(store.clone()),
             store,
@@ -82,8 +89,23 @@ impl Application {
         app
     }
 
-    pub(crate) async fn submit(&self, job: Job) -> Result<Job> {
-        self.create_job_with_input_bindings(&job, &root_key(&self.root)?)
+    pub(crate) async fn submit_directory(&self, job: Job) -> Result<Job> {
+        self.store
+            .create_scoped(&job, self.inventory_root_key()?)
+            .await?;
+        self.wake.notify_one();
+        Ok(job)
+    }
+
+    pub(crate) fn inventory_root_key(&self) -> Result<&str> {
+        self.inventory_root
+            .as_deref()
+            .context("music root was unavailable at startup")
+    }
+
+    pub(crate) async fn submit_inventory(&self, job: Job, ids: &[String]) -> Result<Job> {
+        self.store
+            .create_inventory_job(&job, self.inventory_root_key()?, ids)
             .await?;
         self.wake.notify_one();
         Ok(job)
@@ -103,6 +125,9 @@ impl Application {
             .set_status(&job.id, JobStatus::Running, None)
             .await?;
 
+        if job.kind == JobKind::Scan {
+            return self.run_scan(job).boxed().await;
+        }
         self.recover_file_intents(job).boxed().await?;
         if self
             .store
@@ -119,7 +144,9 @@ impl Application {
         if job.kind == JobKind::ArchiveAlbums {
             return self.run_album_archive(job).boxed().await;
         }
-        if job.origin.is_some() && job.selection.is_none() {
+        if job.kind == JobKind::Refine {
+            self.run_refinement(job).boxed().await?;
+        } else if job.origin.is_some() && job.selection.is_none() {
             self.run_source_directory(job).boxed().await?;
         } else if let Some(selection) = &job.selection {
             self.run_selection(job, selection).boxed().await?;
@@ -134,12 +161,27 @@ impl Application {
         {
             return Ok(());
         }
-        if job.kind == JobKind::Scan {
-            self.finish_scan_discovery(job).boxed().await?;
-        }
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await
+    }
+
+    async fn run_scan(&self, job: &Job) -> Result<()> {
+        queue::check_cancelled()?;
+        let candidates = self.watch_scan_paths(job).await?;
+        self.run_library_scan(job, candidates.as_deref())
+            .boxed()
+            .await?;
+        queue::check_cancelled()?;
+        if self
+            .store
+            .snapshot(&job.id)
+            .await?
+            .is_some_and(|row| row.status == JobStatus::Running)
+        {
+            self.finish_scan_discovery(job).boxed().await?;
+        }
+        Ok(())
     }
 
     async fn recover_file_intents(&self, job: &Job) -> Result<()> {
@@ -176,34 +218,11 @@ impl Application {
     }
 
     async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
+        let TagSelection::Paths { paths: selected } = selection;
         self.process_paths(job, |paths| async move {
-            match selection {
-                TagSelection::Paths { paths: selected } => {
-                    for path in selected {
-                        if paths.send(path.clone()).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-                TagSelection::MissingTags { job_id } => {
-                    // The source job is terminal. Its paged results form a stable
-                    // selection even when the browser closes before execution.
-                    let mut offset = 0;
-                    loop {
-                        let page = self
-                            .store
-                            .items(job_id, offset, 256, Some("missing_tags"))
-                            .await?;
-                        if page.is_empty() {
-                            break;
-                        }
-                        offset += u32::try_from(page.len())?;
-                        for item in page {
-                            if paths.send(item.actual_path).await.is_err() {
-                                return Ok(());
-                            }
-                        }
-                    }
+            for path in selected {
+                if paths.send(path.clone()).await.is_err() {
+                    break;
                 }
             }
             Ok(())
@@ -212,44 +231,72 @@ impl Application {
     }
 
     async fn run_directory(&self, job: &Job) -> Result<()> {
-        let (tx, mut rx) = mpsc::channel(48);
-        let root = self.root.clone();
-        let directory = job.directory.clone();
-        let walker = spawn_blocking(move || {
-            discovery::walk(&root, &directory, |entry| tx.blocking_send(entry).is_ok())
-        });
+        if !self.store.job_inputs_sealed(&job.id).await?
+            && !self.freeze_directory_inputs(job).boxed().await?
+        {
+            return Ok(());
+        }
         self.process_paths(job, |paths| async move {
-            while let Some(entry) = rx.recv().await {
+            let mut after = None;
+            loop {
                 queue::check_cancelled()?;
-                match entry {
-                    Ok(path) => {
-                        if paths.send(path).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(path) => {
-                        if !self.store.has_item(&job.id, &path).await? {
-                            let item = JobItem::failed(path, "discovery_failed");
-                            self.store.put_item(&job.id, &item).await?;
-                        }
+                let page = self
+                    .store
+                    .unfinished_job_input_paths(&job.id, after.as_deref(), 256)
+                    .await?;
+                let Some(last) = page.last() else { break };
+                after = Some(last.clone());
+                for path in page {
+                    if paths.send(path).await.is_err() {
+                        return Ok(());
                     }
                 }
             }
             Ok(())
         })
-        .await?;
-        if let Err(error) = walker
-            .await
-            .context("joining directory walk")
-            .and_then(|r| r)
-        {
-            tracing::warn!(job = %job.id, %error, "directory walk failed");
-            return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
-                .await;
+        .await
+    }
+
+    async fn freeze_directory_inputs(&self, job: &Job) -> Result<bool> {
+        let (tx, mut rx) = mpsc::channel(48);
+        let root = self.root.clone();
+        let directory = job.directory.clone();
+        let walk = spawn_blocking(move || {
+            discovery::walk(&root, &directory, |entry| {
+                let entry = entry.map(|path| {
+                    let observed = filesystem::observe_identity(&root, &path).ok();
+                    (path, observed)
+                });
+                tx.blocking_send(entry).is_ok()
+            })
+        });
+        let mut page = Vec::with_capacity(128);
+        while let Some(entry) = queue::interruptible(rx.recv()).await? {
+            match entry {
+                Ok(input) => page.push(input),
+                Err(path) => {
+                    let item = JobItem::failed(path, "discovery_failed");
+                    self.store.put_item(&job.id, &item).await?;
+                }
+            }
+            if page.len() == page.capacity() {
+                self.store.freeze_file_inputs(&job.id, &page).await?;
+                page.clear();
+            }
         }
-        Ok(())
+        if let Err(error) = walk.await.context("joining directory walk").and_then(|r| r) {
+            tracing::warn!(job = %job.id, %error, "directory walk failed");
+            self.store
+                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                .await?;
+            return Ok(false);
+        }
+        if !page.is_empty() {
+            self.store.freeze_file_inputs(&job.id, &page).await?;
+        }
+        queue::check_cancelled()?;
+        self.store.seal_job_inputs(&job.id).await?;
+        Ok(true)
     }
 
     async fn process_new(
@@ -259,14 +306,6 @@ impl Application {
         resolved: relocation::ResolvedInput,
     ) -> Result<()> {
         let relocation::ResolvedInput { path, identity } = resolved;
-        let processed = if job.origin.is_some() || job.selection.is_some() || original != path {
-            self.store.has_source_item(&job.id, &original).await?
-        } else {
-            self.store.has_item(&job.id, &original).await?
-        };
-        if processed {
-            return Ok(());
-        }
         let task = match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
@@ -278,7 +317,7 @@ impl Application {
                     .boxed()
                     .await;
             }
-            JobKind::Scan => Inspect::Scan,
+            JobKind::Scan => anyhow::bail!("library scan requires verified directory coverage"),
             JobKind::Rename => Inspect::Rename(job.options.clone()),
             JobKind::ArchiveTracks => {
                 Inspect::Archive(job.archive.clone().context("archive options missing")?)
@@ -286,18 +325,31 @@ impl Application {
         };
         let root = self.root.clone();
         let source = path.clone();
+        let key = root_key(&root)?;
+        let expected = self.store.inventory_path(&key, &path).await?;
         let track = self.telemetry.track(&job.id, &original);
         let result = track
             .stage(
                 telemetry::Stage::Read,
-                spawn_blocking(move || inspect(&root, source, task, Some(&identity))),
+                spawn_blocking(move || inspect(&root, &source, task, &identity)),
             )
             .await
-            .unwrap_or_else(|error| {
-                tracing::error!(job = %job.id, %path, %error, "inspection worker failed");
-                filesystem::Decision::Done(JobItem::failed(path.clone(), "read_failed"))
-            });
+            .context("joining file inspection")?;
         queue::check_cancelled()?;
+        let (media, observed, result) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(job = %job.id, %path, %error, "could not verify audio tags");
+                return self
+                    .record_unreadable_input(
+                        &job.id,
+                        &original,
+                        expected,
+                        JobItem::failed(path, "read_failed"),
+                    )
+                    .await;
+            }
+        };
         match result {
             filesystem::Decision::Done(mut item) => {
                 if job.kind == JobKind::Rename
@@ -305,12 +357,35 @@ impl Application {
                     && item.reason.as_deref() == Some("missing_tags")
                     && self.source_expects_tag(job, &original).await?
                 {
+                    defer_stale(
+                        self.register_file_read(
+                            &job.id, &original, &path, expected, observed, media,
+                        )
+                        .await?,
+                    )?;
                     return Err(queue::Deferred::waiting_for_tags(item.missing).into());
                 }
                 item.path = original;
-                self.store.put_item(&job.id, &item).await
+                let observation = InventoryObservation {
+                    path,
+                    expected,
+                    change: ObservationChange::Read {
+                        identity: observed.identity,
+                        version: observed.version,
+                        media,
+                    },
+                };
+                defer_stale(
+                    self.store
+                        .record_observation(&key, &job.id, &observation, &item, false)
+                        .await?,
+                )
             }
             filesystem::Decision::Move(intent) => {
+                defer_stale(
+                    self.register_file_read(&job.id, &original, &path, expected, observed, media)
+                        .await?,
+                )?;
                 self.store
                     .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
@@ -409,7 +484,6 @@ impl Operation {
 }
 
 enum Inspect {
-    Scan,
     Rename(RenameOptions),
     Archive(ArchiveOptions),
 }
@@ -434,6 +508,10 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         group_albums: None,
         selection: None,
         origin: None,
+        trigger: JobTrigger::Manual,
+        watch_batch: None,
+        can_resume: false,
+        revision: 0,
         created_at: now_millis()?,
         status: JobStatus::Queued,
         reason: None,
@@ -487,46 +565,37 @@ pub(crate) fn root_key(root: &Path) -> Result<String> {
 
 fn inspect(
     root: &Path,
-    path: String,
+    path: &str,
     task: Inspect,
-    expected: Option<&filesystem::FileIdentity>,
-) -> Decision<Operation> {
-    let (media, identity) = match audio::read_with_identity(root, &path) {
-        Ok(media) => media,
-        Err(error) => {
-            tracing::warn!(%path, %error, "could not read audio");
-            return filesystem::Decision::Done(JobItem::failed(path, "read_failed"));
-        }
-    };
-    if expected.is_some_and(|id| *id != identity) {
-        return Decision::Done(changed_input(path));
-    }
+    identity: &filesystem::FileIdentity,
+) -> Result<(Media, discovery::FileObservation, Decision<Operation>)> {
+    let (media, observation) = relocation::verified_read(root, path, identity, || {
+        let (media, opened) = audio::read_with_identity(root, path)?;
+        anyhow::ensure!(opened == *identity, "audio identity changed");
+        Ok(media)
+    })?;
     let (planned, failure) = match task {
-        Inspect::Scan => {
-            return Decision::Done(JobItem {
-                actual_path: path.clone(),
-                path,
-                status: ItemStatus::Unchanged,
-                reason: None,
-                missing: Vec::new(),
-                updated_fields: Vec::new(),
-                links: Vec::new(),
-                media: Some(media),
-            });
-        }
         Inspect::Rename(options) => (
-            filesystem::prepare_checked(root, &path, &media, &options, &identity)
+            filesystem::prepare_checked(root, path, &media, &options, identity)
                 .map(|plan| plan.map_move(Operation::Rename)),
             "rename_failed",
         ),
         Inspect::Archive(options) => (
-            archive::prepare(root, &path, &media, &options, &identity)
+            archive::prepare(root, path, &media, &options, identity)
                 .map(|plan| plan.map_move(Operation::Archive)),
             "archive_failed",
         ),
     };
-    planned.unwrap_or_else(|error| {
+    let plan = planned.unwrap_or_else(|error| {
         tracing::warn!(%path, %failure, %error, "could not prepare file operation");
-        Decision::Done(JobItem::failed(path, failure))
-    })
+        Decision::Done(JobItem::failed(path.to_owned(), failure))
+    });
+    Ok((media, observation, plan))
+}
+
+fn defer_stale(publication: Publish) -> Result<()> {
+    if publication == Publish::Stale {
+        return Err(queue::Deferred::new("file_busy", std::time::Duration::from_secs(1)).into());
+    }
+    Ok(())
 }

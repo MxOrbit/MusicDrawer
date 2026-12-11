@@ -30,6 +30,7 @@ pub(super) struct Queue {
     scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
     active_files: Arc<Semaphore>,
+    ready: Arc<watch::Sender<bool>>,
 }
 
 impl Default for Queue {
@@ -39,6 +40,7 @@ impl Default for Queue {
             scopes: Default::default(),
             scope_changed: Default::default(),
             active_files: Arc::new(Semaphore::new(12)),
+            ready: Arc::new(watch::Sender::new(false)),
         }
     }
 }
@@ -74,6 +76,10 @@ impl Drop for Lease {
 }
 
 impl Queue {
+    pub(super) async fn wait_ready(&self) {
+        let _ = self.ready.subscribe().wait_for(|ready| *ready).await;
+    }
+
     pub(super) async fn wait_reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
         loop {
             let notified = self.scope_changed.notified();
@@ -258,6 +264,48 @@ impl Application {
         Ok(accepted)
     }
 
+    pub(crate) async fn resume_job(&self, id: &str) -> Result<Option<Job>> {
+        if !self.store.resume(id, &super::root_key(&self.root)?).await? {
+            return Ok(None);
+        }
+        let job = self.store.snapshot(id).await?;
+        self.wake.notify_one();
+        Ok(job)
+    }
+
+    pub fn spawn_history_cleanup(&self, retention_days: u64) {
+        const DAY_MS: u64 = 86_400_000;
+        const PAGE: u32 = 128;
+        let app = self.clone();
+        tokio::spawn(async move {
+            app.queue.wait_ready().await;
+            let period = Duration::from_secs(3600);
+            let mut interval = tokio::time::interval(period);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let keep = i64::try_from(retention_days.saturating_mul(DAY_MS)).unwrap_or(i64::MAX);
+            loop {
+                interval.tick().await;
+                let cutoff = jiff::Timestamp::now().as_millisecond().saturating_sub(keep);
+                loop {
+                    match app.prune_history(cutoff, PAGE).await {
+                        Ok(true) => tokio::task::yield_now().await,
+                        Ok(false) => break,
+                        Err(error) => {
+                            tracing::warn!(%error, "could not clean up task history");
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    async fn prune_history(&self, cutoff: i64, limit: u32) -> Result<bool> {
+        let jobs = self.store.prune_job_history(cutoff, limit).await?;
+        let files = self.store.prune_inventory(limit).await?;
+        Ok(jobs == u64::from(limit) || files == u64::from(limit) || jobs > 0)
+    }
+
     pub(super) async fn work(self) {
         // Reconcile previously persisted changes before dispatching newly queued runs.
         // Unavailable files retain their own checkpoint for the normal retry loop.
@@ -270,6 +318,7 @@ impl Application {
                 }
             }
         }
+        self.queue.ready.send_replace(true);
         let mut active = HashSet::new();
         let mut tasks = HashMap::new();
         let mut workers = JoinSet::new();
@@ -355,6 +404,9 @@ impl Application {
 
     async fn recover_startup(&self) -> Result<()> {
         let root = super::root_key(&self.root)?;
+        // Classify cancelled and unsafe-to-resume work before replaying any
+        // plans. Their repair pass only reconciles already-started publication.
+        self.store.recover_queue(&root, now_millis()?).await?;
         for id in self.store.pending_ids().await? {
             let Some(job) = self.store.snapshot(&id).await? else {
                 continue;
@@ -378,9 +430,43 @@ impl Application {
     }
 
     async fn repair_pending(&self) -> Result<()> {
+        self.repair_terminal_files().await?;
         self.repair_album_links().await?;
         self.repair_archived_albums().await?;
         self.repair_duplicate_actions().await?;
+        Ok(())
+    }
+
+    async fn repair_terminal_files(&self) -> Result<()> {
+        let root = super::root_key(&self.root)?;
+        let mut after = None::<(String, String)>;
+        while let Some((id, path, payload)) = self
+            .store
+            .next_terminal_file_repair(
+                &root,
+                after
+                    .as_ref()
+                    .map(|(id, path)| (id.as_str(), path.as_str())),
+            )
+            .await?
+        {
+            after = Some((id.clone(), path.clone()));
+            let Some(job) = self
+                .store
+                .snapshot(&id)
+                .await?
+                .filter(|job| job.status.is_terminal())
+            else {
+                continue;
+            };
+            if let Err(error) = self
+                .reconcile_terminal_file_intent(&job, path.clone(), &payload)
+                .boxed()
+                .await
+            {
+                tracing::warn!(job=%id,%path,%error,"terminal file operation awaiting reconciliation");
+            }
+        }
         Ok(())
     }
 
@@ -417,7 +503,7 @@ impl Application {
             .scope(async {
                 check_cancelled()?;
                 let _lease = self.queue.reserve(&job.id, &path, &[&path])?;
-                if self.store.has_source_item(&job.id, &path).await? {
+                if self.store.has_input_item(&job.id, &path).await? {
                     return Ok(());
                 }
                 if let Some(payload) = self.store.file_intent(&job.id, &path).await? {

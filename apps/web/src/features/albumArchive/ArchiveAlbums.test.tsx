@@ -52,6 +52,19 @@ async function chooseDestination(user: ReturnType<typeof userEvent.setup>, scope
   await user.click(await within(picker).findByRole('button', { name: `Use ${folder}` }));
 }
 
+async function runFromMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
+}
+
+async function organizeSelected(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
+  const organize = within(bar).queryByRole('button', { name: 'Organize' });
+  await user.click(organize ?? within(bar).getByRole('button', { name: 'More' }));
+  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
+  return screen.findByRole('complementary', { name: 'Inspector' });
+}
+
 describe('archive albums', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -61,7 +74,7 @@ describe('archive albums', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Shelf'] } });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
+    await runFromMenu(user, 'Archive albums');
     expect(screen.getByLabelText('Album artist / Album')).toBeChecked();
     expect(screen.getByText('Example: the album folder is moved to /[destination]/Example Artist/Example Album. Its files, disc folders, lyrics, covers and booklets keep their names.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
@@ -77,7 +90,7 @@ describe('archive albums', () => {
         { kind: 'archive_albums', directory: '', archive_albums: { destination: 'Shelf', directory_template: '{album}' } },
       ]),
     );
-    expect(await screen.findByRole('heading', { level: 2, name: 'Archive albums' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
   });
 
   it('blocks a custom template that uses a tag an album folder cannot use', async () => {
@@ -85,7 +98,7 @@ describe('archive albums', () => {
     window.localStorage.setItem('musicdrawer.archive-albums-options', JSON.stringify({ destination: 'Shelf' }));
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
+    await runFromMenu(user, 'Archive albums');
     await user.click(screen.getByRole('radio', { name: 'Custom' }));
     const template = screen.getByRole('textbox', { name: 'Album folder template' });
     await user.clear(template);
@@ -109,21 +122,18 @@ describe('archive albums', () => {
 
   it('archives the albums of the selected files from their folder and remembers the choices', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'scan', directory: 'Inbox', unchanged: 3 })],
       items: { 'job-1': scanItems },
       directories: { '': ['Shelf'] },
     });
 
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    const boxes = await screen.findAllByRole('checkbox');
+    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    const boxes = await screen.findAllByRole('checkbox', { name: /^Select 0/ });
     await user.click(boxes[0]!);
     await user.click(boxes[1]!);
-    await user.click(screen.getByRole('button', { name: 'Archive selected albums' }));
-
-    const dialog = await screen.findByRole('dialog', { name: 'Archive albums' });
-    expect(within(dialog).getByText('Archive the albums of 2 selected files from /Inbox.')).toBeInTheDocument();
-    expect(within(dialog).getByText(/moved only when every file in it is selected/)).toBeInTheDocument();
+    const dialog = await organizeSelected(user, 'Archive albums');
+    expect(within(dialog).getAllByText('2 selected files').length).toBeGreaterThan(0);
     await chooseDestination(user, dialog, 'Shelf');
     await user.click(within(dialog).getByRole('button', { name: 'Start archiving albums' }));
 
@@ -131,9 +141,9 @@ describe('archive albums', () => {
       expect(created).toEqual([
         {
           kind: 'archive_albums',
-          directory: 'Inbox',
+          directory: '',
           archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' },
-          selection: { mode: 'paths', paths: ['Inbox/Album One/01.flac', 'Inbox/Album One/02.flac'] },
+          selection: { mode: 'files', ids: expect.any(Array) },
         },
       ]),
     );
@@ -147,7 +157,7 @@ describe('archive albums', () => {
     window.localStorage.setItem('musicdrawer.archive-albums-options', JSON.stringify({ destination: 'Shelf' }));
     const { created } = renderApp('/', { jobs: [], items: {} });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Archive albums');
+    await runFromMenu(user, 'Archive albums');
     expect(screen.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('/Shelf');
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
     await waitFor(() => expect(created.at(-1)).toMatchObject({ kind: 'archive_albums', archive_albums: { destination: 'Shelf' } }));
@@ -158,31 +168,25 @@ describe('archive albums', () => {
 
   it('shows the options, counts, reasons and new folders of a finished job', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', { jobs: [archiveJob()], items: { 'job-1': archivedItems } });
+    renderApp('/jobs/job-1', { jobs: [archiveJob()], items: { 'job-1': archivedItems } });
 
-    expect(await screen.findByRole('heading', { level: 2, name: 'Archive albums' })).toBeInTheDocument();
-    expect(screen.getByText('/Shelf', { selector: 'dd' })).toBeInTheDocument();
-    expect(screen.getByText('{album_artist}/{album}', { selector: 'dd' })).toBeInTheDocument();
-    for (const [label, value] of [
-      ['Moved', '1'],
-      ['Tracks in partial selections', '1'],
-      ['Tracks in mixed-release folders', '1'],
-      ['Tracks in unsafe folders', '1'],
-    ] as const) {
-      const tile = (await screen.findAllByText(label, { selector: 'dt' }))[0]!.parentElement!;
-      await waitFor(() => expect(within(tile).getByText(value, { selector: 'dd' })).toBeInTheDocument());
-    }
-    expect(screen.getByText('/Shelf/Artist/Album One/CD1')).toBeInTheDocument();
-    const files = within(screen.getByRole('list', { name: 'Files in this job' }));
+    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    expect(await screen.findByText('Moved 1')).toBeInTheDocument();
+    expect(screen.getByText('Skipped 3')).toBeInTheDocument();
+    expect(await screen.findByText('Shelf/Artist/Album One/CD1/01.flac')).toBeInTheDocument();
+    const files = within(screen.getByRole('list', { name: 'Files' }));
     expect(files.getByText('Not every file of the album was selected')).toBeInTheDocument();
     expect(files.getByText('Folder holds more than one release')).toBeInTheDocument();
     expect(files.getByText('Folder has unknown files or links, or is not safe to move')).toBeInTheDocument();
 
-    await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
-    for (const name of [
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(within(inspector).getByText('/Shelf', { selector: 'dd' })).toBeInTheDocument();
+    expect(within(inspector).getByText('{album_artist}/{album}', { selector: 'dd' })).toBeInTheDocument();
+
+        for (const name of [
       'Not every file of the album was selected',
       'Album tags are incomplete',
-      'Missing tags (0)',
       'Folder holds more than one release',
       'Album tags are ambiguous',
       'Folder has unknown files or links, or is not safe to move',
@@ -195,29 +199,27 @@ describe('archive albums', () => {
       'File changed during the job',
       'Template produced an invalid file name',
     ]) {
-      expect(await screen.findByRole('option', { name, hidden: true })).toBeInTheDocument();
+      expect(await within(screen.getByRole('combobox', { name: 'Filter by reason' })).findByRole('option', { name })).toBeInTheDocument();
     }
   });
 
   it('offers the missing-tags follow-up with the job folder', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [{ ...archiveJob(), skipped: 2, missing_tags: 2 }],
       items: {
         'job-1': [
-          makeItem(1, { missing: ['album_artist'], reason: 'album_incomplete_metadata' }),
-          makeItem(2, { missing: ['album', 'date'], reason: 'album_incomplete_metadata' }),
+          makeItem(1, { missing: ['album_artist'], reason: 'missing_tags' }),
+          makeItem(2, { missing: ['album', 'date'], reason: 'missing_tags' }),
         ],
       },
     });
 
     expect(await screen.findByText('Missing album artist')).toBeInTheDocument();
     expect(screen.getByText('Missing album')).toBeInTheDocument();
-    expect(screen.getAllByText('Album tags are incomplete').length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Select all 2 files missing tags' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Tag all 2 files missing tags' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+    const dialog = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(dialog).getByText('Tag the 2 files missing tags in /Inbox.')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
     await waitFor(() =>

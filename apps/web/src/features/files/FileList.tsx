@@ -1,0 +1,306 @@
+import { Button, Checkbox } from '@mantine/core';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { JobKind } from '../../api/types';
+import { FileRow } from './FileRow';
+import rowClasses from './FileRow.module.css';
+import classes from './FileList.module.css';
+import type { ListRow } from './model';
+
+const CONSOLE_ROW_HEIGHT = 52;
+const JOB_ROW_HEIGHT = 84;
+const PREFETCH_DISTANCE = 20;
+
+export interface FileListProps {
+  variant: 'console' | 'job';
+  kind?: JobKind;
+  rows: readonly ListRow[];
+  selected: ReadonlySet<string>;
+  /** Rows that can be selected, to drive the header checkbox. */
+  selectableCount: number;
+  selectedLoadedCount: number;
+  onToggle: (key: string, shiftKey: boolean) => void;
+  /** Selects every selectable row between two rows, such as with Shift and the arrow keys. */
+  onExtend: (fromKey: string, toKey: string) => void;
+  /** The row the arrow keys moved to. The inspector follows it while it is open. */
+  onActivate: (row: ListRow) => void;
+  onToggleLoaded: () => void;
+  onView: (row: ListRow) => void;
+  onCopyPath: (path: string) => void;
+  /** True once the first page has loaded, which is when a saved scroll position can come back. */
+  ready: boolean;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: () => void;
+  /** The rows shown are from the previous query while the new one loads. */
+  stale?: boolean;
+  scroll: { initial: number; onChange: (offset: number) => void };
+}
+
+export function FileList({
+  variant,
+  kind,
+  rows,
+  selected,
+  selectableCount,
+  selectedLoadedCount,
+  onToggle,
+  onExtend,
+  onActivate,
+  onToggleLoaded,
+  onView,
+  onCopyPath,
+  ready,
+  hasNextPage,
+  isFetchingNextPage,
+  fetchNextPage,
+  stale = false,
+  scroll,
+}: FileListProps) {
+  const { t } = useTranslation();
+  const listRef = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+
+  const virtualizer = useWindowVirtualizer({
+    count: rows.length,
+    estimateSize: () => (variant === 'job' ? JOB_ROW_HEIGHT : CONSOLE_ROW_HEIGHT),
+    overscan: 8,
+    scrollMargin: listRef.current?.offsetTop ?? 0,
+    getItemKey: (index) => rows[index]?.key ?? index,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const pendingFocus = useRef<string | null>(null);
+  const signatures = useRef(new Map<string, string>());
+  const [flashing, setFlashing] = useState<ReadonlySet<string>>(new Set());
+  const flashTimer = useRef(0);
+  const anchor = useRef<{ key: string; offset: number; index: number } | null>(null);
+  const lastVisibleIndex = virtualRows[virtualRows.length - 1]?.index ?? -1;
+
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && lastVisibleIndex >= rows.length - PREFETCH_DISTANCE) {
+      fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, lastVisibleIndex, rows.length]);
+
+  useEffect(() => {
+    if (restored.current || !ready) {
+      return;
+    }
+    const top = (listRef.current?.getBoundingClientRect().top ?? 0) + window.scrollY;
+    const reachable = top + virtualizer.getTotalSize() - window.innerHeight;
+    if (scroll.initial <= reachable || !hasNextPage) {
+      window.scrollTo(0, scroll.initial);
+      restored.current = true;
+    } else if (!isFetchingNextPage) {
+      fetchNextPage();
+    }
+  }, [ready, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage, scroll.initial, virtualizer]);
+
+  useLayoutEffect(() => {
+    const kept = anchor.current;
+    if (kept === null || !restored.current) return;
+    const index = rows.findIndex((row) => row.key === kept.key);
+    if (index === -1 || index === kept.index) return;
+    // Rows were added or removed above the viewport. Put the row the user was looking at back where it was.
+    virtualizer.scrollToIndex(index, { align: 'start' });
+    window.scrollBy(0, -kept.offset);
+    anchor.current = { ...kept, index };
+  }, [rows, virtualizer]);
+
+  useLayoutEffect(() => {
+    let frame = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!restored.current) return;
+        scroll.onChange(window.scrollY);
+        const first = virtualizer.getVirtualItems()[0];
+        const row = first === undefined ? undefined : rows[first.index];
+        anchor.current = first === undefined || row === undefined
+          ? null
+          : { key: row.key, index: first.index, offset: first.start - virtualizer.options.scrollMargin - (window.scrollY - (listRef.current?.offsetTop ?? 0)) };
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [scroll, virtualizer, rows]);
+
+  useEffect(() => {
+    const next = new Map<string, string>();
+    const changed: string[] = [];
+    for (const row of rows) {
+      const signature = `${row.current?.revision ?? ''}|${row.current?.availability ?? ''}|${row.result?.status ?? ''}|${row.result?.reason ?? ''}|${row.result?.actual_path ?? ''}|${row.result?.updated_fields.join(',') ?? ''}`;
+      const previous = signatures.current.get(row.key);
+      if (previous !== undefined && previous !== signature) changed.push(row.key);
+      next.set(row.key, signature);
+    }
+    signatures.current = next;
+    if (changed.length > 0) {
+      window.clearTimeout(flashTimer.current);
+      setFlashing(new Set(changed));
+      flashTimer.current = window.setTimeout(() => setFlashing(new Set()), 600);
+    }
+  }, [rows]);
+
+  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
+
+  useEffect(() => {
+    const key = pendingFocus.current;
+    if (key === null) return;
+    const element = listRef.current?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"]`);
+    if (element) {
+      element.focus({ preventScroll: true });
+      pendingFocus.current = null;
+    }
+  });
+
+  const firstKey = rows[0]?.key ?? null;
+  const tabKey = activeKey !== null && rows.some((row) => row.key === activeKey) ? activeKey : firstKey;
+
+  function moveTo(index: number, extend: boolean) {
+    const target = rows[index];
+    if (target === undefined) return;
+    const from = rows.findIndex((row) => row.key === activeKey);
+    setActiveKey(target.key);
+    pendingFocus.current = target.key;
+    virtualizer.scrollToIndex(index, { align: 'auto' });
+    if (extend && from !== -1) {
+      const fromRow = rows[from];
+      if (fromRow !== undefined) onExtend(fromRow.key, target.key);
+    }
+    onActivate(target);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const rowElement = target.closest<HTMLElement>('[data-row-key]');
+    const key = rowElement?.dataset.rowKey;
+    if (key === undefined || event.metaKey || event.ctrlKey || event.altKey) return;
+    // A button or checkbox inside a row keeps Space and Enter. The arrow keys move between rows from anywhere in a row.
+    const onRow = target === rowElement;
+    const index = rows.findIndex((row) => row.key === key);
+    if (index === -1) return;
+    const row = rows[index] as ListRow;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'j':
+        event.preventDefault();
+        moveTo(Math.min(index + 1, rows.length - 1), event.shiftKey);
+        break;
+      case 'ArrowUp':
+      case 'k':
+        event.preventDefault();
+        moveTo(Math.max(index - 1, 0), event.shiftKey);
+        break;
+      case 'Home':
+        event.preventDefault();
+        moveTo(0, false);
+        break;
+      case 'End':
+        event.preventDefault();
+        moveTo(rows.length - 1, false);
+        break;
+      case ' ':
+      case 'x':
+        if (!onRow) return;
+        event.preventDefault();
+        onToggle(row.key, false);
+        break;
+      case 'Enter':
+      case 'o':
+        if (!onRow) return;
+        event.preventDefault();
+        onView(row);
+        break;
+      default:
+    }
+  }
+
+  const allLoadedSelected = selectableCount > 0 && selectedLoadedCount === selectableCount;
+
+  return (
+    <div data-stale={stale || undefined} className={classes.frame}>
+      <div className={classes.sticky}>
+        {variant === 'job' ? (
+          <div className={rowClasses.row} data-variant="job" data-groups role="group" aria-label={t('fileList.groupsLabel')}>
+            <span className={rowClasses.groupCurrent}>{t('fileList.currentFile')}</span>
+            <span className={rowClasses.groupRun}>{t('fileList.thisRun')}</span>
+          </div>
+        ) : null}
+      <div className={rowClasses.row} data-variant={variant} data-header>
+        <Checkbox
+          className={rowClasses.check}
+          checked={allLoadedSelected}
+          indeterminate={selectedLoadedCount > 0 && !allLoadedSelected}
+          disabled={selectableCount === 0}
+          onChange={onToggleLoaded}
+          aria-label={t('fileList.selectLoaded')}
+        />
+        <span>{t('fileList.columnTitle')}</span>
+        <span>{t('fileList.columnArtistAlbum')}</span>
+        <span style={{ textAlign: 'end' }}>{t('fileList.columnNumber')}</span>
+        <span />
+        {variant === 'job' ? (
+          <span className={rowClasses.headerRun}>
+            {t('fileList.thisRun')}
+          </span>
+        ) : null}
+      </div>
+      </div>
+      <div
+        ref={listRef}
+        role="list"
+        aria-label={t('fileList.label')}
+        className={classes.list}
+        style={{ height: virtualizer.getTotalSize() }}
+        onKeyDown={onKeyDown}
+      >
+        {virtualRows.map((virtualRow) => {
+          const row = rows[virtualRow.index];
+          if (row === undefined) {
+            return null;
+          }
+          return (
+            <div
+              key={virtualRow.key}
+              ref={virtualizer.measureElement}
+              data-index={virtualRow.index}
+              role="listitem"
+              data-row-key={row.key}
+              tabIndex={row.key === tabKey ? 0 : -1}
+              onFocus={(event) => {
+                if (event.target === event.currentTarget) setActiveKey(row.key);
+              }}
+              className={classes.virtual}
+              style={{ transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)` }}
+            >
+              <FileRow
+                row={row}
+                variant={variant}
+                kind={kind}
+                selected={selected.has(row.fileId ?? '') && row.fileId !== null}
+                tabbable={row.key === tabKey}
+                flash={flashing.has(row.key)}
+                onToggle={onToggle}
+                onView={onView}
+                onCopyPath={onCopyPath}
+              />
+            </div>
+          );
+        })}
+      </div>
+      {hasNextPage ? (
+        <div className={classes.more}>
+          <Button variant="default" loading={isFetchingNextPage} onClick={fetchNextPage}>
+            {isFetchingNextPage ? t('files.loadingMore') : t('files.loadMore')}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

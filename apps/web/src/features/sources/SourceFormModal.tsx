@@ -92,7 +92,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   function submit(event: FormEvent) {
     event.preventDefault();
     setAttempted(true);
-    if (form.directory === null || errors.grace || errors.actions.length > 0 || pending || waitingForCatalogs) {
+    if (form.directory === null || errors.grace || errors.quiet || errors.actions.length > 0 || pending || waitingForCatalogs) {
       setOpenedRules((current) => [...new Set([...current, ...errors.actions])]);
       return;
     }
@@ -144,6 +144,20 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                 </Group>
                 {form.directory === null ? null : <FolderScope directory={form.directory} sources={sources} preview />}
               </Stack>
+              {form.watch ? (
+                <NumberInput
+                  label={t('folderAutomation.watchQuiet')}
+                  description={t('folderAutomation.watchQuietDescription')}
+                  min={1}
+                  max={MAX_GRACE_SECONDS}
+                  clampBehavior="none"
+                  allowDecimal={false}
+                  allowNegative={false}
+                  value={form.watchQuietSeconds}
+                  onChange={(watchQuietSeconds) => update({ watchQuietSeconds })}
+                  error={attempted && errors.quiet ? t('folderAutomation.watchQuietInvalid', { max: MAX_GRACE_SECONDS }) : undefined}
+                />
+              ) : null}
               <NumberInput
                 label={t('folderAutomation.grace')}
                 description={t('folderAutomation.graceDescription')}

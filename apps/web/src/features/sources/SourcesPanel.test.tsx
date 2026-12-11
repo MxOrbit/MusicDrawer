@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/errors';
+import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { createFakeApi, makeSource } from '../../test/fakeApi';
 import { TAGGING_CATALOGS_STORAGE_KEY, defaultTaggingOptions } from '../tagging/options';
@@ -18,7 +19,7 @@ const actionNames = [
 ];
 
 function renderSources(state: Partial<Parameters<typeof createFakeApi>[0]> = {}) {
-  window.history.replaceState(null, '', '/?view=sources');
+  window.history.replaceState(null, '', '/automation');
   const fake = createFakeApi({ jobs: [], items: {}, directories: { '': ['Inbox'] }, ...state });
   const onJobStarted = vi.fn();
   render(
@@ -99,7 +100,7 @@ describe('folder automation', () => {
     expect(screen.queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
     expect(detailRule('Library scan').getByText('No schedule', { exact: true })).toBeVisible();
     expect(sourceRequests).toEqual([
-      { method: 'create', config: { directory: 'Inbox', watch: false, grace_seconds: 300, actions: [] } },
+      { method: 'create', config: { directory: 'Inbox', watch: false, watch_quiet_seconds: 10, grace_seconds: 300, actions: [] } },
     ]);
 
     await user.click(screen.getByRole('button', { name: 'Scan now' }));
@@ -160,6 +161,7 @@ describe('folder automation', () => {
       config: {
         directory: 'Inbox',
         watch: false,
+        watch_quiet_seconds: 10,
         grace_seconds: 300,
         actions: [],
         disabled_unconfigured_actions: ['rename'],
@@ -246,6 +248,7 @@ describe('folder automation', () => {
         config: {
           directory: 'Inbox',
           watch: false,
+          watch_quiet_seconds: 10,
           grace_seconds: 300,
           actions: [{
             action: { kind: 'tag', tagging: defaultTaggingOptions(['musicbrainz', 'discogs']) },
@@ -299,5 +302,27 @@ describe('folder automation', () => {
     expect(screen.getByText('Independent of parent folder')).toBeVisible();
     await user.click(screen.getByRole('link', { name: '/Inbox' }));
     expect(await screen.findByRole('heading', { name: '/Inbox' })).toBeVisible();
+  });
+
+  it('opens inside the shell at /automation and shows a started job on its own page', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/automation');
+    const fake = createFakeApi({
+      jobs: [],
+      items: {},
+      directories: { '': ['Inbox'] },
+      sources: [makeSource({ directory: 'Inbox' })],
+    });
+    render(
+      <Providers api={fake.api}>
+        <App />
+      </Providers>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Add folder' })).toBeVisible();
+    expect(screen.getAllByRole('link', { name: 'Folder Automation' })[0]).toHaveAttribute('aria-current', 'page');
+    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
+    await user.click(await screen.findByRole('button', { name: 'Scan now' }));
+    await waitFor(() => expect(window.location.pathname).toMatch(/^\/jobs\//));
   });
 });

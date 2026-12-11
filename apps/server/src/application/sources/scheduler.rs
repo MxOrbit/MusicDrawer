@@ -98,6 +98,7 @@ impl Application {
         self,
         mut reload: mpsc::Receiver<oneshot::Sender<()>>,
     ) {
+        self.queue.wait_ready().await;
         let mut active = HashMap::new();
         let mut needs_refresh = true;
         let mut ack: Option<oneshot::Sender<()>> = None;
@@ -170,6 +171,7 @@ impl Application {
                         watcher.abort();
                         let _ = watcher.await;
                     }
+                    self.store.interrupt_watch_batch(&entry.source.id).await?;
                     entry.watch_attempted = false;
                 }
                 // Source directories are immutable. Keep the native registration
@@ -188,6 +190,13 @@ impl Application {
                     watch_attempted: false,
                 },
             );
+        }
+        for mut removed in previous.into_values() {
+            if let Some(watcher) = removed.watcher.take() {
+                watcher.abort();
+                let _ = watcher.await;
+            }
+            self.store.interrupt_watch_batch(&removed.source.id).await?;
         }
         Ok(())
     }
@@ -263,10 +272,10 @@ mod tests {
             watch_attempted: false,
         };
         app.submit_due_schedule(&mut entry, due - 1).await?;
-        assert!(store.list().await?.is_empty());
+        assert!(store.list_job_page(0, 2).await?.is_empty());
         app.submit_due_schedule(&mut entry, due).await?;
         app.submit_due_schedule(&mut entry, due + 1).await?;
-        let jobs = store.list().await?;
+        let jobs = store.list_job_page(0, 2).await?;
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].kind, JobKind::Rename);
         assert_eq!(jobs[0].options, options);
@@ -274,7 +283,8 @@ mod tests {
             jobs[0].origin,
             Some(JobOrigin {
                 source_id: entry.source.id.clone(),
-                trigger: Trigger::Schedule
+                trigger: Trigger::Schedule,
+                batch_id: None,
             })
         );
         assert_eq!(entry.next, vec![(JobKind::Rename, due + 86_400_000)]);

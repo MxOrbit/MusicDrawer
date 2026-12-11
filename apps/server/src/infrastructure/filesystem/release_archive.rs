@@ -612,6 +612,7 @@ fn destination_parent(
     intent: &Intent,
     parent: &str,
     locked_source: Option<DirectoryId>,
+    mut evidence: Option<&mut activity::WriteEvidence>,
 ) -> Result<PinnedDirectory> {
     let mut path = intent.destination_anchor.clone();
     let mut directory = root.pinned(&path, &intent.destination_ancestors)?;
@@ -629,11 +630,20 @@ fn destination_parent(
                 if locked_source != Some(directory.id()) {
                     activity::lock_move_directory(&directory)?;
                 }
-                match fs::mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
-                    Ok(()) | Err(Errno::EXIST) => (),
+                let before = evidence.as_ref().and_then(|_| fs::fstat(&directory).ok());
+                let created = match fs::mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
+                    Ok(()) => true,
+                    Err(Errno::EXIST) => false,
                     Err(error) => return Err(error.into()),
+                };
+                let entry = stat(&directory, name)?.ok_or(Errno::NOENT)?;
+                if created
+                    && let Some(evidence) = &mut evidence
+                    && let Some(before) = before
+                {
+                    evidence.created_directory(relative_path(&path, name), &path, &before, &entry);
                 }
-                stat(&directory, name)?.ok_or(Errno::NOENT)?
+                entry
             }
             None => return Err(Errno::NOENT.into()),
         };
@@ -747,6 +757,15 @@ fn published(
 }
 
 pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
+    apply_observed(root, intent, false, None)
+}
+
+pub(crate) fn apply_observed(
+    root: &Path,
+    intent: &Intent,
+    published_only: bool,
+    evidence: Option<&mut activity::WriteEvidence>,
+) -> Result<Outcome> {
     ensure!(
         valid_path(&intent.source)
             && valid_path(&intent.target)
@@ -781,7 +800,19 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
     }
 
     let mut locked_album = None;
-    let destination = match destination_parent(&root, intent, target_parent, None) {
+    let destination = match destination_parent(&root, intent, target_parent, None, None) {
+        Err(error) if published_only && error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
+            if source
+                .as_ref()
+                .map(|source| source.album(&root, identity))
+                .transpose()?
+                .flatten()
+                .is_some()
+            {
+                return Err(super::UnpublishedMove.into());
+            }
+            return Ok(Outcome::Conflict);
+        }
         Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
             let Some(source) = &source else {
                 return Ok(Outcome::Conflict);
@@ -798,7 +829,13 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
                 }
             }
             locked_album = Some(album);
-            destination_parent(&root, intent, target_parent, Some(source.directory.id()))
+            destination_parent(
+                &root,
+                intent,
+                target_parent,
+                Some(source.directory.id()),
+                evidence,
+            )
         }
         result => result,
     };
@@ -835,6 +872,9 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
     let Some(album) = source.album(&root, identity)? else {
         return Ok(Outcome::Conflict);
     };
+    if published_only {
+        return Err(super::UnpublishedMove.into());
+    }
     if locked_album.is_none()
         && let Err(error) = activity::lock_move_directory(&album)
     {

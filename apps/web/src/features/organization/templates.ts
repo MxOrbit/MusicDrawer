@@ -1,5 +1,8 @@
 import type { RenameOptions } from '../../api/types';
 
+/** The templates are shared by the folder form and the form for selected files, so one choice serves both. */
+export const TEMPLATE_STORAGE_KEY = 'musicdrawer.rename-templates';
+
 export const TEMPLATE_FIELDS = ['artist', 'album', 'title', 'track'] as const;
 export type TemplateField = (typeof TEMPLATE_FIELDS)[number];
 

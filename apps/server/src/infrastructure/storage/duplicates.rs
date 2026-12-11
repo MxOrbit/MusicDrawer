@@ -1,8 +1,13 @@
+use std::collections::HashMap;
+
 use anyhow::{Result, ensure};
 use sqlx::QueryBuilder;
 
-use super::{Pool, Store};
-use crate::domain::duplicates::{DuplicateEvidence, DuplicateGroup, DuplicateState};
+use super::{ManagedLink, Pool, Store};
+use crate::domain::{
+    duplicates::{DuplicateEvidence, DuplicateGroup, DuplicateState},
+    inventory::{InventoryInput, InventoryObservation, ObservationChange, Publish},
+};
 
 const BATCH_SIZE: usize = 128;
 
@@ -13,7 +18,7 @@ macro_rules! mark_deleted_items {
                 "UPDATE job_items SET status = 'updated', actual_path = '', reason = 'duplicate_deleted'
                  WHERE actual_path <> '' AND job_id = ",
             );
-            query.push_bind($job_id).push(" AND path IN (");
+            query.push_bind($job_id).push(" AND actual_path IN (");
             let mut paths = query.separated(", ");
             for path in removed {
                 paths.push_bind(path);
@@ -24,8 +29,58 @@ macro_rules! mark_deleted_items {
     }};
 }
 
+fn stored_group(group: &DuplicateGroup) -> Result<String> {
+    let mut body = serde_json::to_value(group)?;
+    if let Some(files) = body["files"].as_array_mut() {
+        for file in files {
+            if let Some(file) = file.as_object_mut() {
+                file.remove("media");
+            }
+        }
+    }
+    Ok(serde_json::to_string(&body)?)
+}
+
+macro_rules! publish_removals {
+    ($tx:expr, $root:expr, $job:expr, $paths:expr, $files:expr, $links:expr) => {{
+        for file in $files.iter().filter(|file| $paths.contains(&file.path)) {
+            let observation = InventoryObservation {
+                path: file.path.clone(),
+                expected: Some(file.file.clone()),
+                change: ObservationChange::Missing,
+            };
+            if let Publish::Applied { file_id: Some(id), .. } =
+                super::inventory::publish($tx, $root, &observation).await?
+            {
+                sqlx::query(
+                    "INSERT INTO own_removals (root_key, path, file_id, job_id) VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (root_key, path) DO UPDATE SET file_id = excluded.file_id, job_id = excluded.job_id",
+                )
+                .bind($root)
+                .bind(&file.path)
+                .bind(id)
+                .bind($job)
+                .execute(&mut **$tx)
+                .await?;
+            }
+        }
+        for link in $links.iter().filter(|link| $paths.contains(&link.target_path)) {
+            sqlx::query(
+                "DELETE FROM managed_links WHERE root_key = $1 AND link_path = $2
+                 AND target_path = $3 AND receipt = $4",
+            )
+            .bind($root)
+            .bind(&link.link_path)
+            .bind(&link.target_path)
+            .bind(&link.receipt)
+            .execute(&mut **$tx)
+            .await?;
+        }
+    }};
+}
+
 impl Store {
-    /// Clear partial per-file outcomes before rescanning an interrupted job.
+    /// Initialize the comparison pass for a running duplicate scan.
     pub async fn reset_duplicate_scan(&self, job_id: &str) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -47,7 +102,7 @@ impl Store {
         })
     }
 
-    /// Publish all results and complete the scan in one transaction.
+    /// Publish the comparison groups and complete the scan in one transaction.
     pub async fn publish_duplicate_groups(
         &self,
         job_id: &str,
@@ -74,29 +129,27 @@ impl Store {
                     &group.id,
                     i64::from(has_strict),
                     i64::from(has_weak),
-                    serde_json::to_string(group)?,
+                    stored_group(group)?,
                     evidence,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        let now = jiff::Timestamp::now().as_millisecond();
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let status: Option<String> = sqlx::query_scalar(
                 "UPDATE jobs SET status = CASE
                     WHEN status = 'cancelled' OR cancel_requested = 1 THEN 'cancelled' ELSE 'completed' END,
-                    reason = NULL
+                    reason = NULL, ended_at = $2
                  WHERE id = $1 AND kind = 'find_duplicates' AND status IN ('running', 'cancelled')
                  RETURNING status",
             )
             .bind(job_id)
+            .bind(now)
             .fetch_optional(&mut *tx)
             .await?;
             ensure!(status.is_some(), "duplicate scan is not running");
-            super::statistics::finalize_job_statistics!(
-                &mut *tx,
-                job_id,
-                jiff::Timestamp::now().as_millisecond()
-            );
+            super::statistics::finalize_job_statistics!(&mut *tx, job_id, now);
             if status.as_deref() == Some("cancelled") {
                 delete_job_deferrals!(&mut *tx, job_id);
                 tx.commit().await?;
@@ -139,7 +192,7 @@ impl Store {
             Some(false) => " AND has_strict = 1",
             Some(true) => " AND has_weak = 1",
         };
-        with_pool!(&self.pool, pool, {
+        let rows = with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query =
                 QueryBuilder::new("SELECT group_json FROM duplicate_groups WHERE job_id = ");
@@ -153,10 +206,15 @@ impl Store {
             let groups: Vec<String> = query.build_query_scalar().fetch_all(&mut *tx).await?;
             tx.commit().await?;
             groups
-                .iter()
-                .map(|group| Ok(serde_json::from_str(group)?))
-                .collect()
-        })
+        });
+        let mut groups: Vec<DuplicateGroup> = rows
+            .iter()
+            .map(|group| serde_json::from_str(group))
+            .collect::<std::result::Result<_, _>>()?;
+        let root = self.root_key(job_id).await?;
+        self.hydrate_duplicate_groups(root.as_deref(), &mut groups)
+            .await?;
+        Ok(groups)
     }
 
     pub async fn duplicate_group(
@@ -164,7 +222,7 @@ impl Store {
         job_id: &str,
         id: &str,
     ) -> Result<Option<(DuplicateGroup, String)>> {
-        with_pool!(&self.pool, pool, {
+        let row = with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let row: Option<(String, String)> = sqlx::query_as(
                 "SELECT group_json, evidence FROM duplicate_groups WHERE job_id = $1 AND group_id = $2",
@@ -174,9 +232,52 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             tx.commit().await?;
-            row.map(|(group, evidence)| Ok((serde_json::from_str(&group)?, evidence)))
-                .transpose()
-        })
+            row
+        });
+        let Some((group, evidence)) = row else {
+            return Ok(None);
+        };
+        let mut group = serde_json::from_str(&group)?;
+        self.hydrate_duplicate_group(self.root_key(job_id).await?.as_deref(), &mut group)
+            .await?;
+        Ok(Some((group, evidence)))
+    }
+
+    pub(crate) async fn hydrate_duplicate_group(
+        &self,
+        root: Option<&str>,
+        group: &mut DuplicateGroup,
+    ) -> Result<()> {
+        self.hydrate_duplicate_groups(root, std::slice::from_mut(group))
+            .await
+    }
+
+    async fn hydrate_duplicate_groups(
+        &self,
+        root: Option<&str>,
+        groups: &mut [DuplicateGroup],
+    ) -> Result<()> {
+        let Some(root) = root else { return Ok(()) };
+        let ids = groups
+            .iter()
+            .flat_map(|group| &group.files)
+            .filter_map(|file| file.file_id.clone())
+            .collect::<Vec<_>>();
+        let media = self
+            .inventory_records(root, &ids)
+            .await?
+            .into_iter()
+            .filter_map(|record| record.media.map(|media| (record.id, media)))
+            .collect::<HashMap<_, _>>();
+        for file in groups.iter_mut().flat_map(|group| &mut group.files) {
+            file.media = file
+                .file_id
+                .as_ref()
+                .and_then(|id| media.get(id))
+                .cloned()
+                .unwrap_or_default();
+        }
+        Ok(())
     }
 
     pub async fn begin_duplicate_action(
@@ -192,7 +293,7 @@ impl Store {
             (DuplicateState::Deleting, Some(_)) => "deleting",
             _ => anyhow::bail!("invalid duplicate action"),
         };
-        let payload = serde_json::to_string(group)?;
+        let payload = stored_group(group)?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let result = sqlx::query(
@@ -218,9 +319,27 @@ impl Store {
         payload: &str,
         progress: Option<&DuplicateGroup>,
     ) -> Result<()> {
-        let group_json = progress.map(serde_json::to_string).transpose()?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        self.save_duplicate_action_observed(
+            job_id,
+            id,
+            payload,
+            progress.map(|group| (group, group.deleted.as_slice())),
+            (&[], &[]),
+        )
+        .await
+    }
+
+    pub(crate) async fn save_duplicate_action_observed(
+        &self,
+        job_id: &str,
+        id: &str,
+        payload: &str,
+        progress: Option<(&DuplicateGroup, &[String])>,
+        (files, links): (&[InventoryInput], &[ManagedLink]),
+    ) -> Result<()> {
+        let group_json = progress.map(|(group, _)| stored_group(group)).transpose()?;
+        let root = self.root_key(job_id).await?.unwrap_or_default();
+        with_inventory_write!(&self.pool, tx, pg, &root, {
             let result = sqlx::query(
                 "UPDATE duplicate_groups SET action = $3, group_json = COALESCE($4, group_json)
                  WHERE job_id = $1 AND group_id = $2 AND state = 'deleting'",
@@ -235,8 +354,9 @@ impl Store {
                 result.rows_affected() == 1,
                 "duplicate action is not pending"
             );
-            if let Some(progress) = progress {
-                mark_deleted_items!(&mut *tx, job_id, progress.deleted);
+            if let Some((_, deleted)) = progress {
+                publish_removals!(&mut tx, &root, job_id, deleted, files, links);
+                mark_deleted_items!(&mut *tx, job_id, deleted);
             }
             tx.commit().await?;
             Ok(())
@@ -248,14 +368,35 @@ impl Store {
         job_id: &str,
         group: &DuplicateGroup,
     ) -> Result<()> {
+        self.finish_duplicate_action_inner(job_id, group, None)
+            .await
+    }
+
+    pub(crate) async fn finish_duplicate_action_observed(
+        &self,
+        job_id: &str,
+        group: &DuplicateGroup,
+        files: &[InventoryInput],
+        links: &[ManagedLink],
+    ) -> Result<()> {
+        self.finish_duplicate_action_inner(job_id, group, Some((files, links)))
+            .await
+    }
+
+    async fn finish_duplicate_action_inner(
+        &self,
+        job_id: &str,
+        group: &DuplicateGroup,
+        observed: Option<(&[InventoryInput], &[ManagedLink])>,
+    ) -> Result<()> {
         let state = match group.state {
             DuplicateState::Resolved => "resolved",
             DuplicateState::Conflict => "conflict",
             _ => anyhow::bail!("duplicate action is not final"),
         };
-        let payload = serde_json::to_string(group)?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        let payload = stored_group(group)?;
+        let root = self.root_key(job_id).await?.unwrap_or_default();
+        with_inventory_write!(&self.pool, tx, pg, &root, {
             let result = sqlx::query(
                 "UPDATE duplicate_groups SET state = $3, group_json = $4, action = NULL
                  WHERE job_id = $1 AND group_id = $2 AND state = 'deleting'",
@@ -282,17 +423,21 @@ impl Store {
                 );
             } else {
                 mark_deleted_items!(&mut *tx, job_id, group.deleted);
-                for removed in group.deleted.chunks(BATCH_SIZE) {
-                    let mut query = QueryBuilder::new(
-                        "DELETE FROM managed_links WHERE root_key = (SELECT root_key FROM jobs WHERE id = ",
-                    );
-                    query.push_bind(job_id).push(") AND target_path IN (");
-                    let mut paths = query.separated(", ");
-                    for path in removed {
-                        paths.push_bind(path);
+                if let Some((files, links)) = observed {
+                    publish_removals!(&mut tx, &root, job_id, group.deleted, files, links);
+                } else {
+                    for removed in group.deleted.chunks(BATCH_SIZE) {
+                        let mut query = QueryBuilder::new(
+                            "DELETE FROM managed_links WHERE root_key = (SELECT root_key FROM jobs WHERE id = ",
+                        );
+                        query.push_bind(job_id).push(") AND target_path IN (");
+                        let mut paths = query.separated(", ");
+                        for path in removed {
+                            paths.push_bind(path);
+                        }
+                        paths.push_unseparated(")");
+                        query.build().execute(&mut *tx).await?;
                     }
-                    paths.push_unseparated(")");
-                    query.build().execute(&mut *tx).await?;
                 }
             }
             tx.commit().await?;

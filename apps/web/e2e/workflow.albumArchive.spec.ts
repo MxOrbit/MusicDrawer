@@ -1,35 +1,33 @@
 import { expect, test } from '@playwright/test';
+import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { ALBUM_ARCHIVE_FIXTURE } from './support/fixture.ts';
-import { allItems, fileText, openedJobId, pathExists, readFolder, waitForCompletion } from './support/jobs.ts';
-import { chooseDestination, chooseDirectory, expectCount } from './support/ui.ts';
+import { allItems, fileText, pathExists, readFolder, scanFolder } from './support/jobs.ts';
+import { text } from './support/text.ts';
+import { chooseDestination } from './support/ui.ts';
 
 const { source, picks, destination, picksDestination, whole, mixedFiles, complete, partial, companions } = ALBUM_ARCHIVE_FIXTURE;
 
 test('archives a complete two-disc album whole and leaves a folder with mixed releases alone', async ({ page, request }) => {
-  await page.goto('/');
-  await page.getByRole('combobox', { name: 'Job type' }).selectOption({ label: 'Archive albums' });
-  await chooseDirectory(page, source, 'Source folder');
+  await openLibrary(page, source);
+  const panel = await openRunPanel(page, 'archive_albums');
 
-  await page.getByRole('button', { name: 'Start archiving albums' }).click();
-  await expect(page.getByText('Choose a destination folder.')).toBeVisible();
-  await chooseDestination(page, page, destination);
+  await submitAction(panel, 'archive_albums');
+  await expect(panel.getByText('Choose a destination folder.')).toBeVisible();
+  await chooseDestination(panel, page, destination);
   await expect(
-    page.getByText(`Example: the album folder is moved to /${destination}/Example Artist/Example Album.`, { exact: false }),
+    panel.getByText(`Example: the album folder is moved to /${destination}/Example Artist/Example Album.`, { exact: false }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Start archiving albums' }).click();
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'archive_albums');
+  const jobId = await newJobSince(request, before, 'archive_albums');
 
-  await expect(page.getByRole('heading', { level: 2, name: 'Archive albums' })).toBeFocused();
-  const jobId = openedJobId(page);
-  await waitForCompletion(request, jobId);
-  await expectCount(page, 'Moved', whole.files.length);
-  await expectCount(page, 'Tracks in partial selections', 0);
-  await expectCount(page, 'Tracks in mixed-release folders', mixedFiles);
-  await expectCount(page, 'Errors', 0);
+  await expectJobCounts(request, jobId, { updated: whole.files.length, failed: 0 });
+  await expectReasonCounts(request, jobId, { album_partial_selection: 0, album_mixed_releases: mixedFiles });
 
   const albumFolder = `${destination}/${whole.artist}/${whole.album}`;
-  const movedRow = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem').filter({ hasText: '01 One.wav' });
-  await expect(movedRow.getByText('Old folder')).toBeVisible();
-  await expect(movedRow.getByText(`/${albumFolder}/CD1`, { exact: true })).toBeVisible();
+  await openJob(page, jobId);
+  await showAllResults(page, request, jobId);
+  await expect(fileRow(page, '01 One.wav').getByText(`/${albumFolder}/CD1`, { exact: true })).toBeVisible();
 
   const archived = await readFolder(request, destination);
   expect([...archived.keys()].sort()).toEqual(whole.files.map((file) => `${albumFolder}/${file}`).sort());
@@ -46,32 +44,27 @@ test('archives a complete two-disc album whole and leaves a folder with mixed re
 });
 
 test('moves an album whose files are all selected and skips an album selected only in part', async ({ page, request }) => {
-  await page.goto('/');
-  await chooseDirectory(page, picks);
-  await page.getByRole('button', { name: 'Start scan' }).click();
-  await expectCount(page, 'Files read', complete.files.length + partial.files.length);
+  await scanFolder(request, picks);
+  await openLibrary(page, picks);
+  const panel = await startSelectionAction(
+    page,
+    [...complete.files, partial.files[0]],
+    text('selection.organize'),
+    text('jobKind.archive_albums'),
+  );
+  await expect(panel.locator('form').getByText(text('actions.scope', { count: 3 }), { exact: true })).toBeVisible();
+  await chooseDestination(panel, page, picksDestination);
+  await panel.getByRole('radio', { name: 'Album only' }).check();
+  const before = await knownJobIds(request);
+  await submitAction(panel, 'archive_albums');
+  const jobId = await newJobSince(request, before, 'archive_albums');
 
-  const files = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem');
-  for (const file of [...complete.files, partial.files[0]]) {
-    await files.filter({ hasText: file }).getByRole('checkbox').check();
-  }
-  await page.getByRole('button', { name: 'Archive selected albums' }).click();
+  await expectJobCounts(request, jobId, { updated: complete.files.length, failed: 0 });
+  await expectReasonCounts(request, jobId, { album_partial_selection: 1 });
 
-  const dialog = page.getByRole('dialog', { name: 'Archive albums' });
-  await expect(dialog.getByText(`Archive the albums of 3 selected files from /${picks}.`)).toBeVisible();
-  await chooseDestination(dialog, page, picksDestination);
-  await dialog.getByRole('radio', { name: 'Album only' }).check();
-  await dialog.getByRole('button', { name: 'Start archiving albums' }).click();
-
-  await expect(page.getByRole('heading', { level: 2, name: 'Archive albums' })).toBeFocused();
-  const jobId = openedJobId(page);
-  await waitForCompletion(request, jobId);
-  await expectCount(page, 'Moved', complete.files.length);
-  await expectCount(page, 'Tracks in partial selections', 1);
-  await expectCount(page, 'Errors', 0);
-
-  await page.getByRole('combobox', { name: 'Filter by outcome' }).selectOption({ label: 'Not every file of the album was selected' });
-  const filtered = page.getByRole('list', { name: 'Files in this job' }).getByRole('listitem');
+  await openJob(page, jobId);
+  await page.getByRole('combobox', { name: text('outcome.byReason') }).selectOption({ label: text('reasons.album_partial_selection') });
+  const filtered = fileBrowser(page).getByRole('listitem');
   await expect(filtered).toHaveCount(1);
   await expect(filtered.first()).toContainText(partial.files[0]);
 

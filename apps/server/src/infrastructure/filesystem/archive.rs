@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path, item,
-    open_directory, open_parent, plan_move, relative_path, reopen, split_path, validate_move,
+    open_directory, open_parent, plan_move, relative_path, reopen, split_path, stat, validate_move,
 };
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
@@ -209,6 +209,15 @@ fn prepare_move(
 
 /// Reconciles both entries before each rename, including after either half of a pair has moved.
 pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
+    apply_observed(root, intent, false, None)
+}
+
+pub(crate) fn apply_observed(
+    root: &Path,
+    intent: &Intent,
+    published_only: bool,
+    mut evidence: Option<&mut activity::WriteEvidence>,
+) -> Result<JobItem> {
     let plan = &intent.movement;
     let (source_parent, _) = split_path(&plan.path).context("invalid archive source")?;
     validate_move(plan, source_parent == intent.parent)?;
@@ -226,7 +235,7 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
     let Some(mut target) = reopen(root, &anchor, &intent.ancestors)? else {
         return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
     };
-    let source_for_mkdir = source.as_ref().filter(|_| at_source);
+    let source_for_mkdir = source.as_ref().filter(|_| at_source && !published_only);
     if anchor != intent.parent
         && let Some(source) = source_for_mkdir
     {
@@ -240,18 +249,42 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
             return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
         }
         // Also sync a recovered mkdir whose parent may not have reached disk.
-        if let Some(source) = source_for_mkdir {
+        let created = if let Some(source) = source_for_mkdir {
             if target.id() != source.id() {
                 activity::lock_move_directory(&target)?;
             }
+            let before = evidence.as_ref().and_then(|_| fs::fstat(&target).ok());
             match fs::mkdirat(&target, part, Mode::from_raw_mode(0o777)) {
-                Ok(()) | Err(Errno::EXIST) => (),
+                Ok(()) => before.and_then(|before| {
+                    stat(&target, part)
+                        .ok()
+                        .flatten()
+                        .map(|entry| (before, entry))
+                }),
+                Err(Errno::EXIST) => None,
                 Err(_) => return Ok(done(ItemStatus::Failed, ARCHIVE.failed)),
             }
-        }
+        } else {
+            None
+        };
         fs::fsync(&target)?;
         match target.descend(OsStr::new(part)) {
-            Ok(()) => anchor = relative_path(&anchor, part),
+            Ok(()) => {
+                let next = relative_path(&anchor, part);
+                if let Some((before, entry)) = created
+                    && let Some(evidence) = &mut evidence
+                    && fs::FileType::from_raw_mode(entry.st_mode) == fs::FileType::Directory
+                    && fs::fstat(&target).is_ok_and(|current| {
+                        current.st_dev == entry.st_dev && current.st_ino == entry.st_ino
+                    })
+                {
+                    evidence.created_directory(next.clone(), &anchor, &before, &entry);
+                }
+                anchor = next;
+            }
+            Err(error) if published_only && at_source && denied_path(&error) => {
+                return Err(super::UnpublishedMove.into());
+            }
             Err(error) if denied_path(&error) => {
                 return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
             }
@@ -278,7 +311,15 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
     if target.id().device != plan.audio.identity.device {
         return Ok(done(ItemStatus::Skipped, "cross_device"));
     }
-    apply_move(root, plan, &source, &intent.parent, &target, ARCHIVE)
+    apply_move(
+        root,
+        plan,
+        &source,
+        &intent.parent,
+        &target,
+        ARCHIVE,
+        published_only,
+    )
 }
 
 #[cfg(test)]

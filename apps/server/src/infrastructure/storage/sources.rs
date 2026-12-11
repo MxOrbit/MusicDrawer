@@ -4,17 +4,24 @@ use anyhow::{Context, Result, ensure};
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::domain::{
-    jobs::{ItemStatus, Job, JobItem, JobKind},
+    inventory::{InventoryObservation, ObservationChange, Publish},
+    jobs::{Job, JobItem, JobKind},
     sources::{Source, SourceRunMode},
 };
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
-use super::{Pool, Store, postgres, sqlite, status_name};
+use super::{Pool, Store, postgres, sqlite};
 
 struct FileTransition<'a> {
     source: &'a str,
     original: &'a FileIdentity,
     replacement: Option<&'a FileObservation>,
+}
+
+#[derive(Default)]
+struct InventoryResult<'a> {
+    observation: Option<&'a InventoryObservation>,
+    file_id: Option<&'a str>,
 }
 
 macro_rules! with_source_write {
@@ -101,6 +108,12 @@ macro_rules! insert_run {
         .bind($sealed)
         .execute(&mut *$tx)
         .await?;
+        if $sealed && $job.kind != JobKind::ArchiveAlbums {
+            sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
+                .bind(&$job.id)
+                .execute(&mut *$tx)
+                .await?;
+        }
     }};
 }
 
@@ -113,7 +126,7 @@ macro_rules! claim_action {
              SET version = excluded.version, job_id = excluded.job_id
              WHERE source_action_seen.version <> excluded.version OR (
                  EXISTS (SELECT 1 FROM jobs j WHERE j.id = source_action_seen.job_id
-                         AND j.status IN ('cancelled','failed'))
+                         AND j.status IN ('cancelled','failed','interrupted'))
                  AND NOT EXISTS (
                      SELECT 1 FROM job_items i WHERE i.job_id = source_action_seen.job_id
                        AND i.path = source_action_seen.path
@@ -138,7 +151,7 @@ macro_rules! shadowed_path {
             "SELECT 1 FROM sources
              WHERE root_key = $1 AND directory <> $2
                AND ($2 = '' OR substr(directory, 1, length($2) + 1) = $2 || '/')
-               AND substr($3, 1, length(directory) + 1) = directory || '/'
+               AND ($3 = directory OR substr($3, 1, length(directory) + 1) = directory || '/')
              LIMIT 1",
         )
         .bind($root)
@@ -209,12 +222,14 @@ impl Store {
 
     pub async fn sources_for_root(&self, root_key: &str) -> Result<Vec<Source>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let rows = sqlx::query(
                 "SELECT id, config, root_key, revision FROM sources WHERE root_key = $1 ORDER BY id",
             )
             .bind(root_key)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
+            tx.commit().await?;
             rows.iter().map(decode_source).collect()
         })
     }
@@ -256,13 +271,90 @@ impl Store {
         })
     }
 
-    pub async fn enqueue_watch_scan(
+    /// Record one observed event window and its scan inputs. The source root
+    /// lock serializes collectors and source edits in both supported databases.
+    pub async fn collect_watch_batch(
         &self,
         source: &Source,
-        job: &Job,
-        entries: &[(String, String)],
-    ) -> Result<bool> {
-        validate_submission(source, job)?;
+        new_job: &Job,
+        paths: &[(String, bool)],
+        first_at: i64,
+        last_at: i64,
+    ) -> Result<Option<String>> {
+        validate_submission(source, new_job)?;
+        if !source.config.watch_enabled() {
+            return Ok(None);
+        }
+        with_source_write!(&self.pool, tx, pg, {
+            lock_root!(tx, pg, &source.root_key);
+            if !guard_source!(tx, &source.id, &source.root_key, Some(source.revision)) {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            let existing: Option<String> = sqlx::query_scalar(
+                "UPDATE jobs SET watch_last_event_at = $3
+                 WHERE id = (SELECT j.id FROM jobs j JOIN source_runs r ON j.id = r.job_id
+                   WHERE j.root_key = $1 AND r.source_id = $2 AND j.status = 'waiting_for_writes'
+                   ORDER BY j.created_at, j.id LIMIT 1)
+                 AND status = 'waiting_for_writes' RETURNING id",
+            )
+            .bind(&source.root_key)
+            .bind(&source.id)
+            .bind(last_at)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let id = if let Some(id) = existing {
+                id
+            } else {
+                insert_run!(
+                    tx,
+                    source,
+                    new_job,
+                    SourceRunMode::Incremental,
+                    None::<&str>,
+                    None::<&str>,
+                    false
+                );
+                sqlx::query(
+                    "UPDATE jobs SET watch_batch_id = id, watch_first_event_at = $2, watch_last_event_at = $3
+                     WHERE id = $1",
+                )
+                .bind(&new_job.id)
+                .bind(first_at)
+                .bind(last_at)
+                .execute(&mut *tx)
+                .await?;
+                new_job.id.clone()
+            };
+            for (path, counted) in paths {
+                if shadowed_path!(tx, &source.root_key, &source.config.directory, path) {
+                    continue;
+                }
+                sqlx::query(
+                    "INSERT INTO watch_batch_paths (job_id, path, counted) VALUES ($1, $2, $3)
+                     ON CONFLICT (job_id, path) DO UPDATE
+                     SET counted = excluded.counted",
+                )
+                .bind(&id)
+                .bind(path)
+                .bind(counted)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query(
+                "UPDATE jobs SET watch_file_count = (
+                    SELECT COUNT(*) FROM watch_batch_paths WHERE job_id = $1 AND counted
+                 ) WHERE id = $1",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(Some(id))
+        })
+    }
+
+    pub async fn seal_watch_batch(&self, source: &Source, id: &str) -> Result<bool> {
         if !source.config.watch_enabled() {
             return Ok(false);
         }
@@ -272,33 +364,60 @@ impl Store {
                 tx.commit().await?;
                 return Ok(false);
             }
-            let mut selected = Vec::new();
-            for (path, version) in candidate_versions(entries) {
-                if !shadowed_path!(tx, &source.root_key, &source.config.directory, path)
-                    && !own_output!(tx, &source.root_key, path, version)
-                    && claim_action!(tx, &source.id, "scan", path, version, &job.id)
-                {
-                    selected.push((path, version));
-                }
-            }
-            if selected.is_empty() {
-                tx.commit().await?;
-                return Ok(false);
-            }
-            insert_run!(
-                tx,
-                source,
-                job,
-                SourceRunMode::Incremental,
-                None::<&str>,
-                None::<&str>,
-                true
-            );
-            for (path, version) in selected {
-                record_claim!(tx, &job.id, path, version);
+            let sealed = sqlx::query(
+                "UPDATE jobs SET status = 'queued', inputs_sealed = TRUE
+                 WHERE id = $1 AND root_key = $2 AND status = 'waiting_for_writes'
+                 AND EXISTS (SELECT 1 FROM source_runs r WHERE r.job_id = $1 AND r.source_id = $3)",
+            )
+            .bind(id)
+            .bind(&source.root_key)
+            .bind(&source.id)
+            .execute(&mut *tx)
+            .await?;
+            if sealed.rows_affected() == 1 {
+                sqlx::query("UPDATE source_runs SET sealed = TRUE WHERE job_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             tx.commit().await?;
-            Ok(true)
+            Ok(sealed.rows_affected() == 1)
+        })
+    }
+
+    pub(crate) async fn interrupt_watch_batch(&self, source: &str) -> Result<()> {
+        let now = jiff::Timestamp::now().as_millisecond();
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let states: Vec<String> = sqlx::query_scalar(
+                "UPDATE jobs SET status = 'interrupted', reason = 'watch_interrupted', ended_at = $2
+                 WHERE status = 'waiting_for_writes'
+                  AND EXISTS (SELECT 1 FROM source_runs r WHERE r.job_id = jobs.id AND r.source_id = $1)
+                 RETURNING id",
+            )
+            .bind(source)
+            .bind(now)
+            .fetch_all(&mut *tx)
+            .await?;
+            for id in states {
+                super::queue::record_job_end!(&mut *tx, &id, now);
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub async fn watch_batch_paths(&self, id: &str) -> Result<Vec<String>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let paths = sqlx::query_scalar(
+                "SELECT path FROM watch_batch_paths WHERE job_id = $1 ORDER BY path",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(paths)
         })
     }
 
@@ -398,45 +517,63 @@ impl Store {
 
     pub(crate) async fn automation_ready(&self, id: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let waiting: Option<i32> = sqlx::query_scalar(
                 "SELECT 1 FROM source_runs r JOIN jobs j ON j.id = r.wait_for
                  WHERE r.job_id = $1 AND j.status IN ('queued','running')",
             )
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(waiting.is_none())
         })
     }
 
     pub(crate) async fn automation_grace(&self, id: &str) -> Result<Option<u64>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let grace: Option<i64> =
                 sqlx::query_scalar("SELECT grace_seconds FROM source_runs WHERE job_id = $1")
                     .bind(id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await?;
+            tx.commit().await?;
             Ok(grace.map(u64::try_from).transpose()?)
         })
     }
 
     pub(crate) async fn automation_sealed(&self, id: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let sealed: Option<bool> =
                 sqlx::query_scalar("SELECT sealed FROM source_runs WHERE job_id = $1")
                     .bind(id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await?;
+            tx.commit().await?;
             Ok(sealed.unwrap_or(false))
         })
     }
 
     pub async fn seal_automation(&self, id: &str) -> Result<()> {
         with_pool!(&self.pool, pool, {
-            sqlx::query("UPDATE source_runs SET sealed = TRUE WHERE job_id = $1")
-                .bind(id)
-                .execute(pool)
-                .await?;
+            let mut tx = pool.begin().await?;
+            let changed = sqlx::query(
+                "UPDATE jobs SET inputs_sealed = CASE WHEN kind = 'archive_albums' THEN inputs_sealed ELSE TRUE END
+                 WHERE id = $1
+                 AND status IN ('queued','running') AND cancel_requested = 0",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            if changed.rows_affected() == 1 {
+                sqlx::query("UPDATE source_runs SET sealed = TRUE WHERE job_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
             Ok(())
         })
     }
@@ -449,6 +586,7 @@ impl Store {
         version: &str,
     ) -> Result<bool> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let pending: Option<i32> = sqlx::query_scalar(
                 "SELECT 1 FROM source_runs r JOIN jobs j ON j.id = r.job_id
                  JOIN source_claims c ON c.job_id = j.id
@@ -461,46 +599,25 @@ impl Store {
             .bind(root)
             .bind(path)
             .bind(version)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(pending.is_some())
         })
     }
 
-    pub(crate) async fn stage_scan_entries(
-        &self,
-        scan: &str,
-        entries: &[(String, String)],
-    ) -> Result<()> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            for (path, version) in entries {
-                sqlx::query(
-                    "INSERT INTO source_scan_entries (job_id, path, version) VALUES ($1,$2,$3)
-                     ON CONFLICT (job_id, path) DO NOTHING",
-                )
-                .bind(scan)
-                .bind(path)
-                .bind(version)
-                .execute(&mut *tx)
-                .await?;
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    /// Publish a library scan and all runs it discovered atomically. This
-    /// is safe to replay if execution stops before recording scan completion.
+    /// Finalize first successful observations and all eligible actions with
+    /// the scan's terminal state. A concurrent cancel can win before this lock.
     pub(crate) async fn publish_scan_entries(
         &self,
         scan: &Job,
         root: &str,
         jobs: &[(Source, Vec<Job>)],
     ) -> Result<bool> {
+        let now = jiff::Timestamp::now().as_millisecond();
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root);
-            let current = sqlx::query(
+            let active = sqlx::query(
                 "UPDATE jobs SET status = status WHERE id = $1 AND root_key = $2
                  AND status = 'running' AND cancel_requested = 0",
             )
@@ -508,7 +625,19 @@ impl Store {
             .bind(root)
             .execute(&mut *tx)
             .await?;
-            if current.rows_affected() == 0 {
+            if active.rows_affected() == 0 {
+                let cancelled = sqlx::query(
+                    "UPDATE jobs SET status = 'cancelled', ended_at = $2
+                     WHERE id = $1 AND status = 'running' AND cancel_requested = 1",
+                )
+                .bind(&scan.id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                if cancelled.rows_affected() == 1 {
+                    super::queue::record_job_end!(&mut *tx, &scan.id, now);
+                    delete_job_deferrals!(&mut *tx, &scan.id);
+                }
                 tx.commit().await?;
                 return Ok(true);
             }
@@ -526,21 +655,24 @@ impl Store {
                     return Ok(false);
                 }
             }
-            if scan.origin.is_some() {
-                sqlx::query(
-                    "DELETE FROM source_scan_entries
-                     WHERE job_id = $1 AND EXISTS (
-                         SELECT 1 FROM sources WHERE root_key = $2 AND directory <> $3
-                           AND ($3 = '' OR substr(directory, 1, length($3) + 1) = $3 || '/')
-                           AND substr(source_scan_entries.path, 1, length(directory) + 1) = directory || '/'
-                     )",
-                )
-                .bind(&scan.id)
-                .bind(root)
-                .bind(&scan.directory)
-                .execute(&mut *tx)
-                .await?;
-            }
+            sqlx::query(
+                "UPDATE inventory_files SET first_scan_job_id = $1
+                 WHERE root_key = $2 AND first_scan_job_id IS NULL AND availability = 'available'
+                   AND (CAST($3 AS TEXT) IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM sources s WHERE s.root_key = $2 AND s.directory <> $3
+                       AND ($3 = '' OR substr(s.directory, 1, length($3) + 1) = $3 || '/')
+                       AND substr(inventory_files.path, 1, length(s.directory) + 1) = s.directory || '/'
+                   ))
+                   AND EXISTS (
+                       SELECT 1 FROM inventory_scan_entries e WHERE e.job_id = $1
+                       AND e.file_id = inventory_files.id AND e.file_revision = inventory_files.revision
+                   )",
+            )
+            .bind(&scan.id)
+            .bind(root)
+            .bind(scan.origin.as_ref().map(|_| scan.directory.as_str()))
+            .execute(&mut *tx)
+            .await?;
             for (source, jobs) in jobs {
                 for job in jobs {
                     insert_run!(
@@ -554,28 +686,33 @@ impl Store {
                     );
                     let selected = sqlx::query(
                         "INSERT INTO source_claims (job_id, path, version)
-                         SELECT $1, e.path, e.version FROM source_scan_entries e
-                         WHERE e.job_id = $2
+                         SELECT $1, f.path, e.source_version FROM inventory_scan_entries e
+                         JOIN inventory_files f ON f.id = e.file_id
+                         WHERE e.job_id = $2 AND f.first_scan_job_id = $2
+                           AND f.revision = e.file_revision AND f.availability = 'available'
+                           AND e.source_version IS NOT NULL
                            AND $3 = (
                                SELECT s.id FROM sources s
                                WHERE s.root_key = $4 AND (s.directory = ''
-                                   OR substr(e.path, 1, length(s.directory) + 1) = s.directory || '/')
+                                   OR substr(f.path, 1, length(s.directory) + 1) = s.directory || '/')
                                ORDER BY length(s.directory) DESC, s.id LIMIT 1
-                           )
-                           AND NOT EXISTS (
-                               SELECT 1 FROM library_imports l WHERE l.root_key = $4 AND l.path = e.path
                            )
                            AND NOT EXISTS (
                                SELECT 1 FROM source_action_seen a
                                WHERE a.source_id = $3 AND a.action = $5
-                                 AND a.path = e.path AND a.version = e.version
-                           )",
+                                 AND a.path = f.path AND a.version = e.source_version
+                           )
+                           AND (NOT $6 OR NOT EXISTS (
+                               SELECT 1 FROM own_outputs o WHERE o.root_key = $4
+                                AND o.path = f.path AND o.version = e.source_version
+                           ))",
                     )
                     .bind(&job.id)
                     .bind(&scan.id)
                     .bind(&source.id)
                     .bind(root)
                     .bind(kind_name(job.kind))
+                    .bind(scan.trigger == crate::domain::jobs::JobTrigger::Watch)
                     .execute(&mut *tx)
                     .await?;
                     if selected.rows_affected() == 0 {
@@ -585,6 +722,17 @@ impl Store {
                             .await?;
                         continue;
                     }
+                    sqlx::query(
+                        "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
+                         SELECT $1, f.id, f.path, f.revision, f.identity, f.version
+                         FROM source_claims c JOIN inventory_files f ON f.root_key = $2 AND f.path = c.path
+                         WHERE c.job_id = $1 AND f.first_scan_job_id = $3 AND f.availability = 'available'",
+                    )
+                    .bind(&job.id)
+                    .bind(root)
+                    .bind(&scan.id)
+                    .execute(&mut *tx)
+                    .await?;
                     sqlx::query(
                         "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
                          SELECT $1,$2,path,version,$3 FROM source_claims WHERE job_id = $3
@@ -598,19 +746,16 @@ impl Store {
                     .await?;
                 }
             }
-            sqlx::query(
-                "INSERT INTO library_imports (root_key, path, version)
-                 SELECT $1,path,version FROM source_scan_entries WHERE job_id = $2
-                 ON CONFLICT (root_key, path) DO UPDATE SET version = excluded.version",
-            )
-            .bind(root)
-            .bind(&scan.id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("DELETE FROM source_scan_entries WHERE job_id = $1")
+            sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
                 .bind(&scan.id)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("UPDATE jobs SET status = 'completed', ended_at = $2 WHERE id = $1")
+                .bind(&scan.id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            super::queue::record_job_end!(&mut *tx, &scan.id, now);
             tx.commit().await?;
             Ok(true)
         })
@@ -675,6 +820,7 @@ impl Store {
         current: &str,
     ) -> Result<bool> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let matches: Option<i32> = sqlx::query_scalar(
                 "WITH RECURSIVE outputs(path, version) AS (
                      SELECT CAST($2 AS TEXT), CAST($3 AS TEXT)
@@ -689,8 +835,9 @@ impl Store {
             .bind(path)
             .bind(previous)
             .bind(current)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(matches.is_some())
         })
     }
@@ -759,7 +906,10 @@ impl Store {
                     continue;
                 }
                 let should_claim = if mode == SourceRunMode::Imported.as_str() {
-                    sqlx::query("SELECT 1 FROM library_imports WHERE root_key = $1 AND path = $2")
+                    sqlx::query(
+                        "SELECT 1 FROM inventory_files WHERE root_key = $1 AND path = $2
+                         AND first_scan_job_id IS NOT NULL AND availability IN ('available', 'unreadable')",
+                    )
                         .bind(root_key)
                         .bind(path)
                         .fetch_optional(&mut *tx)
@@ -806,16 +956,17 @@ impl Store {
         })
     }
 
-    /// Check for a terminal item at the exact claimed path.
-    pub async fn has_source_item(&self, job_id: &str, path: &str) -> Result<bool> {
+    /// Check for a result at the original input path. Output paths are historical data.
+    pub async fn has_input_item(&self, job_id: &str, path: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let exists = sqlx::query("SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2")
-                .bind(job_id)
-                .bind(path)
-                .fetch_optional(&mut *tx)
-                .await?
-                .is_some();
+            let exists =
+                sqlx::query("SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2 LIMIT 1")
+                    .bind(job_id)
+                    .bind(path)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .is_some();
             tx.commit().await?;
             Ok(exists)
         })
@@ -857,6 +1008,32 @@ impl Store {
         })
     }
 
+    /// Only call after a rooted observation confirmed the path is absent.
+    pub(crate) async fn is_own_watch_removal(
+        &self,
+        root: &str,
+        path: &str,
+        known: bool,
+    ) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let own = sqlx::query_scalar(
+                "SELECT ($3 OR EXISTS (SELECT 1 FROM own_removals WHERE root_key = $1 AND path = $2)
+                     OR EXISTS (SELECT 1 FROM job_move_receipts WHERE root_key = $1 AND old_path = $2))
+                     AND NOT EXISTS (SELECT 1 FROM inventory_files WHERE root_key = $1
+                         AND (path = $2 OR substr(path, 1, length($2) + 1) = $2 || '/')
+                         AND availability IN ('available', 'unreadable'))",
+            )
+            .bind(root)
+            .bind(path)
+            .bind(known)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(own)
+        })
+    }
+
     /// Complete a mutation and record the verified identity of its actual output.
     pub async fn complete_intent_observed(
         &self,
@@ -864,27 +1041,15 @@ impl Store {
         item: &JobItem,
         output_version: Option<&str>,
     ) -> Result<()> {
-        self.put_item_observed(id, item, output_version, None, true)
-            .await
-    }
-
-    /// `source_path` identifies the physical move, while `item.path` remains the
-    /// original job input and the key of its durable checkpoint.
-    pub async fn complete_intent_observed_move_from(
-        &self,
-        id: &str,
-        item: &JobItem,
-        output_version: Option<&str>,
-        source_path: &str,
-        identity: &FileIdentity,
-    ) -> Result<()> {
-        let change = FileTransition {
-            source: source_path,
-            original: identity,
-            replacement: None,
-        };
-        self.put_item_observed(id, item, output_version, Some(change), true)
-            .await
+        self.put_item_observed(
+            id,
+            item,
+            output_version,
+            None,
+            true,
+            InventoryResult::default(),
+        )
+        .await
     }
 
     /// Record a result and any verified output while keeping the recovery checkpoint.
@@ -894,28 +1059,19 @@ impl Store {
         item: &JobItem,
         output_version: Option<&str>,
     ) -> Result<()> {
-        self.put_item_observed(id, item, output_version, None, false)
-            .await
-    }
-
-    pub async fn put_item_observed_move_from_retaining_intent(
-        &self,
-        id: &str,
-        item: &JobItem,
-        output_version: Option<&str>,
-        source_path: &str,
-        identity: &FileIdentity,
-    ) -> Result<()> {
-        let change = FileTransition {
-            source: source_path,
-            original: identity,
-            replacement: None,
-        };
-        self.put_item_observed(id, item, output_version, Some(change), false)
-            .await
+        self.put_item_observed(
+            id,
+            item,
+            output_version,
+            None,
+            false,
+            InventoryResult::default(),
+        )
+        .await
     }
 
     /// A verified tag write can replace the physical inode at the same path.
+    #[cfg(test)]
     pub(crate) async fn complete_intent_observed_replacement(
         &self,
         id: &str,
@@ -930,8 +1086,101 @@ impl Store {
             original,
             replacement: Some(replacement),
         };
-        self.put_item_observed(id, item, output_version, Some(change), true)
-            .await
+        self.put_item_observed(
+            id,
+            item,
+            output_version,
+            Some(change),
+            true,
+            InventoryResult::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn complete_inventory_item(
+        &self,
+        id: &str,
+        item: &JobItem,
+        file_id: Option<&str>,
+    ) -> Result<()> {
+        self.put_item_observed(
+            id,
+            item,
+            None,
+            None,
+            true,
+            InventoryResult {
+                observation: None,
+                file_id,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn complete_inventory_replacement(
+        &self,
+        id: &str,
+        item: &JobItem,
+        source_path: &str,
+        original: &FileIdentity,
+        replacement: &FileObservation,
+        observation: &InventoryObservation,
+    ) -> Result<()> {
+        let ObservationChange::Write { version, .. } = &observation.change else {
+            anyhow::bail!("invalid inventory replacement receipt");
+        };
+        let change = FileTransition {
+            source: source_path,
+            original,
+            replacement: Some(replacement),
+        };
+        let file_id = observation.expected.as_ref().map(|file| file.id.as_str());
+        self.put_item_observed(
+            id,
+            item,
+            Some(version),
+            Some(change),
+            true,
+            InventoryResult {
+                observation: Some(observation),
+                file_id,
+            },
+        )
+        .await
+    }
+
+    /// Record a verified physical move. The result path stays keyed to the
+    /// original job input while the receipt identifies the physical source.
+    pub async fn complete_inventory_move(
+        &self,
+        id: &str,
+        item: &JobItem,
+        (source, original): (&str, &FileIdentity),
+        output_version: Option<&str>,
+        observation: Option<&InventoryObservation>,
+        retain_intent: bool,
+    ) -> Result<()> {
+        let change = FileTransition {
+            source,
+            original,
+            replacement: None,
+        };
+        let file_id = observation.and_then(|observation| match &observation.change {
+            ObservationChange::Move { prior, .. } => Some(prior.id.as_str()),
+            _ => observation.expected.as_ref().map(|file| file.id.as_str()),
+        });
+        self.put_item_observed(
+            id,
+            item,
+            output_version,
+            Some(change),
+            !retain_intent,
+            InventoryResult {
+                observation,
+                file_id,
+            },
+        )
+        .await
     }
 
     async fn put_item_observed(
@@ -941,13 +1190,18 @@ impl Store {
         output_version: Option<&str>,
         movement: Option<FileTransition<'_>>,
         clear_intent: bool,
+        inventory: InventoryResult<'_>,
     ) -> Result<()> {
         let version = output_version.filter(|_| !item.actual_path.is_empty());
         let movement = movement.filter(|change| {
             !item.actual_path.is_empty()
                 && (change.source != item.actual_path || change.replacement.is_some())
         });
-        if version.is_none() && movement.is_none() {
+        if version.is_none()
+            && movement.is_none()
+            && inventory.observation.is_none()
+            && inventory.file_id.is_none()
+        {
             return if clear_intent {
                 self.complete_intent(id, item).await
             } else {
@@ -955,6 +1209,9 @@ impl Store {
             };
         }
         with_source_write!(&self.pool, tx, pg, {
+            let mut file_id = inventory.file_id.map(ToOwned::to_owned);
+            let mut replaced_id = None;
+            let mut published_inventory = false;
             let root: Option<Option<String>> =
                 sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
                     .bind(id)
@@ -962,6 +1219,31 @@ impl Store {
                     .await?;
             if let Some(root) = root.flatten() {
                 lock_root!(tx, pg, &root);
+                if let Some(observation) = inventory.observation {
+                    let Publish::Applied {
+                        file_id: published,
+                        replaced_file_id,
+                        ..
+                    } = super::inventory::publish(&mut tx, &root, observation).await?
+                    else {
+                        anyhow::bail!("inventory changed before publishing verified mutation");
+                    };
+                    file_id = published.or(file_id);
+                    replaced_id = replaced_file_id;
+                    published_inventory = true;
+                    if let ObservationChange::Move { source, prior, .. } = &observation.change {
+                        sqlx::query(
+                            "INSERT INTO own_removals (root_key, path, file_id, job_id) VALUES ($1, $2, $3, $4)
+                             ON CONFLICT (root_key, path) DO UPDATE SET file_id = excluded.file_id, job_id = excluded.job_id",
+                        )
+                        .bind(&root)
+                        .bind(source)
+                        .bind(&prior.id)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
                 if let Some(change) = movement {
                     sqlx::query(
                         "INSERT INTO job_move_receipts (root_key, old_path, identity, job_id, actual_path, output_version, output_observation)
@@ -1022,29 +1304,6 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                     sqlx::query(
-                        "INSERT INTO library_imports (root_key, path, version)
-                         SELECT root_key, $4, $5 FROM library_imports
-                         WHERE root_key = $1 AND path = $2 AND version = $3
-                         ON CONFLICT (root_key, path) DO UPDATE SET version = excluded.version",
-                    )
-                    .bind(&root)
-                    .bind(&item.path)
-                    .bind(previous)
-                    .bind(&item.actual_path)
-                    .bind(version)
-                    .execute(&mut *tx)
-                    .await?;
-                    if item.path != item.actual_path {
-                        sqlx::query(
-                            "DELETE FROM library_imports WHERE root_key = $1 AND path = $2 AND version = $3",
-                        )
-                        .bind(&root)
-                        .bind(&item.path)
-                        .bind(previous)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                    sqlx::query(
                         "INSERT INTO own_outputs (root_key, path, version)
                          SELECT $1, $2, $3 WHERE EXISTS (
                              SELECT 1 FROM sources
@@ -1061,9 +1320,25 @@ impl Store {
                     .await?;
                 }
             }
-            write_item!(&mut *tx, id, item);
+            write_file_item!(
+                &mut *tx,
+                id,
+                item,
+                file_id.as_deref(),
+                replaced_id.as_deref(),
+                None
+            );
             if clear_intent {
                 delete_intent!(&mut *tx, id, &item.path);
+            } else if published_inventory {
+                sqlx::query(
+                    "UPDATE file_intents SET inventory_source = NULL, inventory_target = NULL
+                     WHERE job_id = $1 AND path = $2",
+                )
+                .bind(id)
+                .bind(&item.path)
+                .execute(&mut *tx)
+                .await?;
             }
             tx.commit().await?;
             Ok(())

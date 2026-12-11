@@ -38,6 +38,19 @@ const groupJob = () =>
     group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: 'Best Of' },
   });
 
+async function runFromMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
+}
+
+async function organizeSelected(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
+  const organize = within(bar).queryByRole('button', { name: 'Organize' });
+  await user.click(organize ?? within(bar).getByRole('button', { name: 'More' }));
+  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
+  return screen.findByRole('complementary', { name: 'Inspector' });
+}
+
 describe('group into albums', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -47,7 +60,7 @@ describe('group into albums', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
+    await runFromMenu(user, 'Group into albums');
     expect(screen.queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
     expect(await screen.findByText('Choose an albums folder.')).toBeInTheDocument();
@@ -70,14 +83,14 @@ describe('group into albums', () => {
         },
       ]),
     );
-    expect(await screen.findByRole('heading', { level: 2, name: 'Group into albums' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
   });
 
   it('adds an explicit link folder to a directory batch and forgets it for the next job', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums', 'Mixes'] } });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
+    await runFromMenu(user, 'Group into albums');
     expect(screen.queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Choose albums folder…' }));
     const destination = await screen.findByRole('dialog', { name: 'Choose the albums folder' });
@@ -103,7 +116,8 @@ describe('group into albums', () => {
     expect(window.localStorage.getItem('musicdrawer.group-albums-options')).toBe(
       JSON.stringify({ destination: 'Albums', linkOtherReleases: true }),
     );
-    await waitFor(() => expect(screen.getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue(''));
+    await runFromMenu(user, 'Group into albums');
+    expect(await screen.findByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('');
   });
 
   it('keeps its options apart from the loose-track archive options', async () => {
@@ -112,7 +126,7 @@ describe('group into albums', () => {
     window.localStorage.setItem('musicdrawer.group-albums-options', JSON.stringify({ destination: 'Albums' }));
     const { created } = renderApp('/', { jobs: [], items: {}, directories: {} });
 
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Job type' }), 'Group into albums');
+    await runFromMenu(user, 'Group into albums');
     expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('/Albums');
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
     await waitFor(() =>
@@ -124,7 +138,7 @@ describe('group into albums', () => {
   it('groups the selected physical paths and adds an extra album folder for that job only', async () => {
     const user = userEvent.setup();
     window.localStorage.setItem('musicdrawer.group-albums-options', JSON.stringify({ destination: 'Albums' }));
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [groupJob()],
       items: { 'job-1': groupedItems },
       directories: { '': ['Albums', 'Best Of'] },
@@ -132,9 +146,8 @@ describe('group into albums', () => {
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
     await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Group selected files into albums' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Group into albums' });
-    expect(within(dialog).getByText('Group 2 selected files from /Albums/Album One into albums.')).toBeInTheDocument();
+    const dialog = await organizeSelected(user, 'Group into albums');
+    expect(within(dialog).getAllByText('2 selected files').length).toBeGreaterThan(0);
     expect(within(dialog).queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('checkbox', { name: /Also link tracks into their other releases/ }));
@@ -149,9 +162,9 @@ describe('group into albums', () => {
       expect(created).toEqual([
         {
           kind: 'group_albums',
-          directory: 'Albums/Album One',
+          directory: '',
           group_albums: { destination: 'Albums', link_other_releases: true, additional_directory: 'Best Of' },
-          selection: { mode: 'paths', paths: ['Albums/Album One/a.flac', 'Albums/Album One/b.flac'] },
+          selection: { mode: 'files', ids: expect.any(Array) },
         },
       ]),
     );
@@ -167,15 +180,14 @@ describe('group into albums', () => {
       'musicdrawer.group-albums-options',
       JSON.stringify({ destination: 'Albums', linkOtherReleases: true }),
     );
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [groupJob()],
       items: { 'job-1': groupedItems },
       directories: { '': ['Best Of'] },
     });
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Group selected files into albums' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Group into albums' });
+    const dialog = await organizeSelected(user, 'Group into albums');
     await user.click(within(dialog).getByRole('button', { name: 'Choose link folder…' }));
     const picker = await screen.findByRole('dialog', { name: 'Choose the folder to link tracks into' });
     await user.click(await within(picker).findByRole('button', { name: 'Open Best Of' }));
@@ -192,19 +204,19 @@ describe('group into albums', () => {
 
   it('shows the options, counts, outcome filters and link paths of a finished job', async () => {
     const user = userEvent.setup();
-    renderApp('/?job=job-1', { jobs: [groupJob()], items: { 'job-1': groupedItems } });
+    renderApp('/jobs/job-1', { jobs: [groupJob()], items: { 'job-1': groupedItems } });
 
-    expect(await screen.findByRole('heading', { level: 2, name: 'Group into albums' })).toBeInTheDocument();
-    expect(screen.getByText('Linked to the moved file')).toBeInTheDocument();
-    expect(screen.getByText('/Best Of', { selector: 'dd' })).toBeInTheDocument();
-    expect(screen.getAllByText('Grouped').length).toBeGreaterThan(0);
+    expect(await screen.findByText('Grouped 2')).toBeInTheDocument();
     expect(await screen.findByText('Also linked at')).toBeInTheDocument();
     expect(screen.getByText('/Albums/Best Of/a.flac')).toBeInTheDocument();
-    const files = within(screen.getByRole('list', { name: 'Files in this job' }));
+    const files = within(screen.getByRole('list', { name: 'Files' }));
     expect(files.getByText('Album link path is already taken')).toBeInTheDocument();
 
-    await user.click(screen.getAllByLabelText('Filter by outcome')[0]!);
-    for (const name of [
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(within(inspector).getByText('/Best Of', { selector: 'dd' })).toBeInTheDocument();
+
+        for (const name of [
       'Album tags are ambiguous',
       'Album link path is already taken',
       'Album link could not be created',
@@ -216,9 +228,9 @@ describe('group into albums', () => {
       'Grouping failed',
       'Grouping could not be verified',
     ]) {
-      expect(await screen.findByRole('option', { name, hidden: true })).toBeInTheDocument();
+      expect(await within(screen.getByRole('combobox', { name: 'Filter by reason' })).findByRole('option', { name })).toBeInTheDocument();
     }
-    expect(screen.queryByRole('option', { name: 'Several matches found', hidden: true })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('combobox', { name: 'Filter by reason' })).queryByRole('option', { name: 'Several matches found' })).not.toBeInTheDocument();
   });
 
   it('sends the music root as an explicitly chosen extra album folder', async () => {
@@ -227,11 +239,10 @@ describe('group into albums', () => {
       'musicdrawer.group-albums-options',
       JSON.stringify({ destination: 'Albums', linkOtherReleases: true }),
     );
-    const { created } = renderApp('/?job=job-1', { jobs: [groupJob()], items: { 'job-1': groupedItems } });
+    const { created } = renderApp('/jobs/job-1', { jobs: [groupJob()], items: { 'job-1': groupedItems } });
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('button', { name: 'Group selected files into albums' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Group into albums' });
+    const dialog = await organizeSelected(user, 'Group into albums');
     await user.click(within(dialog).getByRole('button', { name: 'Choose link folder…' }));
     const picker = await screen.findByRole('dialog', { name: 'Choose the folder to link tracks into' });
     await user.click(await within(picker).findByRole('button', { name: 'Use this folder' }));
@@ -246,7 +257,7 @@ describe('group into albums', () => {
   });
 
   it('names the tag a file lacks for grouping', async () => {
-    renderApp('/?job=job-1', {
+    renderApp('/jobs/job-1', {
       jobs: [{ ...groupJob(), skipped: 2, missing_tags: 2 }],
       items: {
         'job-1': [
@@ -262,13 +273,13 @@ describe('group into albums', () => {
 
   it('offers the missing-tags retag flow with the job folder', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/?job=job-1', {
+    const { created } = renderApp('/jobs/job-1', {
       jobs: [{ ...groupJob(), skipped: 2, missing_tags: 2 }],
-      items: { 'job-1': groupedItems },
+      items: { 'job-1': [makeItem(1), makeItem(2)] },
     });
 
     await user.click(await screen.findByRole('button', { name: 'Tag all 2 files missing tags' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Tag files' });
+    const dialog = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(dialog).getByText('Tag the 2 files missing tags in /Inbox.')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Start tagging' }));
 

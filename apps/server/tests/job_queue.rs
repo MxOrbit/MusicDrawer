@@ -49,7 +49,7 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
         ),
         (0, 0, 0)
     );
-    assert_eq!(f.items(&tag).await?[0].path, SIBLING);
+    assert_eq!(f.items(&tag).await?[0].result.path, SIBLING);
     assert_eq!(f.catalog.requests(), 0);
 
     let rename = f.submit(rename_request("Elsewhere", "{title}")).await?;
@@ -81,11 +81,15 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
     assert_eq!(rows.len(), 2);
     let changed = rows
         .iter()
-        .find(|item| item.path == LOCKED)
+        .find(|item| item.result.path == LOCKED)
         .context("original waiting item")?;
-    assert_eq!(changed.updated_fields, [TagField::Date]);
-    assert!(changed.missing.is_empty());
-    let media = changed.media.as_ref().context("updated media")?;
+    assert_eq!(changed.result.updated_fields, [TagField::Date]);
+    assert!(changed.result.missing.is_empty());
+    let media = changed
+        .current
+        .as_ref()
+        .and_then(|file| file.media.as_ref())
+        .context("updated media")?;
     assert_eq!(media.title.as_deref(), Some(NEW_TITLE));
     assert_eq!(media.album_artist.as_deref(), Some("Local edit"));
     assert_eq!(media.date.as_deref(), Some(DATE));
@@ -229,11 +233,18 @@ async fn same_file_rename_waits_for_tag_lookup_then_rereads_the_new_value() -> R
     assert_eq!(f.finished(&tag, JobStatus::Completed).await?.updated, 1);
     assert_eq!(f.finished(&rename, JobStatus::Completed).await?.updated, 1);
     let target = format!("Inbox/03 - {TITLE}.wav");
-    assert_eq!(f.items(&rename).await?[0].actual_path, target);
+    assert_eq!(f.items(&rename).await?[0].result.actual_path, target);
     assert!(!f.root.join(LOCKED).exists());
     assert_ne!(f.bytes(&target)?, before);
     assert_eq!(
-        f.items(&rename).await?[0].media.as_ref().unwrap().track,
+        f.items(&rename).await?[0]
+            .current
+            .as_ref()
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .track,
         Some(3)
     );
     Ok(())
@@ -269,7 +280,7 @@ async fn whole_album_archive_waits_for_contained_tag_write_then_moves_fresh_albu
     assert_eq!(f.finished(&archive, JobStatus::Completed).await?.updated, 1);
     let target = format!("Library/{DATE}/Record");
     assert_eq!(
-        f.items(&archive).await?[0].actual_path,
+        f.items(&archive).await?[0].result.actual_path,
         format!("{target}/stalled.wav")
     );
     assert!(!f.root.join(album).exists());
@@ -377,8 +388,8 @@ async fn discovery_rename_with_missing_tags_waits_for_the_pending_source_tag_wri
         f.items(&rename).await?
     );
     let row = &f.items(&rename).await?[0];
-    assert_eq!(row.status, ItemStatus::Updated);
-    assert_eq!(row.actual_path, format!("Inbox/03 - {TITLE}.wav"));
+    assert_eq!(row.result.status, ItemStatus::Updated);
+    assert_eq!(row.result.actual_path, format!("Inbox/03 - {TITLE}.wav"));
     assert!(!f.root.join(LOCKED).exists());
     Ok(())
 }
@@ -408,6 +419,7 @@ async fn cancel_queued_source_followup_prevents_dispatch_after_its_prerequisite_
     let origin = serde_json::to_string(&JobOrigin {
         source_id: src.id,
         trigger: Trigger::Schedule,
+        batch_id: None,
     })?;
     let mut tx = f.sql.begin().await?;
     sqlx::query(
@@ -456,8 +468,11 @@ async fn cancel_queued_source_followup_prevents_dispatch_after_its_prerequisite_
     let observed = f.items(&barrier).await?;
     let new = observed
         .iter()
-        .find(|item| item.path == new)
+        .find(|item| item.result.path == new)
         .context("newly arrived file")?;
-    assert_eq!(new.media.as_ref().unwrap().track, None);
+    assert_eq!(
+        new.current.as_ref().unwrap().media.as_ref().unwrap().track,
+        None
+    );
     Ok(())
 }

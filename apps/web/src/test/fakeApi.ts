@@ -1,17 +1,32 @@
 import { Buffer } from 'node:buffer';
-import { MAX_ITEMS_PER_REQUEST, type Api, type ViewerFile } from '../api/client';
+import type { Api, ViewerFile } from '../api/client';
+import { NUMERIC_FILTER_FIELDS, type ListQuery } from '../api/query';
 import { ApiError } from '../api/errors';
 import {
   normalizeDetail,
   normalizeFile,
-  type Catalog,
-  type EditableTags,
-  type RefinementEdit,
-  type ReleaseSummary,
   type ApiRefinementFile,
   type ApiReleaseDetail,
+  type Catalog,
+  type EditField,
+  type EditableTags,
+  type ReleaseSummary,
 } from '../api/refinement';
-import { isJobActive, type DuplicateGroup, type Job, type JobItem, type Source, type SourceAction, type SourceConfig } from '../api/types';
+import {
+  isJobActive,
+  type DuplicateGroup,
+  type FileRecord,
+  type FileResult,
+  type Job,
+  type JobFile,
+  type MediaSummary,
+  type RefinementPreview,
+  type RefinementRequest,
+  type SelectionReview,
+  type Source,
+  type SourceAction,
+  type SourceConfig,
+} from '../api/types';
 import { pairQualifies } from '../features/duplicates/groups';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
@@ -27,6 +42,10 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     archive_albums: null,
     options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
     origin: null,
+    trigger: 'manual',
+    watch_batch: null,
+    can_resume: false,
+    revision: 1,
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
     status: 'completed',
     reason: null,
@@ -39,7 +58,54 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
   };
 }
 
-export function makeItem(index: number, overrides: Partial<JobItem> = {}): JobItem {
+/** A file of the library as the server records it. The ID follows the index, so tests can name it. */
+export function makeFile(index: number, overrides: Partial<FileRecord> = {}): FileRecord {
+  const path = overrides.path ?? `Inbox/track-${String(index).padStart(4, '0')}.flac`;
+  return {
+    id: `file-${index}`,
+    path,
+    revision: 1,
+    availability: 'available',
+    media: { title: `Track ${index}`, artist: 'Artist', album: 'Album', track: index, has_cover: false },
+    ...overrides,
+  };
+}
+
+/** A result row of a job. `current` is the file as it is now, and `result` is what the run recorded. */
+export function makeJobFile(index: number, overrides: Partial<JobFile> = {}, result: Partial<JobFile['result']> = {}): JobFile {
+  const current = overrides.current === undefined ? makeFile(index) : overrides.current;
+  const path = current?.path ?? `Inbox/track-${String(index).padStart(4, '0')}.flac`;
+  return {
+    id: `row-${index}`,
+    file_id: current?.id ?? null,
+    current,
+    result: {
+      path,
+      actual_path: path,
+      status: 'skipped',
+      reason: 'missing_tags',
+      missing: ['title'],
+      updated_fields: [],
+      links: [],
+      replaced_file_id: null,
+      observation: null,
+      ...result,
+    },
+    ...overrides,
+  };
+}
+
+/**
+ * A recorded result in the compact form older tests use: the path the file had, where it is now and
+ * what the run said. The fake API turns it into a job row that points at the current file.
+ */
+export interface FakeItem extends Omit<FileResult, 'observation' | 'replaced_file_id'> {
+  media: MediaSummary | null;
+  observation?: FileResult['observation'];
+  replaced_file_id?: FileResult['replaced_file_id'];
+}
+
+export function makeItem(index: number, overrides: Partial<FakeItem> = {}): FakeItem {
   const path = `Inbox/track-${String(index).padStart(4, '0')}.flac`;
   return {
     path,
@@ -61,6 +127,7 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
     config: {
       directory: config.directory ?? 'Inbox',
       watch: config.watch ?? false,
+      watch_quiet_seconds: config.watch_quiet_seconds ?? 10,
       grace_seconds: config.grace_seconds ?? 300,
       ...(config.disabled_unconfigured_actions?.length && { disabled_unconfigured_actions: config.disabled_unconfigured_actions }),
       actions: (config.actions ?? []).map((rule) => ({
@@ -76,28 +143,18 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
   };
 }
 
-/** A file as the server sends it. Tags it does not know are left out, and unreadable ones are null. */
+/** A file as the editor reads it. Tags it does not know are left out. */
 export function makeRefinementFile(path: string, tags: EditableTags = {}, overrides: Partial<ApiRefinementFile> = {}): ApiRefinementFile {
-  return { path, revision: `rev-${path}`, tags, has_cover: false, ...overrides };
+  return { file_id: pathId(path), path, revision: `rev-${path}`, tags, has_cover: false, ...overrides };
 }
 
-/** Mirrors the server's validation of a refinement request, which rejects empty values and empty patches. */
-function validateRefinementRequest(files: readonly RefinementEdit[]): void {
-  const reject = () => new ApiError(400, 'invalid_refinement', 'invalid');
-  const paths = new Set(files.map((file) => file.path));
-  if (files.length === 0 || paths.size !== files.length) {
-    throw reject();
-  }
-  for (const { set = {}, clear = [] } of files) {
-    const values = Object.values(set);
-    const sendsBlank = values.some((value) => value === null || value === '' || value === 0);
-    if (sendsBlank || (values.length === 0 && clear.length === 0)) {
-      throw reject();
-    }
-  }
+/** The ID the fake gives a file that tests only name by its path. */
+export function pathId(path: string): string {
+  return `file-${path}`;
 }
 
 export interface FakeRefinementState {
+  /** Files for the tag editor, keyed by file ID or by path. */
   files?: Record<string, ApiRefinementFile>;
   /** Catalog names as the server reports them. */
   catalogs?: string[];
@@ -109,13 +166,20 @@ export interface FakeRefinementState {
 export interface FakeApiState {
   refinement?: FakeRefinementState;
   jobs: Job[];
-  items: Record<string, JobItem[]>;
+  /** Results of each job. Compact items and full job rows can be mixed. */
+  items: Record<string, (FakeItem | JobFile)[]>;
   directories?: Record<string, string[]>;
+  /** Files of the library. Without it the library holds every file the other state mentions. */
+  files?: FileRecord[];
+  /** Paths of library files that tests only name by path. They get a generated ID. */
   libraryFiles?: string[];
   createFailure?: Error;
+  /** Files for the viewer, keyed by file ID or by path. */
   viewerFiles?: Record<string, ViewerFile>;
   sources?: Source[];
   backfillFailure?: Error;
+  /** Fails the next resume once with this error. */
+  resumeFailure?: Error;
   /** Duplicate groups per job id. */
   duplicates?: Record<string, DuplicateGroup[]>;
   /** Lyrics files the preview lists for an audio file. */
@@ -127,9 +191,68 @@ export interface FakeApiState {
   conflictOnDeleteFailure?: boolean;
 }
 
+export interface ListRequest {
+  jobId: string | null;
+  query: ListQuery;
+  offset: number;
+  limit: number;
+  /** The search text and the outcome reason, repeated at the top for short assertions. */
+  q?: string;
+  reason?: string;
+}
+
+export interface SelectionRequest {
+  jobId: string | null;
+  query: ListQuery;
+  selectedIds: readonly string[] | undefined;
+}
+
+const isCompact = (item: FakeItem | JobFile): item is FakeItem => !('result' in item);
+
+function isListed(record: FileRecord): boolean {
+  return record.availability === 'available' || record.availability === 'unreadable';
+}
+
+function mediaText(record: FileRecord | null | undefined, field: string): string {
+  const value = (record?.media as Record<string, unknown> | null | undefined)?.[field];
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function matchesQuery(query: ListQuery, record: FileRecord | null, extra: readonly string[]): boolean {
+  const needle = query.q.trim().toLowerCase();
+  if (needle !== '') {
+    const haystack = [record?.path, ...extra, ...['title', 'artist', 'album', 'album_artist'].map((field) => mediaText(record, field))];
+    if (!haystack.some((value) => value?.toLowerCase().includes(needle))) return false;
+  }
+  return query.conditions.every(({ field, value }) =>
+    NUMERIC_FILTER_FIELDS.includes(field)
+      ? Number(mediaText(record, field)) === Number(value)
+      : mediaText(record, field).toLowerCase() === value.toLowerCase(),
+  );
+}
+
+function inDirectory(path: string, directory: string | undefined): boolean {
+  return directory === undefined || directory === '' || path.startsWith(`${directory}/`);
+}
+
+/** A result that needs no attention. The default view of a job hides these. */
+function isNormalResult(result: FileResult): boolean {
+  return result.status === 'unchanged' && !result.reason && (result.observation ?? 'unchanged') === 'unchanged';
+}
+
+function matchesOutcome(query: ListQuery, result: FileResult): boolean {
+  if (!query.includeUnchanged && isNormalResult(result)) return false;
+  if (query.reason !== undefined && result.reason !== query.reason) return false;
+  if (query.status !== undefined && result.status !== query.status) return false;
+  if (query.observation !== undefined && result.observation !== query.observation) return false;
+  return true;
+}
+
 export function createFakeApi(state: FakeApiState) {
-  const itemRequests: { offset: number; limit: number; reason?: string; q?: string }[] = [];
-  const libraryRequests: { directory: string; q?: string; after?: string; limit?: number }[] = [];
+  const itemRequests: ListRequest[] = [];
+  const libraryRequests: ListRequest[] = [];
+  const selectionRequests: SelectionRequest[] = [];
+  const lookupRequests: string[][] = [];
   const created: unknown[] = [];
   const reasonCountRequests: string[] = [];
   const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan' | 'backfill'; id?: string; config?: SourceConfig }[] = [];
@@ -137,12 +260,98 @@ export function createFakeApi(state: FakeApiState) {
   const previews: { groupId: string; paths: string[] }[] = [];
   const deletions: { groupId: string; paths: string[]; token: string }[] = [];
   const kept: string[] = [];
-  const refinementJobs: RefinementEdit[][] = [];
+  const refinementPreviews: RefinementRequest[] = [];
+  /** The reviewed requests that were confirmed, in order. */
+  const refinementJobs: RefinementRequest[] = [];
+  const resumed: string[] = [];
+  const cancelled: string[] = [];
   const releaseSearches: { source: Catalog; q: string; kind: string }[] = [];
+  const confirmations = new Map<string, { request: RefinementRequest; job: Job | null }>();
+  /** Files a duplicate deletion removed. They stay in job results as deleted files. */
+  const removedPaths = new Set<string>();
   let previewCount = 0;
   let sources = state.sources ?? [];
   let nextSource = sources.length + 1;
   let nextJob = state.jobs.length + 1;
+
+  /** Every file the library knows, by path. Explicit records win over files that tests only name by path. */
+  function inventory(): FileRecord[] {
+    const byPath = new Map<string, FileRecord>();
+    const addPath = (path: string, media: MediaSummary | null = null) => {
+      if (path !== '' && !byPath.has(path)) byPath.set(path, { id: pathId(path), path, revision: 1, availability: 'available', media });
+    };
+    for (const record of state.files ?? []) byPath.set(record.path, record);
+    for (const path of state.libraryFiles ?? []) addPath(path);
+    if (state.libraryFiles === undefined) {
+      for (const [key, file] of Object.entries(state.refinement?.files ?? {})) {
+        addPath(file.path ?? key, { ...file.tags, has_cover: file.has_cover });
+      }
+      for (const file of Object.values(state.viewerFiles ?? {})) addPath(file.path, file.media);
+      for (const items of Object.values(state.items)) {
+        for (const item of items) {
+          if (isCompact(item)) addPath(item.actual_path === '' ? item.path : item.actual_path, item.media);
+          else if (item.current) byPath.set(item.current.path, item.current);
+        }
+      }
+    }
+    return [...byPath.values()].map((record) =>
+      removedPaths.has(record.path) ? { ...record, availability: 'removed' as const } : record,
+    );
+  }
+
+  function recordById(id: string): FileRecord | undefined {
+    return inventory().find((record) => record.id === id);
+  }
+
+  function jobRows(jobId: string): JobFile[] {
+    const files = inventory();
+    return (state.items[jobId] ?? []).map((item, index): JobFile => {
+      if (!isCompact(item)) return item;
+      const { media: _media, ...result } = item;
+      const current = files.find((record) => record.path === (item.actual_path === '' ? item.path : item.actual_path)) ?? null;
+      return {
+        id: `row-${index}`,
+        file_id: current?.id ?? null,
+        current,
+        result: { observation: null, replaced_file_id: null, ...result },
+      };
+    });
+  }
+
+  function selectableIds(rows: readonly { current?: FileRecord | null; file_id?: string | null }[]): string[] {
+    return rows.flatMap((row) => (row.file_id && row.current && isListed(row.current) ? [row.file_id] : []));
+  }
+
+  function libraryMatches(query: ListQuery): FileRecord[] {
+    return inventory()
+      .filter((record) => isListed(record) && inDirectory(record.path, query.directory) && matchesQuery(query, record, []))
+      .sort((left, right) => comparePaths(left.path, right.path));
+  }
+
+  function jobMatches(jobId: string, query: ListQuery): JobFile[] {
+    return jobRows(jobId).filter(
+      (row) =>
+        matchesOutcome(query, row.result) &&
+        matchesQuery(query, row.current ?? null, [row.result.path, row.result.actual_path]),
+    );
+  }
+
+  function review(matchingIds: readonly string[], selectedIds: readonly string[]): SelectionReview {
+    const matching = new Set(matchingIds);
+    const known = new Map(inventory().map((record) => [record.id, record]));
+    const existing = selectedIds.filter((id) => {
+      const record = known.get(id);
+      return record !== undefined && isListed(record);
+    });
+    const gone = selectedIds.filter((id) => !existing.includes(id));
+    return {
+      total: existing.length,
+      hidden: existing.filter((id) => !matching.has(id)).length,
+      unavailable: gone.length,
+      unavailable_ids: gone,
+      matching: matchingIds.length,
+    };
+  }
 
   function replaceGroup(jobId: string, groupId: string, change: Partial<DuplicateGroup>): DuplicateGroup {
     const groups = state.duplicates?.[jobId] ?? [];
@@ -178,28 +387,106 @@ export function createFakeApi(state: FakeApiState) {
     return job;
   }
 
+  function editorFile(fileId: string): ApiRefinementFile {
+    const files = state.refinement?.files ?? {};
+    const byId = Object.values(files).find((file) => file.file_id === fileId) ?? files[fileId];
+    const record = recordById(fileId);
+    const found = byId ?? (record === undefined ? undefined : files[record.path]);
+    if (found === undefined) throw new ApiError(404, 'refinement_file_unavailable', 'unavailable');
+    return { ...found, file_id: fileId };
+  }
+
+  function validPatch(patch: { set?: EditableTags; clear?: EditField[] }): boolean {
+    const set = Object.values(patch.set ?? {}).filter((value) => value !== null && value !== undefined);
+    const blank = set.some((value) => value === '' || value === 0);
+    return !blank && (set.length > 0 || (patch.clear ?? []).length > 0);
+  }
+
+  function touchedFields(patch: { set?: EditableTags; clear?: EditField[] }): EditField[] {
+    const set = Object.entries(patch.set ?? {}).flatMap(([field, value]) => (value === null || value === undefined ? [] : [field as EditField]));
+    return [...new Set([...set, ...(patch.clear ?? [])])];
+  }
+
+  /** The fields a release request writes to each file, by file ID. */
+  function releasePatches(request: Extract<RefinementRequest, { kind: 'release' }>): Map<string, EditField[]> {
+    const detail = state.refinement?.details?.[`${request.release.source}:${request.release.id}`];
+    if (detail === undefined) throw new ApiError(404, 'release_not_found', 'missing');
+    if (detail.revision !== request.release.revision) throw new ApiError(409, 'refinement_release_changed', 'changed');
+    const common: EditField[] = ['album', 'album_artist', 'date', 'release_id'];
+    const matched = new Map(request.matches.map((match) => [match.file_id, match.track_index]));
+    const patches = new Map<string, EditField[]>();
+    for (const id of request.file_ids) {
+      const track = matched.get(id);
+      if (track === undefined && request.scope === 'matched') continue;
+      patches.set(id, request.fields.filter((field) => common.includes(field) || track !== undefined));
+    }
+    return patches;
+  }
+
+  function preview(request: RefinementRequest): RefinementPreview {
+    const reject = () => new ApiError(400, 'invalid_refinement', 'invalid');
+    const ids = request.kind === 'single_file' ? [request.file_id] : request.file_ids;
+    if (ids.length === 0 || new Set(ids).size !== ids.length) throw reject();
+    let touched: Map<string, EditField[]>;
+    if (request.kind === 'release') {
+      if (request.fields.length === 0) throw reject();
+      touched = releasePatches(request);
+    } else {
+      if (!validPatch(request.patch)) throw reject();
+      touched = new Map(ids.map((id) => [id, touchedFields(request.patch)]));
+    }
+    if (request.kind === 'single_file') {
+      if (editorFile(request.file_id).revision !== request.revision) throw new ApiError(409, 'refinement_changed', 'changed');
+    }
+    const files = new Map(inventory().map((record) => [record.id, record]));
+    const unavailable = ids.filter((id) => files.get(id)?.availability !== 'available');
+    if (request.kind === 'single_file' && unavailable.length > 0) throw new ApiError(404, 'refinement_file_unavailable', 'unavailable');
+    const targets = [...touched.keys()].filter((id) => !unavailable.includes(id));
+    const counts = new Map<EditField, { count: number; replaced: number }>();
+    for (const id of targets) {
+      for (const field of touched.get(id) ?? []) {
+        const entry = counts.get(field) ?? { count: 0, replaced: 0 };
+        entry.count += 1;
+        if (mediaText(files.get(id), field) !== '') entry.replaced += 1;
+        counts.set(field, entry);
+      }
+    }
+    previewCount += 1;
+    const confirmation = targets.length === 0 ? null : `00000000-0000-4000-8000-${String(previewCount).padStart(12, '0')}`;
+    if (confirmation !== null) confirmations.set(confirmation, { request, job: null });
+    return {
+      confirmation_id: confirmation,
+      selected_count: ids.length,
+      target_count: targets.length,
+      matched_count: request.kind === 'release' ? request.matches.length : 0,
+      unavailable_file_ids: unavailable,
+      field_counts: [...counts].map(([field, { count, replaced }]) => ({ field, count, replaced_count: replaced })),
+    };
+  }
+
   const api: Api = {
     async listDirectories(path) {
       return { path, directories: state.directories?.[path] ?? [] };
     },
-    async libraryFiles(directory, query) {
-      libraryRequests.push({ directory, ...query });
-      const { q, after, limit = 100 } = query;
-      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-        throw new ApiError(400, 'invalid_page_size', 'Invalid page size');
-      }
-      const needle = q?.trim().toLowerCase() ?? '';
-      const matching = libraryPaths(state).filter((path) => (
-        (directory === '' || path.startsWith(`${directory}/`))
-        && path.toLowerCase().includes(needle)
-        && (after === undefined || compareLibraryPaths(path, after) > 0)
-      )).sort(compareLibraryPaths);
-      const files = matching.slice(0, limit);
-      const has_more = matching.length > files.length;
-      return { files, has_more, next_cursor: has_more ? files.at(-1)! : null };
+    async listLibraryFiles(query, offset, limit) {
+      libraryRequests.push({ jobId: null, query, offset, limit, ...(query.q === '' ? {} : { q: query.q }) });
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new ApiError(400, 'invalid_page_size', 'Invalid page size');
+      return libraryMatches(query).slice(offset, offset + limit);
     },
-    async listJobs() {
-      return state.jobs;
+    async lookupFiles(ids) {
+      lookupRequests.push([...ids]);
+      const known = new Map(inventory().map((record) => [record.id, record]));
+      return ids.flatMap((id) => (known.has(id) ? [known.get(id) as FileRecord] : []));
+    },
+    async selectLibraryFiles(query, selectedIds) {
+      selectionRequests.push({ jobId: null, query, selectedIds });
+      const ids = libraryMatches(query).map((record) => record.id);
+      return selectedIds === undefined ? { ids, review: null } : { ids: [], review: review(ids, selectedIds) };
+    },
+    async listJobs({ offset, limit }) {
+      const rank = (job: Job) => (isJobActive(job) ? 0 : 1);
+      const ordered = [...state.jobs].sort((left, right) => rank(left) - rank(right) || right.created_at - left.created_at);
+      return ordered.slice(offset, offset + limit);
     },
     async getJob(id) {
       return getJob(id);
@@ -227,9 +514,25 @@ export function createFakeApi(state: FakeApiState) {
     async cancelJob(id) {
       const job = getJob(id);
       if (!isJobActive(job)) throw new ApiError(409, 'job_already_finished', 'Job has finished');
-      const cancelled: Job = { ...job, status: 'cancelled', reason: null };
-      state.jobs = state.jobs.map((candidate) => candidate.id === id ? cancelled : candidate);
-      return cancelled;
+      cancelled.push(id);
+      const stopped: Job = { ...job, status: 'cancelled', reason: null };
+      state.jobs = state.jobs.map((candidate) => candidate.id === id ? stopped : candidate);
+      return stopped;
+    },
+    async resumeJob(id) {
+      const job = getJob(id);
+      if (state.resumeFailure !== undefined) {
+        const failure = state.resumeFailure;
+        state.resumeFailure = undefined;
+        throw failure;
+      }
+      if (!job.can_resume || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
+        throw new ApiError(409, 'job_not_resumable', 'Job cannot be resumed');
+      }
+      resumed.push(id);
+      const continued: Job = { ...job, status: 'queued', can_resume: false, revision: job.revision + 1 };
+      state.jobs = state.jobs.map((candidate) => candidate.id === id ? continued : candidate);
+      return continued;
     },
     async createJob(body) {
       created.push(body);
@@ -248,23 +551,29 @@ export function createFakeApi(state: FakeApiState) {
         archive_albums: body.archive_albums ?? null,
       });
     },
-    async listJobItems(id, query) {
-      const { q, ...page } = query;
-      itemRequests.push(q === undefined ? page : { ...page, q });
-      const needle = q?.trim().toLowerCase();
-      const all = (state.items[id] ?? []).filter((item) => (
-        (query.reason === undefined || item.reason === query.reason)
-        && (!needle || [item.path, item.actual_path, item.media?.title, item.media?.artist, item.media?.album]
-          .some((value) => value?.toLowerCase().includes(needle)))
-      ));
-      return all.slice(query.offset, query.offset + query.limit);
+    async listJobFiles(jobId, query, offset, limit) {
+      itemRequests.push({
+        jobId,
+        query,
+        offset,
+        limit,
+        ...(query.q === '' ? {} : { q: query.q }),
+        ...(query.reason === undefined ? {} : { reason: query.reason }),
+      });
+      getJob(jobId);
+      return jobMatches(jobId, query).slice(offset, offset + limit);
+    },
+    async selectJobFiles(jobId, query, selectedIds) {
+      selectionRequests.push({ jobId, query, selectedIds });
+      const ids = selectableIds(jobMatches(jobId, query));
+      return selectedIds === undefined ? { ids, review: null } : { ids: [], review: review(ids, selectedIds) };
     },
     async getReasonCounts(id) {
       reasonCountRequests.push(id);
       const counts: Record<string, number> = {};
-      for (const item of state.items[id] ?? []) {
-        if (item.reason !== null && item.reason !== undefined) {
-          counts[item.reason] = (counts[item.reason] ?? 0) + 1;
+      for (const { result } of jobRows(id)) {
+        if (result.reason !== null && result.reason !== undefined) {
+          counts[result.reason] = (counts[result.reason] ?? 0) + 1;
         }
       }
       return counts;
@@ -300,11 +609,13 @@ export function createFakeApi(state: FakeApiState) {
       state.jobs = state.jobs.map((job) =>
         job.id === id ? { ...job, unchanged: job.unchanged - body.paths.length, updated: job.updated + body.paths.length } : job,
       );
-      state.items[id] = (state.items[id] ?? []).map((item) =>
-        body.paths.includes(item.path)
-          ? { ...item, status: 'updated', actual_path: '', reason: 'duplicate_deleted' }
-          : item,
-      );
+      for (const path of body.paths) removedPaths.add(path);
+      state.items[id] = (state.items[id] ?? []).map((item) => {
+        const result = isCompact(item) ? item : item.result;
+        if (!body.paths.includes(result.path)) return item;
+        const deleted = { status: 'updated' as const, reason: 'duplicate_deleted' };
+        return isCompact(item) ? { ...item, ...deleted } : { ...item, result: { ...item.result, ...deleted } };
+      });
       return replaceGroup(id, groupId, { state: 'resolved', deleted: [...(current?.deleted ?? []), ...body.paths] });
     },
     async keepDuplicates(id, groupId) {
@@ -351,26 +662,24 @@ export function createFakeApi(state: FakeApiState) {
       if (!rule) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
       return startSourceJob(source, rule.action);
     },
-    async getRefinementFile(path) {
-      const file = state.refinement?.files?.[path];
-      if (file === undefined) {
-        throw new ApiError(404, 'refinement_file_unavailable', 'unavailable');
-      }
-      return normalizeFile(file);
+    async getRefinementFile(fileId) {
+      return normalizeFile(editorFile(fileId));
     },
-    async getViewerFile(path) {
-      const file = state.viewerFiles?.[path];
+    async getViewerFile(fileId) {
+      const files = state.viewerFiles ?? {};
+      const record = recordById(fileId);
+      const file = files[fileId] ?? Object.values(files).find((candidate) => candidate.file_id === fileId) ?? (record === undefined ? undefined : files[record.path]);
       if (file === undefined) throw new ApiError(404, 'viewer_file_unavailable', 'File unavailable');
-      return file;
+      return { ...file, file_id: fileId };
     },
-    viewerAudioUrl(path, revision) {
-      return viewerUrl('audio', path, revision);
+    viewerAudioUrl(fileId, revision) {
+      return viewerUrl('audio', fileId, revision);
     },
-    viewerCoverUrl(path, revision) {
-      return viewerUrl('cover', path, revision);
+    viewerCoverUrl(fileId, revision) {
+      return viewerUrl('cover', fileId, revision);
     },
-    refinementCoverUrl(path, revision) {
-      return `http://localhost/api/refinement/cover?path=${encodeURIComponent(path)}&revision=${encodeURIComponent(revision)}`;
+    refinementCoverUrl(fileId, revision) {
+      return `http://localhost/api/refinement/cover?file_id=${encodeURIComponent(fileId)}&revision=${encodeURIComponent(revision)}`;
     },
     async listCatalogs() {
       return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];
@@ -386,38 +695,43 @@ export function createFakeApi(state: FakeApiState) {
       }
       return normalizeDetail(detail);
     },
-    async createRefinementJob(files) {
-      refinementJobs.push(files);
-      validateRefinementRequest(files);
-      return queueJob({ kind: 'refine' });
+    async previewRefinement(request) {
+      refinementPreviews.push(request);
+      return preview(request);
     },
-    async fetchAllJobItems(id, reason, options = {}) {
-      const items: JobItem[] = [];
-      for (;;) {
-        const query = { offset: items.length, limit: MAX_ITEMS_PER_REQUEST, reason, ...(options.q === undefined ? {} : { q: options.q }) };
-        const page = await api.listJobItems(id, query, options.signal);
-        items.push(...page);
-        options.onProgress?.(items.length);
-        if (page.length < MAX_ITEMS_PER_REQUEST) {
-          return items;
-        }
+    async confirmRefinement(confirmationId) {
+      const confirmation = confirmations.get(confirmationId);
+      if (confirmation === undefined) throw new ApiError(404, 'refinement_confirmation_unavailable', 'expired');
+      if (confirmation.job === null) {
+        confirmation.job = queueJob({ kind: 'refine' });
+        refinementJobs.push(confirmation.request);
       }
+      return confirmation.job;
     },
   };
 
-  return { api, itemRequests, libraryRequests, created, reasonCountRequests, sourceRequests, duplicateRequests, previews, deletions, kept, refinementJobs, releaseSearches };
+  return {
+    api,
+    itemRequests,
+    libraryRequests,
+    selectionRequests,
+    lookupRequests,
+    created,
+    reasonCountRequests,
+    sourceRequests,
+    duplicateRequests,
+    previews,
+    deletions,
+    kept,
+    refinementPreviews,
+    refinementJobs,
+    resumed,
+    cancelled,
+    releaseSearches,
+  };
 }
 
-function libraryPaths(state: FakeApiState): string[] {
-  const paths = state.libraryFiles ?? [
-    ...Object.keys(state.refinement?.files ?? {}),
-    ...Object.keys(state.viewerFiles ?? {}),
-    ...Object.values(state.items).flatMap((items) => items.map((item) => item.actual_path)),
-  ];
-  return [...new Set(paths)].filter((path) => path !== '');
-}
-
-function compareLibraryPaths(left: string, right: string): number {
+function comparePaths(left: string, right: string): number {
   const a = left.split('/');
   const b = right.split('/');
   for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
@@ -426,7 +740,7 @@ function compareLibraryPaths(left: string, right: string): number {
   return a.length - b.length;
 }
 
-function viewerUrl(kind: 'audio' | 'cover', path: string, revision: string): string {
-  const query = new URLSearchParams({ path, revision });
+function viewerUrl(kind: 'audio' | 'cover', fileId: string, revision: string): string {
+  const query = new URLSearchParams({ file_id: fileId, revision });
   return `http://localhost/api/viewer/${kind}?${query}`;
 }

@@ -1,96 +1,242 @@
+use std::{convert::Infallible, time::Duration};
+
 use axum::{
     Json, Router,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{
+        Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::StatusCode,
-    routing::get,
+    response::Sse,
+    response::sse::{Event, KeepAlive},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use tokio::{sync::oneshot, task::spawn_blocking};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{application::Application, infrastructure::discovery};
+use crate::{
+    application::Application,
+    domain::{
+        inventory::{FileFilter, FileRecord, InventoryChange, SelectionReview, TagFilter},
+        jobs::ItemStatus,
+    },
+};
 
 use super::{ApiError, ErrorBody, internal};
 
-const DEFAULT_LIMIT: u16 = 100;
-const MAX_LIMIT: u16 = 200;
-
 pub(super) fn routes() -> Router<Application> {
-    Router::new().route("/library/files", get(files))
+    Router::new()
+        .route("/library/files", get(files))
+        .route("/library/records", post(records))
+        .route("/library/selection", post(selection))
+        .route("/library/events", get(events))
 }
 
-#[derive(Deserialize, IntoParams)]
+#[derive(Default, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
-pub(super) struct FilesQuery {
+pub(super) struct BrowseQuery {
     /// Directory relative to the music root. Empty selects the root.
-    #[serde(default)]
-    directory: String,
-    /// Case-insensitive substring of the root-relative path.
-    #[serde(default)]
-    q: String,
-    /// Exclusive cursor returned by the previous page for this directory and query.
-    after: Option<String>,
-    /// Page size from 1 through 200. Defaults to 100.
-    limit: Option<u16>,
+    pub(super) directory: Option<String>,
+    /// Case-insensitive substring of the filename or path.
+    pub(super) q: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) artist: Option<String>,
+    pub(super) album: Option<String>,
+    pub(super) album_artist: Option<String>,
+    pub(super) date: Option<String>,
+    pub(super) disc: Option<u32>,
+    pub(super) track: Option<u32>,
+    /// Restrict job results by the reason recorded during the run.
+    pub(super) reason: Option<String>,
+    /// Restrict job results by their status during the run.
+    pub(super) status: Option<ItemStatus>,
+    /// Restrict library-scan results by their observed change.
+    pub(super) observation: Option<InventoryChange>,
+    /// Include normally hidden no-op job results.
+    pub(super) include_unchanged: Option<bool>,
+    pub(super) offset: Option<u32>,
+    pub(super) limit: Option<u32>,
+}
+
+impl BrowseQuery {
+    pub(super) fn page(self) -> Result<(FileFilter, u32, u32), ApiError> {
+        let offset = self.offset.unwrap_or_default();
+        let limit = page_size(self.limit)?;
+        Ok((self.filter()?, offset, limit))
+    }
+
+    fn filter(self) -> Result<FileFilter, ApiError> {
+        let valid_directory = self.directory.as_deref().is_none_or(|directory| {
+            directory.is_empty()
+                || directory
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0']))
+        });
+        let text = [
+            &self.q,
+            &self.reason,
+            &self.title,
+            &self.artist,
+            &self.album,
+            &self.album_artist,
+            &self.date,
+        ];
+        if !valid_directory || text.into_iter().flatten().any(|value| value.contains('\0')) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_query"));
+        }
+        Ok(FileFilter {
+            directory: self.directory,
+            q: self.q.filter(|value| !value.is_empty()),
+            tags: TagFilter {
+                title: self.title,
+                artist: self.artist,
+                album: self.album,
+                album_artist: self.album_artist,
+                date: self.date,
+                disc: self.disc,
+                track: self.track,
+            },
+            reason: self.reason,
+            status: self.status,
+            observation: self.observation,
+            include_normal: self.include_unchanged.unwrap_or_default(),
+        })
+    }
+}
+
+pub(super) fn page_size(limit: Option<u32>) -> Result<u32, ApiError> {
+    let limit = limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_page_size"));
+    }
+    Ok(limit)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(super) struct SelectionRequest {
+    #[serde(flatten)]
+    pub(super) query: BrowseQuery,
+    /// With explicit IDs, return their selection counts instead of a new selection.
+    pub(super) selected_ids: Option<Vec<String>>,
 }
 
 #[derive(Serialize, ToSchema)]
-pub(super) struct LibraryFilesPage {
-    /// Audio file paths relative to the music root in component-wise filename order.
-    files: Vec<String>,
-    has_more: bool,
-    #[schema(required = true)]
-    next_cursor: Option<String>,
+pub(super) struct SelectionSnapshot {
+    ids: Vec<String>,
+    review: Option<SelectionReview>,
 }
 
-/// Browse audio paths recursively without reading tags or creating a job.
-#[utoipa::path(get, path="/api/library/files", params(FilesQuery), responses(
-    (status=200, body=LibraryFilesPage), (status=400, body=ErrorBody)))]
+#[derive(Deserialize, ToSchema)]
+pub(super) struct RecordsRequest {
+    ids: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct LibraryRevision {
+    revision: i64,
+}
+
+pub(super) fn query_error(_: QueryRejection) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, "invalid_query")
+}
+
+pub(super) fn selection_error(_: JsonRejection) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, "invalid_selection")
+}
+
+pub(super) async fn select(
+    app: &Application,
+    job_id: Option<&str>,
+    request: SelectionRequest,
+) -> Result<Json<SelectionSnapshot>, ApiError> {
+    let key = app.inventory_root_key().map_err(internal)?;
+    let filter = request.query.filter()?;
+    let (ids, review) = if let Some(ids) = request.selected_ids {
+        let review = app
+            .store
+            .selection_review(key, job_id, &filter, &ids)
+            .await
+            .map_err(internal)?;
+        (Vec::new(), Some(review))
+    } else {
+        (
+            app.store
+                .matching_file_ids(key, job_id, &filter)
+                .await
+                .map_err(internal)?,
+            None,
+        )
+    };
+    Ok(Json(SelectionSnapshot { ids, review }))
+}
+
+/// Browse the current inventory, including files verified by direct folder jobs.
+#[utoipa::path(get, path="/api/library/files", params(BrowseQuery), responses(
+    (status=200, body=Vec<FileRecord>), (status=400, body=ErrorBody)))]
 pub(super) async fn files(
     State(app): State<Application>,
-    query: Result<Query<FilesQuery>, QueryRejection>,
-) -> Result<Json<LibraryFilesPage>, ApiError> {
-    let Query(query) = query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_page_size"));
-    }
-    if query
-        .after
-        .as_deref()
-        .is_some_and(|after| !discovery::valid_file_cursor(&query.directory, after))
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_query"));
-    }
+    query: Result<Query<BrowseQuery>, QueryRejection>,
+) -> Result<Json<Vec<FileRecord>>, ApiError> {
+    let Query(query) = query.map_err(query_error)?;
+    let (filter, offset, limit) = query.page()?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    let files = app
+        .store
+        .inventory_files(key, &filter, offset, limit)
+        .await
+        .map_err(internal)?;
+    Ok(Json(files))
+}
 
-    let root = app.root.clone();
-    let limit = usize::from(limit);
-    // Dropping the request future closes the channel and stops the blocking walk.
-    let (request, _request_lifetime) = oneshot::channel::<()>();
-    let mut files = spawn_blocking(move || {
-        discovery::music_page(
-            &root,
-            &query.directory,
-            query.after.as_deref(),
-            &query.q,
-            limit + 1,
-            || !request.is_closed(),
-        )
-    })
-    .await
-    .map_err(internal)?
-    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
-    let has_more = files.len() > limit;
-    files.truncate(limit);
-    let next_cursor = if has_more {
-        files.last().cloned()
-    } else {
-        None
+/// Capture all matching file IDs in one read, or review a current selection.
+#[utoipa::path(post, path="/api/library/selection", request_body=SelectionRequest, responses(
+    (status=200, body=SelectionSnapshot), (status=400, body=ErrorBody)))]
+pub(super) async fn selection(
+    State(app): State<Application>,
+    request: Result<Json<SelectionRequest>, JsonRejection>,
+) -> Result<Json<SelectionSnapshot>, ApiError> {
+    let Json(request) = request.map_err(selection_error)?;
+    select(&app, None, request).await
+}
+
+/// Resolve explicit IDs against the inventory in one read, including retained tombstones.
+#[utoipa::path(post, path="/api/library/records", request_body=RecordsRequest, responses(
+    (status=200, body=Vec<FileRecord>), (status=400, body=ErrorBody)))]
+pub(super) async fn records(
+    State(app): State<Application>,
+    request: Result<Json<RecordsRequest>, JsonRejection>,
+) -> Result<Json<Vec<FileRecord>>, ApiError> {
+    let Json(request) = request.map_err(selection_error)?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    let records = app
+        .store
+        .inventory_records(key, &request.ids)
+        .await
+        .map_err(internal)?;
+    Ok(Json(records))
+}
+
+#[utoipa::path(get, path="/api/library/events", responses(
+    (status=200, description="Named library events carry the persistent inventory revision.",
+        content_type="text/event-stream", body=String)))]
+pub(super) async fn events(
+    State(app): State<Application>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let key = app.inventory_root_key().map_err(internal)?.to_owned();
+    let mut revision = app.store.inventory_revision(&key).await.map_err(internal)?;
+    let stream = async_stream::stream! {
+        loop {
+            let Ok(event) = Event::default().event("library").json_data(LibraryRevision { revision }) else { break };
+            yield Ok::<_, Infallible>(event);
+            loop {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                let Ok(next) = app.store.inventory_revision(&key).await else { return };
+                if next != revision {
+                    revision = next;
+                    break;
+                }
+            }
+        }
     };
-
-    Ok(Json(LibraryFilesPage {
-        files,
-        has_more,
-        next_cursor,
-    }))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }

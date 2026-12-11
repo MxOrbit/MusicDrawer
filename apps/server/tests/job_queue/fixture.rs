@@ -23,7 +23,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        jobs::{Job, JobItem, JobStatus},
+        jobs::{Job, JobStatus},
         stats::JobStatistics,
     },
     http::router,
@@ -239,8 +239,12 @@ impl Fixture {
         self.get(&format!("/api/jobs/{}", job.id)).await
     }
 
-    pub async fn items(&self, job: &Job) -> Result<Vec<JobItem>> {
-        self.get(&format!("/api/jobs/{}/items", job.id)).await
+    pub async fn items(&self, job: &Job) -> Result<Vec<musicdrawer::domain::inventory::JobFile>> {
+        self.get(&format!(
+            "/api/jobs/{}/items?include_unchanged=true",
+            job.id
+        ))
+        .await
     }
 
     pub async fn stats(&self, job: &Job) -> Result<JobStatistics> {

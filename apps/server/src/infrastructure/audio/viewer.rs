@@ -4,8 +4,11 @@ use anyhow::{Context, Result, ensure};
 use lofty::{file::FileType, probe::Probe};
 
 use crate::{
-    domain::{media::Media, refinement::RevisionChanged, tagging::Artwork},
-    infrastructure::filesystem::{FileIdentity, PinnedDirectory, open_parent},
+    domain::{inventory::FileVersion, media::Media, refinement::RevisionChanged, tagging::Artwork},
+    infrastructure::{
+        discovery,
+        filesystem::{FileIdentity, PinnedDirectory, open_parent},
+    },
 };
 
 use super::{lrc_bytes, media_snapshot, open_regular_file, supported_types, tagging};
@@ -41,6 +44,26 @@ impl OpenedAudio {
         };
         audio.check()?;
         Ok(audio)
+    }
+
+    pub(crate) fn verify_inventory(
+        &self,
+        root: &Path,
+        path: &str,
+        expected: &FileVersion,
+    ) -> Result<()> {
+        let physical = discovery::physical_identity(&self.file, &self.identity)?;
+        ensure!(physical == expected.identity, RevisionChanged);
+        // A recycled inode on a filesystem without birth time can only be
+        // ruled out while the recorded version still agrees.
+        if physical.ends_with(":-") {
+            let seen = discovery::observe_file(root, path, &self.identity)?;
+            ensure!(
+                seen.identity == physical && seen.version == expected.version,
+                RevisionChanged
+            );
+        }
+        self.check()
     }
 
     pub(crate) fn details(

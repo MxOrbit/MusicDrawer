@@ -27,6 +27,7 @@ export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = [
 
 export const DEFAULT_GRACE_SECONDS = 300;
 export const MAX_GRACE_SECONDS = 4_294_967_295;
+export const DEFAULT_WATCH_QUIET_SECONDS = 10;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface ScheduleForm {
@@ -47,6 +48,7 @@ interface RuleForm {
 export interface SourceForm {
   directory: string | null;
   watch: boolean;
+  watchQuietSeconds: number | string;
   graceSeconds: number | string;
   rules: Record<SourceActionKind, RuleForm>;
   tagging: TaggingOptions | null;
@@ -72,6 +74,7 @@ export function createSourceForm(): SourceForm {
   return {
     directory: null,
     watch: false,
+    watchQuietSeconds: DEFAULT_WATCH_QUIET_SECONDS,
     graceSeconds: DEFAULT_GRACE_SECONDS,
     rules: {
       scan: rule,
@@ -93,10 +96,11 @@ export function createSourceForm(): SourceForm {
 }
 
 export function sourceToForm(source: Source): SourceForm {
-  const { directory, watch, grace_seconds, actions } = source.config;
+  const { directory, watch, watch_quiet_seconds, grace_seconds, actions } = source.config;
   const form = createSourceForm();
   form.directory = directory;
   form.watch = watch ?? false;
+  form.watchQuietSeconds = watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS;
   form.graceSeconds = grace_seconds ?? DEFAULT_GRACE_SECONDS;
   for (const kind of SOURCE_ACTION_KINDS) {
     form.rules[kind] = { ...form.rules[kind], enabled: isActionEnabled(source.config, kind) };
@@ -135,6 +139,10 @@ export function validScheduleCount(schedules: readonly ScheduleForm[]): number {
   return schedules.filter((slot) => scheduleHasValidTime(slot) && slot.timezone !== '' && !scheduleDuplicates(slot, schedules)).length;
 }
 
+function isQuietValid(value: SourceForm['watchQuietSeconds']): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_GRACE_SECONDS;
+}
+
 function isGraceValid(value: SourceForm['graceSeconds']): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_GRACE_SECONDS;
 }
@@ -160,6 +168,7 @@ function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: Tagging
 export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, available?: readonly Catalog[]) {
   return {
     grace: !isGraceValid(form.graceSeconds),
+    quiet: form.watch && !isQuietValid(form.watchQuietSeconds),
     actions: SOURCE_ACTION_KINDS.filter((kind) => {
       if (!hasRule(form, kind)) return false;
       const { schedules } = form.rules[kind];
@@ -194,10 +203,13 @@ function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOpti
 
 export function toSourceConfig(form: SourceForm & { directory: string }, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
+  const quietSeconds = isQuietValid(form.watchQuietSeconds) ? form.watchQuietSeconds : DEFAULT_WATCH_QUIET_SECONDS;
+  if (form.watch && !isQuietValid(form.watchQuietSeconds)) throw new Error('Invalid watch quiet period');
   const disabledUnconfigured = SOURCE_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind));
   return {
     directory: form.directory,
     watch: form.watch,
+    watch_quiet_seconds: quietSeconds,
     grace_seconds: form.graceSeconds,
     ...(disabledUnconfigured.length > 0 && { disabled_unconfigured_actions: disabledUnconfigured }),
     actions: SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind) => {

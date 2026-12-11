@@ -1,103 +1,243 @@
-use std::{fs, os::unix::fs::symlink};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
+};
+use futures_util::StreamExt;
+use lofty::{
+    config::WriteOptions,
+    tag::{Accessor, Tag, TagExt, TagType},
 };
 use musicdrawer::{
     application::Application,
+    domain::{
+        inventory::{FileAvailability, FileRecord, InventoryChange, JobFile},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
+    },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-async fn get(app: &Router, uri: &str) -> Result<(StatusCode, Value)> {
-    let response = app
-        .clone()
-        .oneshot(Request::get(uri).body(Body::empty())?)
-        .await?;
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
-    Ok((status, serde_json::from_slice(&bytes)?))
+struct Library {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    app: Router,
+    store: Store,
+}
+
+impl Library {
+    async fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("music");
+        fs::create_dir(&root)?;
+        let store = Store::connect("sqlite::memory:").await?;
+        let app = router(
+            Application::start(root.clone(), store.clone(), Providers::new()?),
+            root.join("web"),
+        );
+        Ok(Self {
+            _temp: temp,
+            root,
+            app,
+            store,
+        })
+    }
+
+    fn wav(&self, path: &str, title: Option<&str>) -> Result<()> {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().context("missing fixture parent")?)?;
+        write_wav(&path)?;
+        if let Some(title) = title {
+            let mut tag = Tag::new(TagType::Id3v2);
+            tag.set_title(title.into());
+            tag.set_artist("Fixture Artist".into());
+            tag.set_album("Live".into());
+            tag.set_track(3);
+            tag.save_to_path(&path, WriteOptions::default())?;
+        }
+        Ok(())
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value)> {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))?,
+            )
+            .await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
+    async fn get(&self, path: &str) -> Result<(StatusCode, Value)> {
+        self.send(Method::GET, path, None).await
+    }
+
+    async fn scan(&self, directory: &str) -> Result<String> {
+        let (status, job) = self
+            .send(
+                Method::POST,
+                "/api/jobs",
+                Some(json!({"kind": "scan", "directory": directory})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+        let id = job["id"].as_str().context("missing job ID")?.to_owned();
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let (status, snapshot) = self.get(&format!("/api/jobs/{id}")).await?;
+                assert_eq!(status, StatusCode::OK, "{snapshot}");
+                match snapshot["status"].as_str() {
+                    Some("completed") => return Ok::<_, anyhow::Error>(()),
+                    Some("queued" | "running") => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    _ => anyhow::bail!("scan did not complete: {snapshot}"),
+                }
+            }
+        })
+        .await
+        .context("timed out waiting for scan")??;
+        Ok(id)
+    }
+
+    async fn records(&self, query: &str) -> Result<Vec<FileRecord>> {
+        let (status, files) = self.get(&format!("/api/library/files?{query}")).await?;
+        assert_eq!(status, StatusCode::OK, "{files}");
+        Ok(serde_json::from_value(files)?)
+    }
+
+    async fn items(&self, job: &str, query: &str) -> Result<Vec<JobFile>> {
+        let (status, items) = self.get(&format!("/api/jobs/{job}/items?{query}")).await?;
+        assert_eq!(status, StatusCode::OK, "{items}");
+        Ok(serde_json::from_value(items)?)
+    }
+}
+
+fn write_wav(path: &Path) -> Result<()> {
+    let audio = [0; 160];
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((36_u32 + audio.len() as u32).to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(16000_u32.to_le_bytes());
+    wave.extend(2_u16.to_le_bytes());
+    wave.extend(16_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend((audio.len() as u32).to_le_bytes());
+    wave.extend(audio);
+    fs::write(path, wave)?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn browses_audio_without_scanning_and_resumes_after_a_removed_cursor() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    fs::create_dir_all(root.join("Intake/A/Disc"))?;
-    // Empty supported files still appear in discovery without parsing metadata.
-    for path in [
-        "Intake/A/Beta.FLAC",
-        "Intake/A/Disc/Encore.m4a",
-        "Intake/A+.wav",
-        "Intake/Z.ogg",
-        "Intake/A/Disc/words.lrc",
-        "Outside.wav",
+async fn browses_verified_current_files_and_captures_filtered_ids() -> Result<()> {
+    let library = Library::new().await?;
+    for (path, title) in [
+        ("Intake/A/Beta.WAV", "Beta"),
+        ("Intake/A/Disc/Encore.wav", "Encore"),
+        ("Intake/A+.wav", "Plus"),
+        ("Intake/Z.wav", "Z"),
+        ("Outside.wav", "Outside"),
     ] {
-        fs::write(root.join(path), [])?;
+        library.wav(path, Some(title))?;
     }
-    symlink("../Outside.wav", root.join("Intake/escape.wav"))?;
-    symlink("../", root.join("Intake/loop"))?;
-    let app = router(
-        Application::start(
-            root.clone(),
-            Store::connect("sqlite::memory:").await?,
-            Providers::new()?,
-        ),
-        root.join("web"),
+    symlink("../Outside.wav", library.root.join("Intake/escape.wav"))?;
+    symlink("..", library.root.join("Intake/loop"))?;
+    assert!(library.records("").await?.is_empty());
+
+    let events = library
+        .app
+        .clone()
+        .oneshot(Request::get("/api/library/events").body(Body::empty())?)
+        .await?;
+    assert_eq!(events.status(), StatusCode::OK);
+    let mut body = events.into_body().into_data_stream();
+    let first = tokio::time::timeout(Duration::from_secs(5), body.next())
+        .await?
+        .context("missing initial inventory SSE")??;
+    assert!(std::str::from_utf8(&first)?.contains("event: library"));
+    assert!(std::str::from_utf8(&first)?.contains("\"revision\":0"));
+
+    let scan = library.scan("Intake").await?;
+    let next = tokio::time::timeout(Duration::from_secs(5), body.next())
+        .await?
+        .context("missing inventory SSE after publication")??;
+    let next = std::str::from_utf8(&next)?;
+    assert!(
+        next.contains("event: library") && !next.contains("\"revision\":0"),
+        "{next}"
     );
 
-    let (status, first) = get(&app, "/api/library/files?directory=Intake&limit=1").await?;
-    assert_eq!(status, StatusCode::OK);
+    let all = library.records("directory=Intake").await?;
     assert_eq!(
-        first,
-        json!({"files":["Intake/A/Beta.FLAC"],"has_more":true,"next_cursor":"Intake/A/Beta.FLAC"})
+        all.iter()
+            .map(|record| record.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Intake/A+.wav",
+            "Intake/A/Beta.WAV",
+            "Intake/A/Disc/Encore.wav",
+            "Intake/Z.wav"
+        ]
     );
+    assert_eq!(
+        library.records("directory=Intake&offset=1&limit=2").await?,
+        all[1..3]
+    );
+    let query = "directory=Intake&q=a%2Fdisc&album=LIVE&artist=fixture%20artist&track=3";
+    assert_eq!(library.records(query).await?, all[2..3]);
+    assert!(
+        library
+            .records(&format!("{query}&disc=2"))
+            .await?
+            .is_empty()
+    );
+    let (status, selection) = library.send(
+        Method::POST,
+        "/api/library/selection",
+        Some(json!({"directory":"Intake","q":"a/Disc","album":"LIVE","artist":"fixture artist","track":3})),
+    ).await?;
+    assert_eq!(status, StatusCode::OK, "{selection}");
+    assert_eq!(selection["ids"], json!([all[2].id]));
 
-    fs::remove_file(root.join("Intake/A/Beta.FLAC"))?;
-    let (status, second) = get(
-        &app,
-        "/api/library/files?directory=Intake&limit=2&after=Intake%2FA%2FBeta.FLAC",
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        second,
-        json!({"files":["Intake/A/Disc/Encore.m4a","Intake/A+.wav"],"has_more":true,"next_cursor":"Intake/A+.wav"})
-    );
-
-    let (status, last) = get(
-        &app,
-        "/api/library/files?directory=Intake&after=Intake%2FA%2B.wav",
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        last,
-        json!({"files":["Intake/Z.ogg"],"has_more":false,"next_cursor":null})
-    );
-
-    let (status, search) = get(&app, "/api/library/files?q=%20a%2FDISC%20").await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        search,
-        json!({"files":["Intake/A/Disc/Encore.m4a"],"has_more":false,"next_cursor":null})
-    );
-    assert_eq!(get(&app, "/api/jobs").await?.1, json!([]));
+    fs::remove_file(library.root.join("Intake/A/Beta.WAV"))?;
+    assert_eq!(library.records("directory=Intake").await?, all);
+    let found = library.items(&scan, "observation=discovered").await?;
+    assert_eq!(found.len(), 4);
 
     for (query, code) in [
-        ("directory=Intake%2Floop", "directory_unavailable"),
-        ("directory=%2E%2E", "directory_unavailable"),
-        ("directory=Intake&after=Outside.wav", "invalid_query"),
-        ("after=Intake%2F%2E%2E%2FOutside.wav", "invalid_query"),
-        ("limit=201", "invalid_page_size"),
+        ("directory=%2E%2E", "invalid_query"),
+        ("directory=Intake%2F%2E%2E", "invalid_query"),
+        ("limit=501", "invalid_page_size"),
         ("limit=0", "invalid_page_size"),
     ] {
-        let (status, error) = get(&app, &format!("/api/library/files?{query}")).await?;
+        let (status, error) = library.get(&format!("/api/library/files?{query}")).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(error, json!({"code":code}));
     }
@@ -105,53 +245,332 @@ async fn browses_audio_without_scanning_and_resumes_after_a_removed_cursor() -> 
 }
 
 #[tokio::test]
-async fn enumerates_a_large_unscanned_library_in_bounded_pages() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    const ARTISTS: usize = 4696;
-    const FILES: usize = 6686;
-    for index in 0..ARTISTS {
-        let dir = root.join(format!("Artist {index:04}"));
-        fs::create_dir(&dir)?;
-        fs::write(dir.join("First.wav"), [])?;
-        if index < FILES - ARTISTS {
-            fs::write(dir.join("Second.flac"), [])?;
-        }
+async fn scan_distinguishes_move_replacement_alias_unreadable_and_missing() -> Result<()> {
+    let library = Library::new().await?;
+    for path in [
+        "A/old.wav",
+        "Hard/a.wav",
+        "Replace.wav",
+        "Read.wav",
+        "Blocked/stays.wav",
+        "Gone/nested/lost.wav",
+    ] {
+        library.wav(path, Some("Original"))?;
     }
-    let app = router(
-        Application::start(
-            root.clone(),
-            Store::connect("sqlite::memory:").await?,
-            Providers::new()?,
-        ),
-        root.join("web"),
+    fs::hard_link(
+        library.root.join("Hard/a.wav"),
+        library.root.join("Hard/b.wav"),
+    )?;
+    let first = library.scan("").await?;
+    let before = library
+        .records("")
+        .await?
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect::<HashMap<_, _>>();
+    assert_eq!(before.len(), 7);
+    assert_ne!(before["Hard/a.wav"].id, before["Hard/b.wav"].id);
+
+    fs::rename(library.root.join("A"), library.root.join("Z"))?;
+    library.wav("incoming.wav", Some("New occupant"))?;
+    fs::rename(
+        library.root.join("incoming.wav"),
+        library.root.join("Replace.wav"),
+    )?;
+    fs::hard_link(
+        library.root.join("Hard/b.wav"),
+        library.root.join("Hard/c.wav"),
+    )?;
+    fs::remove_file(library.root.join("Hard/a.wav"))?;
+    fs::remove_dir_all(library.root.join("Gone"))?;
+    let outside = tempfile::tempdir()?;
+    fs::rename(library.root.join("Blocked"), outside.path().join("Moved"))?;
+    symlink(outside.path().join("Moved"), library.root.join("Blocked"))?;
+    let inode = fs::metadata(library.root.join("Read.wav"))?.ino();
+    fs::write(library.root.join("Read.wav"), b"unparseable audio")?;
+    assert_eq!(fs::metadata(library.root.join("Read.wav"))?.ino(), inode);
+
+    let scan = library.scan("").await?;
+    let after = library
+        .records("")
+        .await?
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect::<HashMap<_, _>>();
+    assert_eq!(after.len(), 6);
+    assert_eq!(after["Z/old.wav"].id, before["A/old.wav"].id);
+    assert_ne!(after["Replace.wav"].id, before["Replace.wav"].id);
+    assert_eq!(after["Hard/b.wav"].id, before["Hard/b.wav"].id);
+    assert_ne!(after["Hard/c.wav"].id, before["Hard/a.wav"].id);
+    assert_ne!(after["Hard/c.wav"].id, before["Hard/b.wav"].id);
+    assert_eq!(after["Blocked/stays.wav"], before["Blocked/stays.wav"]);
+    assert_eq!(after["Read.wav"].id, before["Read.wav"].id);
+    assert_eq!(after["Read.wav"].media, before["Read.wav"].media);
+    assert_eq!(after["Read.wav"].availability, FileAvailability::Unreadable);
+    assert!(!after.contains_key("Gone/nested/lost.wav"));
+
+    let replacement = library.items(&scan, "observation=replaced").await?;
+    assert_eq!(replacement.len(), 1);
+    assert_eq!(
+        replacement[0].file_id.as_deref(),
+        Some(after["Replace.wav"].id.as_str())
+    );
+    assert_eq!(
+        replacement[0].result.replaced_file_id.as_deref(),
+        Some(before["Replace.wav"].id.as_str())
+    );
+    let moved = library.items(&scan, "observation=moved").await?;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].result.path, "A/old.wav");
+    assert_eq!(moved[0].result.actual_path, "Z/old.wav");
+    let historical = library.items(&first, "include_unchanged=true").await?;
+    let old_replaced = historical
+        .iter()
+        .find(|item| item.result.path == "Replace.wav")
+        .and_then(|item| item.current.as_ref())
+        .context("missing replacement history")?;
+    assert_eq!(old_replaced.id, before["Replace.wav"].id);
+    assert_eq!(old_replaced.availability, FileAvailability::Replaced);
+
+    library.wav("Read.wav", Some("Readable again"))?;
+    let update = library.scan("").await?;
+    assert_eq!(library.items(&update, "").await?.len(), 1);
+    let all = library.items(&update, "include_unchanged=true").await?;
+    let edited = all
+        .iter()
+        .find(|item| item.result.path == "Read.wav")
+        .context("missing update")?;
+    assert_eq!(
+        edited.file_id.as_deref(),
+        Some(before["Read.wav"].id.as_str())
+    );
+    assert_eq!(edited.result.observation, Some(InventoryChange::Updated));
+    assert!(
+        all.iter()
+            .any(|item| item.result.observation == Some(InventoryChange::Unchanged))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proven_move_can_retire_an_occupied_destination_in_one_result() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("A/source.wav", Some("Moving track"))?;
+    library.wav("Z/target.wav", Some("Old occupant"))?;
+    library.scan("").await?;
+    let before = library.records("").await?;
+    fs::rename(
+        library.root.join("A/source.wav"),
+        library.root.join("Z/target.wav"),
+    )?;
+
+    let scan = library.scan("").await?;
+    let after = library.records("").await?;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, before[0].id);
+    assert_eq!(after[0].path, "Z/target.wav");
+    let results = library.items(&scan, "include_unchanged=true").await?;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result.path, "A/source.wav");
+    assert_eq!(results[0].result.observation, Some(InventoryChange::Moved));
+    assert_eq!(
+        results[0].result.replaced_file_id.as_deref(),
+        Some(before[1].id.as_str())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_replacement_retires_the_old_id_until_a_successful_read() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("Radio.wav", Some("Previously readable"))?;
+    let first = library.scan("").await?;
+    let before = library
+        .records("")
+        .await?
+        .pop()
+        .context("missing original")?;
+    fs::write(library.root.join("temporary"), b"invalid audio")?;
+    fs::rename(
+        library.root.join("temporary"),
+        library.root.join("Radio.wav"),
+    )?;
+    fs::write(library.root.join("Broken.wav"), b"never readable")?;
+
+    let scan = library.scan("").await?;
+    assert!(library.records("").await?.is_empty());
+    let bad = library.items(&scan, "include_unchanged=true").await?;
+    assert_eq!(bad.len(), 2);
+    let replacement = bad
+        .iter()
+        .find(|item| item.result.path == "Radio.wav")
+        .context("missing replacement result")?;
+    assert_eq!(replacement.result.status, ItemStatus::Failed);
+    assert_eq!(replacement.result.reason.as_deref(), Some("read_failed"));
+    assert_eq!(
+        replacement.result.observation,
+        Some(InventoryChange::Replaced)
+    );
+    assert_eq!(
+        replacement.result.replaced_file_id.as_deref(),
+        Some(before.id.as_str())
+    );
+    let first_failure = bad
+        .iter()
+        .find(|item| item.result.path == "Broken.wav")
+        .context("missing first read failure")?;
+    assert_eq!(
+        first_failure.result.observation,
+        Some(InventoryChange::Unreadable)
+    );
+    assert!(first_failure.file_id.is_none());
+    let old = library
+        .items(&first, "include_unchanged=true")
+        .await?
+        .pop()
+        .and_then(|item| item.current)
+        .context("missing old file record")?;
+    assert_eq!(old.id, before.id);
+    assert_eq!(old.availability, FileAvailability::Replaced);
+
+    library.wav("Radio.wav", Some("Readable occupant"))?;
+    library.scan("").await?;
+    let after = library
+        .records("")
+        .await?
+        .pop()
+        .context("missing readable occupant")?;
+    assert_ne!(after.id, before.id);
+    assert_eq!(after.availability, FileAvailability::Available);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("source.wav", Some("Persisted ID"))?;
+    let initial = library.scan("").await?;
+    let active = library.records("").await?;
+    let root_key = library
+        .store
+        .root_key(&initial)
+        .await?
+        .context("missing music root")?;
+    let initial =
+        serde_json::from_value::<Job>(library.get(&format!("/api/jobs/{initial}")).await?.1)?;
+    let job = Job {
+        id: uuid::Uuid::new_v4().to_string(),
+        status: JobStatus::Failed,
+        kind: JobKind::Rename,
+        ..initial
+    };
+    library.store.create_scoped(&job, &root_key).await?;
+    library
+        .store
+        .save_intent(&job.id, "source.wav", "{}")
+        .await?;
+    library
+        .store
+        .mark_file_inventory_scope(&job.id, "source.wav", "source.wav", "target.wav")
+        .await?;
+    fs::rename(
+        library.root.join("source.wav"),
+        library.root.join("target.wav"),
+    )?;
+
+    let scan = library.scan("").await?;
+    assert_eq!(library.records("").await?, active);
+    let busy = library.items(&scan, "reason=file_busy").await?;
+    assert_eq!(busy.len(), 2);
+    assert!(
+        busy.iter()
+            .all(|item| item.result.status == ItemStatus::Skipped && item.file_id.is_none())
     );
 
-    let mut paths = std::collections::HashSet::new();
-    let mut after = String::new();
-    let mut pages = 0;
-    loop {
-        let route = format!("/api/library/files?limit=200{after}");
-        let (status, page) = get(&app, &route).await?;
-        assert_eq!(status, StatusCode::OK);
-        let files = page["files"].as_array().unwrap();
-        assert!(files.len() <= 200);
-        for file in files {
-            assert!(
-                paths.insert(file.as_str().unwrap().to_string()),
-                "repeated file"
-            );
-        }
-        pages += 1;
-        assert!(pages <= FILES.div_ceil(200));
-        let Some(cursor) = page["next_cursor"].as_str() else {
-            assert_eq!(page["has_more"], false);
-            break;
-        };
-        assert_eq!(page["has_more"], true);
-        after = format!("&after={}", cursor.replace(' ', "%20"));
+    library.store.clear_intent(&job.id, "source.wav").await?;
+    let scan = library.scan("").await?;
+    let after = library.records("").await?;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, active[0].id);
+    assert_eq!(after[0].path, "target.wav");
+    assert_eq!(library.items(&scan, "observation=moved").await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreadable_directory_preserves_old_tags_and_siblings_still_reconcile() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("Blocked/track.wav", Some("Keep this metadata"))?;
+    library.wav("Open/gone.wav", Some("Remove this"))?;
+    library.scan("").await?;
+    let before = library.records("directory=Blocked").await?;
+    let directory = library.root.join("Blocked");
+    let permissions = fs::metadata(&directory)?.permissions();
+    fs::remove_file(library.root.join("Open/gone.wav"))?;
+    fs::remove_file(directory.join("track.wav"))?;
+
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o000))?;
+    let can_read = fs::read_dir(&directory).is_ok();
+    if can_read {
+        fs::set_permissions(&directory, permissions)?;
+        // Privileged test accounts can read mode-000 directories.
+        return Ok(());
     }
-    assert_eq!(paths.len(), FILES);
-    assert_eq!(get(&app, "/api/jobs").await?.1, json!([]));
+    let result = library.scan("").await;
+    fs::set_permissions(&directory, permissions)?;
+    let scan = result?;
+    assert_eq!(library.records("").await?, before);
+    let problems = library.items(&scan, "reason=discovery_failed").await?;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].result.path, "Blocked");
+    let removed = library.items(&scan, "observation=removed").await?;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].result.path, "Open/gone.wav");
+    Ok(())
+}
+
+#[tokio::test]
+async fn selects_the_whole_large_library_in_one_snapshot() -> Result<()> {
+    let library = Library::new().await?;
+    const ARTISTS: usize = 4696;
+    const FILES: usize = 6686;
+    library.wav("fixture", None)?;
+    for index in 0..ARTISTS {
+        let dir = library.root.join(format!("Artist {index:04}"));
+        fs::create_dir(&dir)?;
+        fs::copy(library.root.join("fixture"), dir.join("First.wav"))?;
+        if index < FILES - ARTISTS {
+            fs::copy(library.root.join("fixture"), dir.join("Second.wav"))?;
+        }
+    }
+    assert!(library.records("").await?.is_empty());
+    library.scan("").await?;
+
+    let mut ids = HashSet::new();
+    for offset in (0..FILES).step_by(200) {
+        for file in library
+            .records(&format!("q=artist&limit=200&offset={offset}"))
+            .await?
+        {
+            assert!(ids.insert(file.id), "repeated file between pages");
+        }
+    }
+    assert_eq!(ids.len(), FILES);
+
+    let (status, selection) = library
+        .send(
+            Method::POST,
+            "/api/library/selection",
+            Some(json!({"q":"artist"})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{selection}");
+    let selected = serde_json::from_value::<HashSet<String>>(selection["ids"].clone())?;
+    assert_eq!(selected, ids);
+
+    library.wav("Artist 5000/new.wav", None)?;
+    library.scan("Artist 5000").await?;
+    assert_eq!(library.records("directory=Artist%205000").await?.len(), 1);
+    assert!(!selected.contains(&library.records("directory=Artist%205000").await?[0].id));
     Ok(())
 }

@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use rustix::io::Errno;
 
 use super::{EntryStamp, FileIdentity, Scope, entry_stamp, observe_scope, open_parent, stat};
+use rustix::fs::Stat;
 
 pub(crate) struct OwnChange {
     pub path: PathBuf,
@@ -16,6 +17,7 @@ pub(crate) struct OwnChange {
 
 pub(crate) struct WriteEvidence {
     entries: Vec<(String, Option<EntryStamp>)>,
+    created_directories: Vec<(String, EntryStamp)>,
     effect: WriteEffect,
 }
 
@@ -83,6 +85,7 @@ impl WriteEvidence {
         }
         Ok(Self {
             entries: entries.into_iter().collect(),
+            created_directories: Vec::new(),
             effect: WriteEffect::Moves(moves),
         })
     }
@@ -124,8 +127,24 @@ impl WriteEvidence {
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         Ok(Self {
             entries: vec![(parent.to_owned(), entry_stamp(root, parent)?)],
+            created_directories: Vec::new(),
             effect: WriteEffect::Replacement(path.to_owned(), before),
         })
+    }
+
+    pub(in crate::infrastructure::filesystem) fn created_directory(
+        &mut self,
+        path: String,
+        parent: &str,
+        before: &Stat,
+        created: &Stat,
+    ) {
+        self.created_directories
+            .push((path, EntryStamp::of(created)));
+        if !self.entries.iter().any(|(path, _)| path == parent) {
+            self.entries
+                .push((parent.to_owned(), Some(EntryStamp::of(before))));
+        }
     }
 
     /// The caller already confirmed its adapter succeeded. Reverify the exact
@@ -160,6 +179,19 @@ impl WriteEvidence {
                 changes.push(OwnChange {
                     path: path.into(),
                     before: Some(before),
+                    after: Some(after),
+                });
+            }
+        }
+        for (path, created) in self.created_directories {
+            if let Some(after) = entry_stamp(root, &path)?
+                && created.inode == after.inode
+                && created.mode == after.mode
+                && created.owner == after.owner
+            {
+                changes.push(OwnChange {
+                    path: path.into(),
+                    before: None,
                     after: Some(after),
                 });
             }

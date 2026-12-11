@@ -1,0 +1,29 @@
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-lg);
+  margin: var(--mantine-spacing-sm) 0 0;
+}
+
+.facts dt {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--md-ink-muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.path {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 48em) {
+  .facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    column-gap: var(--mantine-spacing-sm);
+  }
+  .facts dd { overflow-wrap: anywhere; }
+}

@@ -17,27 +17,49 @@ pub enum JobKind {
     GroupAlbums,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TagSelection {
     Paths { paths: Vec<String> },
-    MissingTags { job_id: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    WaitingForWrites,
     Queued,
     Running,
     Completed,
     Failed,
     Cancelled,
+    Interrupted,
 }
 
 impl JobStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Interrupted
+        )
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobTrigger {
+    #[default]
+    Manual,
+    Automatic,
+    Watch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WatchBatch {
+    /// Wall-clock time of the first observed change, in UTC epoch milliseconds.
+    pub first_event_at: i64,
+    /// Wall-clock time of the latest observed change, in UTC epoch milliseconds.
+    pub last_event_at: i64,
+    pub file_count: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -83,6 +105,11 @@ pub struct Job {
     pub group_albums: Option<GroupAlbumsOptions>,
     #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
+    pub trigger: JobTrigger,
+    pub watch_batch: Option<WatchBatch>,
+    pub can_resume: bool,
+    /// Changes when persistent job results change, even when counts stay the same.
+    pub revision: i64,
     // The stored input can contain thousands of paths. Progress messages only
     // carry the job snapshot; the worker loads selection from durable storage.
     #[serde(skip)]

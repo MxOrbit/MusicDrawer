@@ -23,12 +23,49 @@ const MAX_PATHS: usize = 256;
 const COALESCE: Duration = Duration::from_millis(300);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct WatchEvent {
     pub source_id: String,
-    /// An audio file or directory relative to the library root. None asks for
-    /// a rescan of the registered source.
+    /// The event path. None asks for a rescan of the source.
     pub path: Option<String>,
+    /// Scan hints relative to the library root. The flag counts an audio path
+    /// in the queue summary. Directory hints are still needed for coverage.
+    pub candidates: Vec<(String, bool)>,
+    pub window: EventWindow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EventWindow {
+    first: Instant,
+    pub last: Instant,
+    pub first_at: i64,
+    pub last_at: i64,
+}
+
+impl EventWindow {
+    pub fn now() -> Self {
+        Self::at(Instant::now(), jiff::Timestamp::now().as_millisecond())
+    }
+
+    pub(crate) fn at(instant: Instant, timestamp: i64) -> Self {
+        Self {
+            first: instant,
+            last: instant,
+            first_at: timestamp,
+            last_at: timestamp,
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        if other.first < self.first {
+            self.first = other.first;
+            self.first_at = other.first_at;
+        }
+        if other.last >= self.last {
+            self.last = other.last;
+            self.last_at = other.last_at;
+        }
+    }
 }
 
 pub struct Monitor {
@@ -66,9 +103,13 @@ struct WatchQueue {
 
 #[derive(Default)]
 struct Pending {
-    rescan: bool,
-    // The boolean records whether the event could introduce a directory.
-    paths: BTreeMap<String, bool>,
+    rescan: Option<EventWindow>,
+    paths: BTreeMap<String, PendingPath>,
+}
+
+struct PendingPath {
+    may_be_directory: bool,
+    window: EventWindow,
 }
 
 #[derive(Default)]
@@ -79,7 +120,7 @@ struct Native {
 
 struct SourceChanges {
     source: Arc<Registration>,
-    paths: Vec<Option<String>>,
+    events: Vec<WatchEvent>,
 }
 
 impl Monitor {
@@ -143,6 +184,15 @@ impl Drop for Monitor {
 }
 
 impl MonitorEvents {
+    /// An observed event may still be queued in the callback or resolving scan hints.
+    pub fn has_buffered_events(&self) -> bool {
+        self.work.is_some()
+            || self.shared.sources.lock().unwrap().values().any(|source| {
+                let pending = source.queue.pending.lock().unwrap();
+                pending.rescan.is_some() || !pending.paths.is_empty()
+            })
+    }
+
     /// Return one bounded coalesced batch. Safe to cancel in a Tokio select.
     pub async fn recv(&mut self) -> Option<Vec<WatchEvent>> {
         loop {
@@ -160,12 +210,7 @@ impl MonitorEvents {
                             .get(&batch.source.source_id)
                             .is_some_and(|source| Arc::ptr_eq(source, &batch.source))
                     })
-                    .flat_map(|batch| {
-                        batch.paths.into_iter().map(move |path| WatchEvent {
-                            source_id: batch.source.source_id.clone(),
-                            path,
-                        })
-                    })
+                    .flat_map(|batch| batch.events)
                     .collect();
                 if !events.is_empty() {
                     return Some(events);
@@ -200,12 +245,12 @@ impl MonitorEvents {
                             if health || repair {
                                 source.refresh(&wake);
                             }
-                            let paths = if flush || repair {
-                                source.queue.collect()
+                            let events = if flush || repair {
+                                source.queue.collect(&source.source_id)
                             } else {
                                 Vec::new()
                             };
-                            (!paths.is_empty()).then_some(SourceChanges { source, paths })
+                            (!events.is_empty()).then_some(SourceChanges { source, events })
                         })
                         .collect()
                 }));
@@ -256,7 +301,7 @@ impl Registration {
             Ok(watcher) => {
                 native.watcher = Some(watcher);
                 if had_watch || native.recovering || invalidated {
-                    queue.pending.lock().unwrap().rescan();
+                    queue.pending.lock().unwrap().rescan(EventWindow::now());
                     wake.notify_one();
                 }
                 native.recovering = false;
@@ -267,7 +312,7 @@ impl Registration {
                 }
                 native.recovering = true;
                 if had_watch {
-                    queue.pending.lock().unwrap().rescan();
+                    queue.pending.lock().unwrap().rescan(EventWindow::now());
                     wake.notify_one();
                 }
             }
@@ -307,34 +352,38 @@ impl WatchQueue {
             return;
         }
         let mut pending = self.pending.lock().unwrap();
-        if pending.rescan {
-            return;
-        }
+        let window = EventWindow::now();
         for path in event.paths {
             let Some(relative) = self.relative(&path) else {
                 continue;
             };
-            if !may_be_directory && !is_music(&path) && !is_lyrics(&path) {
-                continue;
+            if let Some(rescan) = pending.rescan.as_mut() {
+                rescan.merge(window);
+            } else {
+                pending
+                    .paths
+                    .entry(relative.into())
+                    .and_modify(|change| {
+                        change.may_be_directory |= may_be_directory;
+                        change.window.merge(window);
+                    })
+                    .or_insert(PendingPath {
+                        may_be_directory,
+                        window,
+                    });
             }
-            pending
-                .paths
-                .entry(relative.into())
-                .and_modify(|directory| *directory |= may_be_directory)
-                .or_insert(may_be_directory);
             if pending.paths.len() > MAX_PATHS {
-                pending.rescan();
-                break;
+                pending.rescan(window);
             }
         }
-        if pending.rescan || !pending.paths.is_empty() {
+        if pending.rescan.is_some() || !pending.paths.is_empty() {
             wake.notify_one();
         }
     }
 
     fn invalidate(&self, wake: &Notify) {
         self.invalidated.store(true, Ordering::Release);
-        self.pending.lock().unwrap().rescan();
+        self.pending.lock().unwrap().rescan(EventWindow::now());
         wake.notify_one();
     }
 
@@ -351,27 +400,41 @@ impl WatchQueue {
         (valid_relative(relative) && !is_staging_path(relative)).then_some(relative)
     }
 
-    fn collect(&self) -> Vec<Option<String>> {
-        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
-        if pending.rescan {
-            return vec![None];
+    fn collect(&self, source_id: &str) -> Vec<WatchEvent> {
+        let mut pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        let rescan = |window| WatchEvent {
+            source_id: source_id.into(),
+            path: None,
+            candidates: Vec::new(),
+            window,
+        };
+        if let Some(window) = pending.rescan {
+            return vec![rescan(window)];
         }
-        let mut paths = BTreeMap::new();
-        for (path, may_be_directory) in pending.paths {
+        let mut events = Vec::new();
+        let mut count = 0;
+        let mut observed = None::<EventWindow>;
+        while let Some((path, change)) = pending.paths.pop_first() {
+            let window = observed.get_or_insert(change.window);
+            window.merge(change.window);
+            let mut paths = BTreeMap::new();
             if self
-                .collect_path(&path, may_be_directory, &mut paths)
+                .collect_path(&path, change.may_be_directory, &mut paths)
                 .is_err()
-                || paths.len() > MAX_PATHS
+                || count + paths.len() > MAX_PATHS
             {
-                return vec![None];
+                pending.rescan(*window);
+                return vec![rescan(pending.rescan.unwrap())];
             }
+            count += paths.len();
+            events.push(WatchEvent {
+                source_id: source_id.into(),
+                path: Some(path),
+                candidates: paths.into_iter().map(|(path, dir)| (path, !dir)).collect(),
+                window: change.window,
+            });
         }
-        paths
-            .keys()
-            .filter(|path| !path_ancestors(path).any(|ancestor| paths.get(ancestor) == Some(&true)))
-            .cloned()
-            .map(Some)
-            .collect()
+        events
     }
 
     fn collect_path(
@@ -382,7 +445,12 @@ impl WatchQueue {
     ) -> Result<()> {
         let (parent, name) = match open_parent(&self.root, path) {
             Ok(pinned) => pinned,
-            Err(error) if missing(&error) => return Ok(()),
+            Err(error) if missing(&error) => {
+                if may_be_directory || is_music(Path::new(path)) {
+                    paths.insert(path.into(), !is_music(Path::new(path)));
+                }
+                return Ok(());
+            }
             Err(error) => return Err(error),
         };
         let entry = stat_entry(&parent, name)?;
@@ -396,20 +464,21 @@ impl WatchQueue {
         } else if is_lyrics(Path::new(name)) {
             let prefix = path.rsplit_once('/').map_or("", |(directory, _)| directory);
             collect_siblings(&parent, name, prefix, paths)?;
+        } else if kind.is_none() && (may_be_directory || is_music(Path::new(name))) {
+            paths.insert(path.into(), !is_music(Path::new(name)));
         }
         Ok(())
     }
 }
 
 impl Pending {
-    fn rescan(&mut self) {
-        self.rescan = true;
-        self.paths.clear();
+    fn rescan(&mut self, window: EventWindow) {
+        let rescan = self.rescan.get_or_insert(window);
+        rescan.merge(window);
+        for path in std::mem::take(&mut self.paths).into_values() {
+            rescan.merge(path.window);
+        }
     }
-}
-
-fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
-    Path::new(path).ancestors().skip(1).filter_map(Path::to_str)
 }
 
 fn valid_relative(path: &str) -> bool {
@@ -685,23 +754,43 @@ mod tests {
         on_event(changed, "album.mp3/track.mp3");
         on_event(moved, "album.mp3");
         on_event(changed, "album.mp3/track.mp3");
-        assert_eq!(queue.collect(), [Some("album.mp3".into())]);
+        assert!(
+            queue
+                .collect("test")
+                .iter()
+                .any(|event| event.candidates.contains(&("album.mp3".into(), false)))
+        );
 
         for index in 0..=MAX_PATHS {
             on_event(changed, &format!("track-{index}.flac"));
         }
         assert!(queue.pending.lock().unwrap().paths.is_empty());
         on_event(changed, "read.mp3");
-        assert_eq!(queue.collect(), [None]);
+        assert!(
+            queue
+                .collect("test")
+                .iter()
+                .any(|event| event.path.is_none())
+        );
         on_event(changed, "read.mp3");
-        assert_eq!(queue.collect(), [Some("read.mp3".into())]);
+        assert!(
+            queue
+                .collect("test")
+                .iter()
+                .any(|event| event.candidates.contains(&("read.mp3".into(), true)))
+        );
 
         queue.on_event(
             Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
             &wake,
         );
         assert!(queue.invalidated.load(Ordering::Acquire));
-        assert_eq!(queue.collect(), [None]);
+        assert!(
+            queue
+                .collect("test")
+                .iter()
+                .any(|event| event.path.is_none())
+        );
         Ok(())
     }
 
@@ -747,10 +836,15 @@ mod tests {
     async fn receive(events: &mut MonitorEvents, path: Option<&str>) -> Result<()> {
         timeout(Duration::from_secs(8), async {
             while let Some(batch) = events.recv().await {
-                if batch
-                    .iter()
-                    .any(|event| event.source_id == "test" && event.path.as_deref() == path)
-                {
+                if batch.iter().any(|event| {
+                    event.source_id == "test"
+                        && match path {
+                            None => event.path.is_none(),
+                            Some(path) => {
+                                event.candidates.iter().any(|candidate| candidate.0 == path)
+                            }
+                        }
+                }) {
                     return Ok(());
                 }
             }

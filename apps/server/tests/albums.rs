@@ -20,7 +20,10 @@ use lofty::{
 };
 use musicdrawer::{
     application::Application,
-    domain::jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+    domain::{
+        inventory::{FileRecord, FileResult, JobFile},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
+    },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
@@ -70,7 +73,7 @@ impl Fixture {
         Ok((status, serde_json::from_slice(&bytes)?))
     }
 
-    async fn submit(&self, body: Value) -> Result<(Job, Vec<JobItem>)> {
+    async fn submit(&self, body: Value) -> Result<(Job, Vec<FileResult>)> {
         let (status, response) = self.request("POST", "/api/jobs", body).await?;
         ensure!(
             status == StatusCode::ACCEPTED,
@@ -80,7 +83,27 @@ impl Fixture {
             .await
     }
 
-    async fn finish(&self, id: &str) -> Result<(Job, Vec<JobItem>)> {
+    async fn select_files(&self, paths: &[&str]) -> Result<Value> {
+        self.submit(json!({"kind":"scan"})).await?;
+        let (status, body) = self
+            .request("GET", "/api/library/files", Value::Null)
+            .await?;
+        ensure!(status == StatusCode::OK, "inventory: {status} {body}");
+        let files: Vec<FileRecord> = serde_json::from_value(body)?;
+        let ids = paths
+            .iter()
+            .map(|path| {
+                files
+                    .iter()
+                    .find(|file| file.path == *path)
+                    .map(|file| &file.id)
+                    .with_context(|| format!("missing inventory file {path}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"mode":"files", "ids": ids}))
+    }
+
+    async fn finish(&self, id: &str) -> Result<(Job, Vec<FileResult>)> {
         let path = format!("/api/jobs/{id}");
         let job = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -96,10 +119,15 @@ impl Fixture {
         })
         .await??;
         let (status, body) = self
-            .request("GET", &format!("{path}/items"), Value::Null)
+            .request(
+                "GET",
+                &format!("{path}/items?include_unchanged=true"),
+                Value::Null,
+            )
             .await?;
         ensure!(status == StatusCode::OK, "get items: {status} {body}");
-        Ok((job, serde_json::from_value(body)?))
+        let rows: Vec<JobFile> = serde_json::from_value(body)?;
+        Ok((job, rows.into_iter().map(|row| row.result).collect()))
     }
 }
 
@@ -144,7 +172,7 @@ fn group(directory: &str) -> Value {
     })
 }
 
-fn row<'a>(rows: &'a [JobItem], path: &str) -> &'a JobItem {
+fn row<'a>(rows: &'a [FileResult], path: &str) -> &'a FileResult {
     rows.iter()
         .find(|item| item.path == path)
         .unwrap_or_else(|| {
@@ -213,7 +241,9 @@ async fn explicit_partial_album_preserves_disc_positions_and_retries_collision()
     album_track(&root.join("Inbox/unselected.wav"), "Third", 2, 4)?;
     let unselected = fs::read(root.join("Inbox/unselected.wav"))?;
     let mut input = group("Inbox");
-    input["selection"] = json!({"mode":"paths","paths":["Inbox/one.wav", "Inbox/Strays/two.wav"]});
+    input["selection"] = fixture
+        .select_files(&["Inbox/one.wav", "Inbox/Strays/two.wav"])
+        .await?;
     let (job, rows) = fixture.submit(input).await?;
     assert_eq!((job.updated, job.failed), (2, 0));
     assert_eq!(rows.len(), 2);
@@ -242,7 +272,7 @@ async fn explicit_partial_album_preserves_disc_positions_and_retries_collision()
     let newcomer_bytes = fs::read(&newcomer)?;
     assert_ne!(occupied, newcomer_bytes);
     let mut collision = group("Inbox");
-    collision["selection"] = json!({"mode":"paths","paths":["Inbox/collision.wav"]});
+    collision["selection"] = fixture.select_files(&["Inbox/collision.wav"]).await?;
     let (job, rows) = fixture.submit(collision.clone()).await?;
     assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
     let item = row(&rows, "Inbox/collision.wav");
@@ -388,6 +418,8 @@ async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Re
 async fn validates_group_options_for_jobs_and_source_create_update_and_scan() -> Result<()> {
     let fixture = Fixture::new().await?;
     symlink("Extras", fixture.root.join("Alias"))?;
+    write_wav(&fixture.root.join("Albums/outside.wav"))?;
+    let outside = fixture.select_files(&["Albums/outside.wav"]).await?;
     for (body, code) in [
         (json!({"kind":"group_albums"}), "invalid_job"),
         (
@@ -407,8 +439,8 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
             "directory_unavailable",
         ),
         (
-            json!({"kind":"group_albums","directory":"Inbox","group_albums":{"destination":"Albums"},"selection":{"mode":"paths","paths":["Albums/outside.wav"]}}),
-            "invalid_selection",
+            json!({"kind":"group_albums","directory":"Inbox","group_albums":{"destination":"Albums"},"selection":outside}),
+            "selection_changed",
         ),
         (
             json!({"kind":"group_albums","group_albums":{"destination":"Albums"},"selection":{"mode":"missing_tags","job_id":"any"}}),
@@ -417,7 +449,14 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
     ] {
         assert_eq!(
             fixture.request("POST", "/api/jobs", body).await?,
-            (StatusCode::BAD_REQUEST, json!({"code":code}))
+            (
+                if code == "selection_changed" {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                json!({"code":code})
+            )
         );
     }
 

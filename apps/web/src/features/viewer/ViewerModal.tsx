@@ -8,48 +8,41 @@ import type { ViewerFile } from '../../api/client';
 import { ApiError } from '../../api/errors';
 import { useFormatters } from '../../i18n/format';
 import { baseName } from '../library/paths';
-import { SelectionEditor } from '../refinement/SelectionEditor';
 import classes from './ViewerModal.module.css';
 
+/** A file to open. The ID pins the file across verified moves and blocks a replacement at the same path. */
+export interface ViewerTarget {
+  fileId: string;
+  /** The name to show until the server answers. */
+  name: string;
+}
+
 interface ViewerModalProps {
-  path: string | null;
+  target: ViewerTarget | null;
   onClose: () => void;
-  initialMode?: 'view' | 'edit';
+  /** Opens the tag editor for the file. */
+  onEdit?: (fileId: string) => void;
   restoreFocus?: () => void;
 }
 
-export function ViewerModal({ path, onClose, initialMode = 'view', restoreFocus }: ViewerModalProps) {
+export function ViewerModal({ target, onClose, onEdit, restoreFocus }: ViewerModalProps) {
   const { t } = useTranslation();
   return (
-    <Modal opened={path !== null} onClose={onClose}
+    <Modal opened={target !== null} onClose={onClose}
       returnFocus={restoreFocus === undefined} onExitTransitionEnd={restoreFocus}
-      title={path === null ? undefined : baseName(path)}
+      title={target?.name}
       closeButtonProps={{ 'aria-label': t('viewer.close') }} size="lg">
-      {path !== null && <ViewerWorkspace key={path} path={path} onClose={onClose} initialMode={initialMode} />}
+      {target !== null && <ViewerContent key={target.fileId} fileId={target.fileId} onEdit={onEdit} onClose={onClose} />}
     </Modal>
   );
 }
 
-function ViewerWorkspace({ path, initialMode, onClose }: {path: string; initialMode: 'view' | 'edit'; onClose: () => void}) {
-  const { t } = useTranslation();
-  const [mode, setMode] = useState(initialMode);
-  if (mode === 'edit') {
-    return <Stack gap="sm">
-      <Button variant="subtle" size="compact-sm" style={{alignSelf:'flex-start'}} onClick={() => setMode('view')}>
-        {t('viewer.details')}
-      </Button>
-      <SelectionEditor paths={[path]} onSaved={onClose}/>
-    </Stack>;
-  }
-  return <ViewerContent path={path} onEdit={() => setMode('edit')} />;
-}
-
-function ViewerContent({ path, onEdit }: {path:string; onEdit:() => void}) {
+function ViewerContent({ fileId, onEdit, onClose }: { fileId: string; onEdit?: (fileId: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
   const api = useApi();
   const query = useQuery({
-    queryKey: ['viewer', path],
-    queryFn: ({ signal }) => api.getViewerFile(path, signal),
+    queryKey: ['viewer', fileId],
+    queryFn: ({ signal }) => api.getViewerFile(fileId, signal),
     gcTime: 0,
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
@@ -76,14 +69,21 @@ function ViewerContent({ path, onEdit }: {path:string; onEdit:() => void}) {
       </Alert>
     );
   }
-  return <FileDetails key={query.data.revision} file={query.data} reload={retry} onEdit={onEdit} />;
+  return (
+    <FileDetails
+      key={query.data.revision}
+      file={query.data}
+      reload={retry}
+      onEdit={onEdit ? () => { onClose(); onEdit(fileId); } : undefined}
+    />
+  );
 }
 
 function FileDetails({
   file,
   reload,
   onEdit,
-}: { onEdit: () => void; file: ViewerFile; reload: () => void }) {
+}: { onEdit?: () => void; file: ViewerFile; reload: () => void }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const api = useApi();
@@ -129,7 +129,7 @@ function FileDetails({
             readOnly
             dir="auto"
           />
-          <Button variant="default" onClick={onEdit}>{t('refinement.heading')}</Button>
+          {onEdit ? <Button variant="default" onClick={onEdit}>{t('refinement.heading')}</Button> : null}
           <Button variant="default" leftSection={<IconCopy size={16} aria-hidden />} onClick={() => void copyPath()}>
             {t('viewer.copy')}
           </Button>
@@ -146,7 +146,7 @@ function FileDetails({
         aria-label={t('viewer.playback')}
         controls
         preload="none"
-        src={api.viewerAudioUrl(file.path, file.revision)}
+        src={api.viewerAudioUrl(file.file_id, file.revision)}
         onError={() => setAudioFailed(true)}
       />
       {audioFailed ? (
@@ -162,7 +162,7 @@ function FileDetails({
         {file.media.has_cover && !coverFailed ? (
           <img
             className={classes.cover}
-            src={api.viewerCoverUrl(file.path, file.revision)}
+            src={api.viewerCoverUrl(file.file_id, file.revision)}
             alt={t('refinement.coverOf', { name: baseName(file.path) })}
             onError={() => setCoverFailed(true)}
           />

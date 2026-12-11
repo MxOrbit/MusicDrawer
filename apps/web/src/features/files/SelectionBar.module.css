@@ -1,0 +1,97 @@
+.dock {
+  position: sticky;
+  bottom: var(--md-dock-offset, 0.75rem);
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--mantine-spacing-sm);
+  pointer-events: none;
+}
+
+.pill {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-radius: 14px;
+  background: var(--md-raised);
+  box-shadow: var(--md-raised-shadow);
+  pointer-events: auto;
+}
+
+.count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.warning {
+  color: light-dark(var(--mantine-color-orange-9), var(--mantine-color-orange-4));
+}
+
+/*
+ * The basis is fixed, so whether the actions share a line with the count or take a line of their own
+ * does not depend on which buttons are shown. The bar measures this box to decide what fits.
+ */
+.actions {
+  display: flex;
+  flex: 1 1 24rem;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+/*
+ * The measuring copies keep their natural width inside a box that has no size and clips its content,
+ * so they never widen the page.
+ */
+.measure {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  contain: size layout style;
+}
+
+.measureRow {
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  white-space: nowrap;
+}
+
+.measureRow > * {
+  flex: none;
+}
+
+@media (max-height: 40em) {
+  .dock {
+    bottom: 0.25rem;
+  }
+}
+
+/* Above the tab bar of narrow screens, which is 3.5rem tall. */
+@media (max-width: 47.99em) {
+  .dock {
+    bottom: 4.25rem;
+  }
+}

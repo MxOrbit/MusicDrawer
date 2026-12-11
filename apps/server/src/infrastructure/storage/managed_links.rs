@@ -37,8 +37,9 @@ impl Store {
                         WHERE j.id = f.job_id AND j.status IN ('completed', 'failed', 'cancelled')) = ",
             );
             query.push_bind(root_key).push(
-                " AND (SELECT i.reason FROM job_items i
-                       WHERE i.job_id = f.job_id AND i.path = f.path) = 'album_link_pending'",
+                " AND EXISTS (SELECT 1 FROM job_items i
+                             WHERE i.job_id = f.job_id AND i.path = f.path
+                               AND i.reason = 'album_link_pending')",
             );
             if let Some((job_id, path)) = after {
                 query

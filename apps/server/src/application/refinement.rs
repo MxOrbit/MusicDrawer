@@ -1,31 +1,30 @@
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use anyhow::{Result, ensure};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-use super::{Application, Operation, queued, root_key};
+use super::{Application, root_key};
 use crate::{
     domain::{
-        jobs::{ItemStatus, Job, JobItem, JobKind, TagSelection},
         refinement::{
-            Catalog, CatalogAccessError, RefinementEdit, RefinementFile, RefinementFolder,
-            ReleaseDetail, ReleaseSummary, RevisionChanged, SearchKind, TagPatch,
+            Catalog, CatalogAccessError, RefinementFileView, ReleaseSummary, RevisionChanged,
+            SearchKind, VersionedRelease,
         },
         tagging::Artwork,
     },
-    infrastructure::{
-        audio::{self, tagging},
-        discovery,
-    },
+    infrastructure::audio::tagging,
 };
+
+mod commands;
 
 #[derive(Debug)]
 pub(crate) enum RefinementError {
     Invalid,
     FileUnavailable,
     Changed,
+    ConfirmationUnavailable,
+    ReleaseChanged,
     CatalogUnavailable,
     CatalogFailed,
     CatalogAccess(CatalogAccessError),
@@ -37,8 +36,10 @@ impl std::fmt::Display for RefinementError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Invalid => "invalid tag edit or release query",
-            Self::FileUnavailable => "music file or folder unavailable",
+            Self::FileUnavailable => "music file unavailable",
             Self::Changed => "file changed since inspection",
+            Self::ConfirmationUnavailable => "edit confirmation missing or expired",
+            Self::ReleaseChanged => "release changed since inspection",
             Self::CatalogUnavailable => "catalog is not configured",
             Self::CatalogFailed => "catalog request failed",
             Self::CatalogAccess(error) => error.code(),
@@ -49,19 +50,9 @@ impl std::fmt::Display for RefinementError {
 }
 impl std::error::Error for RefinementError {}
 
-#[derive(Serialize, Deserialize)]
-struct SavedEdit {
-    revision: String,
-    patch: TagPatch,
-}
-
-fn valid_path(path: &str) -> bool {
-    path.split('/')
-        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0']))
-}
-
-fn valid_file(path: &str) -> bool {
-    valid_path(path) && audio::is_music(Path::new(path))
+fn valid_id(id: &str) -> bool {
+    // IDs are opaque to callers. A simple bound prevents arbitrary query keys.
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
 }
 
 fn valid_revision(revision: &str) -> bool {
@@ -99,32 +90,40 @@ impl Application {
         })
     }
 
-    pub(crate) async fn refinement_folder(&self, path: &str) -> Result<RefinementFolder> {
-        ensure!(
-            path.is_empty() || valid_path(path),
-            RefinementError::Invalid
-        );
-        let path = path.to_owned();
-        self.read_refinement(move |root| discovery::music_folder(root, &path))
-            .await
-    }
-
-    pub(crate) async fn refinement_file(&self, path: &str) -> Result<RefinementFile> {
-        ensure!(valid_file(path), RefinementError::Invalid);
-        let path = path.to_owned();
-        self.read_refinement(move |root| tagging::inspect_edit(root, &path))
-            .await
-    }
-
-    pub(crate) async fn refinement_cover(&self, path: &str, revision: &str) -> Result<Artwork> {
-        ensure!(
-            valid_file(path) && valid_revision(revision),
-            RefinementError::Invalid
-        );
-        let (path, revision) = (path.to_owned(), revision.to_owned());
-        self.read_refinement(move |root| tagging::read_cover(root, &path, &revision))
+    pub(crate) async fn refinement_file(&self, file_id: &str) -> Result<RefinementFileView> {
+        ensure!(valid_id(file_id), RefinementError::Invalid);
+        let input = self
+            .store
+            .inventory_input(&root_key(&self.root)?, file_id)
             .await?
-            .ok_or_else(|| RefinementError::CoverNotFound.into())
+            .ok_or(RefinementError::FileUnavailable)?;
+        let file = self
+            .read_refinement(move |root| {
+                tagging::inspect_inventory_edit(root, &input.path, &input.file.identity)
+            })
+            .await?;
+        Ok(RefinementFileView {
+            file_id: file_id.to_owned(),
+            file,
+        })
+    }
+
+    pub(crate) async fn refinement_cover(&self, file_id: &str, revision: &str) -> Result<Artwork> {
+        ensure!(
+            valid_id(file_id) && valid_revision(revision),
+            RefinementError::Invalid
+        );
+        let input = self
+            .store
+            .inventory_input(&root_key(&self.root)?, file_id)
+            .await?
+            .ok_or(RefinementError::FileUnavailable)?;
+        let revision = revision.to_owned();
+        self.read_refinement(move |root| {
+            tagging::read_inventory_cover(root, &input.path, &input.file.identity, &revision)
+        })
+        .await?
+        .ok_or_else(|| RefinementError::CoverNotFound.into())
     }
 
     pub(crate) fn catalogs(&self) -> Vec<Catalog> {
@@ -155,7 +154,11 @@ impl Application {
             .map_err(catalog_failure)?)
     }
 
-    pub(crate) async fn release_detail(&self, source: Catalog, id: &str) -> Result<ReleaseDetail> {
+    pub(crate) async fn release_detail(
+        &self,
+        source: Catalog,
+        id: &str,
+    ) -> Result<VersionedRelease> {
         ensure!(
             self.catalogs().contains(&source),
             RefinementError::CatalogUnavailable
@@ -179,79 +182,7 @@ impl Application {
             .release_detail(source, id)
             .await
             .map_err(catalog_failure)?
-            .ok_or_else(|| RefinementError::ReleaseNotFound.into())
-    }
-
-    pub(crate) async fn submit_refinement(&self, files: Vec<RefinementEdit>) -> Result<Job> {
-        ensure!(!files.is_empty(), RefinementError::Invalid);
-        let mut paths = Vec::with_capacity(files.len());
-        let mut inputs = Vec::with_capacity(files.len());
-        let mut seen = HashSet::new();
-        for edit in files {
-            let patch = TagPatch {
-                set: edit.set,
-                clear: edit.clear,
-            };
-            ensure!(
-                valid_file(&edit.path)
-                    && seen.insert(edit.path.clone())
-                    && valid_revision(&edit.revision)
-                    && patch.valid(),
-                RefinementError::Invalid
-            );
-            paths.push(edit.path.clone());
-            let saved = SavedEdit {
-                revision: edit.revision,
-                patch,
-            };
-            inputs.push((edit.path, serde_json::to_string(&saved)?));
-        }
-        let mut job = queued(JobKind::Refine, String::new())?;
-        job.selection = Some(TagSelection::Paths { paths });
-        self.store
-            .create_refinement(&job, &root_key(&self.root)?, &inputs)
-            .await?;
-        self.wake.notify_one();
-        Ok(job)
-    }
-
-    pub(super) async fn refine(&self, job: &Job, path: String) -> Result<()> {
-        let payload = self
-            .store
-            .refinement_input(&job.id, &path)
-            .await?
-            .context("missing tag edit for queued file")?;
-        let edit: SavedEdit = serde_json::from_str(&payload)?;
-        let source = path.clone();
-        let root = self.root.clone();
-        let plan = self
-            .telemetry
-            .track(&job.id, &path)
-            .stage(
-                super::telemetry::Stage::Read,
-                spawn_blocking(move || {
-                    tagging::plan_edit(&root, &source, &edit.revision, &edit.patch)
-                }),
-            )
-            .await?;
-        match plan {
-            Ok(tagging::Plan::Write(intent)) => {
-                self.store
-                    .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
-                    .await?;
-                self.apply(job, path, Operation::Tag(intent)).await
-            }
-            Ok(tagging::Plan::Done(item)) => self.store.put_item(&job.id, &item).await,
-            Err(error) => {
-                tracing::debug!(job=%job.id, %path, %error, "could not plan tag edit");
-                let mut item = JobItem::failed(path, "tag_failed");
-                item.actual_path.clear();
-                if error.is::<RevisionChanged>() {
-                    item.status = ItemStatus::Skipped;
-                    item.reason = Some("refinement_changed".to_owned());
-                }
-                self.store.put_item(&job.id, &item).await
-            }
-        }
+            .ok_or(RefinementError::ReleaseNotFound)?
+            .versioned()
     }
 }

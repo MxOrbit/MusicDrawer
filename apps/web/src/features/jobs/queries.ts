@@ -1,12 +1,11 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive, processedCount, type CreateJobRequest, type Job } from '../../api/types';
+import { isJobActive, type CreateJobRequest, type Job } from '../../api/types';
 
-export const ITEMS_PAGE_SIZE = 200;
+export const JOBS_PAGE_SIZE = 100;
 const ACTIVE_POLL_MS = 3_000;
 const IDLE_POLL_MS = 15_000;
-const ITEMS_REFRESH_DELAY_MS = 600;
 
 export const jobKeys = {
   list: ['jobs', 'list'] as const,
@@ -22,9 +21,23 @@ export function useJobs() {
   const api = useApi();
   return useQuery({
     queryKey: jobKeys.list,
-    queryFn: ({ signal }) => api.listJobs(signal),
+    queryFn: ({ signal }) => api.listJobs({ offset: 0, limit: JOBS_PAGE_SIZE }, signal),
     select: (jobs) => [...jobs].sort((left, right) => right.created_at - left.created_at),
     refetchInterval: (query) => (query.state.data?.some(isJobActive) ? ACTIVE_POLL_MS : IDLE_POLL_MS),
+  });
+}
+
+const HISTORY_PAGE_SIZE = 50;
+
+/** Every job the server keeps, newest first, loaded a page at a time. */
+export function useJobHistory(enabled: boolean) {
+  const api = useApi();
+  return useInfiniteQuery({
+    queryKey: [...jobKeys.list, 'history'],
+    enabled,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => api.listJobs({ offset: pageParam, limit: HISTORY_PAGE_SIZE }, signal),
+    getNextPageParam: (lastPage, pages) => (lastPage.length < HISTORY_PAGE_SIZE ? undefined : pages.length * HISTORY_PAGE_SIZE),
   });
 }
 
@@ -84,17 +97,6 @@ export function useCancelJob(jobId: string) {
   return { ...mutation, pending: states.includes('pending'), requested: states.includes('success') };
 }
 
-export function useJobItems(jobId: string, reason: string, search: string) {
-  const api = useApi();
-  return useInfiniteQuery({
-    queryKey: jobKeys.items(jobId, reason, search),
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api.listJobItems(jobId, { offset: pageParam, limit: ITEMS_PAGE_SIZE, reason: reason || undefined, q: search || undefined }, signal),
-    getNextPageParam: (lastPage, pages) => (lastPage.length < ITEMS_PAGE_SIZE ? undefined : pages.length * ITEMS_PAGE_SIZE),
-  });
-}
-
 /** Loads the per-reason file counts of a finished job with a single request. */
 export function useReasonCounts(job: Job, enabled: boolean) {
   const api = useApi();
@@ -108,6 +110,9 @@ export function useReasonCounts(job: Job, enabled: boolean) {
 export function applyJobSnapshot(queryClient: QueryClient, job: Job) {
   function merge(current: Job | undefined) {
     // An SSE message can be buffered before a cancellation or completion response.
+    if (current !== undefined && current.revision > job.revision) {
+      return current;
+    }
     return current !== undefined && !isJobActive(current) && isJobActive(job) ? current : job;
   }
   queryClient.setQueryData<Job>(jobKeys.detail(job.id), merge);
@@ -132,21 +137,4 @@ export function useCreateJob(onCreated: (job: Job) => void) {
       onCreated(job);
     },
   });
-}
-
-export function useRefreshItemsOnProgress(job: Job) {
-  const queryClient = useQueryClient();
-  const processed = processedCount(job);
-  const lastSeen = useRef({ processed, status: job.status });
-
-  useEffect(() => {
-    if (lastSeen.current.processed === processed && lastSeen.current.status === job.status) {
-      return;
-    }
-    lastSeen.current = { processed, status: job.status };
-    const timer = window.setTimeout(() => {
-      void queryClient.invalidateQueries({ queryKey: jobKeys.allItems(job.id) });
-    }, ITEMS_REFRESH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [queryClient, job.id, job.status, processed]);
 }

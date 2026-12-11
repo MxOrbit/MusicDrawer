@@ -1,0 +1,150 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::{jobs::ItemStatus, media::Media, tagging::TagField};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAvailability {
+    Available,
+    Unreadable,
+    Removed,
+    Replaced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InventoryChange {
+    Discovered,
+    Updated,
+    Moved,
+    Removed,
+    Replaced,
+    Unchanged,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct FileRecord {
+    pub id: String,
+    pub path: String,
+    pub revision: i64,
+    pub availability: FileAvailability,
+    pub media: Option<Media>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct JobFile {
+    pub id: String,
+    pub file_id: Option<String>,
+    pub current: Option<FileRecord>,
+    pub result: FileResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct FileResult {
+    pub path: String,
+    pub actual_path: String,
+    pub status: ItemStatus,
+    pub reason: Option<String>,
+    pub missing: Vec<String>,
+    pub updated_fields: Vec<TagField>,
+    pub links: Vec<String>,
+    pub replaced_file_id: Option<String>,
+    pub observation: Option<InventoryChange>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TagFilter {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub date: Option<String>,
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileFilter {
+    pub directory: Option<String>,
+    pub q: Option<String>,
+    pub tags: TagFilter,
+    pub reason: Option<String>,
+    pub status: Option<ItemStatus>,
+    pub observation: Option<InventoryChange>,
+    pub include_normal: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SelectionReview {
+    pub total: i64,
+    pub hidden: i64,
+    pub unavailable: i64,
+    pub matching: i64,
+    pub unavailable_ids: Vec<String>,
+}
+
+/// A CAS guard captured before beginning an observation or a mutation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileVersion {
+    pub id: String,
+    pub revision: i64,
+    /// Physical identity independent of mutable content attributes.
+    pub identity: String,
+    /// Adapter-defined exact physical version of the last successful read.
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryInput {
+    pub path: String,
+    pub file: FileVersion,
+}
+
+#[derive(Clone, Debug)]
+pub struct InventoryObservation {
+    pub path: String,
+    /// The active row at this path before observation, or absence of one.
+    pub expected: Option<FileVersion>,
+    pub change: ObservationChange,
+}
+
+#[derive(Clone, Debug)]
+pub enum ObservationChange {
+    Read {
+        identity: String,
+        version: String,
+        media: Media,
+    },
+    Unreadable {
+        identity: Option<String>,
+    },
+    Missing,
+    /// A verified application-owned write can change the physical inode.
+    Write {
+        identity: String,
+        version: String,
+        media: Media,
+    },
+    /// The observer verified an unambiguous move from a different path.
+    Move {
+        source: String,
+        prior: FileVersion,
+        identity: String,
+        version: String,
+        media: Media,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Publish {
+    Stale,
+    Applied {
+        file_id: Option<String>,
+        change: InventoryChange,
+        replaced_file_id: Option<String>,
+    },
+}

@@ -7,9 +7,10 @@ use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
-    application::Application,
+    application::{Application, relocation::verified_read, root_key},
     domain::{
         duplicates::matching::{self, Candidate},
+        inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobStatus, TagSelection},
     },
     infrastructure::{
@@ -24,6 +25,7 @@ use crate::{
 
 struct Scanned {
     identity: FileIdentity,
+    metadata_read: bool,
     candidate: Candidate,
     evidence: Evidence,
 }
@@ -34,6 +36,7 @@ fn inspect(root: &Path, path: &str, weak: bool) -> Result<Scanned> {
         .context("audio changed while collecting deletion evidence")?;
     Ok(Scanned {
         identity: read.identity,
+        metadata_read: read.metadata_read,
         candidate: Candidate {
             file: read.file,
             bytes: read.bytes,
@@ -54,8 +57,8 @@ impl Application {
                 .set_status(&job.id, JobStatus::Failed, Some("fingerprint_unavailable"))
                 .await;
         }
-        // Scanning is read-only. An interrupted scan restarts from the same
-        // selection; its comparison groups become visible together on commit.
+        // Comparison groups become visible together on commit. The queue does
+        // not resume an interrupted comparison pass.
         self.store.reset_duplicate_scan(&job.id).await?;
         let (claimed, feed) = if job.origin.is_some() {
             if let Err(error) = self.capture_source_versions(job).await? {
@@ -113,52 +116,98 @@ impl Application {
                     }
                     Ok(())
                 }
-                Some(TagSelection::MissingTags { .. }) => {
-                    anyhow::bail!("invalid duplicate scan selection")
-                }
             }
         });
         let mut candidates = Vec::new();
         let mut inodes = HashSet::new();
         let mut evidence = HashMap::new();
+        let key = root_key(&self.root)?;
         while let Some(entry) = rx.recv().await {
             super::super::queue::check_cancelled()?;
-            let (path, discovered) = match entry {
+            let (original, discovered) = match entry {
                 Ok(path) => (path, true),
                 Err(path) => (path, false),
             };
-            if !self.source_path_owned(job, &path).await? {
+            if !self.source_path_owned(job, &original).await? {
                 continue;
             }
-            let track = self.telemetry.track(&job.id, &path);
+            let track = self.telemetry.track(&job.id, &original);
             track.start().await?;
-            let _lease = self.queue.wait_reserve(&job.id, &path, &[&path]).await?;
-            let mut result = if discovered {
+            let explicit = job.selection.is_some();
+            let resolved = if explicit && discovered {
+                self.resolve_job_path(job, &original, false).await?
+            } else {
+                None
+            };
+            let path = resolved
+                .as_ref()
+                .map_or_else(|| original.clone(), |input| input.path.clone());
+            let _lease = self
+                .queue
+                .wait_reserve(&job.id, &original, &[&original, &path])
+                .await?;
+            let before = self.store.inventory_path(&key, &path).await?;
+            let mut result = if !discovered {
+                Err("discovery_failed")
+            } else if explicit && resolved.is_none() {
+                Err("source_file_changed")
+            } else {
                 let root = self.root.clone();
                 let name = path.clone();
                 track.stage(crate::application::telemetry::Stage::Read,spawn_blocking(move || {
-                    inspect(&root,&name,weak).map_err(|error| {
+                    let read = || -> Result<_> {
+                        let actual = filesystem::observe_identity(&root, &name)?;
+                        if resolved.as_ref().is_some_and(|input| input.identity != actual.identity) {
+                            return Ok(Err("source_file_changed"));
+                        }
+                        let (scanned, observed) = verified_read(&root, &name, &actual.identity, || inspect(&root, &name, weak))?;
+                        if actual.identity != scanned.identity {
+                            return Ok(Err("source_file_changed"));
+                        }
+                        Ok(Ok((scanned, observed)))
+                    };
+                    read().unwrap_or_else(|error| {
                         tracing::debug!(path=%name,%error,"could not inspect duplicate candidate");
-                        if filesystem::is_symlink_entry(&root,&name) { "duplicate_link_skipped" } else { "read_failed" }
+                        Err(if filesystem::is_symlink_entry(&root,&name) { "duplicate_link_skipped" } else { "read_failed" })
                     })
                 })).await?
-            } else {
-                Err("discovery_failed")
             };
             if job.origin.is_some()
-                && let Ok(scanned) = &result
-                && self.current_claim(job, &path).await?.as_ref() != Some(&scanned.identity)
+                && let Ok((scanned, _)) = &result
+                && self.current_claim(job, &original).await?.as_ref() != Some(&scanned.identity)
             {
                 result = Err("source_file_changed");
             }
+            let mut file_id = None;
+            if let Ok((scanned, observed)) = &mut result
+                && scanned.metadata_read
+            {
+                match self
+                    .register_file_read(
+                        &job.id,
+                        &original,
+                        &path,
+                        before.clone(),
+                        observed.clone(),
+                        scanned.candidate.file.media.clone(),
+                    )
+                    .await?
+                {
+                    Publish::Applied { file_id: id, .. } => {
+                        scanned.candidate.file.file_id = id.clone();
+                        file_id = id;
+                    }
+                    Publish::Stale => result = Err("source_file_changed"),
+                }
+            }
             let item = match result {
-                Ok(scanned) if !inodes.insert(scanned.identity.inode_key()) => {
+                Ok((scanned, _)) if !inodes.insert(scanned.identity.inode_key()) => {
                     let mut item = JobItem::failed(path, "duplicate_link_skipped");
                     item.status = ItemStatus::Skipped;
                     item.actual_path.clear();
                     item
                 }
-                Ok(scanned) => {
+                Ok((scanned, _)) => {
                     let reason = (weak && !scanned.candidate.supports_weak_matching())
                         .then(|| "fingerprint_unavailable_for_file".to_owned());
                     let media = scanned.candidate.file.media.clone();
@@ -177,14 +226,20 @@ impl Application {
                 }
                 Err(reason) => {
                     let mut failed = JobItem::failed(path, reason);
-                    if reason == "duplicate_link_skipped" {
+                    if matches!(reason, "duplicate_link_skipped" | "source_file_changed") {
                         failed.status = ItemStatus::Skipped;
                         failed.actual_path.clear();
                     }
                     failed
                 }
             };
-            self.store.put_item(&job.id, &item).await?;
+            if item.reason.as_deref() == Some("read_failed") {
+                self.record_unreadable_input(&job.id, &original, before, item)
+                    .await?;
+            } else {
+                self.put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                    .await?;
+            }
             track.finish().await?;
         }
         if let Some(feed) = feed {

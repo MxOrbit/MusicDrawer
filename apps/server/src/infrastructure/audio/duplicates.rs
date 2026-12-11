@@ -43,6 +43,7 @@ use super::{lrc_bytes, media_snapshot, open_regular_file, supported_types};
 pub struct Inspected {
     pub file: DuplicateFile,
     pub identity: FileIdentity,
+    pub metadata_read: bool,
     pub modified_nanos: i128,
     pub bytes: String,
     pub pcm: Option<String>,
@@ -129,6 +130,7 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     );
 
     Ok(Inspected {
+        metadata_read: tagged.is_some(),
         file: display,
         identity,
         modified_nanos,
@@ -170,6 +172,7 @@ fn display_file(
     });
     DuplicateFile {
         path: path.into(),
+        file_id: None,
         media,
         codec: codec.map(|(name, _)| name.into()),
         lossless: codec.map(|(_, lossless)| lossless),

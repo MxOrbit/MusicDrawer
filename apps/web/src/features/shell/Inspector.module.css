@@ -1,0 +1,203 @@
+.scrim {
+  display: none;
+}
+
+.inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--md-surface);
+  border-inline-start: 1px solid var(--md-rule);
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--md-rule);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--mantine-font-size-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.subtitle {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--mantine-spacing-md);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border-top: 1px solid var(--md-rule);
+  background: var(--md-surface);
+}
+
+.pathInput {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+}
+
+/* With a cover the image is at most 160px. Without one, a small placeholder sits beside the player. */
+.fileHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--mantine-spacing-sm);
+}
+
+.fileHeadText {
+  display: flex;
+  flex: 1 1 10rem;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  min-width: 0;
+}
+
+.cover {
+  display: block;
+  flex: none;
+  width: 10rem;
+  max-width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  background: var(--md-hover);
+}
+
+.coverPlaceholder {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  height: 4.5rem;
+  border: 1px dashed var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  color: var(--md-ink-muted);
+}
+
+
+.pathLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  padding: var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-md);
+  background: var(--md-hover);
+  font-size: var(--mantine-font-size-sm);
+}
+
+@media (min-width: 90em) {
+  .inspector {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    width: 24rem;
+  }
+
+  .inspector[data-wide] {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 200;
+    width: min(56rem, 55vw);
+    box-shadow: -12px 0 32px rgb(0 0 0 / 18%);
+  }
+}
+
+@media (max-width: 89.99em) {
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 190;
+    background: rgb(0 0 0 / 40%);
+  }
+
+  .inspector {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 200;
+    width: min(28rem, 100vw);
+    box-shadow: -12px 0 32px rgb(0 0 0 / 22%);
+  }
+
+  .inspector[data-wide] {
+    width: min(56rem, 100vw);
+  }
+}
+
+@media (max-width: 47.99em) {
+  .inspector,
+  .inspector[data-wide] {
+    inset-block: auto 0;
+    inset-inline: 0;
+    width: 100%;
+    height: 92dvh;
+    border-start-start-radius: 16px;
+    border-start-end-radius: 16px;
+    border-inline-start: 0;
+    box-shadow: 0 -12px 32px rgb(0 0 0 / 28%);
+  }
+
+  .inspector[data-wide] {
+    height: 100dvh;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .inspector {
+    animation: slide-in 160ms ease-out;
+  }
+
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(1.5rem);
+    }
+  }
+}
+
+.footer[data-slot]:empty {
+  display: none;
+}
