@@ -34,6 +34,26 @@
   font-weight: 700;
 }
 
+.brandLink {
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  border-radius: var(--mantine-radius-sm);
+}
+
+@media (hover: hover) {
+  .brandLink:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+}
+
+.brandLink:focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 1px;
+}
+
 .scrim {
   display: none;
 }

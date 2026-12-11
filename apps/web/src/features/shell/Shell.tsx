@@ -2,7 +2,7 @@ import { ActionIcon, Badge } from '@mantine/core';
 import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
 import { LanguageSwitch } from '../../app/LanguageSwitch';
 import { ThemeSwitch } from '../../app/ThemeSwitch';
 import { isJobActive } from '../../api/types';
@@ -85,7 +85,9 @@ function ShellFrame() {
     <div className={classes.root}>
       <a className="skip-link" href="#main">{t('app.skipToContent')}</a>
       <aside className={sidebar.sidebar} data-open={menuOpen || undefined} aria-label={t('app.name')}>
-        <h1 className={sidebar.brand}>{t('app.name')}</h1>
+        <h1 className={sidebar.brand}>
+          <Link className={classes.brandLink} to="/" onClick={closeMenu}>{t('app.name')}</Link>
+        </h1>
         <section className={`${sidebar.section} ${sidebar.folders}`} aria-label={t('folders.label')}>
           <h2 className={sidebar.sectionTitle}>{t('folders.heading')}</h2>
           <div className={sidebar.scroll}>
@@ -117,7 +119,9 @@ function ShellFrame() {
           <ActionIcon variant="subtle" aria-label={t('shell.menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
             <IconMenu2 size={20} aria-hidden />
           </ActionIcon>
-          <p className={classes.topTitle}>{t('app.name')}</p>
+          <p className={classes.topTitle}>
+            <Link className={classes.brandLink} to="/" onClick={closeMenu}>{t('app.name')}</Link>
+          </p>
         </div>
         <Outlet />
       </div>
