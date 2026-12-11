@@ -304,6 +304,33 @@ async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records
 }
 
 #[tokio::test]
+async fn single_file_scan_follows_a_move_when_the_source_path_is_reused() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("A.wav", Some("Original"))?;
+    let original = library
+        .scan_file("A.wav")
+        .await?
+        .file
+        .context("missing original")?;
+
+    fs::rename(library.root.join("A.wav"), library.root.join("B.wav"))?;
+    library.wav("A.wav", Some("New track"))?;
+
+    let moved = library.scan_file("B.wav").await?;
+    assert_eq!(moved.change, InventoryChange::Moved);
+    let moved = moved.file.context("missing moved file")?;
+    assert_eq!(moved.id, original.id);
+    assert_eq!(moved.path, "B.wav");
+    assert_eq!(library.records("").await?, [moved]);
+
+    let added = library.scan_file("A.wav").await?;
+    assert_eq!(added.change, InventoryChange::Discovered);
+    assert_ne!(added.file.context("missing new track")?.id, original.id);
+    assert_eq!(library.get("/api/jobs").await?, (StatusCode::OK, json!([])));
+    Ok(())
+}
+
+#[tokio::test]
 async fn browses_verified_current_files_and_captures_filtered_ids() -> Result<()> {
     let library = Library::new().await?;
     for (path, title) in [
@@ -525,6 +552,88 @@ async fn a_proven_move_can_retire_an_occupied_destination_in_one_result() -> Res
         results[0].result.replaced_file_id.as_deref(),
         Some(before[1].id.as_str())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_scan_preserves_moves_when_old_paths_are_reused_in_either_order() -> Result<()> {
+    let library = Library::new().await?;
+    let moves = [
+        ("A/Original.wav", "Z/Moved.wav"),
+        ("Z/Original.wav", "A/Moved.wav"),
+    ];
+    for (old_path, _) in moves {
+        library.wav(old_path, Some("Original track"))?;
+    }
+    let original_scan = library.scan("").await?;
+    let original_ids: HashMap<_, _> = library
+        .records("")
+        .await?
+        .into_iter()
+        .map(|file| (file.path, file.id))
+        .collect();
+
+    for (old_path, new_path) in moves {
+        let old_disk = library.root.join(old_path);
+        let new_disk = library.root.join(new_path);
+        fs::rename(&old_disk, &new_disk)?;
+        fs::copy(&new_disk, &old_disk)?;
+        assert_ne!(fs::metadata(old_disk)?.ino(), fs::metadata(new_disk)?.ino());
+    }
+    let scan = library.scan("").await?;
+    let current: HashMap<_, _> = library
+        .records("")
+        .await?
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect();
+    assert_eq!(current.len(), 4);
+    let results = library.items(&scan, "include_unchanged=true").await?;
+    assert_eq!(results.len(), 4, "{results:?}");
+    let history = library.items(&original_scan, "").await?;
+    for (old_path, new_path) in moves {
+        assert_eq!(current[new_path].id, original_ids[old_path]);
+        assert_ne!(current[old_path].id, original_ids[old_path]);
+        let moved = results
+            .iter()
+            .find(|row| row.file_id.as_deref() == Some(original_ids[old_path].as_str()))
+            .context("missing move result for the original ID")?;
+        assert_eq!(moved.result.observation, Some(InventoryChange::Moved));
+        assert_eq!(moved.result.path, old_path);
+        assert_eq!(moved.result.actual_path, new_path);
+        let added = results
+            .iter()
+            .find(|row| row.file_id.as_deref() == Some(current[old_path].id.as_str()))
+            .context("missing result for the new file")?;
+        assert_eq!(added.result.observation, Some(InventoryChange::Discovered));
+        let historic = history
+            .iter()
+            .find(|row| row.result.path == old_path)
+            .context("missing original scan result")?;
+        assert_eq!(historic.result.actual_path, old_path);
+        assert_eq!(historic.current.as_ref().unwrap().path, new_path);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_scan_keeps_the_move_when_the_reused_path_is_unreadable() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("A.wav", Some("Original"))?;
+    library.scan("").await?;
+    let original = library.records("").await?.remove(0);
+
+    fs::rename(library.root.join("A.wav"), library.root.join("B.wav"))?;
+    fs::write(library.root.join("A.wav"), "invalid replacement WAV")?;
+    let scan = library.scan("").await?;
+    let records = library.records("").await?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].path, "B.wav");
+    assert_eq!(records[0].id, original.id);
+    let failures = library.items(&scan, "reason=read_failed").await?;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].result.path, "A.wav");
+    assert!(failures[0].file_id.is_none());
     Ok(())
 }
 

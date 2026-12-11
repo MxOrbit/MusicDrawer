@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -54,12 +54,42 @@ struct Coverage {
 struct MoveEvidence {
     source: String,
     prior: FileVersion,
-    absence: Absence,
+    proof: MoveSource,
+}
+
+#[derive(PartialEq, Eq)]
+enum MoveSource {
+    Missing(Absence),
+    Reoccupied(AudioStamp),
+}
+
+impl MoveSource {
+    fn inspect(root: &ScanRoot, path: &str, destination: &AudioStamp) -> Option<Self> {
+        match root.exact(path).ok()? {
+            ScanPath::Missing(proof) => Some(Self::Missing(proof)),
+            ScanPath::Audio(current) if current.different_inode(destination) => {
+                Some(Self::Reoccupied(current))
+            }
+            _ => None,
+        }
+    }
 }
 
 enum FileRead {
     Read(AudioStamp, Box<Media>, FileObservation),
     Failed(Option<AudioStamp>),
+}
+
+enum ProbedRead {
+    Read(FileRead),
+    Replacement(AudioStamp),
+}
+
+enum FileProgress {
+    Done,
+    Held,
+    Moved(String),
+    Retry,
 }
 
 #[derive(Debug)]
@@ -249,15 +279,15 @@ impl Application {
         }
         let root = root.clone();
         let prior_path = source.clone();
-        let absence = interruptible(spawn_blocking(move || match root.exact(&prior_path) {
-            Ok(ScanPath::Missing(proof)) => Some(proof),
-            _ => None,
+        let destination = stamp.clone();
+        let proof = interruptible(spawn_blocking(move || {
+            MoveSource::inspect(&root, &prior_path, &destination)
         }))
         .await??;
-        Ok(absence.map(|absence| MoveEvidence {
+        Ok(proof.map(|proof| MoveEvidence {
             source,
             prior,
-            absence,
+            proof,
         }))
     }
 }
@@ -284,11 +314,12 @@ impl Scan<'_> {
             blocked: self.exclusions.iter().cloned().collect(),
             ..Coverage::default()
         };
+        let mut held = BTreeSet::new();
         while let Some(event) = interruptible(rx.recv()).await? {
             match event {
                 ScanEvent::Audio(path) => {
                     if coverage.observed.insert(path.clone()) {
-                        self.file(&path).boxed().await?;
+                        self.reconcile_file(path, &mut held, true).boxed().await?;
                     }
                 }
                 ScanEvent::Covered(path, stamp) => {
@@ -310,32 +341,99 @@ impl Scan<'_> {
             }
         }
         walker.await.context("joining library directory walk")?;
+        // Only replacements were held, so unrelated files could stream. Any
+        // remaining paths need a fresh read before the absence sweep.
+        while let Some(path) = held.pop_first() {
+            self.reconcile_file(path, &mut held, false).boxed().await?;
+        }
         check_cancelled()?;
         self.sweep(&coverage, targeted).boxed().await
     }
 
-    async fn file(&self, path: &str) -> Result<()> {
+    async fn reconcile_file(
+        &self,
+        mut path: String,
+        held: &mut BTreeSet<String>,
+        defer_replacement: bool,
+    ) -> Result<()> {
+        loop {
+            match self.file(&path, defer_replacement).boxed().await? {
+                FileProgress::Held => {
+                    held.insert(path);
+                    return Ok(());
+                }
+                FileProgress::Moved(source) if held.remove(&source) => path = source,
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    async fn file(&self, path: &str, defer_replacement: bool) -> Result<FileProgress> {
         let track = self.app.telemetry.track(&self.job.id, path);
         track.start().await?;
         for _ in 0..RECHECK_ATTEMPTS {
             check_cancelled()?;
             let expected = self.app.store.inventory_path(self.key, path).await?;
+            let old_identity = expected
+                .as_ref()
+                .filter(|old| defer_replacement && !old.identity.ends_with(":-"))
+                .map(|old| old.identity.clone());
             let root = self.root.clone();
             let selected = path.to_owned();
-            let read = interruptible(track.stage(
+            let probed = interruptible(track.stage(
                 Stage::Read,
-                spawn_blocking(move || read_file(&root, &selected)),
+                spawn_blocking(move || probe_read(&root, &selected, old_identity.as_deref())),
             ))
             .await??;
-            if self.publish_read(path, expected, read).boxed().await? {
-                track.finish().await?;
-                return Ok(());
+            let read = match probed {
+                ProbedRead::Read(read) => read,
+                ProbedRead::Replacement(stamp) => {
+                    // An incoming move still gets to claim an occupied destination.
+                    // For a plain replacement, keep the old identity available
+                    // to later paths and leave the occupant's tags unread for now.
+                    if self
+                        .app
+                        .scan_move_from(
+                            self.key,
+                            &self.root,
+                            path,
+                            expected.as_ref(),
+                            &stamp,
+                            &self.exclusions,
+                        )
+                        .boxed()
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(FileProgress::Held);
+                    }
+                    let root = self.root.clone();
+                    let selected = path.to_owned();
+                    interruptible(track.stage(
+                        Stage::Read,
+                        spawn_blocking(move || read_audio(&root, &selected, stamp)),
+                    ))
+                    .await??
+                }
+            };
+            match self
+                .publish_read(path, expected, read, defer_replacement)
+                .boxed()
+                .await?
+            {
+                FileProgress::Retry => continue,
+                FileProgress::Held => return Ok(FileProgress::Held),
+                result => {
+                    track.finish().await?;
+                    return Ok(result);
+                }
             }
         }
         self.put_read_problem(path, "source_file_changed")
             .boxed()
             .await?;
-        track.finish().await
+        track.finish().await?;
+        Ok(FileProgress::Done)
     }
 
     async fn publish_read(
@@ -343,7 +441,8 @@ impl Scan<'_> {
         path: &str,
         expected: Option<FileVersion>,
         read: FileRead,
-    ) -> Result<bool> {
+        defer_replacement: bool,
+    ) -> Result<FileProgress> {
         // An application move or atomic tag exchange holds this lock until its
         // receipt and inventory update have committed. Compare-and-swap also
         // rules out another observation that committed during our media read.
@@ -355,7 +454,7 @@ impl Scan<'_> {
             .await?
         {
             self.put_pending(path).await?;
-            return Ok(true);
+            return Ok(FileProgress::Done);
         }
         let root = self.root.clone();
         let selected = path.to_owned();
@@ -381,14 +480,14 @@ impl Scan<'_> {
                         .await?
                 {
                     self.put_pending(path).await?;
-                    return Ok(true);
+                    return Ok(FileProgress::Done);
                 }
                 let verified = interruptible(spawn_blocking(move || {
                     verify_audio(&root, &selected, &stamp, observed, movement)
                 }))
                 .await??;
                 let Some((observed, movement)) = verified else {
-                    return Ok(false);
+                    return Ok(FileProgress::Retry);
                 };
                 let version = observed.version.clone();
                 let (change, item) = scan_result(path, observed, *media, movement);
@@ -406,7 +505,7 @@ impl Scan<'_> {
                 }))
                 .await??;
                 if !stable {
-                    return Ok(false);
+                    return Ok(FileProgress::Retry);
                 }
                 (
                     ObservationChange::Unreadable { identity },
@@ -415,6 +514,18 @@ impl Scan<'_> {
                 )
             }
         };
+        let replacement = match &observation {
+            ObservationChange::Read { identity, .. }
+            | ObservationChange::Unreadable {
+                identity: Some(identity),
+            } => expected
+                .as_ref()
+                .is_some_and(|old| old.identity != *identity && !old.identity.ends_with(":-")),
+            _ => false,
+        };
+        if defer_replacement && replacement {
+            return Ok(FileProgress::Held);
+        }
         let observation = InventoryObservation {
             path: path.to_owned(),
             expected,
@@ -432,7 +543,11 @@ impl Scan<'_> {
                 source_version.as_deref(),
             )
             .await?;
-        Ok(outcome != Publish::Stale)
+        Ok(match (outcome, observation.change) {
+            (Publish::Stale, _) => FileProgress::Retry,
+            (_, ObservationChange::Move { source, .. }) => FileProgress::Moved(source),
+            _ => FileProgress::Done,
+        })
     }
 
     async fn put_read_problem(&self, path: &str, reason: &str) -> Result<()> {
@@ -606,19 +721,29 @@ fn parents(path: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn read_file(root: &ScanRoot, path: &str) -> FileRead {
-    match root.probe(path) {
-        Ok(ScanPath::Audio(stamp)) => match root.read(path, &stamp) {
-            Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
-            Err(error) => {
-                tracing::debug!(%path, %error, "could not read scan audio");
-                FileRead::Failed(Some(stamp))
+fn probe_read(root: &ScanRoot, path: &str, old_identity: Option<&str>) -> ProbedRead {
+    let read = match root.probe(path) {
+        Ok(ScanPath::Audio(stamp)) => {
+            if old_identity.is_some_and(|old| old != stamp.physical_identity()) {
+                return ProbedRead::Replacement(stamp);
             }
-        },
+            read_audio(root, path, stamp)
+        }
         Ok(_) => FileRead::Failed(None),
         Err(error) => {
             tracing::debug!(%path, %error, "could not verify scan audio");
             FileRead::Failed(None)
+        }
+    };
+    ProbedRead::Read(read)
+}
+
+fn read_audio(root: &ScanRoot, path: &str, stamp: AudioStamp) -> FileRead {
+    match root.read(path, &stamp) {
+        Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
+        Err(error) => {
+            tracing::debug!(%path, %error, "could not read scan audio");
+            FileRead::Failed(Some(stamp))
         }
     }
 }
@@ -643,13 +768,12 @@ fn verify_audio(
     observed: FileObservation,
     movement: Option<MoveEvidence>,
 ) -> Option<(FileObservation, Option<MoveEvidence>)> {
-    if root.observe(path, stamp).ok().as_ref() != Some(&observed) {
+    if let Some(found) = &movement
+        && MoveSource::inspect(root, &found.source, stamp).as_ref() != Some(&found.proof)
+    {
         return None;
     }
-    let movement = movement.filter(|found| {
-        matches!(root.exact(&found.source), Ok(ScanPath::Missing(ref current)) if current == &found.absence)
-    });
-    Some((observed, movement))
+    (root.observe(path, stamp).ok().as_ref() == Some(&observed)).then_some((observed, movement))
 }
 
 fn audio_change(

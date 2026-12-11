@@ -138,7 +138,7 @@ pub(crate) struct FileObservation {
     pub version: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AudioStamp {
     file: FileIdentity,
     birth: Option<(i64, i64)>,
@@ -168,6 +168,10 @@ impl AudioStamp {
     pub(crate) fn unique_for_move(&self) -> bool {
         // Without birth evidence an old catalog row may name a recycled inode.
         self.birth.is_some() && self.links == 1
+    }
+
+    pub(crate) fn different_inode(&self, other: &Self) -> bool {
+        self.file.inode_key() != other.file.inode_key()
     }
 }
 
