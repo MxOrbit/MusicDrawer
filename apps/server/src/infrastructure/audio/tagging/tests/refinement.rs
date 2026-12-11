@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::refinement::{EditField, EditableTags, RevisionChanged, TagPatch};
+use crate::infrastructure::discovery::physical_identity;
 use lofty::id3::v2::{ExtendedTextFrame, TextInformationFrame, UniqueFileIdentifierFrame};
 use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
 use lofty::ogg::VorbisComments;
@@ -13,6 +14,11 @@ fn edit(root: &Path, path: &str, patch: TagPatch) -> Result<JobItem> {
     let ready = checkpoint(root, &reserved)?;
     assert!(ready.patch.is_none());
     done(root, &ready)
+}
+
+fn file_identity(path: &Path) -> Result<String> {
+    let file = File::open(path)?;
+    physical_identity(&file, &FileIdentity::from_file(&file)?)
 }
 
 #[test]
@@ -191,6 +197,85 @@ fn flac_clears_aliases_and_preserves_repeated_comments_and_frames() -> Result<()
 }
 
 #[test]
+fn flac_alias_change_conflicts_with_the_reviewed_field() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = "audio.flac";
+    let disk_path = root.join(path);
+    disk::write(&disk_path, fixture(path).0)?;
+    let mut tag = VorbisComments::new();
+    tag.push("ALBUMARTIST".into(), "Displayed artist".into());
+    tag.push("ALBUM_ARTIST".into(), "Original alias".into());
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    let identity = file_identity(&disk_path)?;
+    let patch = TagPatch {
+        set: EditableTags {
+            album_artist: Some("Reviewed artist".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reviewed = inspect_edit_precondition(&root, path, &identity, None, Some(&patch))?
+        .context("expected a reviewed edit")?;
+
+    tag.insert("ALBUM_ARTIST".into(), "Outside alias edit".into());
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    assert_eq!(file_identity(&disk_path)?, identity);
+    assert_eq!(
+        inspect_edit(&root, path)?.tags.album_artist.as_deref(),
+        Some("Displayed artist")
+    );
+    let edited_elsewhere = disk::read(&disk_path)?;
+
+    let error =
+        plan_inventory_edit(&root, path, &identity, &reviewed.signature, &patch).unwrap_err();
+    assert!(error.is::<RevisionChanged>(), "{error:#}");
+    assert_eq!(disk::read(&disk_path)?, edited_elsewhere);
+    Ok(())
+}
+
+#[test]
+fn id3_track_edit_preserves_a_changed_total_and_unselected_title() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = "song.wav";
+    let disk_path = root.join(path);
+    write_wav(&disk_path)?;
+    let mut tag = Id3v2Tag::new();
+    tag.set_title("First title".into());
+    tag.set_track(3);
+    tag.set_track_total(12);
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    let identity = file_identity(&disk_path)?;
+    let patch = TagPatch {
+        set: EditableTags {
+            track: Some(7),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reviewed = inspect_edit_precondition(&root, path, &identity, None, Some(&patch))?
+        .context("expected a reviewed edit")?;
+
+    tag.set_title("Outside title edit".into());
+    tag.set_track_total(19);
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    assert_eq!(file_identity(&disk_path)?, identity);
+    let Plan::Write(intent) =
+        plan_inventory_edit(&root, path, &identity, &reviewed.signature, &patch)?
+    else {
+        anyhow::bail!("expected a track write");
+    };
+    let ready = checkpoint(&root, &checkpoint(&root, &intent)?)?;
+    assert_eq!(done(&root, &ready)?.status, ItemStatus::Updated);
+    let written = read_id3(&File::open(&disk_path)?, FileType::Wav)?;
+    assert_eq!(written.track(), Some(7));
+    assert_eq!(written.track_total(), Some(19));
+    assert_eq!(written.title().as_deref(), Some("Outside title edit"));
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires existing ffmpeg with an AAC encoder"]
 fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -220,6 +305,7 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
     let mut tag = Mp4File::read_from(&mut file, ParseOptions::new())?
         .remove_ilst()
         .unwrap_or_default();
+    tag.set_album("Original album".into());
     tag.set_track(5);
     tag.set_track_total(12);
     tag.insert(Atom::new(
@@ -245,7 +331,19 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
         },
         clear: vec![EditField::Track],
     };
-    assert_eq!(edit(&root, path, patch)?.status, ItemStatus::Updated);
+    let identity = file_identity(&disk_path)?;
+    let reviewed = inspect_edit_precondition(&root, path, &identity, None, Some(&patch))?
+        .context("expected a reviewed edit")?;
+    tag.set_track_total(19);
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    assert_eq!(file_identity(&disk_path)?, identity);
+    let Plan::Write(intent) =
+        plan_inventory_edit(&root, path, &identity, &reviewed.signature, &patch)?
+    else {
+        anyhow::bail!("expected an MP4 tag write");
+    };
+    let ready = checkpoint(&root, &checkpoint(&root, &intent)?)?;
+    assert_eq!(done(&root, &ready)?.status, ItemStatus::Updated);
     let snapshot = inspect_edit(&root, path)?;
     assert_eq!(snapshot.tags.track, None);
     assert_eq!(snapshot.tags.album.as_deref(), Some("Edited"));
@@ -253,7 +351,7 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
     let native = Mp4File::read_from(&mut file, ParseOptions::new())?
         .remove_ilst()
         .context("missing edited MP4 tag")?;
-    assert_eq!(native.track_total(), Some(12));
+    assert_eq!(native.track_total(), Some(19));
     let artist = native
         .get(&AtomIdent::Fourcc(*b"\xa9ART"))
         .context("missing artists")?;

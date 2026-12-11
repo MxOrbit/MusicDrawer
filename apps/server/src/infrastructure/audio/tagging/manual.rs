@@ -17,6 +17,7 @@ use crate::{domain::tagging::Artwork, infrastructure::discovery::physical_identi
 const MUSICBRAINZ_OWNER: &str = "http://musicbrainz.org";
 const LYRICS: &[ItemKey] = &[ItemKey::Lyrics, ItemKey::UnsyncLyrics];
 const DATE: &[ItemKey] = &[ItemKey::RecordingDate, ItemKey::Year, ItemKey::ReleaseDate];
+const EDIT_SIGNATURE_VERSION: &str = "native-v1:";
 
 struct Input<'a> {
     root: &'a Path,
@@ -89,6 +90,12 @@ impl<'a> Input<'a> {
         let file = parse(&self.source, self.path);
         self.check()?;
         file
+    }
+
+    fn native_tag(&self, file: &TaggedFile) -> Result<ManualEdit> {
+        let tag = ManualEdit::read(&self.source, file);
+        self.check()?;
+        tag
     }
 
     fn open_at_revision(root: &'a Path, path: &'a str, revision: &str) -> Result<Self> {
@@ -289,10 +296,11 @@ pub(crate) fn inspect_edit_precondition(
                     != patch.set.select(|selected| selected == field)
         })
         .collect();
-    let signature = edit_signature(&file, patch, &read)?;
+    let native = input.native_tag(&file)?;
+    let signature = edit_signature(&file, &native, patch, &read);
     input.check()?;
     Ok(Some(EditPrecondition {
-        signature,
+        signature: signature?,
         replaced,
     }))
 }
@@ -300,7 +308,8 @@ pub(crate) fn inspect_edit_precondition(
 pub fn plan_edit(root: &Path, path: &str, revision: &str, patch: &TagPatch) -> Result<Plan> {
     let input = Input::open_at_revision(root, path, revision)?;
     let tagged = input.tagged()?;
-    plan_from_input(input, &tagged, patch, None)
+    let native = input.native_tag(&tagged)?;
+    plan_from_input(input, &tagged, native, patch, None)
 }
 
 pub(crate) fn plan_inventory_edit(
@@ -311,20 +320,26 @@ pub(crate) fn plan_inventory_edit(
     patch: &TagPatch,
 ) -> Result<Plan> {
     let input = Input::open_inventory(root, path, identity).map_err(stale_path)?;
+    ensure!(
+        expected.starts_with(EDIT_SIGNATURE_VERSION),
+        RevisionChanged
+    );
     let tagged = input.tagged()?;
-    let actual = edit_signature(&tagged, patch, &editable_tags(&tagged))?;
+    let native = input.native_tag(&tagged)?;
+    let actual = edit_signature(&tagged, &native, patch, &editable_tags(&tagged));
     input.check()?;
-    ensure!(actual == expected, RevisionChanged);
-    plan_from_input(input, &tagged, patch, Some(Report::new(&[], &[])))
+    ensure!(actual? == expected, RevisionChanged);
+    plan_from_input(input, &tagged, native, patch, Some(Report::new(&[], &[])))
 }
 
 fn plan_from_input(
     input: Input<'_>,
     tagged: &TaggedFile,
+    native: ManualEdit,
     patch: &TagPatch,
     report: Option<Report>,
 ) -> Result<Plan> {
-    let edit = ManualEdit::build(&input.source, tagged, patch);
+    let edit = native.build(tagged, patch);
     // Revalidate even when preparation refuses a representation.
     input.check()?;
     let changed = edit?.is_some();
@@ -436,6 +451,19 @@ impl Change {
         }
     }
 
+    fn matches_mp4_text_atom(&self, ident: &AtomIdent<'_>) -> bool {
+        matches!(ident, AtomIdent::Freeform { name, .. } if self.matches_key(TagType::Mp4Ilst, name))
+            || self
+                .keys()
+                .iter()
+                .filter_map(|key| AtomIdent::try_from(key).ok())
+                .any(|key| &key == ident)
+    }
+
+    fn mp4_ident(&self) -> Result<AtomIdent<'static>> {
+        AtomIdent::try_from(&self.keys()[0]).context("missing MP4 mapping")
+    }
+
     fn apply_id3(&self, tag: &mut Id3v2Tag) -> Result<()> {
         let total = if self.numeric() {
             let id = self.keys()[0]
@@ -533,7 +561,7 @@ impl Change {
     }
 
     fn apply_mp4(&self, tag: &mut Ilst) -> Result<()> {
-        let ident = AtomIdent::try_from(&self.keys()[0]).context("missing MP4 mapping")?;
+        let ident = self.mp4_ident()?;
         if self.numeric() {
             let number = self.value.as_deref().unwrap_or("0").parse::<u16>()?;
             let mut data = Vec::new();
@@ -567,18 +595,7 @@ impl Change {
                 tag.insert(atom);
             }
         } else {
-            tag.retain(|atom| {
-                let matches = match atom.ident() {
-                    AtomIdent::Freeform { name, .. } => self.matches_key(TagType::Mp4Ilst, name),
-                    _ => false,
-                };
-                !matches
-                    && !self
-                        .keys()
-                        .iter()
-                        .filter_map(|key| AtomIdent::try_from(key).ok())
-                        .any(|key| &key == atom.ident())
-            });
+            tag.retain(|atom| !self.matches_mp4_text_atom(atom.ident()));
             if let Some(value) = &self.value {
                 tag.insert(Atom::new(ident, AtomData::UTF8(value.clone())));
             }
@@ -613,6 +630,7 @@ fn field_signature(
     file: &TaggedFile,
     field: EditField,
     read: &EditableTags,
+    include_primary_timed_lyrics: bool,
 ) -> Result<blake3::Hash> {
     let target = Change { field, value: None };
     let mut hash = blake3::Hasher::new();
@@ -650,6 +668,7 @@ fn field_signature(
         }
         if field == EditField::Lyrics
             && tag.tag_type() == TagType::Id3v2
+            && (include_primary_timed_lyrics || file.primary_tag_type() != TagType::Id3v2)
             && tag.has_format_specific_items()
             && let Some(Frame::Binary(frame)) = Id3v2Tag::from(tag.clone()).get(&sync_id())
         {
@@ -660,15 +679,25 @@ fn field_signature(
     Ok(hash.finalize())
 }
 
-fn edit_signature(file: &TaggedFile, patch: &TagPatch, read: &EditableTags) -> Result<String> {
+fn edit_signature(
+    file: &TaggedFile,
+    native: &ManualEdit,
+    patch: &TagPatch,
+    read: &EditableTags,
+) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     for field in EditField::ALL
         .into_iter()
         .filter(|&field| patch.touches(field))
     {
-        hash.update(field_signature(file, field, read)?.as_bytes());
+        // The native signature covers primary ID3 timed lyrics as decoded values.
+        hash.update(field_signature(file, field, read, false)?.as_bytes());
+        hash.update(native.field_signature(field)?.as_bytes());
     }
-    Ok(hash.finalize().to_hex().to_string())
+    Ok(format!(
+        "{EDIT_SIGNATURE_VERSION}{}",
+        hash.finalize().to_hex()
+    ))
 }
 
 fn tag_field(field: EditField) -> TagField {
@@ -709,8 +738,162 @@ fn read_mp4(file: &File) -> Result<Ilst> {
         .unwrap_or_default())
 }
 
+fn hash_bytes(hash: &mut blake3::Hasher, bytes: &[u8]) {
+    hash.update(&(bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
+fn hash_text_position(hash: &mut blake3::Hasher, key: &str, value: &str, separators: &[char]) {
+    let position = value
+        .split_once(separators)
+        .map_or(value, |(position, _)| position);
+    let number = position.parse::<u32>().ok();
+    // A zero or empty numerator can carry a total without setting the position.
+    if position.is_empty() || number == Some(0) {
+        return;
+    }
+    hash.update(&[0]);
+    hash_bytes(hash, key.as_bytes());
+    if let Some(number) = number {
+        hash.update(&[0]);
+        hash.update(&number.to_le_bytes());
+    } else {
+        hash.update(&[1]);
+        hash_bytes(hash, position.as_bytes());
+    }
+}
+
+fn hash_id3_frame(hash: &mut blake3::Hasher, frame: &Frame<'static>) -> Result<()> {
+    if let Frame::Binary(binary) = frame {
+        hash.update(&[1]);
+        hash_bytes(hash, frame.id_str().as_bytes());
+        if binary.id() == &sync_id()
+            && let Ok(mut timed) = SynchronizedTextFrame::parse(&binary.data, binary.flags())
+        {
+            timed.encoding = TextEncoding::UTF8;
+            if let Ok(bytes) = timed.as_bytes(WriteOptions::default()) {
+                hash.update(&[0]);
+                hash_bytes(hash, &bytes);
+                return Ok(());
+            }
+        }
+        hash.update(&[1]);
+        hash_bytes(hash, &binary.data);
+        return Ok(());
+    }
+
+    // Hash individual decoded frames so tag layout and text encoding can change independently.
+    let mut frame = frame.clone();
+    match &mut frame {
+        Frame::Text(text) => text.encoding = TextEncoding::UTF8,
+        Frame::UserText(text) => text.encoding = TextEncoding::UTF8,
+        Frame::UnsynchronizedText(text) => text.encoding = TextEncoding::UTF8,
+        Frame::Timestamp(timestamp) => timestamp.encoding = TextEncoding::UTF8,
+        _ => {}
+    }
+    frame.set_flags(Default::default());
+    let mut entry = Id3v2Tag::new();
+    entry.insert(frame);
+    hash.update(&[2]);
+    entry.dump_to(hash, WriteOptions::default().preferred_padding(0))?;
+    Ok(())
+}
+
+fn hash_atom(hash: &mut blake3::Hasher, atom: Atom<'static>) -> Result<()> {
+    let mut entry = Ilst::new();
+    entry.insert(atom);
+    entry.dump_to(hash, WriteOptions::default())?;
+    Ok(())
+}
+
 impl ManualEdit {
-    fn build(source: &File, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
+    fn read(source: &File, original: &TaggedFile) -> Result<Self> {
+        Ok(match original.primary_tag_type() {
+            TagType::Id3v2 => Self::Id3(read_id3(source, original.file_type())?),
+            TagType::VorbisComments => Self::Vorbis(read_vorbis(source, original.file_type())?),
+            TagType::Mp4Ilst => Self::Mp4(read_mp4(source)?),
+            _ => anyhow::bail!("manual tagging unsupported for this container"),
+        })
+    }
+
+    fn field_signature(&self, field: EditField) -> Result<blake3::Hash> {
+        let target = Change { field, value: None };
+        let mut hash = blake3::Hasher::new();
+        match self {
+            Self::Id3(tag) => {
+                hash.update(b"id3\0");
+                let position_key = target
+                    .numeric()
+                    .then(|| target.keys()[0].map_key(TagType::Id3v2))
+                    .flatten();
+                for frame in tag.into_iter().filter(|frame| target.matches_frame(frame)) {
+                    if let Frame::Text(text) = frame
+                        && position_key == Some(frame.id_str())
+                    {
+                        hash_text_position(&mut hash, frame.id_str(), &text.value, &['/', '\0']);
+                    } else {
+                        hash_id3_frame(&mut hash, frame)?;
+                    }
+                }
+            }
+            Self::Vorbis(tag) => {
+                hash.update(b"vorbis\0");
+                for (key, value) in tag.items() {
+                    if !target.matches_key(TagType::VorbisComments, key) {
+                        continue;
+                    }
+                    if target.numeric() {
+                        hash_text_position(&mut hash, key, value, &['/']);
+                    } else {
+                        hash_bytes(&mut hash, key.as_bytes());
+                        hash_bytes(&mut hash, value.as_bytes());
+                    }
+                }
+            }
+            Self::Mp4(tag) => {
+                hash.update(b"mp4\0");
+                if target.numeric() {
+                    let ident = target.mp4_ident()?;
+                    for atom in tag.into_iter().filter(|atom| atom.ident() == &ident) {
+                        for entry in atom.data() {
+                            if let AtomData::Unknown { data, .. } = entry
+                                && data.len() >= 6
+                            {
+                                if data[2..4] != [0, 0] {
+                                    hash.update(&[0]);
+                                    hash.update(&data[2..4]);
+                                }
+                            } else {
+                                hash.update(&[1]);
+                                hash_atom(&mut hash, Atom::new(ident.clone(), entry.clone()))?;
+                            }
+                        }
+                    }
+                } else {
+                    for atom in tag {
+                        if target.matches_mp4_text_atom(atom.ident()) {
+                            let data = atom
+                                .data()
+                                .map(|entry| match entry {
+                                    AtomData::UTF8(text) | AtomData::UTF16(text) => {
+                                        AtomData::UTF8(text.clone())
+                                    }
+                                    _ => entry.clone(),
+                                })
+                                .collect();
+                            let ident = atom.ident().clone().into_owned();
+                            if let Some(atom) = Atom::from_collection(ident, data) {
+                                hash_atom(&mut hash, atom)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hash.finalize())
+    }
+
+    fn build(self, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
         ensure!(patch.valid(), "invalid tag patch");
         let changes = changes(patch);
         for change in &changes {
@@ -723,32 +906,28 @@ impl ManualEdit {
                 );
             }
         }
-        let edit = match original.primary_tag_type() {
-            TagType::Id3v2 => {
-                let mut tag = read_id3(source, original.file_type())?;
+        let edit = match self {
+            Self::Id3(mut tag) => {
                 let before = id3_bytes(&tag)?;
                 for change in changes {
                     change.apply_id3(&mut tag)?;
                 }
                 (before != id3_bytes(&tag)?).then_some(Self::Id3(tag))
             }
-            TagType::VorbisComments => {
-                let mut tag = read_vorbis(source, original.file_type())?;
+            Self::Vorbis(mut tag) => {
                 let before = tag.clone();
                 for change in changes {
                     change.apply_vorbis(&mut tag)?;
                 }
                 (before != tag).then_some(Self::Vorbis(tag))
             }
-            TagType::Mp4Ilst => {
-                let mut tag = read_mp4(source)?;
+            Self::Mp4(mut tag) => {
                 let before = tag.clone();
                 for change in changes {
                     change.apply_mp4(&mut tag)?;
                 }
                 (before != tag).then_some(Self::Mp4(tag))
             }
-            _ => anyhow::bail!("manual tagging unsupported for this container"),
         };
         if edit.is_none() {
             verify_changes(original, patch)?;
@@ -785,7 +964,7 @@ pub(super) fn stage(
     patch: &TagPatch,
 ) -> Result<Option<Vec<TagField>>> {
     let original = parse(source, path)?;
-    let Some(edit) = ManualEdit::build(source, &original, patch)? else {
+    let Some(edit) = ManualEdit::read(source, &original)?.build(&original, patch)? else {
         return Ok(None);
     };
     source.rewind()?;
@@ -809,8 +988,8 @@ pub(super) fn stage(
         .into_iter()
         .filter(|&field| patch.touches(field))
     {
-        if field_signature(&original, field, &original_tags)?
-            != field_signature(&written, field, &written_tags)?
+        if field_signature(&original, field, &original_tags, true)?
+            != field_signature(&written, field, &written_tags, true)?
         {
             changed.push(tag_field(field));
         }
