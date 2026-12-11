@@ -1,18 +1,39 @@
 import { Button, Chip, NativeSelect, Text } from '@mantine/core';
+import { useDebouncedCallback } from '@mantine/hooks';
+import { useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { processedCount, type Job, type JobOutcome, type JobOutcomeCount } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { filterReasonsFor, reasonLabel } from './labels';
-import { applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, type OutcomeChoice } from './outcomes';
+import { applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, sameOutcomes, type OutcomeChoice } from './outcomes';
 import classes from '../pages/Page.module.css';
 import chipClasses from './OutcomeFilter.module.css';
 
 const TOUCH_TARGET = 32;
+/** How long a mouse click waits for a second click before it changes the list. */
+const DOUBLE_CLICK_WINDOW_MS = 500;
+
+type Outcomes = Exclude<OutcomeChoice, null>;
+
+/** A mouse selection that waits for a possible second click. It only counts while the `outcomes` prop is still `from`. */
+interface Preview {
+  from: Outcomes;
+  next: readonly JobOutcome[];
+}
+
+/** The first mouse press of a chip and the selection it started from, which a following double click needs. */
+interface Gesture {
+  outcome: JobOutcome;
+  baseline: readonly JobOutcome[];
+  from: Outcomes;
+  /** The selection the first click asked for, once known. */
+  next?: readonly JobOutcome[];
+}
 
 export interface OutcomeFilterProps {
   job: Job;
   /** The result types the list shows. Empty shows none, `'all'` shows every type. */
-  outcomes: Exclude<OutcomeChoice, null> | readonly JobOutcome[];
+  outcomes: Outcomes;
   /** Results per type for the whole job. Unknown until the server answers. */
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
@@ -29,15 +50,74 @@ export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onSho
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
   const total = counts === undefined ? processedCount(job) : counts.reduce((sum, { count }) => sum + count, 0);
   const offered = applicableOutcomes(job.kind, counts);
-  const checked = outcomes === 'all' ? offered : outcomes;
-  const allOn = reason === '' && offered.every((outcome) => checked.includes(outcome));
+  const checked = outcomes === 'all' ? offered : offered.filter((outcome) => outcomes.includes(outcome));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const mouseActivation = useRef(false);
+  const shown = preview?.from === outcomes ? preview.next : checked;
+  const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
   const reasons = job.kind === 'scan' ? [] : filterReasonsFor(job.kind);
 
+  const commit = (from: Outcomes, next: readonly JobOutcome[]) => {
+    setPreview(null);
+    if (from !== outcomes || sameOutcomes(next, checked)) return;
+    onOutcomes(orderedOutcomes([...next]));
+  };
+  const commitLater = useDebouncedCallback(commit, DOUBLE_CLICK_WINDOW_MS);
+
+  const change = (next: JobOutcome[]) => {
+    const ordered = orderedOutcomes(next);
+    const viaMouse = mouseActivation.current;
+    mouseActivation.current = false;
+    if (!viaMouse) {
+      gesture.current = null;
+      commitLater.cancel();
+      commit(outcomes, ordered);
+      return;
+    }
+    if (gesture.current) gesture.current.next ??= ordered;
+    setPreview({ from: outcomes, next: ordered });
+    commitLater(outcomes, ordered);
+  };
+
+  const selectOnly = (outcome: JobOutcome) => {
+    const pressed = gesture.current;
+    const stillCurrent = pressed?.outcome === outcome && (pressed.from === outcomes || (pressed.next !== undefined && sameOutcomes(pressed.next, checked)));
+    const started = stillCurrent ? pressed.baseline : shown.filter((other) => offered.includes(other));
+    const wasSole = started.length === 1 && started[0] === outcome;
+    gesture.current = null;
+    commitLater.cancel();
+    commit(outcomes, wasSole ? offered.filter((other) => other !== outcome) : [outcome]);
+  };
+
+  const rememberGesture = (outcome: JobOutcome, event: MouseEvent) => {
+    if (event.button !== 0 || event.detail > 1) return;
+    gesture.current = { outcome, baseline: shown.filter((other) => offered.includes(other)), from: outcomes };
+  };
+
   return (
-    <div className={classes.chips} role="group" aria-label={t('fileList.thisRunGroup')}>
-      <Chip.Group multiple value={[...checked]} onChange={(next) => onOutcomes(orderedOutcomes(next as JobOutcome[]))}>
+    <div
+      className={classes.chips}
+      role="group"
+      aria-label={t('fileList.thisRunGroup')}
+      onPointerDownCapture={(event: PointerEvent) => { mouseActivation.current = event.pointerType === 'mouse'; }}
+      onKeyDownCapture={() => { mouseActivation.current = false; }}
+    >
+      <Chip.Group multiple value={[...shown]} onChange={(next) => change(next as JobOutcome[])}>
         {offered.map((outcome) => (
-          <Chip key={outcome} value={outcome} variant="light" color={OUTCOME_COLORS[outcome]} size="sm" classNames={{ label: chipClasses.label }} styles={{ label: { minHeight: TOUCH_TARGET } }}>
+          <Chip
+            key={outcome}
+            value={outcome}
+            variant="light"
+            color={OUTCOME_COLORS[outcome]}
+            size="sm"
+            wrapperProps={{
+              onMouseDownCapture: (event: MouseEvent) => rememberGesture(outcome, event),
+              onDoubleClick: () => selectOnly(outcome),
+            }}
+            classNames={{ label: chipClasses.label }}
+            styles={{ label: { minHeight: TOUCH_TARGET } }}
+          >
             {outcomeLabel(t, job.kind, outcome)} {format.number(perOutcome.get(outcome) ?? 0)}
           </Chip>
         ))}
@@ -47,7 +127,12 @@ export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onSho
         variant="default"
         style={{ minHeight: TOUCH_TARGET }}
         aria-pressed={allOn}
-        onClick={onShowAll}
+        onClick={() => {
+          gesture.current = null;
+          commitLater.cancel();
+          setPreview(null);
+          onShowAll();
+        }}
       >
         {t('outcome.all', { count: total, formatted: format.number(total) })}
       </Button>

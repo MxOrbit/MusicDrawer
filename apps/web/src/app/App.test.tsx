@@ -273,6 +273,45 @@ describe('job results', () => {
     expect(screen.getByRole('checkbox', { name: /^Unchanged 0/ })).not.toBeChecked();
   });
 
+  it('selects only one result type on double click, or all the others when it was the only one', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', updated: 1, failed: 1 })],
+      items: {
+        'job-1': [
+          makeItem(1, { status: 'updated', reason: null, missing: [] }),
+          makeItem(2, { status: 'failed', reason: 'tag_failed', missing: [] }),
+        ],
+      },
+    });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    const failed = screen.getByText('Failed 1');
+    await user.dblClick(failed);
+    await waitFor(() => expect(itemRequests.at(-1)?.query.outcomes).toEqual(['failed']));
+    expect(screen.getByRole('checkbox', { name: /^Failed/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /^Updated/ })).not.toBeChecked();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), 'tag_failed');
+    await waitFor(() => expect(itemRequests.at(-1)?.query.reason).toBe('tag_failed'));
+    const beforeInverting = itemRequests.length;
+    await user.dblClick(failed);
+    await waitFor(() => expect(itemRequests.at(-1)?.query).toMatchObject({
+      outcomes: ['updated', 'unchanged', 'skipped', 'no_data'],
+      reason: 'tag_failed',
+    }));
+    expect(itemRequests.slice(beforeInverting).map(({ query }) => query.outcomes)).not.toContainEqual([]);
+    expect(screen.getByRole('checkbox', { name: /^Failed/ })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /^Unchanged 0/ })).toBeChecked();
+
+    await user.dblClick(screen.getByText(/^Skipped/));
+    await waitFor(() => expect(itemRequests.at(-1)?.query.outcomes).toEqual(['skipped']));
+
+    await user.click(screen.getByText('Updated 1'));
+    await user.click(screen.getByText('No data 0'));
+    await waitFor(() => expect(itemRequests.at(-1)?.query.outcomes).toEqual(['updated', 'skipped', 'no_data']));
+  });
+
   it('says when no result type is selected and offers to show everything again', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {
@@ -282,7 +321,7 @@ describe('job results', () => {
 
     await screen.findByRole('button', { name: 'View track-0001.flac' });
     for (const name of [/^Updated/, /^Missing tags/, /^Skipped/, /^Failed/]) await user.click(screen.getByRole('checkbox', { name }));
-    expect(screen.getByText('No result types are selected, so no results are shown.')).toBeInTheDocument();
+    expect(await screen.findByText('No result types are selected, so no results are shown.')).toBeInTheDocument();
     expect(itemRequests.at(-1)?.query.outcomes).toEqual([]);
     expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument();
 
