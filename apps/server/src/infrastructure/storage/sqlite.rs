@@ -44,14 +44,13 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .connect_with(options)
         .await?;
     let mut tx = pool.begin_with(WRITE_BEGIN).await?;
-    let (initialized, empty): (bool, bool) = sqlx::query_as(
-        "SELECT
-            EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'musicdrawer_migrations'),
-            NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_')",
+    let initialized: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = $1)",
     )
+    .bind(super::schema::INITIALIZED_TABLE)
     .fetch_one(&mut *tx)
     .await?;
-    super::migrate::apply(&mut tx, INITIAL_SCHEMA, initialized, empty).await?;
+    super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;
@@ -60,8 +59,7 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
 }
 
 async fn enable_wal(pool: &SqlitePool) -> Result<()> {
-    // Do not change a rejected database's persistent journal setting. Two
-    // valid starters may reach this PRAGMA while one still holds its schema lock.
+    // A competing starter may still hold the schema lock when this PRAGMA runs.
     use std::time::Duration;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {

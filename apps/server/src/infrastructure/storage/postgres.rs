@@ -43,22 +43,14 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     let initialized: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_class
-            WHERE relnamespace = current_schema()::regnamespace AND relname = 'musicdrawer_migrations'
+            WHERE relnamespace = current_schema()::regnamespace AND relname = $1
               AND relkind = 'r'
          )",
     )
+    .bind(super::schema::INITIALIZED_TABLE)
     .fetch_one(&mut *tx)
     .await?;
-    let empty: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = current_schema()::regnamespace
-            UNION ALL SELECT 1 FROM pg_catalog.pg_proc WHERE pronamespace = current_schema()::regnamespace
-            UNION ALL SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace = current_schema()::regnamespace
-         )",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    super::migrate::apply(&mut tx, INITIAL_SCHEMA, initialized, empty).await?;
+    super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
     tx.commit().await?;
     Ok(pool)
 }

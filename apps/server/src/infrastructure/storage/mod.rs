@@ -1,5 +1,5 @@
-mod migrate;
 mod postgres;
+mod schema;
 mod sqlite;
 
 use anyhow::{Result, bail, ensure};

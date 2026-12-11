@@ -119,35 +119,32 @@ async fn competing_starters(url: &str) -> Result<Store> {
     Ok(first)
 }
 
-async fn migration_contract(url: &str, fixture: &mut Fixture) -> Result<Store> {
+async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Store> {
     fixture
-        .execute("CREATE TABLE unknown_table (probe TEXT)")
+        .execute(
+            "CREATE TABLE unrelated_table (probe TEXT NOT NULL);
+             INSERT INTO unrelated_table VALUES ('existing data');
+             CREATE TABLE jobs (old_shape TEXT NOT NULL);
+             INSERT INTO jobs VALUES ('original job')",
+        )
         .await?;
     let rejected = Store::connect(url)
         .await
         .err()
-        .context("nonempty schema accepted")?;
+        .context("initialization should fail on a conflicting jobs table")?;
     assert!(
-        format!("{rejected:#}").contains("database schema mismatch"),
+        format!("{rejected:#}").contains("initializing the MusicDrawer database schema"),
         "{rejected:#}"
     );
-    fixture.execute("DROP TABLE unknown_table").await?;
-    fixture.execute(
-        "CREATE TABLE musicdrawer_migrations (version BIGINT PRIMARY KEY NOT NULL, checksum TEXT NOT NULL);
-         INSERT INTO musicdrawer_migrations VALUES (1, 'old pre-release checksum');
-         CREATE TABLE jobs (old_shape TEXT)"
-    ).await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("pre-release schema accepted")?;
-    assert!(
-        format!("{rejected:#}").contains("new, empty database"),
-        "{rejected:#}"
-    );
-    fixture
-        .execute("DROP TABLE jobs; DROP TABLE musicdrawer_migrations")
-        .await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let original: String = sqlx::query_scalar("SELECT old_shape FROM jobs")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(original, "original job");
+        tx.commit().await?;
+    });
+    fixture.execute("DROP TABLE jobs").await?;
 
     let script = match fixture {
         Fixture::Sqlite(_) => include_str!("../migrations/sqlite/0001_initial.sql"),
@@ -167,6 +164,14 @@ async fn migration_contract(url: &str, fixture: &mut Fixture) -> Result<Store> {
     });
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let original: String = sqlx::query_scalar("SELECT probe FROM unrelated_table")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(original, "existing data");
+        tx.commit().await?;
+    });
     Ok(store)
 }
 
@@ -2921,7 +2926,7 @@ async fn storage_contract() -> Result<()> {
         }
         None => Fixture::Sqlite(SqliteConnection::connect(url).await?),
     };
-    let store = migration_contract(url, &mut fixture).await?;
+    let store = initialization_contract(url, &mut fixture).await?;
     if let Fixture::Sqlite(conn) = &mut fixture {
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(conn)
@@ -2951,17 +2956,6 @@ async fn storage_contract() -> Result<()> {
     move_receipt_contract(url, &store).await?;
     statistics::contract(url, &store).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
-    fixture
-        .execute("UPDATE musicdrawer_migrations SET checksum = 'tampered' WHERE version = 1")
-        .await?;
-    let err = Store::connect(url)
-        .await
-        .err()
-        .context("changed checksum should fail")?;
-    assert!(
-        format!("{err:#}").contains("database schema mismatch"),
-        "{err:#}"
-    );
     Ok(())
 }
 
