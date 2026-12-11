@@ -530,7 +530,10 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     );
     let frozen = store.job_inventory_inputs(&chosen.id, None, 5).await?;
     assert_eq!(frozen.len(), 1);
-    assert_eq!(frozen[0].file, before);
+    assert_eq!(frozen[0].file.id, before.id);
+    assert_eq!(frozen[0].file.revision, 0);
+    assert!(frozen[0].file.identity.is_empty());
+    assert!(frozen[0].file.version.is_empty());
     assert!(
         store
             .job_inventory_inputs(&chosen.id, Some(path), 1)
@@ -2294,6 +2297,24 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         .context("missing input binding")?;
     assert_eq!(&saved.identity, identity);
     assert_eq!(saved.birth, observed.birth);
+    store
+        .observe_file(
+            root,
+            &InventoryObservation {
+                path: "original.flac".into(),
+                expected: None,
+                change: ObservationChange::Read {
+                    identity: "verified-audio".into(),
+                    version: "original-version".into(),
+                    media: Media::default(),
+                },
+            },
+        )
+        .await?;
+    let prior = store
+        .inventory_path(root, "original.flac")
+        .await?
+        .context("missing source record")?;
     std::fs::rename(&original, &actual)?;
     assert_eq!(&observe_identity(&music, "actual.flac")?.identity, identity);
     std::fs::write(&original, b"new occupant")?;
@@ -2312,10 +2333,35 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         ..item("original.flac")
     };
     store
-        .complete_inventory_move(id, &result, ("original.flac", identity), None, None, true)
+        .complete_inventory_move(
+            id,
+            &result,
+            ("original.flac", identity),
+            None,
+            Some(&InventoryObservation {
+                path: "actual.flac".into(),
+                expected: None,
+                change: ObservationChange::Move {
+                    source: "original.flac".into(),
+                    prior: prior.clone(),
+                    identity: prior.identity.clone(),
+                    version: "moved-version".into(),
+                    media: Media::default(),
+                },
+            }),
+            true,
+        )
         .await?;
     assert!(store.file_intent(id, "original.flac").await?.is_some());
     let reopened = Store::connect(url).await?;
+    let target = reopened
+        .job_inventory_input(waiting, "original.flac")
+        .await?
+        .context("pending input lost its file ID after the move")?;
+    assert_eq!(
+        (target.file.id, target.file.version),
+        (prior.id, String::new())
+    );
     let expected = reopened
         .bound_file_identity(waiting, "original.flac")
         .await?
@@ -2379,7 +2425,11 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         )
         .await?;
     assert_eq!(store.file_intent(id, "original.flac").await?, None);
-    assert_eq!(store.items(id, 0, 1, None).await?, [result]);
+    let rows = store.items(id, 0, 1, None).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, result.path);
+    assert_eq!(rows[0].actual_path, result.actual_path);
+    assert_eq!(rows[0].status, result.status);
     assert!(!store.is_own_output(root, "actual.flac", "version").await?);
     Ok(())
 }

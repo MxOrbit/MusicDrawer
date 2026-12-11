@@ -4,17 +4,14 @@ use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
-    application::Application,
+    application::{Application, root_key},
     domain::{
         jobs::{Job, JobItem, TagSelection},
         organization::album_root_for,
     },
     infrastructure::{
         discovery,
-        filesystem::{
-            self,
-            release_archive::{self, Inspection},
-        },
+        filesystem::release_archive::{self, Inspection},
     },
 };
 
@@ -27,29 +24,38 @@ impl Application {
             .map(|path| (album_root_for(path), path.clone()))
             .collect::<Vec<_>>();
         self.store.add_archive_inputs(&job.id, &groups).await?;
+        let key = root_key(&self.root)?;
         let root = self.root.clone();
         let paths = paths.to_owned();
-        let mut inputs = spawn_blocking(move || {
-            paths
+        let mut inputs = spawn_blocking(move || -> Result<Vec<_>> {
+            let scan = discovery::ScanRoot::open(&root)?;
+            Ok(paths
                 .into_iter()
                 .map(|path| {
-                    let observation = filesystem::observe_identity(&root, &path).ok();
+                    let observation = match scan.exact(&path) {
+                        Ok(discovery::ScanPath::Audio(stamp)) => Some(stamp),
+                        _ => None,
+                    };
                     (path, observation)
                 })
-                .collect::<Vec<_>>()
+                .collect())
         })
-        .await?;
+        .await??;
         if job.origin.is_some() {
             for (path, observed) in &mut inputs {
                 if self.store.source_version(&job.id, path).await?.is_some()
-                    && observed.as_ref().map(|file| &file.identity)
+                    && observed.as_ref().map(discovery::AudioStamp::file_identity)
                         != self.current_claim(job, path).await?.as_ref()
                 {
                     *observed = None;
                 }
             }
         }
-        self.store.freeze_file_inputs(&job.id, &inputs).await
+        let inputs = inputs
+            .into_iter()
+            .map(|(path, stamp)| (path, stamp.map(|stamp| stamp.physical_identity())))
+            .collect::<Vec<_>>();
+        self.store.freeze_file_inputs(&job.id, &key, &inputs).await
     }
 
     // Scheduled incremental runs select the album with a changed track. Freeze

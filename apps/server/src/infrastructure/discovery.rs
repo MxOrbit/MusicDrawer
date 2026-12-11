@@ -165,6 +165,10 @@ impl AudioStamp {
         }
     }
 
+    pub(crate) fn file_identity(&self) -> &FileIdentity {
+        &self.file
+    }
+
     pub(crate) fn unique_for_move(&self) -> bool {
         // Without birth evidence an old catalog row may name a recycled inode.
         self.birth.is_some() && self.links == 1

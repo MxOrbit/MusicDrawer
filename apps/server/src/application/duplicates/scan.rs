@@ -135,7 +135,7 @@ impl Application {
             track.start().await?;
             let explicit = job.selection.is_some();
             let resolved = if explicit && discovered {
-                self.resolve_job_path(job, &original, false).await?
+                self.resolve_job_path(job, &original).await?
             } else {
                 None
             };

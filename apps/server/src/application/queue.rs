@@ -519,7 +519,7 @@ impl Application {
                 if job.kind == JobKind::Refine {
                     return self.refine(job, path.clone()).boxed().await;
                 }
-                let Some(resolved) = self.resolve_job_path(job, &path, retry).await? else {
+                let Some(resolved) = self.resolve_job_path(job, &path).await? else {
                     return self
                         .store
                         .put_item(&job.id, &super::changed_input(path.clone()))

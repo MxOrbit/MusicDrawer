@@ -226,7 +226,7 @@ impl Application {
         let key = root_key(&self.root)?;
         let mut changed = false;
         for path in &paths {
-            if let Some(input) = self.resolve_job_path(job, path, false).await?
+            if let Some(input) = self.resolve_job_path(job, path).await?
                 && input.path == *path
             {
                 claims.insert(path.clone(), input.identity);

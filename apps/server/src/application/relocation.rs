@@ -11,26 +11,17 @@ use crate::{
     },
     infrastructure::{
         audio, discovery,
-        filesystem::{self, FileIdentity, FileObservation},
+        filesystem::{self, FileIdentity},
         monitor,
-        storage::Store,
     },
 };
 
 use super::{Application, Operation, root_key};
 
-const MAX_MOVE_HOPS: usize = 64;
-
 #[derive(Debug)]
 pub(super) struct ResolvedInput {
     pub path: String,
     pub identity: FileIdentity,
-}
-
-enum InputLocation {
-    Resolved(ResolvedInput),
-    Changed(String, FileObservation),
-    Unknown,
 }
 
 /// A read must describe the same audio and sidecar versions on both sides of
@@ -283,13 +274,11 @@ impl Application {
         }
     }
 
-    /// Resolve a frozen file ID to its current verified path, or follow
-    /// physical receipts for inputs captured by directory and automation runs.
+    /// Resolve the saved target when this file is ready to run.
     pub(super) async fn resolve_job_path(
         &self,
         job: &Job,
         original_path: &str,
-        retry: bool,
     ) -> Result<Option<ResolvedInput>> {
         let key = root_key(&self.root)?;
         if self
@@ -344,310 +333,149 @@ impl Application {
         if imported {
             return Ok(None);
         }
-        let (candidate, expected) =
-            match resolve_input(&self.store, &self.root, &key, job, original_path).await? {
-                InputLocation::Resolved(input) => return Ok(Some(input)),
-                InputLocation::Changed(candidate, expected) => (candidate, expected),
-                InputLocation::Unknown => return Ok(None),
-            };
-        if job.origin.is_some() && candidate == original_path {
-            let root = self.root.clone();
-            let path = candidate.clone();
-            if let Ok((version, identity)) =
-                spawn_blocking(move || monitor::fingerprint(&root, &path)).await?
-                && self
-                    .source_observation_matches(job, original_path, &version)
-                    .await?
-            {
-                return Ok(Some(ResolvedInput {
-                    path: candidate,
-                    identity,
-                }));
+        let path = original_path.to_owned();
+        let has_claim =
+            job.origin.is_some() && self.store.source_version(&job.id, &path).await?.is_some();
+        if !has_claim {
+            if job.origin.is_some() && job.kind != JobKind::ArchiveAlbums {
+                return Ok(None);
             }
+            let root = self.root.clone();
+            return Ok(spawn_blocking(move || {
+                let identity = filesystem::identity(&root, &path).ok()?;
+                Some(ResolvedInput { path, identity })
+            })
+            .await?);
         }
-        if retry && job.kind == JobKind::Tag && expected.birth.is_some() {
-            let identity = if job.origin.is_some() {
-                self.retry_source_tag_observation(job, original_path, &candidate, &expected)
-                    .await?
-            } else {
-                let root = self.root.clone();
-                let path = candidate.clone();
-                spawn_blocking(move || {
-                    filesystem::observe_identity(&root, &path)
-                        .ok()
-                        .filter(|observed| {
-                            expected.birth == observed.birth
-                                && expected.identity.inode_key() == observed.identity.inode_key()
-                        })
-                        .map(|observed| observed.identity)
+        let root = self.root.clone();
+        let owned_path = path.clone();
+        let observed = spawn_blocking(move || {
+            let observed = filesystem::observe_identity(&root, &owned_path).ok()?;
+            let (version, identity) = monitor::fingerprint(&root, &owned_path).ok()?;
+            (observed.identity == identity).then_some((observed, version))
+        })
+        .await?;
+        let Some((observed, version)) = observed else {
+            return Ok(None);
+        };
+        if self
+            .source_observation_matches(job, &path, &version)
+            .await?
+        {
+            let saved = self
+                .store
+                .bind_file_observation(&job.id, &path, &observed)
+                .await?;
+            return Ok(saved
+                .filter(|saved| {
+                    saved.identity.same_file(&observed.identity)
+                        && saved
+                            .birth
+                            .is_none_or(|birth| observed.birth == Some(birth))
                 })
-                .await?
-            };
-            return Ok(identity.map(|identity| ResolvedInput {
-                path: candidate,
-                identity,
-            }));
+                .map(|_| ResolvedInput {
+                    path,
+                    identity: observed.identity,
+                }));
+        }
+        if let Some(Some(saved)) = self.store.bound_file_observation(&job.id, &path).await?
+            && saved.birth.is_some()
+        {
+            let identity = self
+                .retry_source_tag_observation(job, &path, &path, &saved)
+                .await?;
+            return Ok(identity.map(|identity| ResolvedInput { path, identity }));
         }
         Ok(None)
     }
-}
-
-async fn resolve_input(
-    store: &Store,
-    root: &Path,
-    root_key: &str,
-    job: &Job,
-    original_path: &str,
-) -> Result<InputLocation> {
-    let mut expected = match store.bound_file_observation(&job.id, original_path).await? {
-        Some(Some(expected)) => expected,
-        Some(None) => return Ok(InputLocation::Unknown),
-        None => {
-            let Some(observed) = capture_input(store, root, root_key, job, original_path).await?
-            else {
-                return Ok(InputLocation::Unknown);
-            };
-            observed
-        }
-    };
-    let mut path = original_path.to_owned();
-    let mut visited = Vec::new();
-    for _ in 0..=MAX_MOVE_HOPS {
-        let edge = (path.clone(), expected.identity.clone());
-        if visited.contains(&edge) {
-            break;
-        }
-        visited.push(edge);
-        let candidate_root = root.to_owned();
-        let candidate_path = path.clone();
-        let observed = spawn_blocking(move || {
-            filesystem::observe_identity(&candidate_root, &candidate_path).ok()
-        })
-        .await?;
-        if let Some(observed) = observed
-            && observed.identity == expected.identity
-            && expected
-                .birth
-                .is_none_or(|birth| observed.birth == Some(birth))
-        {
-            return Ok(InputLocation::Resolved(ResolvedInput {
-                path,
-                identity: observed.identity,
-            }));
-        }
-        let Some((next, replacement)) = store
-            .file_transition(root_key, &path, &expected.identity)
-            .await?
-        else {
-            return Ok(InputLocation::Changed(path, expected));
-        };
-        if let Some(replacement) = replacement {
-            expected = replacement;
-        }
-        path = next;
-    }
-    Ok(InputLocation::Unknown)
-}
-
-async fn capture_input(
-    store: &Store,
-    root: &Path,
-    root_key: &str,
-    job: &Job,
-    path: &str,
-) -> Result<Option<FileObservation>> {
-    let claim = if job.origin.is_some() {
-        let Some(version) = store.source_version(&job.id, path).await? else {
-            return Ok(None);
-        };
-        Some(version)
-    } else {
-        None
-    };
-    let owned_root = root.to_owned();
-    let owned_path = path.to_owned();
-    let has_claim = claim.is_some();
-    let observed = spawn_blocking(move || {
-        let observed = filesystem::observe_identity(&owned_root, &owned_path).ok()?;
-        let version = if has_claim {
-            let (current, identity) = monitor::fingerprint(&owned_root, &owned_path).ok()?;
-            if identity != observed.identity {
-                return None;
-            }
-            Some(current)
-        } else {
-            None
-        };
-        Some((observed, version))
-    })
-    .await?;
-    if let Some((observed, current)) = observed {
-        match (&claim, current) {
-            (None, _) => return store.bind_file_observation(&job.id, path, &observed).await,
-            (Some(expected), Some(current))
-                if current == *expected
-                    || store
-                        .source_transition_matches(root_key, path, expected, &current)
-                        .await? =>
-            {
-                return store.bind_file_observation(&job.id, path, &observed).await;
-            }
-            _ => {}
-        }
-    }
-    let Some(version) = claim else {
-        return Ok(None);
-    };
-    let Some(identity) = store
-        .moved_identity_for_version(root_key, path, &version)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let receipt = FileObservation {
-        identity,
-        birth: None,
-    };
-    store.bind_file_observation(&job.id, path, &receipt).await
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use crate::domain::jobs::ItemStatus;
+    use crate::{
+        domain::jobs::{ItemStatus, JobStatus},
+        infrastructure::{providers::Providers, storage::Store},
+    };
 
     use super::{super::queued, *};
 
-    fn updated(original: &str, actual: &str) -> JobItem {
-        let mut item = JobItem::failed(original.into(), "unused");
-        item.status = ItemStatus::Updated;
-        item.reason = None;
-        item.actual_path = actual.into();
-        item
-    }
-
     #[tokio::test]
-    async fn follows_moves_and_verified_replacement_after_reopen() -> Result<()> {
-        let scratch = tempfile::tempdir()?;
-        let root = &scratch.path().canonicalize()?.join("music");
-        fs::create_dir(root)?;
-        let url = format!("sqlite://{}", scratch.path().join("jobs.db").display());
-        let key = root_key(root)?;
-        let store = Store::connect(&url).await?;
-        let first = "first.wav";
-        let second = "second.wav";
-        let last = "last.wav";
-        let missing = "missing.wav";
-        fs::write(root.join(first), b"original audio")?;
-        let old = filesystem::observe_identity(root, first)?;
-        let consumer = queued(JobKind::Rename, String::new())?;
-        store.create_scoped(&consumer, &key).await?;
-        store
-            .freeze_file_inputs(
-                &consumer.id,
-                &[(first.into(), Some(old.clone())), (missing.into(), None)],
-            )
-            .await?;
-        store.seal_job_inputs(&consumer.id).await?;
-        let writer = queued(JobKind::Rename, String::new())?;
-        store.create_scoped(&writer, &key).await?;
-        fs::rename(root.join(first), root.join(second))?;
-        store
-            .complete_inventory_move(
-                &writer.id,
-                &updated(first, second),
-                (first, &old.identity),
-                None,
-                None,
-                false,
-            )
-            .await?;
-
-        fs::write(root.join("edited.wav"), b"tag replacement")?;
-        fs::rename(root.join("edited.wav"), root.join(second))?;
-        let replacement = filesystem::observe_identity(root, second)?;
-        assert_ne!(replacement.identity, old.identity);
-        store
-            .complete_intent_observed_replacement(
-                &writer.id,
-                &updated(first, second),
-                None,
-                second,
-                &old.identity,
-                &replacement,
-            )
-            .await?;
-        fs::rename(root.join(second), root.join(last))?;
-        store
-            .save_intent(&writer.id, first, "finish logical input")
-            .await?;
-        store
-            .save_intent(&writer.id, second, "separate input")
-            .await?;
-        store
-            .complete_inventory_move(
-                &writer.id,
-                &updated(first, last),
-                (second, &replacement.identity),
-                None,
-                None,
-                false,
-            )
-            .await?;
-        assert_eq!(store.file_intent(&writer.id, first).await?, None);
-        assert_eq!(
-            store.file_intent(&writer.id, second).await?.as_deref(),
-            Some("separate input")
-        );
-        assert_eq!(
-            store.items(&writer.id, 0, 2, None).await?,
-            [updated(first, last)]
-        );
-
-        fs::write(root.join(first), b"foreign first")?;
-        fs::write(root.join(missing), b"arrived after submission")?;
-        let reopened = Store::connect(&url).await?;
-        match resolve_input(&reopened, root, &key, &consumer, first).await? {
-            InputLocation::Resolved(input) => {
-                assert_eq!(input.path, last);
-                assert_eq!(input.identity, replacement.identity);
-            }
-            _ => panic!("expected the verified chain to reach the replacement"),
-        }
-        assert!(matches!(
-            resolve_input(&reopened, root, &key, &consumer, missing).await?,
-            InputLocation::Unknown
-        ));
-        fs::rename(root.join(last), root.join("detached.wav"))?;
-        fs::write(root.join(last), b"foreign last")?;
-        assert!(
-            matches!(resolve_input(&reopened, root, &key, &consumer, first).await?, InputLocation::Changed(path, _) if path == last)
-        );
-        assert_eq!(fs::read(root.join(first))?, b"foreign first");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn discovered_path_binds_on_first_observation() -> Result<()> {
-        let scratch = tempfile::tempdir()?;
-        let root = scratch.path().canonicalize()?;
+    async fn a_pending_path_follows_the_inventory_after_move_history_expires() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
         let key = root_key(&root)?;
         let store = Store::connect("sqlite::memory:").await?;
-        let job = queued(JobKind::Tag, String::new())?;
-        let path = "track.wav";
-        store.create_scoped(&job, &key).await?;
-        fs::write(root.join(path), b"audio")?;
-        assert!(matches!(
-            resolve_input(&store, &root, &key, &job, path).await?,
-            InputLocation::Resolved(_)
-        ));
-        fs::rename(root.join(path), root.join("original.wav"))?;
-        fs::write(root.join(path), b"unrelated")?;
-        assert!(matches!(
-            resolve_input(&store, &root, &key, &job, path).await?,
-            InputLocation::Changed(..)
-        ));
+        let original = "original.wav";
+        let current = "current.wav";
+        fs::write(root.join(original), b"original audio")?;
+
+        let consumer = queued(JobKind::Tag, String::new())?;
+        store.create_scoped(&consumer, &key).await?;
+        store
+            .freeze_file_inputs(&consumer.id, &key, &[(original.into(), None)])
+            .await?;
+        store.seal_job_inputs(&consumer.id).await?;
+
+        let expected = filesystem::identity(&root, original)?;
+        let observed = discovery::observe_file(&root, original, &expected)?;
+        store
+            .observe_file(
+                &key,
+                &InventoryObservation {
+                    path: original.into(),
+                    expected: None,
+                    change: ObservationChange::Read {
+                        identity: observed.identity,
+                        version: observed.version,
+                        media: Media::default(),
+                    },
+                },
+            )
+            .await?;
+        let prior = store.inventory_path(&key, original).await?.unwrap();
+        let writer = queued(JobKind::Rename, String::new())?;
+        store.create_scoped(&writer, &key).await?;
+        fs::rename(root.join(original), root.join(current))?;
+        let moved = discovery::observe_file(&root, current, &expected)?;
+        store
+            .complete_inventory_move(
+                &writer.id,
+                &JobItem {
+                    actual_path: current.into(),
+                    status: ItemStatus::Updated,
+                    reason: None,
+                    ..JobItem::failed(original.into(), "unused")
+                },
+                (original, &expected),
+                Some(&moved.version),
+                Some(&InventoryObservation {
+                    path: current.into(),
+                    expected: None,
+                    change: ObservationChange::Move {
+                        source: original.into(),
+                        prior,
+                        identity: moved.identity,
+                        version: moved.version.clone(),
+                        media: Media::default(),
+                    },
+                }),
+                false,
+            )
+            .await?;
+        store
+            .set_status(&writer.id, JobStatus::Completed, None)
+            .await?;
+        assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
+        assert!(store.snapshot(&writer.id).await?.is_none());
+        assert!(store.request_cancel(&consumer.id).await?);
+
+        fs::write(root.join(original), b"unrelated file")?;
+        let app = Application::start(root, store, Providers::new()?);
+        let resolved = app.resolve_job_path(&consumer, original).await?.unwrap();
+        assert_eq!(resolved.path, current);
+        assert_eq!(resolved.identity, expected);
         Ok(())
     }
 }

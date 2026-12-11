@@ -22,33 +22,51 @@ macro_rules! record_job_end {
 pub(super) use record_job_end;
 
 impl Store {
-    /// Add the first observation of each path while the job is still capturing inputs.
+    /// Save the chosen paths and verified inventory IDs before processing begins.
     pub(crate) async fn freeze_file_inputs(
         &self,
         id: &str,
-        inputs: &[(String, Option<FileObservation>)],
+        root: &str,
+        inputs: &[(String, Option<String>)],
     ) -> Result<()> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        with_inventory_write!(&self.pool, tx, pg, root, {
             let capturing = sqlx::query(
-                "UPDATE jobs SET inputs_sealed = inputs_sealed WHERE id = $1
+                "UPDATE jobs SET inputs_sealed = inputs_sealed WHERE id = $1 AND root_key = $2
                  AND (NOT inputs_sealed OR (kind = 'archive_albums' AND archive_inputs_sealed = 0))
                  AND status IN ('queued', 'running') AND cancel_requested = 0",
             )
             .bind(id)
+            .bind(root)
             .execute(&mut *tx)
             .await?;
             if capturing.rows_affected() == 1 {
-                for (path, evidence) in inputs {
-                    sqlx::query(
-                        "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
+                for (path, identity) in inputs {
+                    let inserted = sqlx::query(
+                        "INSERT INTO job_path_identities (job_id, path) VALUES ($1, $2)
                          ON CONFLICT (job_id, path) DO NOTHING",
                     )
                     .bind(id)
                     .bind(path)
-                    .bind(evidence.as_ref().map(serde_json::to_string).transpose()?)
                     .execute(&mut *tx)
                     .await?;
+                    if inserted.rows_affected() == 1
+                        && let Some(identity) =
+                            identity.as_ref().filter(|value| !value.ends_with(":-"))
+                    {
+                        sqlx::query(
+                            "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
+                             SELECT $1, f.id, $3, 0, '', '' FROM inventory_files f
+                             WHERE f.root_key = $2 AND f.path = $3 AND f.identity = $4
+                               AND f.availability IN ('available', 'unreadable')
+                             ON CONFLICT (job_id, path) DO NOTHING",
+                        )
+                        .bind(id)
+                        .bind(root)
+                        .bind(path)
+                        .bind(identity)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                 }
             }
             tx.commit().await?;
@@ -108,8 +126,7 @@ impl Store {
         })
     }
 
-    /// Persist the first verified identity of a job input. A later observation
-    /// returns the original value so a replacement cannot rebind the input.
+    /// Pin the file when a source input starts processing.
     pub async fn bind_file_observation(
         &self,
         job: &str,
@@ -121,7 +138,8 @@ impl Store {
             let mut tx = pool.begin().await?;
             sqlx::query(
                 "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
-                 ON CONFLICT (job_id, path) DO NOTHING",
+                 ON CONFLICT (job_id, path) DO UPDATE SET identity = excluded.identity
+                 WHERE job_path_identities.identity IS NULL",
             )
             .bind(job)
             .bind(path)
@@ -196,34 +214,6 @@ impl Store {
                 ))
             })
             .transpose()
-        })
-    }
-
-    /// A source claim carries the path-independent monitor version. An exact
-    /// version match can recover its file identity even when no binding was saved.
-    pub(crate) async fn moved_identity_for_version(
-        &self,
-        root_key: &str,
-        old_path: &str,
-        version: &str,
-    ) -> Result<Option<FileIdentity>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let identities: Vec<String> = sqlx::query_scalar(
-                "SELECT identity FROM job_move_receipts
-                 WHERE root_key = $1 AND old_path = $2 AND output_version = $3
-                   AND output_observation IS NULL LIMIT 2",
-            )
-            .bind(root_key)
-            .bind(old_path)
-            .bind(version)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            match identities.as_slice() {
-                [identity] => Ok(Some(serde_json::from_str(identity)?)),
-                _ => Ok(None),
-            }
         })
     }
 
@@ -373,11 +363,6 @@ impl Store {
                     AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
                         WHERE r.wait_for = j.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
                     AND NOT EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = j.id AND child.id <> j.id)
-                    AND NOT (EXISTS (SELECT 1 FROM job_move_receipts r WHERE r.job_id = j.id)
-                        AND EXISTS (SELECT 1 FROM jobs active WHERE active.root_key = j.root_key AND active.id <> j.id
-                           AND (active.status IN ('queued', 'running') OR (active.inputs_sealed
-                                AND active.kind NOT IN ('scan', 'find_duplicates')
-                                AND active.ended_at >= $1 AND active.status IN ('cancelled', 'interrupted')))))
                     ORDER BY j.ended_at, j.id LIMIT $2
                 ) AND ended_at < $1 AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
                   RETURNING id, status",
@@ -597,6 +582,7 @@ mod tests {
         store
             .freeze_file_inputs(
                 &tag.id,
+                root,
                 &[("failed.wav".into(), None), ("waiting.wav".into(), None)],
             )
             .await?;
@@ -624,7 +610,7 @@ mod tests {
         assert!(!store.resume(&tag.id, root).await?);
         assert!(!store.cancel_requested(&tag.id).await?);
         store
-            .freeze_file_inputs(&tag.id, &[("arrived_later.wav".into(), None)])
+            .freeze_file_inputs(&tag.id, root, &[("arrived_later.wav".into(), None)])
             .await?;
         assert_eq!(
             store.unfinished_job_input_paths(&tag.id, None, 20).await?,
@@ -670,6 +656,51 @@ mod tests {
         assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
         assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 0);
         assert!(store.snapshot(&pending.id).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_move_history_prunes_with_unrelated_active_and_resumable_jobs() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "test-library";
+        let moved = queued(JobKind::Rename, "Jazz".into())?;
+        let active = queued(JobKind::Scan, "Podcasts".into())?;
+        let recent = queued(JobKind::Tag, "Rock".into())?;
+        for job in [&moved, &active, &recent] {
+            store.create_scoped(job, root).await?;
+        }
+        store
+            .set_status(&moved.id, JobStatus::Completed, None)
+            .await?;
+        store
+            .set_status(&active.id, JobStatus::Running, None)
+            .await?;
+        store.seal_job_inputs(&recent.id).await?;
+        assert!(store.request_cancel(&recent.id).await?);
+
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        sqlx::query("UPDATE jobs SET ended_at = 1 WHERE id = $1")
+            .bind(&moved.id)
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO job_move_receipts (root_key, old_path, identity, job_id, actual_path)
+             VALUES ($1, 'Jazz/old.wav', 'old-identity', $2, 'Jazz/new.wav')",
+        )
+        .bind(root)
+        .bind(&moved.id)
+        .execute(pool)
+        .await?;
+
+        assert_eq!(store.prune_job_history(2, 10).await?, 1);
+        assert!(store.snapshot(&moved.id).await?.is_none());
+        assert_eq!(
+            store.snapshot(&active.id).await?.unwrap().status,
+            JobStatus::Running
+        );
+        assert!(store.snapshot(&recent.id).await?.unwrap().can_resume);
         Ok(())
     }
 

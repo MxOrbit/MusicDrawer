@@ -426,8 +426,15 @@ async fn cancel_and_resume_keeps_completed_results_and_the_existing_input_set() 
     assert!(cancelled.can_resume);
     assert_eq!(cancelled.updated, 1);
     assert!(held.is_file());
-    library.wav("Inbox/late.wav", Some("Late"))?;
+    flock(&lock, FlockOperation::Unlock)?;
     drop(lock);
+    let before = held.metadata()?;
+    let current_title = "Held title edited while cancelled";
+    write_wav(&held, Some(current_title), None)?;
+    let after = held.metadata()?;
+    assert_eq!(before.ino(), after.ino());
+    assert_ne!(before.len(), after.len());
+    library.wav("Inbox/late.wav", Some("Late"))?;
     let resumed: Job = console
         .post(
             &format!("/api/jobs/{}/resume", job.id),
@@ -438,10 +445,19 @@ async fn cancel_and_resume_keeps_completed_results_and_the_existing_input_set() 
     assert_eq!(resumed.id, job.id);
     let resumed = console.finished(&job, JobStatus::Completed).await?;
     assert_eq!((resumed.updated, resumed.failed), (2, 0));
+    let current_path = format!("Inbox/Track Artist - {current_title}.wav");
+    let current = console.file(&current_path).await?;
+    assert_eq!(current.id, held_id);
     assert_eq!(
-        console.file("Inbox/Track Artist - Held.wav").await?.id,
-        held_id
+        current
+            .media
+            .as_ref()
+            .and_then(|media| media.title.as_deref()),
+        Some(current_title)
     );
+    assert!(library.root.join(&current_path).is_file());
+    assert!(!held.exists());
+    assert!(!library.root.join("Inbox/Track Artist - Held.wav").exists());
     assert!(library.root.join("Inbox/late.wav").is_file());
     assert!(!library.root.join("Inbox/Track Artist - Late.wav").exists());
     let rows = console
@@ -449,6 +465,12 @@ async fn cancel_and_resume_keeps_completed_results_and_the_existing_input_set() 
         .await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows.iter().find(|row| row.id == first.id).unwrap(), &first);
+    let held_row = rows
+        .iter()
+        .find(|row| row.file_id.as_deref() == Some(held_id.as_str()))
+        .expect("resumed result for the held file");
+    assert_eq!(held_row.result.path, "Inbox/held.wav");
+    assert_eq!(held_row.result.actual_path, current_path);
     Ok(())
 }
 

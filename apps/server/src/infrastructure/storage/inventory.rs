@@ -769,9 +769,8 @@ impl Store {
             {
                 sqlx::query(
                     "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
-                     SELECT $1, id, $2, revision, identity, version
-                     FROM inventory_files WHERE id = $3",
-                ).bind(job_id).bind(original).bind(id).execute(&mut *tx).await?;
+                     VALUES ($1, $2, $3, 0, '', '')",
+                ).bind(job_id).bind(id).bind(original).execute(&mut *tx).await?;
             }
             tx.commit().await?;
             Ok(receipt)
@@ -1112,39 +1111,34 @@ impl Store {
             }
         };
         with_inventory_write!(&self.pool, tx, pg, root, {
-            let mut query = QueryBuilder::new(
-                "SELECT f.id, f.path, f.revision, f.identity, f.version
-                                               FROM inventory_files f JOIN (",
-            );
+            let mut query = QueryBuilder::new("SELECT f.path FROM inventory_files f JOIN (");
             query
                 .push(selected)
                 .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
                 .push(ACTIVE)
                 .push(" ORDER BY f.path");
-            let rows = query
-                .build()
+            let paths: Vec<String> = query
+                .build_query_scalar()
                 .bind(root)
                 .bind(&ids)
                 .fetch_all(&mut *tx)
                 .await?;
-            if rows.len() != count {
+            if paths.len() != count {
                 return Err(InventorySelectionChanged.into());
             }
-            let inputs = rows.iter().map(decode_input).collect::<Result<Vec<_>>>()?;
-            if inputs
+            if paths
                 .iter()
-                .any(|input| !path_in_directory(&input.path, &job.directory))
+                .any(|path| !path_in_directory(path, &job.directory))
             {
                 return Err(InventorySelectionChanged.into());
             }
             let mut frozen = job.clone();
-            frozen.selection = Some(TagSelection::Paths {
-                paths: inputs.into_iter().map(|input| input.path).collect(),
-            });
+            frozen.selection = Some(TagSelection::Paths { paths });
             insert_job!(&mut *tx, &frozen, Some(root));
+            // Verified imported runs may need observation evidence. Explicit selections store IDs.
             let mut query = QueryBuilder::new(
                 "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
-                 SELECT $3, f.id, f.path, f.revision, f.identity, f.version FROM inventory_files f JOIN (",
+                 SELECT $3, f.id, f.path, 0, '', '' FROM inventory_files f JOIN (",
             );
             query
                 .push(selected)

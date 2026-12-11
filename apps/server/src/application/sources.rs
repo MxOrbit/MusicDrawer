@@ -217,9 +217,7 @@ impl Application {
             .then_some(id))
     }
 
-    /// A deferred Tag run can reevaluate an externally edited file once its
-    /// verified move chain has been tried. The caller starts fresh inspection
-    /// and may not apply a tag plan prepared for the old version.
+    /// An unfinished Tag input can reread the same file after an in-place edit.
     pub(super) async fn retry_source_tag_observation(
         &self,
         job: &Job,

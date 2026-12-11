@@ -260,13 +260,18 @@ impl Application {
 
     async fn freeze_directory_inputs(&self, job: &Job) -> Result<bool> {
         let (tx, mut rx) = mpsc::channel(48);
+        let key = root_key(&self.root)?;
         let root = self.root.clone();
         let directory = job.directory.clone();
         let walk = spawn_blocking(move || {
+            let scan = discovery::ScanRoot::open(&root)?;
             discovery::walk(&root, &directory, |entry| {
                 let entry = entry.map(|path| {
-                    let observed = filesystem::observe_identity(&root, &path).ok();
-                    (path, observed)
+                    let identity = match scan.exact(&path) {
+                        Ok(discovery::ScanPath::Audio(stamp)) => Some(stamp.physical_identity()),
+                        _ => None,
+                    };
+                    (path, identity)
                 });
                 tx.blocking_send(entry).is_ok()
             })
@@ -281,7 +286,7 @@ impl Application {
                 }
             }
             if page.len() == page.capacity() {
-                self.store.freeze_file_inputs(&job.id, &page).await?;
+                self.store.freeze_file_inputs(&job.id, &key, &page).await?;
                 page.clear();
             }
         }
@@ -293,7 +298,7 @@ impl Application {
             return Ok(false);
         }
         if !page.is_empty() {
-            self.store.freeze_file_inputs(&job.id, &page).await?;
+            self.store.freeze_file_inputs(&job.id, &key, &page).await?;
         }
         queue::check_cancelled()?;
         self.store.seal_job_inputs(&job.id).await?;
