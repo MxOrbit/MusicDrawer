@@ -45,9 +45,9 @@ export function ReviewSummary({ preview, actions = {}, scopeNote }: ReviewSummar
             <span className={classes.reach}>
               {replaced_count === 0
                 ? t('editorCommon.reachFiles', { files: t('editorCommon.fileCount', { count }) })
-                : t('editorCommon.reachReplaces', {
+                : t('editorCommon.reachExistingChanged', {
                     files: t('editorCommon.fileCount', { count }),
-                    values: t('editorCommon.valueCount', { count: replaced_count }),
+                    changed: t('editorCommon.fileCount', { count: replaced_count }),
                   })}
             </span>
           </li>

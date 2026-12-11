@@ -801,7 +801,7 @@ describe('tag editing of several files', () => {
     await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
 
     expect(await within(inspector()).findByText('2 files will be edited')).toBeInTheDocument();
-    expect(within(inspector()).getByText('→ 2 files · replaces 2 values')).toBeInTheDocument();
+    expect(within(inspector()).getByText('→ 2 files · existing value changed or removed in 2 files')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start edit job' }));
 
     await waitFor(() => expect(refinementJobs).toHaveLength(1));

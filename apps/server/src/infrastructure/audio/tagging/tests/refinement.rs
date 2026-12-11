@@ -235,6 +235,51 @@ fn flac_alias_change_conflicts_with_the_reviewed_field() -> Result<()> {
 }
 
 #[test]
+fn flac_preview_counts_removed_alias_values_once_per_field() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = "audio.flac";
+    let disk_path = root.join(path);
+    disk::write(&disk_path, fixture(path).0)?;
+    let identity = file_identity(&disk_path)?;
+    let patch = TagPatch {
+        set: EditableTags {
+            album_artist: Some("Reviewed artist".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let check_review = |comments: &[(&str, &str)], replaced: Option<EditField>| -> Result<()> {
+        let mut tag = VorbisComments::new();
+        for &(key, value) in comments {
+            tag.push(key.into(), value.into());
+        }
+        tag.save_to_path(&disk_path, WriteOptions::default())?;
+        let review = inspect_edit_precondition(&root, path, &identity, None, Some(&patch))?
+            .context("expected a reviewed edit")?;
+        assert_eq!(review.replaced, replaced.as_slice(), "{comments:?}");
+        Ok(())
+    };
+    check_review(&[], None)?;
+    check_review(&[("ALBUMARTIST", "Reviewed artist")], None)?;
+    check_review(&[("ALBUM_ARTIST", "Reviewed artist")], None)?;
+    check_review(
+        &[
+            ("ALBUMARTIST", "Reviewed artist"),
+            ("ALBUM_ARTIST", "Other artist"),
+            ("ALBUM_ARTIST", "Another artist"),
+        ],
+        Some(EditField::AlbumArtist),
+    )?;
+
+    assert_eq!(edit(&root, path, patch)?.status, ItemStatus::Updated);
+    let written = read_vorbis(&File::open(&disk_path)?, FileType::Flac)?;
+    assert_eq!(written.get("ALBUMARTIST"), Some("Reviewed artist"));
+    assert!(written.get("ALBUM_ARTIST").is_none());
+    Ok(())
+}
+
+#[test]
 fn id3_track_edit_preserves_a_changed_total_and_unselected_title() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

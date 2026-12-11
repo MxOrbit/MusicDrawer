@@ -287,17 +287,9 @@ pub(crate) fn inspect_edit_precondition(
     let Some(patch) = patch else { return Ok(None) };
     let file = input.tagged()?;
     let read = editable_tags(&file);
-    let replaced = EditField::ALL
-        .into_iter()
-        .filter(|&field| {
-            patch.touches(field)
-                && field.supplied_by(&read)
-                && read.select(|selected| selected == field)
-                    != patch.set.select(|selected| selected == field)
-        })
-        .collect();
     let native = input.native_tag(&file)?;
     let signature = edit_signature(&file, &native, patch, &read);
+    let replaced = native.replaced_fields(&file, patch);
     input.check()?;
     Ok(Some(EditPrecondition {
         signature: signature?,
@@ -625,6 +617,22 @@ fn changes(patch: &TagPatch) -> Vec<Change> {
     .collect()
 }
 
+fn validated_changes(original: &TaggedFile, patch: &TagPatch) -> Result<Vec<Change>> {
+    ensure!(patch.valid(), "invalid tag patch");
+    let changes = changes(patch);
+    for change in &changes {
+        if change.value.is_none() {
+            ensure!(
+                !tags(original)
+                    .filter(|tag| tag.tag_type() != original.primary_tag_type())
+                    .any(|tag| change.present(tag)),
+                "tag clear is unsupported with a matching secondary tag"
+            );
+        }
+    }
+    Ok(changes)
+}
+
 // Keep the exact original values from every parsed tag carrying the field.
 fn field_signature(
     file: &TaggedFile,
@@ -719,6 +727,30 @@ enum ManualEdit {
     Id3(Id3v2Tag),
     Vorbis(VorbisComments),
     Mp4(Ilst),
+}
+
+#[derive(PartialEq, Eq)]
+enum FieldValue {
+    Text(String),
+    Position(u32),
+    Opaque,
+}
+
+impl FieldValue {
+    fn text(value: &str) -> Option<Self> {
+        (!value.trim().is_empty()).then(|| Self::Text(value.to_owned()))
+    }
+
+    fn text_position(value: &str, separators: &[char]) -> Option<Self> {
+        let position = value
+            .split_once(separators)
+            .map_or(value, |(position, _)| position);
+        match position.parse() {
+            Ok(0) => None,
+            Ok(position) => Some(Self::Position(position)),
+            Err(_) => Self::text(position),
+        }
+    }
 }
 
 fn id3_bytes(tag: &Id3v2Tag) -> Result<Vec<u8>> {
@@ -816,6 +848,129 @@ impl ManualEdit {
         })
     }
 
+    fn replaced_fields(mut self, file: &TaggedFile, patch: &TagPatch) -> Vec<EditField> {
+        let Ok(changes) = validated_changes(file, patch) else {
+            return Vec::new();
+        };
+        let before: Vec<_> = changes
+            .iter()
+            .map(|change| self.field_values(change))
+            .collect();
+        if before.iter().all(Vec::is_empty) {
+            return Vec::new();
+        }
+        for change in &changes {
+            let result = match &mut self {
+                Self::Id3(tag) => change.apply_id3(tag),
+                Self::Vorbis(tag) => change.apply_vorbis(tag),
+                Self::Mp4(tag) => change.apply_mp4(tag),
+            };
+            if result.is_err() {
+                return Vec::new();
+            }
+        }
+        changes
+            .into_iter()
+            .zip(before)
+            .filter_map(|(change, before)| {
+                let mut remaining = self.field_values(&change);
+                let removed = before.into_iter().any(|value| {
+                    // Match each occurrence once, including repeated copies of an equal value.
+                    if let Some(index) = remaining.iter().position(|kept| kept == &value) {
+                        remaining.swap_remove(index);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                removed.then_some(change.field)
+            })
+            .collect()
+    }
+
+    fn field_values(&self, change: &Change) -> Vec<FieldValue> {
+        let mut values = Vec::new();
+        match self {
+            Self::Id3(tag) => {
+                for frame in tag.into_iter().filter(|frame| change.matches_frame(frame)) {
+                    let text = match frame {
+                        Frame::Text(text) => &text.value,
+                        Frame::UserText(text) => &text.content,
+                        Frame::UnsynchronizedText(text) => {
+                            values.extend(FieldValue::text(&text.content));
+                            continue;
+                        }
+                        Frame::Timestamp(stamp) => {
+                            values.push(FieldValue::Text(stamp.timestamp.to_string()));
+                            continue;
+                        }
+                        Frame::UniqueFileIdentifier(ufid) => {
+                            match std::str::from_utf8(&ufid.identifier) {
+                                Ok(text) => values.extend(FieldValue::text(text)),
+                                Err(_) => values.push(FieldValue::Opaque),
+                            }
+                            continue;
+                        }
+                        _ => {
+                            values.push(FieldValue::Opaque);
+                            continue;
+                        }
+                    };
+                    if change.numeric() {
+                        values.extend(FieldValue::text_position(text, &['/', '\0']));
+                    } else {
+                        values.extend(text.split('\0').filter_map(FieldValue::text));
+                    }
+                }
+            }
+            Self::Vorbis(tag) => {
+                for (key, value) in tag.items() {
+                    if change.matches_key(TagType::VorbisComments, key) {
+                        values.extend(if change.numeric() {
+                            FieldValue::text_position(value, &['/'])
+                        } else {
+                            FieldValue::text(value)
+                        });
+                    }
+                }
+            }
+            Self::Mp4(tag) => {
+                if change.numeric() {
+                    if let Ok(ident) = change.mp4_ident() {
+                        for atom in tag.into_iter().filter(|atom| atom.ident() == &ident) {
+                            for value in atom.data() {
+                                if let AtomData::Unknown { data, .. } = value
+                                    && data.len() >= 6
+                                {
+                                    let position = u16::from_be_bytes([data[2], data[3]]);
+                                    if position != 0 {
+                                        values.push(FieldValue::Position(u32::from(position)));
+                                    }
+                                } else {
+                                    values.push(FieldValue::Opaque);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for atom in tag {
+                        if change.matches_mp4_text_atom(atom.ident()) {
+                            for value in atom.data() {
+                                match value {
+                                    AtomData::UTF8(text) | AtomData::UTF16(text) => {
+                                        values.extend(FieldValue::text(text));
+                                    }
+                                    _ => values.push(FieldValue::Opaque),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        values
+    }
+
     fn field_signature(&self, field: EditField) -> Result<blake3::Hash> {
         let target = Change { field, value: None };
         let mut hash = blake3::Hasher::new();
@@ -894,18 +1049,7 @@ impl ManualEdit {
     }
 
     fn build(self, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
-        ensure!(patch.valid(), "invalid tag patch");
-        let changes = changes(patch);
-        for change in &changes {
-            if change.value.is_none() {
-                ensure!(
-                    !tags(original)
-                        .filter(|tag| tag.tag_type() != original.primary_tag_type())
-                        .any(|tag| change.present(tag)),
-                    "tag clear is unsupported with a matching secondary tag"
-                );
-            }
-        }
+        let changes = validated_changes(original, patch)?;
         let edit = match self {
             Self::Id3(mut tag) => {
                 let before = id3_bytes(&tag)?;

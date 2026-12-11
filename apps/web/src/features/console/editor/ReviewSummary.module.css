@@ -39,6 +39,8 @@
 }
 
 .reach {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--md-ink-muted);
   font-size: var(--mantine-font-size-xs);
 }

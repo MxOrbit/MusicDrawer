@@ -1,5 +1,6 @@
 use super::*;
 use axum::{Json, routing::get};
+use lofty::id3::v2::Id3v2Tag;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -36,18 +37,35 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
     let base = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async { axum::serve(listener, service).await });
     let fixture = Fixture::new(Providers::with_endpoints(&base, &base, &base)?).await?;
-    write_wav(&fixture.root.path().join(FIRST), "First local title", None)?;
+    let first = fixture.root.path().join(FIRST);
+    write_wav(&first, "First local title", None)?;
+    let tagged = Probe::open(&first)?.read()?;
+    let mut primary = tagged.primary_tag().context("primary WAV tag")?.clone();
+    primary.insert_text(ItemKey::AlbumArtist, "Release artist".into());
+    let mut native = Id3v2Tag::from(primary);
+    native.insert_user_text("ALBUM_ARTIST".into(), "Another artist".into());
+    native.save_to_path(&first, WriteOptions::default())?;
     write_wav(
         &fixture.root.path().join(SECOND),
         "Second local title",
         None,
     )?;
     change_tags(&fixture.root.path().join(SECOND), |tag| {
+        tag.insert_text(ItemKey::AlbumArtist, "Release artist".into());
         tag.insert_text(ItemKey::RecordingDate, "2001".into());
     })?;
     fixture.scan().await?;
     let matched = fixture.file_id(FIRST).await?;
     let unmatched = fixture.file_id(SECOND).await?;
+    assert_eq!(
+        fixture
+            .file_by_id(&matched)
+            .await?
+            .tags
+            .album_artist
+            .as_deref(),
+        Some("Release artist")
+    );
     let (status, detail) = fixture
         .json(
             "GET",
@@ -76,7 +94,7 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         json!([
             {"field":"title","count":1,"replaced_count":1},
             {"field":"album","count":2,"replaced_count":0},
-            {"field":"album_artist","count":2,"replaced_count":0},
+            {"field":"album_artist","count":2,"replaced_count":1},
             {"field":"track","count":1,"replaced_count":0},
             {"field":"disc","count":1,"replaced_count":0}
         ])

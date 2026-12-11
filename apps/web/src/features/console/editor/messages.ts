@@ -19,6 +19,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Fields to change",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · replaces {{values}}",
+      reachExistingChanged: "→ {{files}} · existing value changed or removed in {{changed}}",
       fields: {
         title: "Title",
         artist: "Artist",
@@ -212,6 +213,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "要更改的字段",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · 替换 {{values}}",
+      reachExistingChanged: "→ {{files}} · 其中 {{changed}} 的现有值将被更改或移除",
       fields: {
         title: "标题",
         artist: "艺术家",
@@ -405,6 +407,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "要變更的欄位",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · 取代 {{values}}",
+      reachExistingChanged: "→ {{files}} · 其中 {{changed}} 的現有值將被變更或移除",
       fields: {
         title: "標題",
         artist: "演出者",
@@ -598,6 +601,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "変更するフィールド",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · {{values}}を置き換え",
+      reachExistingChanged: "→ {{files}} · うち {{changed}} で既存の値を変更または削除",
       fields: {
         title: "タイトル",
         artist: "アーティスト",
@@ -791,6 +795,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "변경할 필드",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · {{values}} 교체",
+      reachExistingChanged: "→ {{files}} · 이 중 {{changed}}에서 기존 값 변경 또는 삭제",
       fields: {
         title: "제목",
         artist: "아티스트",
@@ -988,6 +993,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Campos que cambiarán",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · reemplaza {{values}}",
+      reachExistingChanged: "→ {{files}} · valor existente cambiado o eliminado en {{changed}}",
       fields: {
         title: "Título",
         artist: "Artista",
@@ -1198,6 +1204,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Champs à modifier",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · remplace {{values}}",
+      reachExistingChanged: "→ {{files}} · valeur existante modifiée ou supprimée dans {{changed}}",
       fields: {
         title: "Titre",
         artist: "Artiste",
@@ -1404,6 +1411,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Zu ändernde Felder",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · ersetzt {{values}}",
+      reachExistingChanged: "→ {{files}} · vorhandener Wert geändert oder entfernt in {{changed}}",
       fields: {
         title: "Titel",
         artist: "Interpret",
@@ -1601,6 +1609,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Campos que mudarão",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · substitui {{values}}",
+      reachExistingChanged: "→ {{files}} · valor existente alterado ou removido em {{changed}}",
       fields: {
         title: "Título",
         artist: "Artista",
@@ -1811,6 +1820,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Campi da modificare",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · sostituisce {{values}}",
+      reachExistingChanged: "→ {{files}} · valore esistente modificato o rimosso in {{changed}}",
       fields: {
         title: "Titolo",
         artist: "Artista",
@@ -2025,6 +2035,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Поля для изменения",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · заменит {{values}}",
+      reachExistingChanged: "→ {{files}} · существующее значение изменится или будет удалено в: {{changed}}",
       fields: {
         title: "Название",
         artist: "Исполнитель",
@@ -2244,6 +2255,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "बदले जाने वाले फ़ील्ड",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · {{values}} बदलेंगे",
+      reachExistingChanged: "→ {{files}} · मौजूदा मान बदला या हटाया जाएगा: {{changed}}",
       fields: {
         title: "शीर्षक",
         artist: "कलाकार",
@@ -2437,6 +2449,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
       reviewList: "Kolom yang akan diubah",
       reachFiles: "→ {{files}}",
       reachReplaces: "→ {{files}} · mengganti {{values}}",
+      reachExistingChanged: "→ {{files}} · nilai yang ada diubah atau dihapus di {{changed}}",
       fields: {
         title: "Judul",
         artist: "Artis",

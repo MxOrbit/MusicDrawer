@@ -248,7 +248,7 @@ describe('bulk editor', () => {
     expect(await screen.findByText('3 files will be edited')).toBeInTheDocument();
     expect(screen.getByText('1 unavailable file is skipped')).toBeInTheDocument();
     expect(screen.getByText('Set to “Blue Train”')).toBeInTheDocument();
-    expect(screen.getByText('→ 3 files · replaces 3 values')).toBeInTheDocument();
+    expect(screen.getByText('→ 3 files · existing value changed or removed in 3 files')).toBeInTheDocument();
     expect(fake.previews).toEqual([{ kind: 'bulk_patch', file_ids: ['a', 'b', 'c', 'gone'], patch: { set: { album: 'Blue Train' }, clear: ['date'] } }]);
 
     await user.click(screen.getByRole('button', { name: 'Start edit job' }));
@@ -334,7 +334,7 @@ describe('release match', () => {
     await user.click(screen.getByRole('button', { name: 'Apply to 2 matched files' }));
     expect(await screen.findByText('Applies to 2 matched files.')).toBeInTheDocument();
     expect(screen.getByText('2 files will be edited')).toBeInTheDocument();
-    expect(screen.getByText('→ 2 files · replaces 2 values')).toBeInTheDocument();
+    expect(screen.getByText('→ 2 files · existing value changed or removed in 2 files')).toBeInTheDocument();
     const request = fake.previews[0]!;
     expect(request).toMatchObject({
       kind: 'release',
@@ -418,7 +418,7 @@ describe('release match', () => {
       },
     ]);
     expect(screen.getByText('Applies to all 3 selected files. Unmatched files receive release fields only.')).toBeInTheDocument();
-    expect(screen.getByText('→ 3 files · replaces 2 values')).toBeInTheDocument();
+    expect(screen.getByText('→ 3 files · existing value changed or removed in 2 files')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Start edit job' }));
     await waitFor(() => expect(onSubmitted).toHaveBeenCalled());
