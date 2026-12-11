@@ -163,7 +163,7 @@ pub(super) struct SelectionSnapshot {
 
 #[derive(Deserialize, ToSchema)]
 pub(super) struct RecordsRequest {
-    ids: Vec<String>,
+    pub(super) ids: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]

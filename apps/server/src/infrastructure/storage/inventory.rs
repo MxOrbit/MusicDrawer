@@ -949,6 +949,41 @@ impl Store {
         })
     }
 
+    pub async fn job_records(
+        &self,
+        root: &str,
+        job_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<JobFile>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let input = serde_json::to_string(ids)?;
+        let (ids_table, close) = match &self.pool {
+            Pool::Sqlite(_) => ("json_each(", ")"),
+            Pool::Postgres(_) => ("jsonb_array_elements_text(CAST(", " AS jsonb))"),
+        };
+        let filter = FileFilter {
+            include_normal: true,
+            ..FileFilter::default()
+        };
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut query = QueryBuilder::new("SELECT ");
+            query.push(RECORD_COLUMNS).push(", ").push(RESULT_COLUMNS);
+            list_scope!(query, root, Some(job_id), &filter);
+            query
+                .push(" AND i.file_id IN (SELECT value FROM ")
+                .push(ids_table)
+                .push_bind(&input)
+                .push(close)
+                .push(") ORDER BY i.path, i.id");
+            let rows = query.build().fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            rows.iter().map(decode_job_file).collect()
+        })
+    }
+
     pub async fn matching_file_ids(
         &self,
         root: &str,

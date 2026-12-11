@@ -671,6 +671,12 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         Some("missing_tags")
     );
     assert_eq!(
+        store
+            .job_records(root, &scan.id, std::slice::from_ref(&file_id))
+            .await?,
+        after_write
+    );
+    assert_eq!(
         store.job_files(root, &writer.id, &filters, 0, 5).await?[0]
             .result
             .observation,
@@ -816,6 +822,33 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert_eq!(
         history[0].result.observation,
         Some(InventoryChange::Replaced)
+    );
+    assert_eq!(
+        store
+            .job_records(
+                root,
+                &scan.id,
+                &[file_id.clone(), new_id.clone(), file_id.clone()],
+            )
+            .await?
+            .as_slice(),
+        std::slice::from_ref(original)
+    );
+    // Both results have the same original path. Reverse the input to check the row ID tiebreak.
+    let reversed: Vec<_> = historical
+        .iter()
+        .rev()
+        .map(|row| row.file_id.clone().unwrap())
+        .collect();
+    assert_eq!(
+        store.job_records(root, &scan.id, &reversed).await?,
+        historical
+    );
+    assert!(
+        store
+            .job_records("other-root", &scan.id, &reversed)
+            .await?
+            .is_empty()
     );
 
     let wrong = Job {

@@ -204,6 +204,14 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return records;
     },
 
+    /**
+     * Looks up the rows of one job by stable file ID in a single request. Each row keeps the current
+     * file and what the run recorded. Unknown IDs are left out and the rows keep the job's order.
+     */
+    async lookupJobFiles(jobId: string, ids: readonly string[], signal?: AbortSignal): Promise<JobFile[]> {
+      return unwrap(await client.POST('/api/jobs/{id}/records', { params: { path: { id: jobId } }, body: { ids: [...ids] }, signal }));
+    },
+
     /** With `selectedIds`, answers the review of that selection and returns no IDs. */
     async selectLibraryFiles(query: ListQuery, selectedIds?: readonly string[], signal?: AbortSignal): Promise<SelectionResult> {
       const body = { ...queryFields(query), ...(selectedIds && { selected_ids: [...selectedIds] }) };

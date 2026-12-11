@@ -261,6 +261,7 @@ export function createFakeApi(state: FakeApiState) {
   const libraryRequests: ListRequest[] = [];
   const selectionRequests: SelectionRequest[] = [];
   const lookupRequests: string[][] = [];
+  const jobLookupRequests: { jobId: string; ids: string[] }[] = [];
   const created: unknown[] = [];
   const reasonCountRequests: string[] = [];
   const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan' | 'backfill'; id?: string; config?: SourceConfig }[] = [];
@@ -496,6 +497,12 @@ export function createFakeApi(state: FakeApiState) {
       lookupRequests.push([...ids]);
       const known = new Map(inventory().map((record) => [record.id, record]));
       return ids.flatMap((id) => (known.has(id) ? [known.get(id) as FileRecord] : []));
+    },
+    async lookupJobFiles(jobId, ids) {
+      jobLookupRequests.push({ jobId, ids: [...ids] });
+      getJob(jobId);
+      const wanted = new Set(ids);
+      return jobRows(jobId).filter((row) => row.file_id != null && wanted.has(row.file_id));
     },
     async selectLibraryFiles(query, selectedIds) {
       selectionRequests.push({ jobId: null, query, selectedIds });
@@ -737,6 +744,7 @@ export function createFakeApi(state: FakeApiState) {
     libraryRequests,
     selectionRequests,
     lookupRequests,
+    jobLookupRequests,
     created,
     reasonCountRequests,
     sourceRequests,

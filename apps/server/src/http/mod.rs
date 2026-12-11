@@ -426,6 +426,26 @@ async fn items(
     Ok(Json(files))
 }
 
+/// Read this job's results for the given inventory file IDs.
+#[utoipa::path(post, path="/api/jobs/{id}/records", params(("id"=String, Path)),
+    request_body=library::RecordsRequest, responses(
+    (status=200, body=Vec<JobFile>), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+async fn job_records(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    request: Result<Json<library::RecordsRequest>, JsonRejection>,
+) -> Result<Json<Vec<JobFile>>, ApiError> {
+    let Json(request) = request.map_err(library::selection_error)?;
+    lookup(&app, &id).await?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    let files = app
+        .store
+        .job_records(key, &id, &request.ids)
+        .await
+        .map_err(internal)?;
+    Ok(Json(files))
+}
+
 #[utoipa::path(post, path="/api/jobs/{id}/selection", params(("id"=String, Path)),
     request_body=library::SelectionRequest, responses(
     (status=200, body=library::SelectionSnapshot), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
@@ -531,6 +551,7 @@ async fn resume(
         jobs,
         job,
         items,
+        job_records,
         select_items,
         reason_counts,
         events,
@@ -615,6 +636,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
+        .route("/jobs/{id}/records", axum::routing::post(job_records))
         .route("/jobs/{id}/selection", axum::routing::post(select_items))
         .route("/jobs/{id}/reason-counts", get(reason_counts))
         .route("/jobs/{id}/events", get(events))

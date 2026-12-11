@@ -162,6 +162,41 @@ describe('job results', () => {
     expect(within(row).getByText('Moved')).toBeInTheDocument();
   });
 
+  it('keeps the run result of a moved file when only the selected files are shown', async () => {
+    const user = userEvent.setup();
+    const { jobLookupRequests, lookupRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_tracks', directory: 'Inbox', updated: 2 })],
+      items: {
+        'job-1': [
+          makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' }),
+          makeItem(2, { status: 'updated', reason: null, missing: [], path: 'Inbox/b.flac', actual_path: 'Archive/Artist B/b.flac' }),
+        ],
+      },
+    });
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
+    await user.type(screen.getByRole('searchbox', { name: 'Search job files' }), 'b.flac');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View a.flac' })).not.toBeInTheDocument());
+    await user.click(screen.getByRole('checkbox', { name: /Selected only/ }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View b.flac' })).not.toBeInTheDocument());
+    const row = (await screen.findByRole('button', { name: 'View a.flac' })).closest('[data-variant]') as HTMLElement;
+    expect(within(row).getByText('Old folder')).toBeInTheDocument();
+    expect(within(row).getByText('/Inbox')).toBeInTheDocument();
+    expect(within(row).getByText('Moved')).toBeInTheDocument();
+    expect(jobLookupRequests).toHaveLength(1);
+    expect(jobLookupRequests[0]?.jobId).toBe('job-1');
+    expect(lookupRequests).toHaveLength(0);
+
+    await user.click(within(row).getByRole('button', { name: 'View a.flac' }));
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('file')).toBe('row-0'));
+    expect((await screen.findAllByText('This run')).length).toBeGreaterThan(0);
+
+    await user.click(within(row).getByRole('checkbox', { name: 'Select a.flac' }));
+    expect(await screen.findByText('None of the selected files are listed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View a.flac' })).not.toBeInTheDocument();
+  });
+
   it('labels unknown reasons generically and copies the recorded path when the file has no current location', async () => {
     const user = userEvent.setup();
     stubClipboard();

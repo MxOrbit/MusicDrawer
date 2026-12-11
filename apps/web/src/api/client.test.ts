@@ -97,6 +97,21 @@ describe('file listing and selection', () => {
     expect(new URL(fetchStub.mock.calls[0]![0].url).pathname).toBe('/api/library/records');
   });
 
+  it('looks job rows up by ID in one request, however many IDs there are', async () => {
+    const api = createApi('http://localhost');
+    const controller = new AbortController();
+    const fetchStub = vi.fn<(request: Request) => Promise<Response>>(async () => jsonResponse([]));
+    vi.stubGlobal('fetch', fetchStub);
+
+    const ids = Array.from({ length: MAX_PAGE * 3 }, (_, index) => `file-${index}`);
+    await api.lookupJobFiles('job-1', ids, controller.signal);
+
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    const request = fetchStub.mock.calls[0]![0];
+    expect(new URL(request.url).pathname).toBe('/api/jobs/job-1/records');
+    expect(((await request.json()) as { ids: string[] }).ids).toEqual(ids);
+  });
+
   it('stops a long lookup when it is aborted', async () => {
     const api = createApi('http://localhost');
     const controller = new AbortController();

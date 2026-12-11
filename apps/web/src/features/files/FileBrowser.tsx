@@ -67,9 +67,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const listing = useListRows(source, query);
   const review = useSelectionReview(source, query, selection.ids);
   const selectedOnly = state.selectedOnly;
-  const selectedRows = useSelectedRows(selection.ids, selectedOnly && selection.ids.length > 0);
-
-  const rows = selectedOnly ? selectedRows.rows : listing.rows;
+  const hasSelection = selection.ids.length > 0;
+  const selectedRows = useSelectedRows(source, selection.ids, selectedOnly && hasSelection);
+  const activeQuery = selectedOnly ? selectedRows : listing;
+  const { rows, isError: failed, isPlaceholderData: stale } = activeQuery;
   const [selecting, setSelecting] = useState(false);
   // One line of feedback for the latest action. A new action replaces what the previous one said.
   const [message, setMessage] = useState('');
@@ -285,8 +286,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, disabled: busy, run: () => { selection.clear(); setMessage(''); update({ selectedOnly: false }); } },
   ];
 
-  const initialLoad = listing.isPending && !selectedOnly;
-  const emptyList = rows.length === 0 && !initialLoad && !listing.isError && !listing.isPlaceholderData;
+  const initialLoad = activeQuery.isPending && (!selectedOnly || hasSelection);
+  const emptyList = rows.length === 0 && !initialLoad && !failed && !stale;
   const active = job !== undefined && (job.status === 'queued' || job.status === 'running' || job.status === 'waiting_for_writes');
 
   return (
@@ -341,7 +342,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
         </div>
 
-        {listing.isError ? (
+        {failed ? (
           <Alert color="red" role="alert">
             <Group justify="space-between">
               <Text size="sm">{t('files.loadFailed')}</Text>
@@ -379,7 +380,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
               void copy([path]);
             }}
             ready={!initialLoad}
-            stale={listing.isPlaceholderData}
+            stale={stale}
             hasNextPage={selectedOnly ? false : (listing.hasNextPage ?? false)}
             isFetchingNextPage={listing.isFetchingNextPage}
             fetchNextPage={() => void listing.fetchNextPage()}

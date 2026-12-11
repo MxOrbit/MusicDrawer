@@ -58,15 +58,33 @@ export function selectionKey(ids: readonly string[]): string {
   return `${ids.length}:${(hash >>> 0).toString(16)}`;
 }
 
-/** The current records of the files the user selected, in path order. */
-export function useSelectedRows(ids: readonly string[], enabled: boolean) {
+/**
+ * The rows of the files the user selected, so a selection held across searches, outcomes and pages
+ * can be shown on its own. The console answers with current records in path order. A job answers
+ * with its own rows, in job order, so each keeps what this run recorded next to the current file.
+ */
+export function useSelectedRows(source: FileSource, ids: readonly string[], enabled: boolean) {
   const api = useApi();
+  const prefix = [...sourceKey(source), 'records'];
   const result = useQuery({
-    queryKey: [...libraryKeys.all, 'records', selectionKey(ids)],
+    queryKey: [...prefix, selectionKey(ids)],
     enabled,
-    queryFn: ({ signal }) => api.lookupFiles(ids, signal),
-    select: (records) =>
-      records.map(consoleRow).sort((left, right) => (left.current?.path ?? '').localeCompare(right.current?.path ?? '')),
+    queryFn: async ({ signal }): Promise<ListRow[]> => {
+      if (source.kind === 'job') {
+        return (await api.lookupJobFiles(source.jobId, ids, signal)).map(jobRow);
+      }
+      const records = await api.lookupFiles(ids, signal);
+      return records
+        .map(consoleRow)
+        .sort((left, right) => (left.current?.path ?? '').localeCompare(right.current?.path ?? ''));
+    },
+    // While a changed selection loads, rows of the same source stay on screen if they are still selected.
+    placeholderData: (previous, previousQuery) => {
+      const sameSource = previousQuery !== undefined && prefix.every((part, index) => previousQuery.queryKey[index] === part);
+      const stillSelected = new Set(ids);
+      const rows = enabled && sameSource ? previous?.filter((row) => row.fileId !== null && stillSelected.has(row.fileId)) : undefined;
+      return rows !== undefined && rows.length > 0 ? rows : undefined;
+    },
   });
   return { ...result, rows: result.data ?? [] };
 }
