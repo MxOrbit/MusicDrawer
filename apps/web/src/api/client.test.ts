@@ -45,12 +45,22 @@ describe('file listing and selection', () => {
     const rows = [makeJobFile(1)];
     const fetchStub = stubFetch(jsonResponse(rows));
     const q = '現場 & 50%_!';
-    const query = { q: `  ${q} `, conditions: [{ field: 'album', value: 'Blue Train' }, { field: 'track', value: '3' }] as const, reason: 'missing_tags', includeUnchanged: true };
+    const query = { q: `  ${q} `, conditions: [{ field: 'album', value: 'Blue Train' }, { field: 'track', value: '3' }] as const, reason: 'missing_tags', outcomes: ['failed', 'no_data'] as const };
 
     expect(await api.listJobFiles('job-1', query, 100, 100)).toEqual(rows);
     const request = fetchStub.mock.calls[0]?.[0] as Request;
     expect([request.method, new URL(request.url).pathname]).toEqual(['GET', '/api/jobs/job-1/items']);
-    expect(params(request)).toEqual({ q, album: 'Blue Train', track: '3', reason: 'missing_tags', include_unchanged: 'true', offset: '100', limit: '100' });
+    expect(params(request)).toEqual({ q, album: 'Blue Train', track: '3', reason: 'missing_tags', outcomes: 'failed,no_data', offset: '100', limit: '100' });
+  });
+
+  it('sends an empty outcome choice as an empty value and counts a job by outcome', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse([]));
+    await api.listJobFiles('job-1', { q: '', conditions: [], outcomes: [] }, 0, 100);
+    expect(params(fetchStub.mock.calls[0]?.[0] as Request)).toEqual({ outcomes: '', offset: '0', limit: '100' });
+    fetchStub.mockResolvedValue(jsonResponse([{ outcome: 'failed', count: 2 }]));
+    expect(await api.getJobOutcomes('job-1')).toEqual([{ outcome: 'failed', count: 2 }]);
+    expect(new URL((fetchStub.mock.calls[1]?.[0] as Request).url).pathname).toBe('/api/jobs/job-1/outcomes');
   });
 
   it('lists the files of a folder and leaves the folder out for a job list', async () => {
@@ -76,10 +86,10 @@ describe('file listing and selection', () => {
 
     const review = { total: 1, hidden: 1, unavailable: 1, unavailable_ids: ['file-9'], matching: 2 };
     fetchStub.mockResolvedValue(jsonResponse({ ids: [], review }));
-    expect(await api.selectJobFiles('job-1', { q: '', conditions: [], reason: 'missing_tags', includeUnchanged: true }, ['file-1', 'file-9'])).toEqual({ ids: [], review });
+    expect(await api.selectJobFiles('job-1', { q: '', conditions: [], reason: 'missing_tags', outcomes: ['no_data'] }, ['file-1', 'file-9'])).toEqual({ ids: [], review });
     const reviewed = fetchStub.mock.calls[1]?.[0] as Request;
     expect(new URL(reviewed.url).pathname).toBe('/api/jobs/job-1/selection');
-    expect(await reviewed.json()).toEqual({ reason: 'missing_tags', include_unchanged: true, selected_ids: ['file-1', 'file-9'] });
+    expect(await reviewed.json()).toEqual({ reason: 'missing_tags', outcomes: 'no_data', selected_ids: ['file-1', 'file-9'] });
   });
 
   it('looks files up by ID in pages of at most 500 and keeps the answers in order', async () => {

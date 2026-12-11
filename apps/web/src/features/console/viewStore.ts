@@ -1,13 +1,16 @@
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
 import { TAG_FILTER_FIELDS, type TagCondition } from '../../api/query';
+import { JOB_OUTCOMES, type OutcomeChoice } from '../jobs/outcomes';
 
 /** What a view remembers while the user visits another view. Selections hold file IDs. */
 export interface ViewState {
   directory: string;
   search: string;
   conditions: readonly TagCondition[];
-  /** The outcome filter of a job view. Empty selects the default outcome. */
-  outcome: string;
+  /** The result types a job view shows. Null shows every type except unchanged, `'all'` shows every type including ones that appear later. An empty list shows none. */
+  outcomes: OutcomeChoice;
+  /** A narrower reason of a job view. Empty applies no reason. */
+  reason: string;
   selected: readonly string[];
   selectedOnly: boolean;
   /** Only the console remembers whether its queue section is collapsed. Null follows queue activity. */
@@ -18,7 +21,8 @@ export const EMPTY_VIEW_STATE: ViewState = {
   directory: '',
   search: '',
   conditions: [],
-  outcome: '',
+  outcomes: null,
+  reason: '',
   selected: [],
   selectedOnly: false,
   queueCollapsed: null,
@@ -32,6 +36,11 @@ const SCROLL_SUFFIX = '.scroll';
 const WRITTEN_AT_SUFFIX = '.written';
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
+
+function parseOutcomes(stored: unknown): OutcomeChoice {
+  if (stored === 'all') return 'all';
+  return Array.isArray(stored) ? JOB_OUTCOMES.filter((outcome) => stored.includes(outcome)) : null;
+}
 
 function parseState(raw: string | null): ViewState {
   if (raw === null) {
@@ -52,7 +61,8 @@ function parseState(raw: string | null): ViewState {
               TAG_FILTER_FIELDS.includes(condition?.field) && typeof condition.value === 'string',
           )
         : [],
-      outcome: typeof stored.outcome === 'string' ? stored.outcome : '',
+      outcomes: parseOutcomes(stored.outcomes),
+      reason: typeof stored.reason === 'string' ? stored.reason : '',
       selected: Array.isArray(stored.selected)
         ? stored.selected.filter((id): id is string => typeof id === 'string')
         : [],

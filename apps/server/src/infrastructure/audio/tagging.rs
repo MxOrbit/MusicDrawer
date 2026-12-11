@@ -21,6 +21,8 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::{lrc_bytes, open_regular_file, read_with_identity, supported_types};
+use crate::application::diagnostics::error_message;
+use crate::domain::diagnostics::{FileErrorStage, JobFileDetails};
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
 use crate::domain::tagging::{SearchHints, TagField, TagValues, TaggingOptions, lyrics_have_body};
@@ -109,6 +111,8 @@ pub struct TagIntent {
     local_sidecar: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) inventory: Option<crate::domain::inventory::FileVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) details: Option<Box<JobFileDetails>>,
 }
 
 impl TagIntent {
@@ -132,6 +136,7 @@ impl TagIntent {
     }
 
     fn report(&self, mut item: JobItem) -> JobItem {
+        item.details.clone_from(&self.details);
         if let Some(report) = &self.report {
             report.apply(&mut item);
         }
@@ -246,6 +251,7 @@ fn result(
         updated_fields: Vec::new(),
         links: Vec::new(),
         media: Some(media),
+        details: None,
     })
 }
 
@@ -665,6 +671,7 @@ fn plan_inner(
         report,
         local_sidecar: sidecar_selected.then_some(sidecar),
         inventory: None,
+        details: None,
     }))
 }
 
@@ -955,14 +962,7 @@ fn advance_mode(
             return Err(TagBusy::Locked.into());
         }
         if matches!(intent.phase, Phase::Planned) && dir.ancestors == intent.ancestors {
-            return result(
-                root,
-                &intent.path,
-                &intent.source,
-                ItemStatus::Failed,
-                Some(failure_reason(&error.into())),
-            )
-            .map(Step::Done);
+            return write_failure(root, intent, error.into());
         }
         return Err(error.into());
     }
@@ -1008,7 +1008,8 @@ fn advance_mode(
             }
             anyhow::bail!("published tag output is not at the original path");
         }
-        let conflict = || Step::Done(JobItem::failed(intent.path.clone(), "tag_conflict"));
+        let conflict =
+            || Step::Done(intent.report(JobItem::failed(intent.path.clone(), "tag_conflict")));
         let finished = |id| {
             result(root, &intent.path, id, ItemStatus::Updated, None)
                 .map(|item| Step::Done(intent.report(item)))
@@ -1292,18 +1293,27 @@ fn advance_mode(
                 }
                 unlink_checked(&dir, &temp_name, &id)?;
             }
-            let reason = failure_reason(&error);
-            tracing::warn!(path=%intent.path,%error,reason,"tag preparation failed with original intact");
-            result(
-                root,
-                &intent.path,
-                &intent.source,
-                ItemStatus::Failed,
-                Some(reason),
-            )
-            .map(|item| Step::Done(intent.report(item)))
+            write_failure(root, intent, error)
         }
     }
+}
+
+fn write_failure(root: &Path, intent: &TagIntent, error: anyhow::Error) -> Result<Step> {
+    let reason = failure_reason(&error);
+    let message = error_message(&error);
+    tracing::warn!(path=%intent.path, %reason, error=%message, "tag preparation failed with original intact");
+    let item = result(
+        root,
+        &intent.path,
+        &intent.source,
+        ItemStatus::Failed,
+        Some(reason),
+    )?;
+    Ok(Step::Done(
+        intent
+            .report(item)
+            .with_file_error(FileErrorStage::Write, message),
+    ))
 }
 
 fn failure_reason(error: &anyhow::Error) -> &'static str {

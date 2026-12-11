@@ -388,7 +388,7 @@ describe('starting a duplicate scan', () => {
       items: { 'job-1': items },
     });
 
-    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    await user.click(await screen.findByRole('button', { name: /^All results/ }));
     await user.click(await screen.findByRole('checkbox', { name: 'Select loaded files' }));
     const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
     const action = within(bar).queryByRole('button', { name: 'Find duplicates' });

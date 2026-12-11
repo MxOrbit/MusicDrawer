@@ -7,11 +7,12 @@ mod viewer;
 use crate::{
     application::{Application, queued},
     domain::{
+        diagnostics::JobFileDetails,
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicatePreview, DuplicateState,
         },
-        inventory::{FileFilter, JobFile},
+        inventory::{FileFilter, JobFile, JobOutcomeCount},
         jobs::{Job, JobKind, JobStatus, RenameOptions},
         media::Media,
         organization::{
@@ -446,6 +447,24 @@ async fn job_records(
     Ok(Json(files))
 }
 
+/// Read the recorded processing details for a file in this job.
+#[utoipa::path(get, path="/api/jobs/{id}/items/{row_id}/details", params(("id"=String, Path), ("row_id"=String, Path)), responses(
+    (status=200, body=JobFileDetails), (status=404, body=ErrorBody)))]
+async fn job_item_details(
+    State(app): State<Application>,
+    Path((id, row_id)): Path<(String, String)>,
+) -> Result<Json<JobFileDetails>, ApiError> {
+    lookup(&app, &id).await?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    let details = app
+        .store
+        .job_file_details(key, &id, &row_id)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_item_not_found"))?;
+    Ok(Json(details))
+}
+
 #[utoipa::path(post, path="/api/jobs/{id}/selection", params(("id"=String, Path)),
     request_body=library::SelectionRequest, responses(
     (status=200, body=library::SelectionSnapshot), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
@@ -457,6 +476,22 @@ async fn select_items(
     let Json(request) = request.map_err(library::selection_error)?;
     lookup(&app, &id).await?;
     library::select(&app, Some(&id), request).await
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/outcomes", params(("id"=String, Path)), responses(
+    (status=200, body=Vec<JobOutcomeCount>), (status=404, body=ErrorBody)))]
+async fn job_outcomes(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<JobOutcomeCount>>, ApiError> {
+    lookup(&app, &id).await?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    let counts = app
+        .store
+        .job_outcome_counts(key, &id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(counts))
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}/reason-counts", params(("id"=String, Path)), responses(
@@ -551,8 +586,10 @@ async fn resume(
         jobs,
         job,
         items,
+        job_item_details,
         job_records,
         select_items,
+        job_outcomes,
         reason_counts,
         events,
         duplicates::list,
@@ -636,8 +673,10 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
+        .route("/jobs/{id}/items/{row_id}/details", get(job_item_details))
         .route("/jobs/{id}/records", axum::routing::post(job_records))
         .route("/jobs/{id}/selection", axum::routing::post(select_items))
+        .route("/jobs/{id}/outcomes", get(job_outcomes))
         .route("/jobs/{id}/reason-counts", get(reason_counts))
         .route("/jobs/{id}/events", get(events))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "not_found") });

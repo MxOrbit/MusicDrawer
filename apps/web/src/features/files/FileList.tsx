@@ -1,6 +1,6 @@
 import { Button, Checkbox } from '@mantine/core';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JobKind } from '../../api/types';
 import { FileRow } from './FileRow';
@@ -11,6 +11,58 @@ import type { ListRow } from './model';
 const CONSOLE_ROW_HEIGHT = 52;
 const JOB_ROW_HEIGHT = 84;
 const PREFETCH_DISTANCE = 20;
+
+/**
+ * The sticky headers that span the list's width, such as the page header and the top bar of a narrow window.
+ * A sticky sidebar or inspector beside the list does not cover its width, so it is left out.
+ */
+function coveringHeaders(frame: HTMLElement): HTMLElement[] {
+  const frameBox = frame.getBoundingClientRect();
+  const headers: HTMLElement[] = [];
+  for (let node: HTMLElement | null = frame; node !== null; node = node.parentElement) {
+    for (let sibling = node.previousElementSibling; sibling !== null; sibling = sibling.previousElementSibling) {
+      if (!(sibling instanceof HTMLElement) || getComputedStyle(sibling).position !== 'sticky') continue;
+      const box = sibling.getBoundingClientRect();
+      if (box.left <= frameBox.left + 1 && box.right >= frameBox.right - 1) headers.push(sibling);
+    }
+  }
+  return headers;
+}
+
+/** Where a sticky header ends once it is pinned, which does not depend on the current scroll position. */
+function pinnedBottom(header: HTMLElement): number {
+  const top = Number.parseFloat(getComputedStyle(header).top);
+  return (Number.isFinite(top) ? top : 0) + header.getBoundingClientRect().height;
+}
+
+/** Pins the list header directly under the sticky page headers, however far they wrap. */
+function useStickyTop(frameRef: RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (frame === null) return undefined;
+    const observer = new ResizeObserver(update);
+    let observed: HTMLElement[] = [];
+
+    function update() {
+      if (frame === null) return;
+      const headers = coveringHeaders(frame);
+      const top = Math.floor(Math.max(0, ...headers.map(pinnedBottom)));
+      frame.style.setProperty('--file-list-sticky-top', `${top}px`);
+      if (headers.length !== observed.length || headers.some((header, index) => header !== observed[index])) {
+        observer.disconnect();
+        observed = headers;
+        for (const header of headers) observer.observe(header);
+      }
+    }
+
+    update();
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [frameRef]);
+}
 
 export interface FileListProps {
   variant: 'console' | 'job';
@@ -60,6 +112,8 @@ export function FileList({
 }: FileListProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  useStickyTop(frameRef);
   const restored = useRef(false);
 
   const virtualizer = useWindowVirtualizer({
@@ -224,7 +278,7 @@ export function FileList({
   const allLoadedSelected = selectableCount > 0 && selectedLoadedCount === selectableCount;
 
   return (
-    <div data-stale={stale || undefined} className={classes.frame}>
+    <div ref={frameRef} data-stale={stale || undefined} className={classes.frame}>
       <div className={classes.sticky}>
         {variant === 'job' ? (
           <div className={rowClasses.row} data-variant="job" data-groups role="group" aria-label={t('fileList.groupsLabel')}>

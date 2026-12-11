@@ -227,6 +227,7 @@ fn item(
         updated_fields: Vec::new(),
         links: Vec::new(),
         media: Some(media.clone()),
+        details: None,
     }
 }
 

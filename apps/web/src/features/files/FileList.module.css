@@ -26,7 +26,7 @@
 
 .sticky {
   position: sticky;
-  top: 4.25rem;
+  top: var(--file-list-sticky-top, 0px);
   z-index: 3;
   background: var(--md-surface);
 }

@@ -8,8 +8,8 @@ use super::{Pool, Store, enum_value, item_status_name};
 use crate::domain::{
     inventory::{
         FileAvailability, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
-        InventoryChange, InventoryInput, InventoryObservation, JobFile, ObservationChange, Publish,
-        SelectionReview,
+        InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
+        JobOutcomeCount, ObservationChange, Publish, SelectionReview,
     },
     jobs::{ItemStatus, Job, JobItem, TagSelection},
 };
@@ -110,6 +110,7 @@ where
             path: row.try_get("result_path")?,
             actual_path: row.try_get("actual_path")?,
             status: enum_value(row.try_get("status")?)?,
+            outcome: enum_value(row.try_get("outcome")?)?,
             reason: row.try_get("reason")?,
             missing: serde_json::from_str(row.try_get("missing")?)?,
             updated_fields: serde_json::from_str(row.try_get("updated_fields")?)?,
@@ -417,21 +418,43 @@ const RECORD_COLUMNS: &str =
     "f.id, f.path, f.revision, f.identity, f.version, f.availability, f.media";
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
-     i.status, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation";
+     i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation";
+
+// Project the same outcome for result rows, selections and counts without rewriting job history.
+macro_rules! job_outcome_scope {
+    ($query:ident, $root:expr, $job:expr) => {{
+        $query
+            .push(
+                " FROM (
+                    SELECT i.*, j.root_key,
+                        CASE
+                            WHEN j.kind = 'scan' AND i.observation IS NOT NULL THEN i.observation
+                            WHEN i.status IN ('failed', 'updated') THEN i.status
+                            WHEN i.reason = 'missing_tags' THEN 'missing_tags'
+                            WHEN j.kind = 'tag' AND i.reason IN ('tag_no_data', 'no_match')
+                                THEN 'no_data'
+                            WHEN j.kind = 'tag' AND i.status = 'unchanged' AND i.missing <> '[]' THEN 'no_data'
+                            ELSE i.status
+                        END AS outcome
+                    FROM job_items i JOIN jobs j ON j.id = i.job_id
+                    WHERE j.root_key = ",
+            )
+            .push_bind($root)
+            .push(" AND i.job_id = ")
+            .push_bind($job)
+            .push(") i");
+    }};
+}
 
 macro_rules! list_scope {
     ($query:ident, $root:expr, $job:expr, $filter:expr) => {{
         let filter = $filter;
         if let Some(job) = $job {
-            $query
-                .push(
-                    " FROM job_items i JOIN jobs j ON j.id = i.job_id
-                  LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = j.root_key
-                  WHERE j.root_key = ",
-                )
-                .push_bind($root)
-                .push(" AND i.job_id = ")
-                .push_bind(job);
+            job_outcome_scope!($query, $root, job);
+            $query.push(
+                " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
+                  WHERE TRUE",
+            );
             if let Some(reason) = filter.reason.as_deref() {
                 $query.push(" AND i.reason = ").push_bind(reason);
             }
@@ -445,12 +468,23 @@ macro_rules! list_scope {
                     .push(" AND i.observation = ")
                     .push_bind(change_name(change));
             }
-            if !filter.include_normal
+            if let Some(outcomes) = filter.outcomes.as_deref() {
+                if outcomes.is_empty() {
+                    $query.push(" AND FALSE");
+                } else {
+                    $query.push(" AND i.outcome IN (");
+                    let mut selected = $query.separated(", ");
+                    for outcome in outcomes {
+                        selected.push_bind(outcome.as_str());
+                    }
+                    selected.push_unseparated(")");
+                }
+            } else if !filter.include_normal
                 && filter.reason.is_none()
                 && filter.observation.is_none()
                 && filter.status.is_none()
             {
-                $query.push(" AND i.status <> 'unchanged'");
+                $query.push(" AND i.outcome <> 'unchanged'");
             }
         } else {
             $query
@@ -980,6 +1014,30 @@ impl Store {
             let rows = query.build().fetch_all(&mut *tx).await?;
             tx.commit().await?;
             rows.iter().map(decode_job_file).collect()
+        })
+    }
+
+    pub async fn job_outcome_counts(
+        &self,
+        root: &str,
+        job_id: &str,
+    ) -> Result<Vec<JobOutcomeCount>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut query = QueryBuilder::new("SELECT i.outcome, COUNT(*)");
+            job_outcome_scope!(query, root, job_id);
+            query.push(" GROUP BY i.outcome ORDER BY i.outcome");
+            let counts: Vec<(String, i64)> = query.build_query_as().fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            counts
+                .into_iter()
+                .map(|(outcome, count)| {
+                    Ok(JobOutcomeCount {
+                        outcome: enum_value::<JobOutcome>(&outcome)?,
+                        count,
+                    })
+                })
+                .collect()
         })
     }
 

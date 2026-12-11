@@ -1,3 +1,4 @@
+use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
 use crate::domain::organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions};
 use crate::domain::tagging::{TagField, TaggingOptions};
@@ -140,6 +141,8 @@ pub struct JobItem {
     #[serde(default)]
     pub links: Vec<String>,
     pub media: Option<Media>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<JobFileDetails>>,
 }
 
 impl JobItem {
@@ -153,6 +156,15 @@ impl JobItem {
             updated_fields: Vec::new(),
             links: Vec::new(),
             media: None,
+            details: None,
         }
+    }
+
+    pub fn with_file_error(mut self, stage: FileErrorStage, message: String) -> Self {
+        self.details
+            .get_or_insert_with(Box::default)
+            .file_errors
+            .push(FileError { stage, message });
+        self
     }
 }

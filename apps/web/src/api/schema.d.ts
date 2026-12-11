@@ -165,6 +165,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/items/{row_id}/details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the recorded processing details for a file in this job. */
+        get: operations["job_item_details"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/outcomes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["job_outcomes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/reason-counts": {
         parameters: {
             query?: never;
@@ -611,6 +644,8 @@ export interface components {
             observation?: null | components["schemas"]["InventoryChange"];
             /** Format: int32 */
             offset?: number | null;
+            /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+            outcomes?: string | null;
             /** @description Case-insensitive substring of the filename or path. */
             q?: string | null;
             /** @description Restrict job results by the reason recorded during the run. */
@@ -723,6 +758,12 @@ export interface components {
         };
         /** @enum {string} */
         FileAvailability: "available" | "unreadable" | "removed" | "replaced";
+        FileError: {
+            message: string;
+            stage: components["schemas"]["FileErrorStage"];
+        };
+        /** @enum {string} */
+        FileErrorStage: "read" | "write";
         FileRecord: {
             availability: components["schemas"]["FileAvailability"];
             id: string;
@@ -736,6 +777,7 @@ export interface components {
             links: string[];
             missing: string[];
             observation?: null | components["schemas"]["InventoryChange"];
+            outcome: components["schemas"]["JobOutcome"];
             path: string;
             reason?: string | null;
             replaced_file_id?: string | null;
@@ -807,12 +849,23 @@ export interface components {
             id: string;
             result: components["schemas"]["FileResult"];
         };
+        JobFileDetails: {
+            file_errors: components["schemas"]["FileError"][];
+            sources: components["schemas"]["SourceLookup"][];
+        };
         /** @enum {string} */
         JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
             trigger: components["schemas"]["Trigger"];
+        };
+        /** @enum {string} */
+        JobOutcome: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable" | "skipped" | "failed" | "no_data" | "missing_tags";
+        JobOutcomeCount: {
+            /** Format: int64 */
+            count: number;
+            outcome: components["schemas"]["JobOutcome"];
         };
         JobSelection: {
             ids: string[];
@@ -856,6 +909,12 @@ export interface components {
         JobStatus: "waiting_for_writes" | "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
         /** @enum {string} */
         JobTrigger: "manual" | "automatic" | "watch";
+        LookupError: {
+            field?: null | components["schemas"]["TagField"];
+            message: string;
+        };
+        /** @enum {string} */
+        LookupOutcome: "found" | "no_data" | "no_match" | "failed" | "not_queried";
         /** @enum {string} */
         MatchLevel: "all" | "strict" | "weak";
         /** @enum {string} */
@@ -1092,6 +1151,13 @@ export interface components {
              * @default 10
              */
             watch_quiet_seconds: number;
+        };
+        SourceLookup: {
+            catalog: components["schemas"]["Catalog"];
+            errors: components["schemas"]["LookupError"][];
+            fields: components["schemas"]["TagField"][];
+            outcome: components["schemas"]["LookupOutcome"];
+            reason?: string | null;
         };
         SourceRule: {
             action: components["schemas"]["SourceAction"];
@@ -1652,6 +1718,8 @@ export interface operations {
                 status?: components["schemas"]["ItemStatus"];
                 /** @description Restrict library-scan results by their observed change. */
                 observation?: components["schemas"]["InventoryChange"];
+                /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+                outcomes?: string;
                 /** @description Include normally hidden no-op job results. */
                 include_unchanged?: boolean;
                 offset?: number;
@@ -1679,6 +1747,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    job_item_details: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobFileDetails"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    job_outcomes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOutcomeCount"][];
                 };
             };
             404: {
@@ -1910,6 +2037,8 @@ export interface operations {
                 status?: components["schemas"]["ItemStatus"];
                 /** @description Restrict library-scan results by their observed change. */
                 observation?: components["schemas"]["InventoryChange"];
+                /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+                outcomes?: string;
                 /** @description Include normally hidden no-op job results. */
                 include_unchanged?: boolean;
                 offset?: number;

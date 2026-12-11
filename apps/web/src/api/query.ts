@@ -17,11 +17,10 @@ export interface ListQuery {
   directory?: string;
   q: string;
   conditions: readonly TagCondition[];
-  /** Job results only. */
+  /** Job results only. A narrower reason that applies on top of the outcomes. */
   reason?: string;
-  status?: Schemas['ItemStatus'];
-  observation?: Schemas['InventoryChange'];
-  includeUnchanged?: boolean;
+  /** Job results only. An empty list matches no result. Left out, the server hides unchanged results. */
+  outcomes?: readonly Schemas['JobOutcome'][];
 }
 
 /** The named query fields shared by listing and selection. Unset values are omitted. */
@@ -40,8 +39,6 @@ export function queryFields(query: ListQuery): QueryFields {
     }
   }
   if (query.reason !== undefined) fields.reason = query.reason;
-  if (query.status !== undefined) fields.status = query.status;
-  if (query.observation !== undefined) fields.observation = query.observation;
-  if (query.includeUnchanged) fields.include_unchanged = true;
+  if (query.outcomes !== undefined) fields.outcomes = query.outcomes.join(',');
   return fields;
 }

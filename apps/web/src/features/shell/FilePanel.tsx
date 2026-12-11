@@ -6,9 +6,10 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import type { ViewerFile } from '../../api/client';
 import { ApiError } from '../../api/errors';
-import type { JobKind } from '../../api/types';
+import type { FileResult, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { RunZone } from '../files/FileRow';
+import { FileDiagnostics } from '../jobs/FileDiagnostics';
 import { rowPath, rowState, type ListRow } from '../files/model';
 import { splitFilePath } from '../library/paths';
 import { PlayerControls } from '../player/PlayerControls';
@@ -49,8 +50,18 @@ function CopyPath({ path }: { path: string }) {
   );
 }
 
+/** What this run recorded and why, ahead of anything about the file itself, so a failure to open the file hides neither. */
+function RunBlock({ jobId, row, result, jobKind }: { jobId?: string; row: ListRow; result: FileResult; jobKind: JobKind | null }) {
+  return (
+    <Stack gap="sm">
+      <RunZone result={result} kind={jobKind ?? 'scan'} block />
+      {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} kind={jobKind ?? 'scan'} />}
+    </Stack>
+  );
+}
+
 /** A run record keeps what the job saw. It offers nothing that needs the file itself. */
-export function RecordPanel({ row, jobKind, onClose }: { row: ListRow; jobKind: JobKind | null; onClose: () => void }) {
+export function RecordPanel({ jobId, row, jobKind, onClose }: { jobId?: string; row: ListRow; jobKind: JobKind | null; onClose: () => void }) {
   const { t } = useTranslation();
   const path = rowPath(row);
   const state = rowState(row);
@@ -58,7 +69,7 @@ export function RecordPanel({ row, jobKind, onClose }: { row: ListRow; jobKind: 
     <div className={classes.content}>
       <div className={classes.body}>
         <Stack gap="md">
-          {row.result !== null ? <RunZone result={row.result} kind={jobKind ?? 'scan'} block /> : null}
+          {row.result !== null ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} /> : null}
           <Group gap="xs">
             <IconFileOff size={18} aria-hidden />
             <Text fw={600} dir="auto">{splitFilePath(path).name}</Text>
@@ -79,6 +90,8 @@ export function RecordPanel({ row, jobKind, onClose }: { row: ListRow; jobKind: 
 
 interface FilePanelProps {
   fileId: string;
+  /** The job whose results the row belongs to. Without it the panel has no run to explain. */
+  jobId?: string;
   row?: ListRow;
   jobKind: JobKind | null;
   /** The editor form for this file, rendered below the file's details. */
@@ -86,7 +99,7 @@ interface FilePanelProps {
 }
 
 /** Cover, playback and path of one file, then this run's result and the tag form. */
-export function FilePanel({ fileId, row, jobKind, editor }: FilePanelProps) {
+export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProps) {
   const { t } = useTranslation();
   const api = useApi();
   const query = useQuery({
@@ -104,6 +117,7 @@ export function FilePanel({ fileId, row, jobKind, editor }: FilePanelProps) {
     <div className={classes.content}>
       <div className={classes.body}>
         <Stack gap="lg">
+          {row?.result ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} /> : null}
           {query.isPending ? (
             <Group justify="center" p="md" role="status" aria-label={t('viewer.loading')}><Loader size="sm" /></Group>
           ) : query.isError ? (
@@ -112,7 +126,6 @@ export function FilePanel({ fileId, row, jobKind, editor }: FilePanelProps) {
             <FileHeader file={query.data} unreadable={row?.current?.availability === 'unreadable'} />
           )}
           {scanPath === null ? null : <ScanFileControl path={scanPath} context={jobKind === null ? 'library' : 'job'} />}
-          {row?.result ? <RunZone result={row.result} kind={jobKind ?? 'scan'} block /> : null}
           {editor}
         </Stack>
       </div>

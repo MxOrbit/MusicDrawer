@@ -1,6 +1,6 @@
 .row {
   display: grid;
-  grid-template-columns: 2rem minmax(0, 1.7fr) minmax(0, 1.1fr) 4rem auto;
+  grid-template-columns: 2rem minmax(0, 1.7fr) minmax(0, 1.1fr) 4rem 3rem;
   gap: 2px var(--mantine-spacing-md);
   align-items: start;
   padding: 7px var(--mantine-spacing-xs);
@@ -9,7 +9,7 @@
 }
 
 .row[data-variant='job'] {
-  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1fr) 4rem auto minmax(0, 1.4fr);
+  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1fr) 4rem 3rem minmax(0, 1.4fr);
   align-items: stretch;
 }
 
@@ -23,12 +23,16 @@
 }
 
 .row[data-tombstone] {
-  grid-template-columns: 2rem minmax(0, 1fr) auto;
   color: var(--md-tombstone-ink);
 }
 
-.row[data-tombstone][data-variant='job'] {
-  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1.4fr);
+/* A removed file keeps the grid of the other rows, so its This run column lines up with them. */
+.row[data-tombstone] > .main {
+  grid-column: 2 / -1;
+}
+
+.row[data-tombstone][data-variant='job'] > .main {
+  grid-column: 2 / 6;
 }
 
 .row[data-header] {
@@ -141,13 +145,20 @@ button.name:focus-visible {
   text-align: end;
 }
 
+.unreadable {
+  color: light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-4));
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .flags {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: flex-end;
   gap: 4px;
-  min-width: 1.5rem;
+  min-width: 0;
   color: var(--md-ink-muted);
 }
 
@@ -227,6 +238,12 @@ button.name:focus-visible {
   line-height: 1.5;
 }
 
+/* Missing data is a plain fact in the no-data outcome, so its chips carry no warning color. */
+.run[data-outcome='no_data'] .field {
+  background: var(--md-hover);
+  color: var(--md-ink-muted);
+}
+
 @container main (max-width: 40rem) {
   .row[data-header] {
     display: none;
@@ -240,6 +257,11 @@ button.name:focus-visible {
   .row[data-tombstone],
   .row[data-tombstone][data-variant='job'] {
     grid-template-columns: 2rem minmax(0, 1fr);
+  }
+
+  .row[data-tombstone] > .main,
+  .row[data-tombstone][data-variant='job'] > .main {
+    grid-column: 2;
   }
 
   .meta,
@@ -351,9 +373,4 @@ button.name:focus-visible {
   .groupRun {
     display: none;
   }
-}
-
-/* The header reserves the width of the badge column, so its labels line up with the rows. */
-.row[data-header] > :nth-child(5) {
-  min-width: 1.5rem;
 }

@@ -20,6 +20,8 @@ import type {
   FileScanResult,
   Job,
   JobFile,
+  JobFileDetails,
+  JobOutcomeCount,
   ReasonCounts,
   RefinementPreview,
   RefinementRequest,
@@ -225,6 +227,13 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       );
     },
 
+    /** Why one result of a job came out as it did. The row is the `id` of the job file. */
+    async getJobFileDetails(jobId: string, rowId: string, signal?: AbortSignal): Promise<JobFileDetails> {
+      return unwrap(
+        await client.GET('/api/jobs/{id}/items/{row_id}/details', { params: { path: { id: jobId, row_id: rowId } }, signal }),
+      );
+    },
+
     async selectJobFiles(jobId: string, query: ListQuery, selectedIds?: readonly string[], signal?: AbortSignal): Promise<SelectionResult> {
       const body = { ...queryFields(query), ...(selectedIds && { selected_ids: [...selectedIds] }) };
       const snapshot = unwrap(await client.POST('/api/jobs/{id}/selection', { params: { path: { id: jobId } }, body, signal }));
@@ -241,6 +250,11 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async resumeJob(id: string): Promise<Job> {
       return unwrap(await client.POST('/api/jobs/{id}/resume', { params: { path: { id } } }));
+    },
+
+    /** How many results of a job each outcome covers. Outcomes without a result are left out. */
+    async getJobOutcomes(id: string, signal?: AbortSignal): Promise<JobOutcomeCount[]> {
+      return unwrap(await client.GET('/api/jobs/{id}/outcomes', { params: { path: { id } }, signal }));
     },
 
     async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {

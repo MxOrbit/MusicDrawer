@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "Les empreintes audio sont indisponibles sur ce serveur",
     "fingerprint_unavailable_for_file": "Aucune empreinte audio pour ce fichier",
     "duplicate_link_skipped": "Lien ignoré",
-    "unknown": "Autre motif ({{code}})"
+    "unknown": "Autre motif ({{code}})",
+    "tags_already_complete": "Les tags sélectionnés sont déjà complets",
+    "fields_filled_by_previous_sources": "Les sources précédentes ont rempli les champs sélectionnés",
+    "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -794,8 +797,8 @@
     "openRecord": "Afficher ce que la tâche a enregistré pour {{name}}",
     "replaced": "Remplacé",
     "deleted": "Supprimé",
-    "cantRead": "Illisible pour l’instant",
-    "cantReadHint": "Les tags affichés proviennent de la dernière lecture réussie.",
+    "cantRead": "Ouverture impossible pour l’instant · tags de la dernière lecture",
+    "cantReadHint": "Ce fichier est illisible pour le moment. Le titre, l’artiste et l’album affichés viennent de la dernière lecture.",
     "matching_one": "{{count, number}} fichier",
     "matching_many": "{{count, number}} fichiers",
     "matching_other": "{{count, number}} fichiers",
@@ -852,13 +855,13 @@
     "refine": "Modifier les tags"
   },
   "outcome": {
-    "changes": "Changements et problèmes {{formatted}}",
-    "missingData": "Données manquantes {{formatted}}",
     "all": "Tous les résultats {{formatted}}",
-    "byChange": "Filtrer par changement",
     "byReason": "Filtrer par motif",
-    "missingDataNoCount": "Données manquantes",
-    "wholeJob": "Les nombres portent sur toute la tâche, pas sur la recherche ou les filtres de tags actuels."
+    "wholeJob": "Les nombres portent sur toute la tâche, pas sur la recherche ou les filtres de tags actuels.",
+    "noData": "Aucune donnée",
+    "noneSelectedHint": "Aucun type de résultat n’est sélectionné, donc aucun résultat n’est affiché.",
+    "showAll": "Afficher tous les résultats",
+    "reset": "Rétablir par défaut"
   },
   "observation": {
     "discovered": "Nouveau",
@@ -868,6 +871,26 @@
     "replaced": "Fichier remplacé",
     "unchanged": "Inchangé",
     "unreadable": "Illisible"
+  },
+  "diagnostics": {
+    "title": "Pourquoi ce résultat",
+    "loading": "Chargement des détails",
+    "loadFailed": "Impossible de charger les détails de ce résultat.",
+    "empty": "Aucun autre détail n’a été enregistré pour ce résultat.",
+    "fileErrors": "Erreurs du fichier",
+    "sources": "Sources",
+    "stage": {
+      "read": "Impossible de lire le fichier",
+      "write": "Impossible d’écrire le fichier"
+    },
+    "outcome": {
+      "found": "Données trouvées",
+      "no_data": "Aucune donnée",
+      "no_match": "Aucune correspondance",
+      "failed": "Échec",
+      "not_queried": "Non interrogée"
+    },
+    "fields": "Champs : {{fields}}"
   },
   "history": {
     "heading": "Historique des tâches",

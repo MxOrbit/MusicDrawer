@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
-    application::{Application, relocation::verified_read, root_key},
+    application::{Application, diagnostics::error_message, relocation::verified_read, root_key},
     domain::{
+        diagnostics::FileErrorStage,
         duplicates::matching::{self, Candidate},
         inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobStatus, TagSelection},
@@ -148,35 +149,49 @@ impl Application {
                 .await?;
             let before = self.store.inventory_path(&key, &path).await?;
             let mut result = if !discovered {
-                Err("discovery_failed")
+                Err(("discovery_failed", None))
             } else if explicit && resolved.is_none() {
-                Err("source_file_changed")
+                Err(("source_file_changed", None))
             } else {
                 let root = self.root.clone();
                 let name = path.clone();
-                track.stage(crate::application::telemetry::Stage::Read,spawn_blocking(move || {
-                    let read = || -> Result<_> {
-                        let actual = filesystem::observe_identity(&root, &name)?;
-                        if resolved.as_ref().is_some_and(|input| input.identity != actual.identity) {
-                            return Ok(Err("source_file_changed"));
-                        }
-                        let (scanned, observed) = verified_read(&root, &name, &actual.identity, || inspect(&root, &name, weak))?;
-                        if actual.identity != scanned.identity {
-                            return Ok(Err("source_file_changed"));
-                        }
-                        Ok(Ok((scanned, observed)))
-                    };
-                    read().unwrap_or_else(|error| {
-                        tracing::debug!(path=%name,%error,"could not inspect duplicate candidate");
-                        Err(if filesystem::is_symlink_entry(&root,&name) { "duplicate_link_skipped" } else { "read_failed" })
-                    })
-                })).await?
+                track
+                    .stage(
+                        crate::application::telemetry::Stage::Read,
+                        spawn_blocking(move || {
+                            let read = || -> Result<_> {
+                                let actual = filesystem::observe_identity(&root, &name)?;
+                                if resolved
+                                    .as_ref()
+                                    .is_some_and(|input| input.identity != actual.identity)
+                                {
+                                    return Ok(Err(("source_file_changed", None)));
+                                }
+                                let (scanned, observed) =
+                                    verified_read(&root, &name, &actual.identity, || {
+                                        inspect(&root, &name, weak)
+                                    })?;
+                                if actual.identity != scanned.identity {
+                                    return Ok(Err(("source_file_changed", None)));
+                                }
+                                Ok(Ok((scanned, observed)))
+                            };
+                            read().unwrap_or_else(|error| {
+                                if filesystem::is_symlink_entry(&root, &name) {
+                                    Err(("duplicate_link_skipped", None))
+                                } else {
+                                    Err(("read_failed", Some(error_message(&error))))
+                                }
+                            })
+                        }),
+                    )
+                    .await?
             };
             if job.origin.is_some()
                 && let Ok((scanned, _)) = &result
                 && self.current_claim(job, &original).await?.as_ref() != Some(&scanned.identity)
             {
-                result = Err("source_file_changed");
+                result = Err(("source_file_changed", None));
             }
             let mut file_id = None;
             if let Ok((scanned, observed)) = &mut result
@@ -197,7 +212,7 @@ impl Application {
                         scanned.candidate.file.file_id = id.clone();
                         file_id = id;
                     }
-                    Publish::Stale => result = Err("source_file_changed"),
+                    Publish::Stale => result = Err(("source_file_changed", None)),
                 }
             }
             let item = match result {
@@ -222,15 +237,22 @@ impl Application {
                         updated_fields: Vec::new(),
                         links: vec![],
                         media: Some(media),
+                        details: None,
                     }
                 }
-                Err(reason) => {
+                Err((reason, detail)) => {
+                    if let Some(detail) = &detail {
+                        tracing::warn!(job = %job.id, %path, %detail, "could not read duplicate candidate");
+                    }
                     let mut failed = JobItem::failed(path, reason);
                     if matches!(reason, "duplicate_link_skipped" | "source_file_changed") {
                         failed.status = ItemStatus::Skipped;
                         failed.actual_path.clear();
                     }
-                    failed
+                    match detail {
+                        Some(detail) => failed.with_file_error(FileErrorStage::Read, detail),
+                        None => failed,
+                    }
                 }
             };
             if item.reason.as_deref() == Some("read_failed") {

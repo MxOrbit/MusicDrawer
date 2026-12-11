@@ -724,6 +724,15 @@
             }
           },
           {
+            "name": "outcomes",
+            "in": "query",
+            "description": "Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "include_unchanged",
             "in": "query",
             "description": "Include normally hidden no-op job results.",
@@ -773,6 +782,94 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/items/{row_id}/details": {
+      "get": {
+        "tags": [],
+        "summary": "Read the recorded processing details for a file in this job.",
+        "operationId": "job_item_details",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobFileDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/outcomes": {
+      "get": {
+        "tags": [],
+        "operationId": "job_outcomes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobOutcomeCount"
+                  }
                 }
               }
             }
@@ -1172,6 +1269,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/InventoryChange"
+            }
+          },
+          {
+            "name": "outcomes",
+            "in": "query",
+            "description": "Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -2721,6 +2827,13 @@
             "format": "int32",
             "minimum": 0
           },
+          "outcomes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none."
+          },
           "q": {
             "type": [
               "string",
@@ -3232,6 +3345,28 @@
           "replaced"
         ]
       },
+      "FileError": {
+        "type": "object",
+        "required": [
+          "stage",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/FileErrorStage"
+          }
+        }
+      },
+      "FileErrorStage": {
+        "type": "string",
+        "enum": [
+          "read",
+          "write"
+        ]
+      },
       "FileRecord": {
         "type": "object",
         "required": [
@@ -3272,6 +3407,7 @@
           "path",
           "actual_path",
           "status",
+          "outcome",
           "missing",
           "updated_fields",
           "links"
@@ -3301,6 +3437,9 @@
                 "$ref": "#/components/schemas/InventoryChange"
               }
             ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/JobOutcome"
           },
           "path": {
             "type": "string"
@@ -3593,6 +3732,27 @@
           }
         }
       },
+      "JobFileDetails": {
+        "type": "object",
+        "required": [
+          "file_errors",
+          "sources"
+        ],
+        "properties": {
+          "file_errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileError"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceLookup"
+            }
+          }
+        }
+      },
       "JobKind": {
         "type": "string",
         "enum": [
@@ -3624,6 +3784,38 @@
           },
           "trigger": {
             "$ref": "#/components/schemas/Trigger"
+          }
+        }
+      },
+      "JobOutcome": {
+        "type": "string",
+        "enum": [
+          "discovered",
+          "updated",
+          "moved",
+          "removed",
+          "replaced",
+          "unchanged",
+          "unreadable",
+          "skipped",
+          "failed",
+          "no_data",
+          "missing_tags"
+        ]
+      },
+      "JobOutcomeCount": {
+        "type": "object",
+        "required": [
+          "outcome",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/JobOutcome"
           }
         }
       },
@@ -3796,6 +3988,37 @@
           "manual",
           "automatic",
           "watch"
+        ]
+      },
+      "LookupError": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "field": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TagField"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "LookupOutcome": {
+        "type": "string",
+        "enum": [
+          "found",
+          "no_data",
+          "no_match",
+          "failed",
+          "not_queried"
         ]
       },
       "MatchLevel": {
@@ -4689,6 +4912,41 @@
           }
         },
         "additionalProperties": false
+      },
+      "SourceLookup": {
+        "type": "object",
+        "required": [
+          "catalog",
+          "outcome",
+          "fields",
+          "errors"
+        ],
+        "properties": {
+          "catalog": {
+            "$ref": "#/components/schemas/Catalog"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LookupError"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagField"
+            }
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LookupOutcome"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "SourceRule": {
         "type": "object",

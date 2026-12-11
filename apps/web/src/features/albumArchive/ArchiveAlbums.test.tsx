@@ -128,7 +128,7 @@ describe('archive albums', () => {
       directories: { '': ['Shelf'] },
     });
 
-    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    await user.click(await screen.findByRole('button', { name: /^All results/ }));
     const boxes = await screen.findAllByRole('checkbox', { name: /^Select 0/ });
     await user.click(boxes[0]!);
     await user.click(boxes[1]!);
@@ -170,7 +170,7 @@ describe('archive albums', () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', { jobs: [archiveJob()], items: { 'job-1': archivedItems } });
 
-    await user.click(await screen.findByRole('radio', { name: /^All results/ }));
+    await user.click(await screen.findByRole('button', { name: /^All results/ }));
     expect(await screen.findByText('Moved 1')).toBeInTheDocument();
     expect(screen.getByText('Skipped 3')).toBeInTheDocument();
     expect(await screen.findByText('Shelf/Artist/Album One/CD1/01.flac')).toBeInTheDocument();

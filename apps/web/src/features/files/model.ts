@@ -1,6 +1,7 @@
 import type { ListQuery } from '../../api/query';
-import type { FileRecord, FileResult, ItemStatus, JobFile } from '../../api/types';
+import type { FileRecord, FileResult, JobFile } from '../../api/types';
 import type { ViewState } from '../console/viewStore';
+import { resolveOutcomes } from '../jobs/outcomes';
 
 /** One row of the shared list. The console shows current files only, a job adds the result of its run. */
 export interface ListRow {
@@ -46,36 +47,19 @@ export function rowPath(row: ListRow): string {
   return row.result?.actual_path || row.result?.path || row.current?.path || '';
 }
 
-/**
- * The outcome control of a job. A chip is a status, `missing_tags` or the normal results that are
- * hidden by default. `reason:` and `change:` values come from the secondary select.
- */
-export const OUTCOME_ALL = 'all';
-const REASON_PREFIX = 'reason:';
-const CHANGE_PREFIX = 'change:';
-
-export const reasonOutcome = (code: string) => `${REASON_PREFIX}${code}`;
-export const changeOutcome = (change: string) => `${CHANGE_PREFIX}${change}`;
-
-export function outcomeQuery(outcome: string): Pick<ListQuery, 'reason' | 'status' | 'observation' | 'includeUnchanged'> {
-  if (outcome === '') return {};
-  if (outcome === OUTCOME_ALL) return { includeUnchanged: true };
-  if (outcome === 'missing_tags') return { reason: 'missing_tags', includeUnchanged: true };
-  if (outcome.startsWith(REASON_PREFIX)) return { reason: outcome.slice(REASON_PREFIX.length), includeUnchanged: true };
-  if (outcome.startsWith(CHANGE_PREFIX)) {
-    return { observation: outcome.slice(CHANGE_PREFIX.length) as ListQuery['observation'], includeUnchanged: true };
-  }
-  return { status: outcome as ItemStatus, includeUnchanged: true };
-}
-
-export function listQuery(state: Pick<ViewState, 'search' | 'conditions' | 'outcome'>, directory?: string): ListQuery {
+export function listQuery(state: Pick<ViewState, 'search' | 'conditions'>, directory?: string): ListQuery {
   return {
     ...(directory === undefined ? {} : { directory }),
     q: state.search,
     conditions: state.conditions,
-    ...outcomeQuery(state.outcome),
   };
 }
 
-/** The change types a library scan reports per file. */
-export const SCAN_CHANGES = ['discovered', 'updated', 'moved', 'removed', 'replaced', 'unreadable', 'unchanged'] as const;
+/** What a job's list, selection and counts ask for. The chosen result types always go along, even when none is chosen. */
+export function jobListQuery(state: Pick<ViewState, 'search' | 'conditions' | 'outcomes' | 'reason'>): ListQuery {
+  return {
+    ...listQuery(state),
+    outcomes: resolveOutcomes(state.outcomes),
+    ...(state.reason === '' ? {} : { reason: state.reason }),
+  };
+}

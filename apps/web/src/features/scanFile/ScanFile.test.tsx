@@ -172,7 +172,7 @@ describe('scanning one file from its details', () => {
 
     window.history.back();
     await waitFor(() => expect(window.location.pathname).toBe('/jobs/job-1'));
-    expect(screen.getByRole('checkbox', { name: 'Select a.flac' })).toBeChecked();
+    expect(await screen.findByRole('checkbox', { name: 'Select a.flac' })).toBeChecked();
   });
 
   it('claims no record for an unreadable result or a replacement that could not be read', async () => {

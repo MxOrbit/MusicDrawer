@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "Sidik jari audio tidak tersedia di server ini",
     "fingerprint_unavailable_for_file": "File ini tidak memiliki sidik jari audio",
     "duplicate_link_skipped": "Tautan dilewati",
-    "unknown": "Alasan lain ({{code}})"
+    "unknown": "Alasan lain ({{code}})",
+    "tags_already_complete": "Tag yang dipilih sudah lengkap",
+    "fields_filled_by_previous_sources": "Sumber sebelumnya sudah mengisi kolom yang dipilih",
+    "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -777,8 +780,8 @@
     "openRecord": "Tampilkan catatan tugas untuk {{name}}",
     "replaced": "Diganti",
     "deleted": "Dihapus",
-    "cantRead": "Tidak bisa dibaca sekarang",
-    "cantReadHint": "Tag yang ditampilkan berasal dari pembacaan terakhir yang berhasil.",
+    "cantRead": "Tidak bisa dibuka sekarang · tag dari pembacaan terakhir",
+    "cantReadHint": "Saat ini file ini tidak bisa dibaca. Judul, artis, dan album yang ditampilkan berasal dari pembacaan terakhir.",
     "matching_other": "{{count, number}} file",
     "updatingLive": "Diperbarui saat file diproses",
     "noSelected": "Tidak ada file terpilih yang tercantum.",
@@ -828,13 +831,13 @@
     "refine": "Edit tag"
   },
   "outcome": {
-    "changes": "Perubahan & masalah {{formatted}}",
-    "missingData": "Data kurang {{formatted}}",
     "all": "Semua hasil {{formatted}}",
-    "byChange": "Filter menurut perubahan",
     "byReason": "Filter menurut alasan",
-    "missingDataNoCount": "Data kurang",
-    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini."
+    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini.",
+    "noData": "Tanpa data",
+    "noneSelectedHint": "Tidak ada jenis hasil yang dipilih, jadi tidak ada hasil yang ditampilkan.",
+    "showAll": "Tampilkan semua hasil",
+    "reset": "Kembalikan ke default"
   },
   "observation": {
     "discovered": "Baru",
@@ -844,6 +847,26 @@
     "replaced": "File diganti",
     "unchanged": "Tidak berubah",
     "unreadable": "Tidak bisa dibaca"
+  },
+  "diagnostics": {
+    "title": "Mengapa hasil ini",
+    "loading": "Memuat detail",
+    "loadFailed": "Detail hasil ini tidak dapat dimuat.",
+    "empty": "Tidak ada detail lain yang dicatat untuk hasil ini.",
+    "fileErrors": "Kesalahan file",
+    "sources": "Sumber",
+    "stage": {
+      "read": "File tidak dapat dibaca",
+      "write": "File tidak dapat ditulis"
+    },
+    "outcome": {
+      "found": "Data ditemukan",
+      "no_data": "Tanpa data",
+      "no_match": "Tidak cocok",
+      "failed": "Gagal",
+      "not_queried": "Tidak ditanya"
+    },
+    "fields": "Kolom: {{fields}}"
   },
   "history": {
     "heading": "Riwayat tugas",

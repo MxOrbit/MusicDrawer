@@ -41,7 +41,7 @@ test('finds duplicates, previews the permanent deletion and deletes the chosen c
 
   await page.getByRole('radiogroup', { name: text('inspector.duplicatesView') }).getByText(text('inspector.files'), { exact: true }).click();
   const scanned = fileBrowser(page).getByRole('listitem');
-  await showAllResults(page, request, jobId);
+  await showAllResults(page);
   const deletedReason = text('reasons.duplicate_deleted');
   await expect(scanned.filter({ hasText: deletedReason })).toHaveCount(2);
   for (const name of [first, second]) {

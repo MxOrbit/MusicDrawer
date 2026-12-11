@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "此服务器不支持音频指纹",
     "fingerprint_unavailable_for_file": "此文件没有可用的音频指纹",
     "duplicate_link_skipped": "已跳过链接",
-    "unknown": "其他原因（{{code}}）"
+    "unknown": "其他原因（{{code}}）",
+    "tags_already_complete": "所选标签已经齐全",
+    "fields_filled_by_previous_sources": "前面的来源已补齐所选字段",
+    "musicbrainz_fields_only": "剩余字段只能从 MusicBrainz 获取"
   },
   "errors": {
     "directory_unavailable": "此文件夹不可用。",
@@ -777,8 +780,8 @@
     "openRecord": "查看任务对 {{name}} 的记录",
     "replaced": "已替换",
     "deleted": "已删除",
-    "cantRead": "暂时无法读取",
-    "cantReadHint": "显示的是上次成功读取到的标签。",
+    "cantRead": "暂时打不开 · 标签来自上次读取",
+    "cantReadHint": "目前无法读取这个文件。这里显示的是上次读到的曲名、艺人和专辑。",
     "matching_other": "{{count, number}} 个文件",
     "updatingLive": "随文件处理实时更新",
     "noSelected": "列表中没有已选择的文件。",
@@ -828,13 +831,13 @@
     "refine": "编辑标签"
   },
   "outcome": {
-    "changes": "变更和问题 {{formatted}}",
-    "missingData": "缺少数据 {{formatted}}",
     "all": "全部结果 {{formatted}}",
-    "byChange": "按变更筛选",
     "byReason": "按原因筛选",
-    "missingDataNoCount": "缺少数据",
-    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。"
+    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。",
+    "noData": "无数据",
+    "noneSelectedHint": "未选择任何结果类型，因此不显示任何结果。",
+    "showAll": "显示全部结果",
+    "reset": "恢复默认"
   },
   "observation": {
     "discovered": "新增",
@@ -844,6 +847,26 @@
     "replaced": "文件已替换",
     "unchanged": "无变化",
     "unreadable": "无法读取"
+  },
+  "diagnostics": {
+    "title": "结果原因",
+    "loading": "正在加载详情",
+    "loadFailed": "无法加载此结果的详情。",
+    "empty": "此结果没有记录更多详情。",
+    "fileErrors": "文件错误",
+    "sources": "来源",
+    "stage": {
+      "read": "无法读取文件",
+      "write": "无法写入文件"
+    },
+    "outcome": {
+      "found": "找到数据",
+      "no_data": "无数据",
+      "no_match": "无匹配",
+      "failed": "失败",
+      "not_queried": "未查询"
+    },
+    "fields": "字段：{{fields}}"
   },
   "history": {
     "heading": "任务历史",

@@ -135,9 +135,29 @@ export function fileRow(page: Page, name: string): Locator {
   return fileBrowser(page).getByRole('listitem').filter({ hasText: name });
 }
 
-/** Picks an outcome chip of a job's results, such as "All results". */
-export async function chooseOutcome(page: Page, label: string) {
-  await page.getByRole('group', { name: text('fileList.thisRunGroup') }).getByText(label, { exact: true }).click();
+/** The result type checkboxes of a job's results. */
+function outcomeGroup(page: Page): Locator {
+  return page.getByRole('group', { name: text('fileList.thisRunGroup') });
+}
+
+/** The checkbox of one result type, found by its label. The accessible name ends with the count. */
+export function outcomeCheckbox(page: Page, label: string): Locator {
+  return outcomeGroup(page).getByRole('checkbox', { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s`) });
+}
+
+/** Shows only one result type, such as "No data", by clearing every other checked type. */
+export async function showOnlyOutcome(page: Page, label: string) {
+  const group = outcomeGroup(page);
+  const target = outcomeCheckbox(page, label);
+  const targetId = await target.getAttribute('id');
+  await expect(group.locator(`label[for="${targetId}"]`)).toBeVisible();
+  for (const checkbox of await group.getByRole('checkbox').all()) {
+    const id = await checkbox.getAttribute('id');
+    if ((await checkbox.isChecked()) !== (id === targetId)) {
+      await group.locator(`label[for="${id}"]`).click();
+    }
+  }
+  await expect(target).toBeChecked();
 }
 
 /** Reads the clipboard after a copy action and returns the copied paths. */
@@ -155,9 +175,9 @@ export async function expectReasonCounts(request: APIRequestContext, jobId: stri
   }
 }
 
-/** Switches a job's result list from "Changes & problems" to every processed file. */
-export async function showAllResults(page: Page, request: APIRequestContext, jobId: string) {
-  const job = await jobStatus(request, jobId);
-  const processed = job.updated + job.unchanged + job.skipped + job.failed;
-  await chooseOutcome(page, text('outcome.all', { count: processed, formatted: processed.toLocaleString('en') }));
+/** Shows every result type of a job, unchanged results included, with the "All results" button. */
+export async function showAllResults(page: Page) {
+  const all = page.getByRole('button', { name: text('outcome.all', { count: 0, formatted: '' }).trim() });
+  await all.click();
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
 }

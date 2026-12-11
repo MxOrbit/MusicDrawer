@@ -1,6 +1,7 @@
 mod activity;
 mod albums;
 mod archive_albums;
+pub(crate) mod diagnostics;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
 mod library_scan;
@@ -16,6 +17,7 @@ pub(crate) mod viewer;
 
 use crate::{
     domain::{
+        diagnostics::FileErrorStage,
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
@@ -345,13 +347,15 @@ impl Application {
         let (media, observed, result) = match result {
             Ok(result) => result,
             Err(error) => {
-                tracing::warn!(job = %job.id, %path, %error, "could not verify audio tags");
+                let detail = diagnostics::error_message(&error);
+                tracing::warn!(job = %job.id, %path, stage = "read", %detail, "could not verify audio tags");
                 return self
                     .record_unreadable_input(
                         &job.id,
                         &original,
                         expected,
-                        JobItem::failed(path, "read_failed"),
+                        JobItem::failed(path, "read_failed")
+                            .with_file_error(FileErrorStage::Read, detail),
                     )
                     .await;
             }
@@ -577,6 +581,7 @@ fn changed_input(path: String) -> JobItem {
         updated_fields: Vec::new(),
         links: Vec::new(),
         media: None,
+        details: None,
     }
 }
 

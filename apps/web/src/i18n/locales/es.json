@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "Las huellas acústicas no están disponibles en este servidor",
     "fingerprint_unavailable_for_file": "No hay huella acústica para este archivo",
     "duplicate_link_skipped": "Enlace omitido",
-    "unknown": "Otro motivo ({{code}})"
+    "unknown": "Otro motivo ({{code}})",
+    "tags_already_complete": "Las etiquetas seleccionadas ya están completas",
+    "fields_filled_by_previous_sources": "Las fuentes anteriores completaron los campos seleccionados",
+    "musicbrainz_fields_only": "Los campos restantes solo pueden venir de MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "La carpeta no está disponible.",
@@ -794,8 +797,8 @@
     "openRecord": "Mostrar lo que registró la tarea para {{name}}",
     "replaced": "Reemplazado",
     "deleted": "Eliminado",
-    "cantRead": "No se puede leer ahora",
-    "cantReadHint": "Las etiquetas mostradas son de la última lectura correcta.",
+    "cantRead": "No se puede abrir ahora · etiquetas de la última lectura",
+    "cantReadHint": "Ahora mismo no se puede leer este archivo. Se muestran el título, el artista y el álbum de la última lectura.",
     "matching_one": "{{count, number}} archivo",
     "matching_many": "{{count, number}} archivos",
     "matching_other": "{{count, number}} archivos",
@@ -852,13 +855,13 @@
     "refine": "Editar etiquetas"
   },
   "outcome": {
-    "changes": "Cambios y problemas {{formatted}}",
-    "missingData": "Faltan datos {{formatted}}",
     "all": "Todos los resultados {{formatted}}",
-    "byChange": "Filtrar por cambio",
     "byReason": "Filtrar por motivo",
-    "missingDataNoCount": "Faltan datos",
-    "wholeJob": "Los recuentos son de toda la tarea, no de la búsqueda ni de los filtros de etiquetas actuales."
+    "wholeJob": "Los recuentos son de toda la tarea, no de la búsqueda ni de los filtros de etiquetas actuales.",
+    "noData": "Sin datos",
+    "noneSelectedHint": "No hay ningún tipo de resultado seleccionado, así que no se muestra ningún resultado.",
+    "showAll": "Mostrar todos los resultados",
+    "reset": "Restablecer valores predeterminados"
   },
   "observation": {
     "discovered": "Nuevo",
@@ -868,6 +871,26 @@
     "replaced": "Archivo reemplazado",
     "unchanged": "Sin cambios",
     "unreadable": "No se puede leer"
+  },
+  "diagnostics": {
+    "title": "Por qué este resultado",
+    "loading": "Cargando detalles",
+    "loadFailed": "No se pudieron cargar los detalles de este resultado.",
+    "empty": "No se registraron más detalles de este resultado.",
+    "fileErrors": "Errores del archivo",
+    "sources": "Fuentes",
+    "stage": {
+      "read": "No se pudo leer el archivo",
+      "write": "No se pudo escribir el archivo"
+    },
+    "outcome": {
+      "found": "Datos encontrados",
+      "no_data": "Sin datos",
+      "no_match": "Sin coincidencia",
+      "failed": "Fallido",
+      "not_queried": "No consultada"
+    },
+    "fields": "Campos: {{fields}}"
   },
   "history": {
     "heading": "Historial de tareas",

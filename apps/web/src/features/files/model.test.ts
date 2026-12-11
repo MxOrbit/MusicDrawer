@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FileRecord, FileResult, JobFile } from '../../api/types';
-import { consoleRow, isSelectable, isTombstone, jobRow, listQuery, outcomeQuery, rowPath, rowState, OUTCOME_ALL, changeOutcome, reasonOutcome } from './model';
+import { JOB_OUTCOMES } from '../jobs/outcomes';
+import { consoleRow, isSelectable, isTombstone, jobListQuery, jobRow, listQuery, rowPath, rowState } from './model';
 
 const record = (overrides: Partial<FileRecord> = {}): FileRecord => ({
   id: 'file-1',
@@ -15,6 +16,7 @@ const result = (overrides: Partial<FileResult> = {}): FileResult => ({
   path: 'Inbox/Blue.flac',
   actual_path: 'Jazz/Blue.flac',
   status: 'updated',
+  outcome: 'updated',
   reason: null,
   missing: [],
   updated_fields: [],
@@ -59,23 +61,26 @@ describe('list rows', () => {
 });
 
 describe('outcome filter', () => {
-  it('hides normal results by default and shows them for every explicit choice', () => {
-    expect(outcomeQuery('')).toEqual({});
-    expect(outcomeQuery(OUTCOME_ALL)).toEqual({ includeUnchanged: true });
-    expect(outcomeQuery('failed')).toEqual({ status: 'failed', includeUnchanged: true });
-    expect(outcomeQuery('missing_tags')).toEqual({ reason: 'missing_tags', includeUnchanged: true });
-    expect(outcomeQuery(reasonOutcome('no_match'))).toEqual({ reason: 'no_match', includeUnchanged: true });
-    expect(outcomeQuery(changeOutcome('moved'))).toEqual({ observation: 'moved', includeUnchanged: true });
+  it('shows every type except unchanged by default and sends the chosen types explicitly', () => {
+    const base = { search: '', conditions: [] };
+    expect(jobListQuery({ ...base, outcomes: null, reason: '' }).outcomes).toEqual([
+      'discovered', 'updated', 'moved', 'removed', 'replaced', 'unreadable', 'skipped', 'failed', 'no_data', 'missing_tags',
+    ]);
+    expect(jobListQuery({ ...base, outcomes: 'all', reason: '' }).outcomes).toEqual(JOB_OUTCOMES);
+    expect(jobListQuery({ ...base, outcomes: ['failed'], reason: 'no_match' })).toMatchObject({ outcomes: ['failed'], reason: 'no_match' });
+    expect(jobListQuery({ ...base, outcomes: [], reason: '' }).outcomes).toEqual([]);
   });
 
   it('feeds the same query to the list, the selection and the count', () => {
-    const query = listQuery({ search: 'blue', conditions: [{ field: 'album', value: 'Kind of Blue' }], outcome: 'failed' }, 'Jazz');
-    expect(query).toEqual({
-      directory: 'Jazz',
+    const state = { search: 'blue', conditions: [{ field: 'album', value: 'Kind of Blue' }] as const, outcomes: ['failed'] as const, reason: '' };
+    expect(jobListQuery({ ...state, conditions: [...state.conditions], outcomes: [...state.outcomes] })).toEqual({
       q: 'blue',
       conditions: [{ field: 'album', value: 'Kind of Blue' }],
-      status: 'failed',
-      includeUnchanged: true,
+      outcomes: ['failed'],
     });
+  });
+
+  it('leaves the result types out of a library query', () => {
+    expect(listQuery({ search: '', conditions: [] }, 'Jazz')).toEqual({ directory: 'Jazz', q: '', conditions: [] });
   });
 });

@@ -1,64 +1,69 @@
-import { Chip, NativeSelect, Text } from '@mantine/core';
+import { Button, Chip, NativeSelect, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { processedCount, type ItemStatus, type Job } from '../../api/types';
+import { processedCount, type Job, type JobOutcome, type JobOutcomeCount } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { changeOutcome, OUTCOME_ALL, reasonOutcome, SCAN_CHANGES } from '../files/model';
 import { filterReasonsFor, reasonLabel } from './labels';
-import { itemStatusLabelKey } from './StatusBadge';
+import { applicableOutcomes, orderedOutcomes, outcomeLabel, type OutcomeChoice } from './outcomes';
 import classes from '../pages/Page.module.css';
 
-const STATUSES: readonly ItemStatus[] = ['updated', 'skipped', 'failed'];
+const TOUCH_TARGET = 32;
 
-function counts(job: Job): Record<ItemStatus, number> {
-  return { updated: job.updated, unchanged: job.unchanged, skipped: job.skipped, failed: job.failed };
+export interface OutcomeFilterProps {
+  job: Job;
+  /** The result types the list shows. Empty shows none, `'all'` shows every type. */
+  outcomes: Exclude<OutcomeChoice, null> | readonly JobOutcome[];
+  /** Results per type for the whole job. Unknown until the server answers. */
+  counts: readonly JobOutcomeCount[] | undefined;
+  reason: string;
+  onOutcomes: (outcomes: JobOutcome[]) => void;
+  /** Shows every result type of the job, also types that appear later. The reason goes too, because it would still hide rows. */
+  onShowAll: () => void;
+  onReason: (reason: string) => void;
 }
 
-/** What a job's results are filtered by. The default hides results that need no attention. */
-export function OutcomeFilter({ job, value, missingTags, onChange }: {
-  job: Job;
-  value: string;
-  /** Files whose recorded reason is exactly "missing tags". Unknown until the job's reason counts are loaded. */
-  missingTags: number | undefined;
-  onChange: (value: string) => void;
-}) {
+/** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
+export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
-  const byStatus = counts(job);
-  const processed = processedCount(job);
-  const needAttention = processed - job.unchanged;
-  const visibleStatuses = STATUSES.filter((status) => byStatus[status] > 0 || value === status);
-  const reasonValue = value.startsWith('reason:') || value.startsWith('change:') ? value : '';
+  const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
+  const total = counts === undefined ? processedCount(job) : counts.reduce((sum, { count }) => sum + count, 0);
+  const offered = applicableOutcomes(job.kind, counts);
+  const checked = outcomes === 'all' ? offered : outcomes;
+  const allOn = reason === '' && offered.every((outcome) => checked.includes(outcome));
+  const reasons = job.kind === 'scan' ? [] : filterReasonsFor(job.kind);
 
   return (
     <div className={classes.chips} role="group" aria-label={t('fileList.thisRunGroup')}>
-      <Chip.Group multiple={false} value={value} onChange={(next) => onChange(next as string)}>
-        <Chip value="" variant="light" size="xs">{t('outcome.changes', { count: needAttention, formatted: format.number(needAttention) })}</Chip>
-        {visibleStatuses.map((status) => (
-          <Chip key={status} value={status} variant="light" size="xs">
-            {t(`itemStatus.${itemStatusLabelKey(job.kind, status)}`)} {format.number(byStatus[status])}
+      <Chip.Group multiple value={[...checked]} onChange={(next) => onOutcomes(orderedOutcomes(next as JobOutcome[]))}>
+        {offered.map((outcome) => (
+          <Chip key={outcome} value={outcome} variant="light" size="sm" styles={{ label: { minHeight: TOUCH_TARGET } }}>
+            {outcomeLabel(t, job.kind, outcome)} {format.number(perOutcome.get(outcome) ?? 0)}
           </Chip>
         ))}
-        {(missingTags ?? 0) > 0 || value === 'missing_tags' ? (
-          <Chip value="missing_tags" variant="light" size="xs">
-            {missingTags === undefined ? t('outcome.missingDataNoCount') : t('outcome.missingData', { count: missingTags, formatted: format.number(missingTags) })}
-          </Chip>
-        ) : null}
-        <Chip value={OUTCOME_ALL} variant="light" size="xs">{t('outcome.all', { count: processed, formatted: format.number(processed) })}</Chip>
       </Chip.Group>
+      <Button
+        size="compact-sm"
+        variant="default"
+        style={{ minHeight: TOUCH_TARGET }}
+        aria-pressed={allOn}
+        onClick={onShowAll}
+      >
+        {t('outcome.all', { count: total, formatted: format.number(total) })}
+      </Button>
+      {reasons.length > 0 ? (
+        <NativeSelect
+          size="xs"
+          w="12rem"
+          aria-label={t('outcome.byReason')}
+          value={reason}
+          onChange={(event) => onReason(event.currentTarget.value)}
+          data={[
+            { value: '', label: t('outcome.byReason') },
+            ...reasons.map((code) => ({ value: code, label: reasonLabel(t, code) })),
+          ]}
+        />
+      ) : null}
       <Text size="xs" c="dimmed">{t('outcome.wholeJob')}</Text>
-      <NativeSelect
-        size="xs"
-        w="12rem"
-        aria-label={job.kind === 'scan' ? t('outcome.byChange') : t('outcome.byReason')}
-        value={reasonValue}
-        onChange={(event) => onChange(event.currentTarget.value)}
-        data={[
-          { value: '', label: job.kind === 'scan' ? t('outcome.byChange') : t('outcome.byReason') },
-          ...(job.kind === 'scan'
-            ? SCAN_CHANGES.map((change) => ({ value: changeOutcome(change), label: t(`observation.${change}`) }))
-            : filterReasonsFor(job.kind).map((code) => ({ value: reasonOutcome(code), label: reasonLabel(t, code) }))),
-        ]}
-      />
     </div>
   );
 }

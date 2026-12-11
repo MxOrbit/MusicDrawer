@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "As impressões digitais de áudio não estão disponíveis neste servidor",
     "fingerprint_unavailable_for_file": "Este arquivo não tem impressão digital de áudio",
     "duplicate_link_skipped": "Link ignorado",
-    "unknown": "Outro motivo ({{code}})"
+    "unknown": "Outro motivo ({{code}})",
+    "tags_already_complete": "As tags selecionadas já estão completas",
+    "fields_filled_by_previous_sources": "As fontes anteriores já preencheram os campos selecionados",
+    "musicbrainz_fields_only": "Os campos restantes só podem vir do MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "A pasta está indisponível.",
@@ -794,8 +797,8 @@
     "openRecord": "Mostrar o que a tarefa registrou para {{name}}",
     "replaced": "Substituído",
     "deleted": "Excluído",
-    "cantRead": "Não é possível ler agora",
-    "cantReadHint": "As tags exibidas são da última leitura bem-sucedida.",
+    "cantRead": "Não é possível abrir agora · tags da última leitura",
+    "cantReadHint": "No momento, não é possível ler este arquivo. São exibidos o título, o artista e o álbum da última leitura.",
     "matching_one": "{{count, number}} arquivo",
     "matching_many": "{{count, number}} arquivos",
     "matching_other": "{{count, number}} arquivos",
@@ -852,13 +855,13 @@
     "refine": "Editar tags"
   },
   "outcome": {
-    "changes": "Alterações e problemas {{formatted}}",
-    "missingData": "Dados ausentes {{formatted}}",
     "all": "Todos os resultados {{formatted}}",
-    "byChange": "Filtrar por alteração",
     "byReason": "Filtrar por motivo",
-    "missingDataNoCount": "Dados ausentes",
-    "wholeJob": "As contagens cobrem a tarefa inteira, não a busca nem os filtros de tags atuais."
+    "wholeJob": "As contagens cobrem a tarefa inteira, não a busca nem os filtros de tags atuais.",
+    "noData": "Sem dados",
+    "noneSelectedHint": "Nenhum tipo de resultado está selecionado, então nenhum resultado é exibido.",
+    "showAll": "Mostrar todos os resultados",
+    "reset": "Restaurar padrão"
   },
   "observation": {
     "discovered": "Novo",
@@ -868,6 +871,26 @@
     "replaced": "Arquivo substituído",
     "unchanged": "Sem alterações",
     "unreadable": "Ilegível"
+  },
+  "diagnostics": {
+    "title": "Por que este resultado",
+    "loading": "Carregando detalhes",
+    "loadFailed": "Não foi possível carregar os detalhes deste resultado.",
+    "empty": "Nenhum outro detalhe foi registrado para este resultado.",
+    "fileErrors": "Erros do arquivo",
+    "sources": "Fontes",
+    "stage": {
+      "read": "Não foi possível ler o arquivo",
+      "write": "Não foi possível gravar o arquivo"
+    },
+    "outcome": {
+      "found": "Dados encontrados",
+      "no_data": "Sem dados",
+      "no_match": "Sem correspondência",
+      "failed": "Falhou",
+      "not_queried": "Não consultada"
+    },
+    "fields": "Campos: {{fields}}"
   },
   "history": {
     "heading": "Histórico de tarefas",

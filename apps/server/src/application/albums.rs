@@ -8,11 +8,12 @@ use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    Application, Operation, changed_input, output_version, queue::Deferred,
-    relocation::verified_read, root_key,
+    Application, Operation, changed_input, diagnostics::error_message, output_version,
+    queue::Deferred, relocation::verified_read, root_key,
 };
 use crate::{
     domain::{
+        diagnostics::FileErrorStage,
         inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobKind},
         organization::{
@@ -90,13 +91,15 @@ impl Application {
         let ((media, identity, tags), observed) = match inspected {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                tracing::warn!(%path, %error, "could not read album tags");
+                let detail = error_message(&error);
+                tracing::warn!(job = %job.id, %path, stage = "read", %detail, "could not read album tags");
                 return self
                     .record_unreadable_input(
                         &job.id,
                         &original,
                         before,
-                        JobItem::failed(path, "read_failed"),
+                        JobItem::failed(path, "read_failed")
+                            .with_file_error(FileErrorStage::Read, detail),
                     )
                     .await;
             }
@@ -120,6 +123,7 @@ impl Application {
             missing,
             updated_fields: Vec::new(),
             links: Vec::new(),
+            details: None,
         };
         let (primary, placements) = match group_album_targets(&path, &media, &tags, options) {
             GroupAlbumsTarget::Targets { primary, links } => (primary, links),

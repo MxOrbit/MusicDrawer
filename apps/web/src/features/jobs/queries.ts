@@ -15,6 +15,8 @@ export const jobKeys = {
   items: (id: string, reason: string, search: string) => ['jobs', 'items', id, reason, search] as const,
   allItems: (id: string) => ['jobs', 'items', id] as const,
   reasonCounts: (id: string) => ['jobs', 'items', id, 'reason-counts'] as const,
+  details: (id: string, rowKey: string) => ['jobs', 'items', id, 'details', rowKey] as const,
+  outcomes: (id: string) => ['jobs', 'items', id, 'outcomes'] as const,
 };
 
 export function useJobs() {
@@ -104,6 +106,26 @@ export function useReasonCounts(job: Job, enabled: boolean) {
     queryKey: jobKeys.reasonCounts(job.id),
     queryFn: ({ signal }) => api.getReasonCounts(job.id, signal),
     enabled: enabled && !isJobActive(job),
+  });
+}
+
+/** Loads the diagnostics of one result when its panel opens. They refresh with the job's results. */
+export function useJobFileDetails(jobId: string, rowKey: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: jobKeys.details(jobId, rowKey),
+    queryFn: ({ signal }) => api.getJobFileDetails(jobId, rowKey, signal),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** Loads how many results each outcome covers. It refreshes with the job's results. */
+export function useOutcomeCounts(job: Job) {
+  const api = useApi();
+  return useQuery({
+    queryKey: jobKeys.outcomes(job.id),
+    queryFn: ({ signal }) => api.getJobOutcomes(job.id, signal),
   });
 }
 

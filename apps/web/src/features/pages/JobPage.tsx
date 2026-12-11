@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, type Job } from '../../api/types';
+import { isJobActive, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
@@ -14,7 +14,8 @@ import { JobCancelButton, JobWaits } from '../jobs/JobRunStatus';
 import { JobStream } from '../jobs/JobStreams';
 import { errorLabel, reasonLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
-import { useJob, useJobStats, useReasonCounts } from '../jobs/queries';
+import { useJob, useJobStats, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
+import { applicableOutcomes, DEFAULT_OUTCOMES, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
 import { ResumeButton } from '../queue/ResumeButton';
@@ -62,7 +63,17 @@ function JobResults({ job }: { job: Job }) {
   const [state, update] = useViewState(view);
   const [duplicatesView, setDuplicatesView] = useState<'groups' | 'files'>('groups');
   const stats = useJobStats(job, isJobActive(job));
+  const outcomeCounts = useOutcomeCounts(job).data;
   const reasonCounts = useReasonCounts(job, true).data;
+  const outcomes = state.outcomes ?? DEFAULT_OUTCOMES;
+  const noneSelected = Array.isArray(state.outcomes) && state.outcomes.length === 0;
+  const offered = applicableOutcomes(job.kind, outcomeCounts);
+  // Choosing exactly what the default shows goes back to the default, so it follows the job's types.
+  const chooseOutcomes = (next: JobOutcome[]) => {
+    const chosen = next.filter((outcome) => offered.includes(outcome));
+    const isDefault = sameOutcomes(chosen, DEFAULT_OUTCOMES.filter((outcome) => offered.includes(outcome)));
+    update({ outcomes: isDefault ? null : chosen });
+  };
   // Only files recorded with exactly the reason "missing tags". Partial tagging results are not part of it.
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
@@ -129,7 +140,18 @@ function JobResults({ job }: { job: Job }) {
           source={{ kind: 'job', jobId: job.id }}
           job={job}
           searchLabel={t('files.search')}
-          outcomeControl={<OutcomeFilter job={job} value={state.outcome} missingTags={missingTags} onChange={(outcome) => update({ outcome })} />}
+          outcomeControl={(
+            <OutcomeFilter
+              job={job}
+              outcomes={outcomes}
+              counts={outcomeCounts}
+              reason={state.reason}
+              onOutcomes={chooseOutcomes}
+              onShowAll={() => update({ outcomes: 'all', reason: '' })}
+              onReason={(reason) => update({ reason })}
+            />
+          )}
+          emptyStateFirst={noneSelected}
           summary={completedWithMissing ? (
             <Button
               size="compact-sm"
@@ -142,7 +164,17 @@ function JobResults({ job }: { job: Job }) {
           ) : undefined}
           emptyState={
             <div className={classes.empty}>
-              <Text fw={500}>{active ? t('fileList.resultsAppear') : t('fileList.noResults')}</Text>
+              {noneSelected ? (
+                <>
+                  <Text fw={500} role="status">{t('outcome.noneSelectedHint')}</Text>
+                  <div className={classes.emptyActions}>
+                    <Button variant="default" onClick={() => update({ outcomes: 'all', reason: '' })}>{t('outcome.showAll')}</Button>
+                    <Button variant="subtle" onClick={() => update({ outcomes: null, reason: '' })}>{t('outcome.reset')}</Button>
+                  </div>
+                </>
+              ) : (
+                <Text fw={500}>{active ? t('fileList.resultsAppear') : t('fileList.noResults')}</Text>
+              )}
             </div>
           }
         />

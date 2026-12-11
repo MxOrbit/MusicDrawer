@@ -16,7 +16,8 @@ export type ActionTarget =
  * inspector can show what the job recorded without loading the list again.
  */
 export type InspectorRequest =
-  | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind }
+  /** `jobId` is set when the row belongs to a job's results, so the panel can ask why the run ended as it did. */
+  | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind; jobId?: string }
   | { mode: 'record'; rowKey: string; jobId: string; row: ListRow; jobKind?: JobKind }
   | { mode: 'editor'; request: Exclude<EditorRequest, { mode: 'single' }>; scope?: SelectionScope; rowKey?: string }
   | { mode: 'action'; kind: JobKind; target: ActionTarget; rowKey?: string }

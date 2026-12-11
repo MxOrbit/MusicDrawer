@@ -29,7 +29,7 @@ test('archives loose tracks with their lyrics and reports every outcome', async 
   });
 
   await openJob(page, archiveJobId);
-  await showAllResults(page, request, archiveJobId);
+  await showAllResults(page);
   const movedRow = fileRow(page, 'drop-a.wav');
   await expect(movedRow.getByText(`/${source}`, { exact: true })).toBeVisible();
   await expect(movedRow.getByText(`/${destination}/${artists.a}`, { exact: true })).toBeVisible();

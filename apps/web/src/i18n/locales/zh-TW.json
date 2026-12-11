@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "此伺服器不支援音訊指紋",
     "fingerprint_unavailable_for_file": "此檔案沒有音訊指紋",
     "duplicate_link_skipped": "已略過連結",
-    "unknown": "其他原因（{{code}}）"
+    "unknown": "其他原因（{{code}}）",
+    "tags_already_complete": "所選標籤已經齊全",
+    "fields_filled_by_previous_sources": "前面的來源已補齊所選欄位",
+    "musicbrainz_fields_only": "其餘欄位只能從 MusicBrainz 取得"
   },
   "errors": {
     "directory_unavailable": "無法存取此資料夾。",
@@ -777,8 +780,8 @@
     "openRecord": "檢視工作對 {{name}} 的記錄",
     "replaced": "已取代",
     "deleted": "已刪除",
-    "cantRead": "暫時無法讀取",
-    "cantReadHint": "顯示的是上次成功讀取到的標籤。",
+    "cantRead": "暫時打不開 · 標籤來自上次讀取",
+    "cantReadHint": "目前無法讀取這個檔案。這裡顯示的是上次讀到的曲名、演出者和專輯。",
     "matching_other": "{{count, number}} 個檔案",
     "updatingLive": "隨檔案處理即時更新",
     "noSelected": "清單中沒有已選取的檔案。",
@@ -828,13 +831,13 @@
     "refine": "編輯標籤"
   },
   "outcome": {
-    "changes": "變更與問題 {{formatted}}",
-    "missingData": "缺少資料 {{formatted}}",
     "all": "所有結果 {{formatted}}",
-    "byChange": "依變更篩選",
     "byReason": "依原因篩選",
-    "missingDataNoCount": "缺少資料",
-    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。"
+    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。",
+    "noData": "無資料",
+    "noneSelectedHint": "未選擇任何結果類型，因此不顯示任何結果。",
+    "showAll": "顯示所有結果",
+    "reset": "還原預設"
   },
   "observation": {
     "discovered": "新增",
@@ -844,6 +847,26 @@
     "replaced": "檔案已取代",
     "unchanged": "無變化",
     "unreadable": "無法讀取"
+  },
+  "diagnostics": {
+    "title": "結果原因",
+    "loading": "正在載入詳細資料",
+    "loadFailed": "無法載入此結果的詳細資料。",
+    "empty": "此結果沒有記錄更多詳細資料。",
+    "fileErrors": "檔案錯誤",
+    "sources": "來源",
+    "stage": {
+      "read": "無法讀取檔案",
+      "write": "無法寫入檔案"
+    },
+    "outcome": {
+      "found": "找到資料",
+      "no_data": "無資料",
+      "no_match": "無相符項目",
+      "failed": "失敗",
+      "not_queried": "未查詢"
+    },
+    "fields": "欄位：{{fields}}"
   },
   "history": {
     "heading": "工作歷史",

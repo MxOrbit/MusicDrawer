@@ -12,13 +12,17 @@ describe('query fields', () => {
           { field: 'disc', value: '2' },
           { field: 'track', value: '07' },
         ],
-        includeUnchanged: true,
+        outcomes: ['updated', 'no_data'],
       }),
-    ).toEqual({ directory: '', q: 'blue', album_artist: 'Miles Davis', disc: 2, track: 7, include_unchanged: true });
+    ).toEqual({ directory: '', q: 'blue', album_artist: 'Miles Davis', disc: 2, track: 7, outcomes: 'updated,no_data' });
   });
 
   it('leaves out everything that is not set', () => {
     expect(queryFields({ q: ' ', conditions: [] })).toEqual({});
     expect(queryFields({ q: '', conditions: [{ field: 'track', value: 'x' }] })).toEqual({});
+  });
+
+  it('keeps an empty outcome choice, which matches no result', () => {
+    expect(queryFields({ q: '', conditions: [], outcomes: [] })).toEqual({ outcomes: '' });
   });
 });

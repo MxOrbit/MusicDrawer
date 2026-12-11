@@ -51,6 +51,32 @@ pub struct Providers {
     pub(crate) acoustid: Option<acoustid::AcoustId>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct TagLookup {
+    pub values: TagValues,
+    pub asset_errors: Vec<(TagField, anyhow::Error)>,
+}
+
+impl TagLookup {
+    pub(crate) fn optional_asset<T>(
+        &mut self,
+        field: TagField,
+        provider: &str,
+        result: Result<Option<T>>,
+    ) -> Option<T> {
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.asset_errors.push((
+                    field,
+                    error.context(format!("{provider} {} lookup failed", field.as_str())),
+                ));
+                None
+            }
+        }
+    }
+}
+
 impl Providers {
     pub(crate) fn use_cooldown_store(&mut self, store: crate::infrastructure::storage::Store) {
         self.http.use_cooldown_store(store);
@@ -127,12 +153,12 @@ impl Providers {
         hints: &SearchHints,
         mode: MatchMode,
         fields: &[TagField],
-    ) -> Result<Result<TagValues, &'static str>> {
+    ) -> Result<Result<TagLookup, &'static str>> {
         let criteria = match MatchCriteria::new(hints, mode) {
             Ok(criteria) => criteria,
             Err(reason) => return Ok(Err(reason)),
         };
-        let mut track = match self.musicbrainz_match(&criteria).await? {
+        let track = match self.musicbrainz_match(&criteria).await? {
             Ok(track) => track,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -154,9 +180,14 @@ impl Providers {
                 }
             },
         );
-        track.tags.artwork = optional_result("Cover Art Archive", track.release_id, artwork);
-        track.tags.lyrics = optional_result("LRCLIB", track.release_id, lyrics);
-        Ok(Ok(track.tags))
+        let mut lookup = TagLookup {
+            values: track.tags,
+            ..Default::default()
+        };
+        lookup.values.artwork =
+            lookup.optional_asset(TagField::Artwork, "Cover Art Archive", artwork);
+        lookup.values.lyrics = lookup.optional_asset(TagField::Lyrics, "LRCLIB", lyrics);
+        Ok(Ok(lookup))
     }
 
     async fn artwork(&self, release_id: Uuid) -> Result<Option<Artwork>> {
@@ -239,16 +270,6 @@ struct Lyrics {
     duration: Option<f64>,
     synced_lyrics: Option<String>,
     plain_lyrics: Option<String>,
-}
-
-fn optional_result<T>(provider: &str, release_id: Uuid, result: Result<Option<T>>) -> Option<T> {
-    match result {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::debug!(provider, %release_id, error = %format_args!("{error:#}"), "optional tagging lookup failed");
-            None
-        }
-    }
 }
 
 #[cfg(test)]

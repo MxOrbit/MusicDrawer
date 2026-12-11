@@ -19,6 +19,15 @@ where
             .await
             .context("initializing the MusicDrawer database schema")?;
     }
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS job_file_details (
+            result_id TEXT NOT NULL PRIMARY KEY REFERENCES job_items(id) ON DELETE CASCADE,
+            details TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing job file details")?;
     Ok(())
 }
 
@@ -46,9 +55,17 @@ mod tests {
         let mut tx = conn.begin().await?;
         initialize(&mut tx, INITIAL, false).await?;
         tx.commit().await?;
+        // Simulate a database initialized before diagnostics were introduced.
+        sqlx::raw_sql("DROP TABLE job_file_details")
+            .execute(&mut conn)
+            .await?;
         let mut tx = conn.begin().await?;
         initialize(&mut tx, INITIAL, true).await?;
         tx.commit().await?;
+        let details: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_file_details")
+            .fetch_one(&mut conn)
+            .await?;
+        assert_eq!(details, 0);
         Ok(())
     }
 }

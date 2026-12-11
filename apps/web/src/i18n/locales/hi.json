@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "इस सर्वर पर ऑडियो फ़िंगरप्रिंट उपलब्ध नहीं हैं",
     "fingerprint_unavailable_for_file": "इस फ़ाइल का ऑडियो फ़िंगरप्रिंट उपलब्ध नहीं है",
     "duplicate_link_skipped": "लिंक छोड़ दिया गया",
-    "unknown": "अन्य कारण ({{code}})"
+    "unknown": "अन्य कारण ({{code}})",
+    "tags_already_complete": "चुने हुए टैग पहले से पूरे हैं",
+    "fields_filled_by_previous_sources": "पिछले स्रोतों ने चुने हुए फ़ील्ड भर दिए",
+    "musicbrainz_fields_only": "बाकी फ़ील्ड केवल MusicBrainz से मिल सकते हैं"
   },
   "errors": {
     "directory_unavailable": "फ़ोल्डर उपलब्ध नहीं है।",
@@ -777,8 +780,8 @@
     "openRecord": "{{name}} के लिए कार्य का रिकॉर्ड दिखाएँ",
     "replaced": "बदला गया",
     "deleted": "हटाया गया",
-    "cantRead": "अभी पढ़ा नहीं जा सकता",
-    "cantReadHint": "दिखाए गए टैग पिछली सफल पढ़ाई के हैं।",
+    "cantRead": "अभी खुल नहीं रही · टैग पिछली बार पढ़े गए हैं",
+    "cantReadHint": "अभी यह फ़ाइल पढ़ी नहीं जा सकती। यहाँ पिछली बार पढ़े गए गाने का नाम, कलाकार और एल्बम दिख रहे हैं।",
     "matching_one": "{{count, number}} फ़ाइल",
     "matching_other": "{{count, number}} फ़ाइलें",
     "updatingLive": "फ़ाइलें संसाधित होने के साथ अपडेट हो रहा है",
@@ -828,13 +831,13 @@
     "refine": "टैग संपादित करें"
   },
   "outcome": {
-    "changes": "बदलाव और समस्याएँ {{formatted}}",
-    "missingData": "डेटा अनुपलब्ध {{formatted}}",
     "all": "सभी परिणाम {{formatted}}",
-    "byChange": "बदलाव के अनुसार फ़िल्टर करें",
     "byReason": "कारण के अनुसार फ़िल्टर करें",
-    "missingDataNoCount": "डेटा अनुपलब्ध",
-    "wholeJob": "गिनती पूरे कार्य की है, मौजूदा खोज या टैग फ़िल्टर की नहीं।"
+    "wholeJob": "गिनती पूरे कार्य की है, मौजूदा खोज या टैग फ़िल्टर की नहीं।",
+    "noData": "कोई डेटा नहीं",
+    "noneSelectedHint": "कोई परिणाम प्रकार चुना नहीं गया है, इसलिए कोई परिणाम नहीं दिख रहा।",
+    "showAll": "सभी परिणाम दिखाएँ",
+    "reset": "डिफ़ॉल्ट पर लौटें"
   },
   "observation": {
     "discovered": "नया",
@@ -844,6 +847,26 @@
     "replaced": "फ़ाइल बदली गई",
     "unchanged": "अपरिवर्तित",
     "unreadable": "पढ़ा नहीं जा सका"
+  },
+  "diagnostics": {
+    "title": "यह परिणाम क्यों",
+    "loading": "विवरण लोड हो रहा है",
+    "loadFailed": "इस परिणाम का विवरण लोड नहीं हो सका।",
+    "empty": "इस परिणाम के लिए और कोई विवरण दर्ज नहीं हुआ।",
+    "fileErrors": "फ़ाइल की त्रुटियाँ",
+    "sources": "स्रोत",
+    "stage": {
+      "read": "फ़ाइल पढ़ी नहीं जा सकी",
+      "write": "फ़ाइल लिखी नहीं जा सकी"
+    },
+    "outcome": {
+      "found": "डेटा मिला",
+      "no_data": "कोई डेटा नहीं",
+      "no_match": "कोई मेल नहीं",
+      "failed": "नाकाम",
+      "not_queried": "पूछा नहीं गया"
+    },
+    "fields": "फ़ील्ड: {{fields}}"
   },
   "history": {
     "heading": "कार्य इतिहास",

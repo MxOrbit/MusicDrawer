@@ -20,6 +20,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileAvailability, FileRecord, FileScanResult, InventoryChange, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
@@ -681,6 +682,26 @@ async fn an_unreadable_replacement_retires_the_old_id_until_a_successful_read() 
         Some(InventoryChange::Unreadable)
     );
     assert!(first_failure.file_id.is_none());
+    for row in [replacement, first_failure] {
+        let (status, body) = library
+            .get(&format!("/api/jobs/{scan}/items/{}/details", row.id))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let details: JobFileDetails = serde_json::from_value(body)?;
+        let [error] = details.file_errors.as_slice() else {
+            anyhow::bail!(
+                "expected one read error for {}: {details:?}",
+                row.result.path
+            );
+        };
+        assert_eq!(error.stage, FileErrorStage::Read);
+        assert!(
+            error
+                .message
+                .contains("unrecognized or unexpected audio container"),
+            "{error:?}"
+        );
+    }
     let old = library
         .items(&first, "include_unchanged=true")
         .await?

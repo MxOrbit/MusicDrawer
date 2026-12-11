@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/errors';
 import { forgetEditorDrafts } from '../features/console/editor';
+import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions, TAGGING_CATALOGS_STORAGE_KEY } from '../features/tagging/options';
 import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState } from '../test/fakeApi';
@@ -211,7 +212,7 @@ describe('job results', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Inbox/track-0001.flac'));
   });
 
-  it('hides normal results by default and shows them under all results', async () => {
+  it('hides unchanged results by default and shows them with the unchanged type or all results', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'tag', skipped: 1, unchanged: 1 })],
@@ -225,23 +226,132 @@ describe('job results', () => {
 
     expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument();
-    expect(itemRequests.at(-1)?.query.includeUnchanged).toBeUndefined();
+    const unchanged = await screen.findByRole('checkbox', { name: /^Unchanged/ });
+    expect(unchanged).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /^No data/ })).toBeChecked();
+    expect(itemRequests.at(-1)?.query.outcomes).not.toContain('unchanged');
 
-    await user.click(screen.getByRole('radio', { name: /All results/ }));
+    await user.click(unchanged);
     expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
-    expect(itemRequests.at(-1)?.query.includeUnchanged).toBe(true);
+    expect(itemRequests.at(-1)?.query.outcomes).toContain('unchanged');
+    expect(screen.getByRole('button', { name: /All results 2/ })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(unchanged);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+
+    const all = screen.getByRole('button', { name: /All results 2/ });
+    await user.click(all);
+    expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
+    expect(all).toHaveFocus();
   });
 
-  it('offers only the outcome filters that fit the job kind', async () => {
+  it('combines any mix of result types and keeps a type reselectable at zero results', async () => {
     const user = userEvent.setup();
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', unchanged: 1 })], items: { 'job-1': [] } });
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', updated: 1, skipped: 2, failed: 1 })],
+      items: {
+        'job-1': [
+          makeItem(1, { status: 'updated', reason: null, missing: [] }),
+          makeItem(2, { reason: 'no_match', missing: [] }),
+          makeItem(3, { reason: 'provider_failed', missing: [] }),
+          makeItem(4, { status: 'failed', reason: 'tag_failed', missing: [] }),
+        ],
+      },
+    });
 
-    const filter = await screen.findByRole('combobox', { name: 'Filter by change' });
-    expect(within(filter).getByRole('option', { name: 'Can’t read' })).toBeInTheDocument();
-    expect(within(filter).queryByRole('option', { name: 'Missing tags' })).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    for (const name of [/^Updated/, /^No data/]) await user.click(screen.getByRole('checkbox', { name }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View track-0003.flac' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View track-0004.flac' })).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.outcomes).toEqual(['skipped', 'failed']);
+
+    await user.click(screen.getByRole('checkbox', { name: /^Skipped/ }));
+    await user.click(screen.getByRole('checkbox', { name: /^Failed/ }));
+    await user.click(screen.getByRole('checkbox', { name: /^Unchanged 0/ }));
+    await user.click(screen.getByRole('checkbox', { name: /^Unchanged 0/ }));
+    expect(screen.getByRole('checkbox', { name: /^Unchanged 0/ })).not.toBeChecked();
+  });
+
+  it('says when no result type is selected and offers to show everything again', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', skipped: 1 })],
+      items: { 'job-1': [makeItem(1)] },
+    });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    for (const name of [/^Updated/, /^Missing tags/, /^Skipped/, /^Failed/]) await user.click(screen.getByRole('checkbox', { name }));
+    expect(screen.getByText('No result types are selected, so no results are shown.')).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.outcomes).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show all results' }));
+    expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
+  });
+
+  it('offers only the result types that fit the job kind', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ id: 'job-1', kind: 'scan', unchanged: 1 }), makeJob({ id: 'job-2', kind: 'tag' })],
+      items: { 'job-1': [], 'job-2': [] },
+    });
+
+    for (const name of [/^New/, /^Moved/, /^File replaced/, /^Can’t read/, /^Failed/]) {
+      expect(await screen.findByRole('checkbox', { name })).toBeInTheDocument();
+    }
     expect(screen.queryByRole('combobox', { name: 'Filter by reason' })).not.toBeInTheDocument();
-    await user.selectOptions(filter, 'Removed');
-    expect(filter).toHaveValue('change:removed');
+    expect(screen.queryByRole('combobox', { name: 'Filter by change' })).not.toBeInTheDocument();
+  });
+
+  it('offers missing tags to organizers, shows them neutrally and keeps the reason line out of the badge', async () => {
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'rename', skipped: 1 })], items: { 'job-1': [makeItem(1)] } });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    expect(screen.getByRole('checkbox', { name: /^Missing tags 1/ })).toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: /^No data/ })).not.toBeInTheDocument();
+    const item = within(screen.getByRole('list', { name: 'Files' })).getAllByRole('listitem')[0] as HTMLElement;
+    const run = item.querySelector('[data-outcome]');
+    expect(run).toHaveAttribute('data-outcome', 'missing_tags');
+    expect(within(run as HTMLElement).getAllByText('Missing tags')).toHaveLength(1);
+  });
+
+  it('keeps informative reasons under the no data badge and hides its marker reason', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', skipped: 2 })],
+      items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] }), makeItem(2, { reason: 'tag_no_data', missing: [] })] },
+    });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    expect(screen.getAllByText('No data').length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('list', { name: 'Files' })).getAllByText(/No match/i)).toHaveLength(1);
+    expect(screen.queryByText(/tag_no_data/)).not.toBeInTheDocument();
+  });
+
+  it('follows every result type while All results is on and detaches on the first edit', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', skipped: 1, unchanged: 1 })],
+      items: { 'job-1': [makeItem(1, { reason: 'no_match', missing: [] }), makeItem(2, { status: 'unchanged', reason: null, missing: [] })] },
+    });
+
+    await screen.findByRole('button', { name: 'View track-0001.flac' });
+    await user.click(screen.getByRole('button', { name: /All results/ }));
+    await screen.findByRole('button', { name: 'View track-0002.flac' });
+    expect(itemRequests.at(-1)?.query.outcomes).toEqual(JOB_OUTCOMES);
+    expect(screen.getByRole('button', { name: /All results/ })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('checkbox', { name: /^Unchanged/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+    expect(screen.getByRole('checkbox', { name: /^Unchanged/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: /All results/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('does not offer scan-only types for a tag job unless the server counted them', async () => {
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'tag', skipped: 1 })], items: { 'job-1': [makeItem(1)] } });
+    await screen.findByRole('checkbox', { name: /^No data/ });
+    for (const name of [/^New/, /^Moved/, /^File replaced/, /^Can’t read/]) {
+      expect(screen.queryByRole('checkbox', { name })).not.toBeInTheDocument();
+    }
   });
 
   it('sends the chosen reason to the server and keeps the list on screen while it loads', async () => {
@@ -261,7 +371,11 @@ describe('job results', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), 'Destination exists');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
-    expect(itemRequests.at(-1)?.query).toMatchObject({ reason: 'destination_exists', includeUnchanged: true });
+    expect(itemRequests.at(-1)?.query).toMatchObject({ reason: 'destination_exists' });
+    await user.click(screen.getByRole('button', { name: /All results/ }));
+    expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.reason).toBeUndefined();
+    expect(screen.getByRole('combobox', { name: 'Filter by reason' })).toHaveValue('');
   });
 
   it('searches the results of a job by the current title and by the recorded path', async () => {
@@ -812,7 +926,7 @@ describe('file inspector', () => {
 
   it('shows a file that cannot be read now with the tags of the last read', async () => {
     renderApp('/', { files: [makeFile(1, { availability: 'unreadable', path: 'Inbox/flaky.flac' })] });
-    expect(await screen.findByText('Can’t read now')).toBeInTheDocument();
+    expect(await screen.findByText('Can’t open now · tags from the last read')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Select flaky.flac' })).toBeEnabled();
   });
 });

@@ -14,7 +14,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        inventory::JobFile,
+        inventory::{JobFile, JobOutcome, JobOutcomeCount},
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger},
     },
     http::router,
@@ -652,10 +652,15 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
     );
     let job = submit(&app, "rename").await?;
     assert_eq!(job.status, JobStatus::Completed);
-    for (path, reason) in [
-        ("Inbox/a.wav", Some("missing_tags")),
-        ("Inbox/b Narrow 50%_ Night.wav", None),
-        ("Inbox/c Narrow 50%_ Day.wav", Some("missing_tags")),
+    for (path, status, reason) in [
+        ("Inbox/a.wav", ItemStatus::Skipped, Some("missing_tags")),
+        ("Inbox/b Narrow 50%_ Night.wav", ItemStatus::Unchanged, None),
+        (
+            "Inbox/c Narrow 50%_ Day.wav",
+            ItemStatus::Skipped,
+            Some("missing_tags"),
+        ),
+        ("Inbox/d.wav", ItemStatus::Failed, Some("read_failed")),
     ] {
         store
             .put_item(
@@ -663,16 +668,13 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
                 &JobItem {
                     path: path.into(),
                     actual_path: path.into(),
-                    status: if reason.is_some() {
-                        ItemStatus::Skipped
-                    } else {
-                        ItemStatus::Unchanged
-                    },
+                    status,
                     reason: reason.map(str::to_owned),
                     missing: Vec::new(),
                     updated_fields: Vec::new(),
                     links: Vec::new(),
                     media: None,
+                    details: None,
                 },
             )
             .await?;
@@ -702,8 +704,49 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
     let items: Vec<JobFile> = serde_json::from_value(value)?;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].result.path, "Inbox/c Narrow 50%_ Day.wav");
+
+    let (status, value) = request(
+        &app,
+        "GET",
+        &format!("{items_path}?q=Narrow&outcomes=missing_tags,unchanged"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let items: Vec<JobFile> = serde_json::from_value(value)?;
+    assert_eq!(
+        items
+            .iter()
+            .map(|row| row.result.outcome)
+            .collect::<Vec<_>>(),
+        [JobOutcome::Unchanged, JobOutcome::MissingTags]
+    );
+    assert_eq!(
+        request(&app, "GET", &format!("{items_path}?outcomes="), Value::Null).await?,
+        (StatusCode::OK, json!([])),
+    );
+    let (status, counts) = request(
+        &app,
+        "GET",
+        &format!("/api/jobs/{}/outcomes", job.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let counts: Vec<JobOutcomeCount> = serde_json::from_value(counts)?;
+    assert!(counts.contains(&JobOutcomeCount {
+        outcome: JobOutcome::MissingTags,
+        count: 2
+    }));
+    assert!(counts.contains(&JobOutcomeCount {
+        outcome: JobOutcome::Failed,
+        count: 1
+    }));
     Ok(())
 }
 
 #[path = "batch/cooldown.rs"]
 mod cooldown;
+
+#[path = "batch/tag_lookup.rs"]
+mod tag_lookup;

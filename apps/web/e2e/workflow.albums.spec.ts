@@ -30,7 +30,7 @@ test('groups every tagged track of a folder into album folders, links them and r
   ]);
 
   await openJob(page, groupJobId);
-  await showAllResults(page, request, groupJobId);
+  await showAllResults(page);
   const movedRow = fileRow(page, 'Group A.wav');
   await expect(movedRow.getByText(`/${destination}/${batchAlbum}`, { exact: true })).toBeVisible();
 
@@ -74,6 +74,6 @@ test('groups only the selected files and links them into an extra album folder',
   expect(items.map((item) => item.links).sort()).toEqual([[`${extraFolder}/Choice A.wav`], [`${extraFolder}/Choice B.wav`]]);
 
   await openJob(page, groupJobId);
-  await showAllResults(page, request, groupJobId);
+  await showAllResults(page);
   await expect(fileRow(page, 'Choice A.wav').getByText(`/${extraFolder}/Choice A.wav`)).toBeVisible();
 });

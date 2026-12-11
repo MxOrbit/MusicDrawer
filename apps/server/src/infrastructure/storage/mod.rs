@@ -7,7 +7,10 @@ use serde::de::DeserializeOwned;
 use sqlx::{ColumnIndex, Decode, PgPool, Row, SqlitePool, Type};
 use std::collections::BTreeMap;
 
-use crate::domain::jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, WatchBatch};
+use crate::domain::{
+    diagnostics::JobFileDetails,
+    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, WatchBatch},
+};
 
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
@@ -431,6 +434,34 @@ impl Store {
         })
     }
 
+    pub async fn job_file_details(
+        &self,
+        root: &str,
+        job_id: &str,
+        row_id: &str,
+    ) -> Result<Option<JobFileDetails>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let row: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT d.details FROM job_items i
+                 JOIN jobs j ON j.id = i.job_id
+                 LEFT JOIN job_file_details d ON d.result_id = i.id
+                 WHERE j.root_key = $1 AND i.job_id = $2 AND i.id = $3",
+            )
+            .bind(root)
+            .bind(job_id)
+            .bind(row_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            match row {
+                Some(Some(details)) => Ok(Some(serde_json::from_str(&details)?)),
+                Some(None) => Ok(Some(JobFileDetails::default())),
+                None => Ok(None),
+            }
+        })
+    }
+
     pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -662,6 +693,7 @@ where
         updated_fields: serde_json::from_str(row.try_get("updated_fields")?)?,
         media: media.map(serde_json::from_str).transpose()?,
         links: serde_json::from_str(row.try_get("links")?)?,
+        details: None,
     })
 }
 
@@ -762,7 +794,7 @@ where
                 OR job_items.links IS DISTINCT FROM excluded.links
                 OR job_items.updated_fields IS DISTINCT FROM excluded.updated_fields)",
     )
-    .bind(row_id)
+    .bind(&row_id)
     .bind(job)
     .bind(path)
     .bind(&item.actual_path)
@@ -774,7 +806,18 @@ where
     .bind(serde_json::to_string(&item.missing)?)
     .bind(serde_json::to_string(&item.links)?)
     .bind(serde_json::to_string(&item.updated_fields)?)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    if let Some(details) = item.details.as_deref() {
+        sqlx::query(
+            "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
+             ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
+             WHERE job_file_details.details IS DISTINCT FROM excluded.details",
+        )
+        .bind(&row_id)
+        .bind(serde_json::to_string(details)?)
+        .execute(conn)
+        .await?;
+    }
     Ok(())
 }

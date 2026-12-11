@@ -10,12 +10,14 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 use super::{
     Application,
+    diagnostics::error_message,
     queue::{check_cancelled, interruptible},
     root_key,
     telemetry::Stage,
 };
 use crate::{
     domain::{
+        diagnostics::FileErrorStage,
         inventory::{
             FileScanResult, FileVersion, InventoryInput, InventoryObservation, ObservationChange,
             Publish,
@@ -77,7 +79,7 @@ impl MoveSource {
 
 enum FileRead {
     Read(AudioStamp, Box<Media>, FileObservation),
-    Failed(Option<AudioStamp>),
+    Failed(Option<AudioStamp>, anyhow::Error),
 }
 
 enum ProbedRead {
@@ -458,7 +460,7 @@ impl Scan<'_> {
         }
         let root = self.root.clone();
         let selected = path.to_owned();
-        let (observation, item, source_version) = match read {
+        let (observation, item, source_version, detail) = match read {
             FileRead::Read(stamp, media, observed) => {
                 let movement = self
                     .app
@@ -491,9 +493,9 @@ impl Scan<'_> {
                 };
                 let version = observed.version.clone();
                 let (change, item) = scan_result(path, observed, *media, movement);
-                (change, item, Some(version))
+                (change, item, Some(version), None)
             }
-            FileRead::Failed(before) => {
+            FileRead::Failed(before, error) => {
                 let identity = before.as_ref().map(AudioStamp::physical_identity);
                 let stable = interruptible(spawn_blocking(move || {
                     match (before, root.probe(&selected)) {
@@ -507,10 +509,13 @@ impl Scan<'_> {
                 if !stable {
                     return Ok(FileProgress::Retry);
                 }
+                let detail = error_message(&error);
                 (
                     ObservationChange::Unreadable { identity },
-                    JobItem::failed(path.to_owned(), "read_failed"),
+                    JobItem::failed(path.to_owned(), "read_failed")
+                        .with_file_error(FileErrorStage::Read, detail.clone()),
                     None,
+                    Some(detail),
                 )
             }
         };
@@ -543,6 +548,11 @@ impl Scan<'_> {
                 source_version.as_deref(),
             )
             .await?;
+        if outcome != Publish::Stale
+            && let Some(detail) = detail
+        {
+            tracing::warn!(job = %self.job.id, %path, stage = "read", %detail, "could not read scan audio");
+        }
         Ok(match (outcome, observation.change) {
             (Publish::Stale, _) => FileProgress::Retry,
             (_, ObservationChange::Move { source, .. }) => FileProgress::Moved(source),
@@ -729,11 +739,12 @@ fn probe_read(root: &ScanRoot, path: &str, old_identity: Option<&str>) -> Probed
             }
             read_audio(root, path, stamp)
         }
-        Ok(_) => FileRead::Failed(None),
-        Err(error) => {
-            tracing::debug!(%path, %error, "could not verify scan audio");
-            FileRead::Failed(None)
-        }
+        Ok(ScanPath::Missing(_)) => FileRead::Failed(
+            None,
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        ),
+        Ok(_) => FileRead::Failed(None, anyhow::anyhow!("expected a regular audio file")),
+        Err(error) => FileRead::Failed(None, error),
     };
     ProbedRead::Read(read)
 }
@@ -741,10 +752,7 @@ fn probe_read(root: &ScanRoot, path: &str, old_identity: Option<&str>) -> Probed
 fn read_audio(root: &ScanRoot, path: &str, stamp: AudioStamp) -> FileRead {
     match root.read(path, &stamp) {
         Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
-        Err(error) => {
-            tracing::debug!(%path, %error, "could not read scan audio");
-            FileRead::Failed(Some(stamp))
-        }
+        Err(error) => FileRead::Failed(Some(stamp), error),
     }
 }
 
@@ -808,5 +816,6 @@ fn base_item(path: &str, actual_path: &str, status: ItemStatus) -> JobItem {
         updated_fields: Vec::new(),
         links: Vec::new(),
         media: None,
+        details: None,
     }
 }

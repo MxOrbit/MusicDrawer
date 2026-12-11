@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::{Member, SavedAlbum};
 use crate::{
-    application::relocation::verified_read,
+    application::{diagnostics::error_message, relocation::verified_read},
     domain::{
+        diagnostics::FileErrorStage,
         jobs::{ItemStatus, JobItem},
         media::Media,
         organization::{
@@ -35,6 +36,7 @@ pub(super) fn skipped(path: &str, reason: &str) -> JobItem {
         status: ItemStatus::Skipped,
         reason: Some(reason.into()),
         media: None,
+        details: None,
         missing: vec![],
         updated_fields: Vec::new(),
         links: vec![],
@@ -112,9 +114,11 @@ pub(super) fn plan(
                 item.reason = Some("source_changed".into());
             }
             Err(error) => {
-                tracing::warn!(%path,%error,"could not read album member");
+                let detail = error_message(&error);
+                tracing::warn!(%path, %detail, "could not read album member");
                 item.status = ItemStatus::Failed;
                 item.reason = Some("read_failed".into());
+                item = item.with_file_error(FileErrorStage::Read, detail);
             }
         }
         items.push(item);

@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "Audiofingerabdrücke sind auf diesem Server nicht verfügbar",
     "fingerprint_unavailable_for_file": "Kein Audiofingerabdruck für diese Datei",
     "duplicate_link_skipped": "Verknüpfung übersprungen",
-    "unknown": "Anderer Grund ({{code}})"
+    "unknown": "Anderer Grund ({{code}})",
+    "tags_already_complete": "Die ausgewählten Tags sind bereits vollständig",
+    "fields_filled_by_previous_sources": "Frühere Quellen haben die ausgewählten Felder ergänzt",
+    "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -777,8 +780,8 @@
     "openRecord": "Zeigen, was der Auftrag zu {{name}} festgehalten hat",
     "replaced": "Ersetzt",
     "deleted": "Gelöscht",
-    "cantRead": "Derzeit nicht lesbar",
-    "cantReadHint": "Die angezeigten Tags stammen vom letzten erfolgreichen Lesen.",
+    "cantRead": "Derzeit nicht zu öffnen · Tags vom letzten Lesen",
+    "cantReadHint": "Diese Datei lässt sich gerade nicht lesen. Titel, Künstler und Album stammen vom letzten Lesen.",
     "matching_one": "{{count, number}} Datei",
     "matching_other": "{{count, number}} Dateien",
     "updatingLive": "Aktualisiert sich während der Verarbeitung",
@@ -828,13 +831,13 @@
     "refine": "Tags bearbeiten"
   },
   "outcome": {
-    "changes": "Änderungen & Probleme {{formatted}}",
-    "missingData": "Fehlende Daten {{formatted}}",
     "all": "Alle Ergebnisse {{formatted}}",
-    "byChange": "Nach Änderung filtern",
     "byReason": "Nach Grund filtern",
-    "missingDataNoCount": "Fehlende Daten",
-    "wholeJob": "Die Zahlen gelten für den ganzen Auftrag, nicht für die aktuelle Suche oder die Tag-Filter."
+    "wholeJob": "Die Zahlen gelten für den ganzen Auftrag, nicht für die aktuelle Suche oder die Tag-Filter.",
+    "noData": "Keine Daten",
+    "noneSelectedHint": "Es ist kein Ergebnistyp ausgewählt, deshalb werden keine Ergebnisse angezeigt.",
+    "showAll": "Alle Ergebnisse anzeigen",
+    "reset": "Auf Standard zurücksetzen"
   },
   "observation": {
     "discovered": "Neu",
@@ -844,6 +847,26 @@
     "replaced": "Datei ersetzt",
     "unchanged": "Unverändert",
     "unreadable": "Nicht lesbar"
+  },
+  "diagnostics": {
+    "title": "Warum dieses Ergebnis",
+    "loading": "Details werden geladen",
+    "loadFailed": "Die Details dieses Ergebnisses konnten nicht geladen werden.",
+    "empty": "Zu diesem Ergebnis wurden keine weiteren Details aufgezeichnet.",
+    "fileErrors": "Dateifehler",
+    "sources": "Quellen",
+    "stage": {
+      "read": "Datei konnte nicht gelesen werden",
+      "write": "Datei konnte nicht geschrieben werden"
+    },
+    "outcome": {
+      "found": "Daten gefunden",
+      "no_data": "Keine Daten",
+      "no_match": "Kein Treffer",
+      "failed": "Fehlgeschlagen",
+      "not_queried": "Nicht abgefragt"
+    },
+    "fields": "Felder: {{fields}}"
   },
   "history": {
     "heading": "Auftragsverlauf",

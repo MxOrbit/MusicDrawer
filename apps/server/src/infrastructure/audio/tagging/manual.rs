@@ -364,6 +364,7 @@ fn plan_from_input(
         report,
         local_sidecar: None,
         inventory: None,
+        details: None,
     }))
 }
 

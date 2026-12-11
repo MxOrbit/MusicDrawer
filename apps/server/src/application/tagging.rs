@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use super::{
     Application, Operation,
+    diagnostics::error_message,
     queue::{Deferred, check_cancelled, interruptible},
     relocation::verified_read,
     root_key,
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::{
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails, LookupError, LookupOutcome, SourceLookup},
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{ItemStatus, Job, JobItem},
         refinement::{Catalog, CatalogAccessError},
@@ -25,6 +27,7 @@ use crate::{
         },
         discovery,
         filesystem::{self, FileIdentity, activity::WriteEvidence},
+        providers::TagLookup,
     },
 };
 use anyhow::{Context, Result};
@@ -214,6 +217,21 @@ impl Application {
         expected: &FileIdentity,
     ) -> Result<()> {
         let track = self.telemetry.track(&job.id, &original);
+        let mut details = Box::new(JobFileDetails {
+            file_errors: Vec::new(),
+            sources: job
+                .tagging
+                .catalogs
+                .iter()
+                .map(|&catalog| SourceLookup {
+                    catalog,
+                    outcome: LookupOutcome::NotQueried,
+                    fields: Vec::new(),
+                    reason: None,
+                    errors: Vec::new(),
+                })
+                .collect(),
+        });
         let root = self.root.clone();
         let source = path.clone();
         let options = job.tagging.clone();
@@ -235,13 +253,16 @@ impl Application {
             Ok(file) => file,
             Err(error) if error.is::<TagBusy>() => return Err(error),
             Err(error) => {
-                tracing::warn!(job=%job.id, %path, %error, "could not read tags");
+                let message = error_message(&error);
+                tracing::warn!(job=%job.id, %path, reason="read_failed", error=%message, "could not read tags");
+                let mut item = JobItem::failed(path, "read_failed");
+                item.details = Some(details);
                 return self
                     .record_unreadable_input(
                         &job.id,
                         &original,
                         expected_version,
-                        JobItem::failed(path, "read_failed"),
+                        item.with_file_error(FileErrorStage::Read, message),
                     )
                     .await;
             }
@@ -267,7 +288,11 @@ impl Application {
         let options = &job.tagging;
         let mut pending = inspected.pending(options);
         if pending.is_empty() {
-            let item = inspected.item(path, ItemStatus::Unchanged, None, options);
+            for source in &mut details.sources {
+                source.reason = Some("tags_already_complete".into());
+            }
+            let mut item = inspected.item(path, ItemStatus::Unchanged, None, options);
+            item.details = Some(details);
             return self
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                 .await;
@@ -276,8 +301,14 @@ impl Application {
         let mut values = TagValues::default();
         let mut accepted = false;
         let mut error_reason = None;
+        let mut asset_errors = Vec::new();
         let mut reason = INSUFFICIENT_EVIDENCE;
-        for &source in &options.catalogs {
+        for diagnostic in &mut details.sources {
+            if pending.is_empty() {
+                diagnostic.reason = Some("fields_filled_by_previous_sources".into());
+                continue;
+            }
+            let source = diagnostic.catalog;
             // The current filesystem hints establish each match independently.
             // Never substitute another provider's proposed tags as match evidence.
             if source != Catalog::Musicbrainz
@@ -285,6 +316,7 @@ impl Application {
                     .iter()
                     .all(|field| matches!(field, TagField::RecordingId | TagField::ReleaseId))
             {
+                diagnostic.reason = Some("musicbrainz_fields_only".into());
                 continue;
             }
             // Keep the provider response machinery out of the per-file scheduler future.
@@ -294,23 +326,42 @@ impl Application {
             match interruptible(lookup).await? {
                 Ok(Ok(incoming)) => {
                     accepted = true;
-                    values.fill(incoming, &mut pending);
-                    if pending.is_empty() {
-                        break;
+                    diagnostic.fields.clone_from(&pending);
+                    values.fill(incoming.values, &mut pending);
+                    diagnostic.fields.retain(|field| !pending.contains(field));
+                    let mut asset_failure = None;
+                    for (field, error) in incoming.asset_errors {
+                        let (detail, reason) =
+                            lookup_failure(job, &path, source, Some(field), &error);
+                        diagnostic.errors.push(detail);
+                        asset_errors.push((field, reason));
+                        asset_failure.get_or_insert(reason);
+                    }
+                    if !diagnostic.fields.is_empty() {
+                        diagnostic.outcome = LookupOutcome::Found;
+                    } else if let Some(reason) = asset_failure {
+                        diagnostic.outcome = LookupOutcome::Failed;
+                        diagnostic.reason = Some(reason.into());
+                    } else {
+                        diagnostic.outcome = LookupOutcome::NoData;
+                        diagnostic.reason = Some("tag_no_data".into());
                     }
                 }
                 Ok(Err(rejected)) => {
+                    if rejected != "catalog_unavailable" {
+                        diagnostic.outcome = LookupOutcome::NoMatch;
+                    }
+                    diagnostic.reason = Some(rejected.into());
                     if reason == INSUFFICIENT_EVIDENCE || rejected == AMBIGUOUS_MATCH {
                         reason = rejected;
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(job = %job.id, %path, ?source, %error, "metadata lookup failed");
-                    error_reason.get_or_insert_with(|| {
-                        error
-                            .downcast_ref::<CatalogAccessError>()
-                            .map_or("provider_failed", |error| error.code())
-                    });
+                    let (detail, reason) = lookup_failure(job, &path, source, None, &error);
+                    diagnostic.outcome = LookupOutcome::Failed;
+                    diagnostic.reason = Some(reason.into());
+                    diagnostic.errors.push(detail);
+                    error_reason.get_or_insert(reason);
                 }
             }
         }
@@ -318,7 +369,8 @@ impl Application {
             let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {
                 (ItemStatus::Failed, reason)
             });
-            let item = inspected.item(path, status, Some(reason), options);
+            let mut item = inspected.item(path, status, Some(reason), options);
+            item.details = Some(details);
             return self
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                 .await;
@@ -339,12 +391,29 @@ impl Application {
             })
             .await;
         match planned {
-            Ok(Plan::Done(item)) => {
+            Ok(Plan::Done(mut item)) => {
+                item.details = Some(details);
+                if item.status == ItemStatus::Unchanged {
+                    let unresolved_error =
+                        error_reason.filter(|_| !pending.is_empty()).or_else(|| {
+                            asset_errors.iter().find_map(|(field, reason)| {
+                                pending.contains(field).then_some(*reason)
+                            })
+                        });
+                    if let Some(reason) = unresolved_error {
+                        item.status = ItemStatus::Failed;
+                        item.reason = Some(reason.into());
+                    } else if !item.missing.is_empty() {
+                        item.status = ItemStatus::Skipped;
+                        item.reason = Some("tag_no_data".into());
+                    }
+                }
                 self.put_observed_item(&job.id, &original, file_id.as_deref(), item)
                     .await
             }
-            Ok(Plan::Write(intent)) => {
+            Ok(Plan::Write(mut intent)) => {
                 check_cancelled()?;
+                intent.details = Some(details);
                 self.store
                     .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
@@ -352,8 +421,17 @@ impl Application {
             }
             Err(error) if error.is::<TagBusy>() => Err(error),
             Err(error) => {
-                self.tag_failure(job, &original, path, "tag_failed", error)
-                    .await
+                let reason = "tag_failed";
+                let message = error_message(&error);
+                tracing::warn!(job=%job.id, %path, %reason, error=%message, "could not plan tag write");
+                let mut item = JobItem::failed(path, reason);
+                item.details = Some(details);
+                self.put_input_item(
+                    &job.id,
+                    &original,
+                    item.with_file_error(FileErrorStage::Read, message),
+                )
+                .await
             }
         }
     }
@@ -366,7 +444,7 @@ impl Application {
         source: Catalog,
         options: &TaggingOptions,
         fields: &[TagField],
-    ) -> Result<Result<TagValues, &'static str>> {
+    ) -> Result<Result<TagLookup, &'static str>> {
         let mode = options.match_mode;
         if source != Catalog::Musicbrainz {
             return self
@@ -395,7 +473,11 @@ impl Application {
                 return Ok(original);
             }
         };
-        let Some(recording) = service.lookup(&fingerprint, duration).await? else {
+        let Some(recording) = service
+            .lookup(&fingerprint, duration)
+            .await
+            .context("AcoustID recording lookup failed")?
+        else {
             return Ok(original);
         };
         let mut hints = hints.clone();
@@ -411,7 +493,7 @@ impl Application {
         disc: Option<u32>,
         options: &TaggingOptions,
         fields: &[TagField],
-    ) -> Result<Result<TagValues, &'static str>> {
+    ) -> Result<Result<TagLookup, &'static str>> {
         if !self.catalogs().contains(&source) {
             return Ok(Err("catalog_unavailable"));
         }
@@ -482,43 +564,45 @@ impl Application {
                 }
             },
         );
-        let mut tags = TagValues {
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            album_artist: track.album_artist,
-            date: track.date,
-            track: track.track,
-            disc: track.disc,
+        let mut lookup = TagLookup {
+            values: TagValues {
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                album_artist: track.album_artist,
+                date: track.date,
+                track: track.track,
+                disc: track.disc,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        match native_lyrics {
-            Ok(lyrics) => tags.lyrics = lyrics.filter(|value| lyrics_have_body(value)),
-            Err(error) => tracing::debug!(%error, "optional catalog lyrics lookup failed"),
+        lookup.values.lyrics = lookup
+            .optional_asset(TagField::Lyrics, "catalog", native_lyrics)
+            .filter(|value| lyrics_have_body(value));
+        if fields.contains(&TagField::Lyrics) && lookup.values.lyrics.is_none() {
+            let fallback = self
+                .providers
+                .lyrics(&lookup.values, hints.duration_ms)
+                .await;
+            lookup.values.lyrics = lookup.optional_asset(TagField::Lyrics, "LRCLIB", fallback);
         }
-        if fields.contains(&TagField::Lyrics) && tags.lyrics.is_none() {
-            match self.providers.lyrics(&tags, hints.duration_ms).await {
-                Ok(lyrics) => tags.lyrics = lyrics,
-                Err(error) => tracing::debug!(%error, "optional LRCLIB lookup failed"),
-            }
-        }
-        match artwork {
-            Ok(artwork) => tags.artwork = artwork,
-            Err(error) => tracing::debug!(%error, "optional catalog artwork lookup failed"),
-        }
-        Ok(Ok(tags))
+        lookup.values.artwork = lookup.optional_asset(TagField::Artwork, "catalog", artwork);
+        Ok(Ok(lookup))
     }
+}
 
-    async fn tag_failure(
-        &self,
-        job: &Job,
-        original: &str,
-        path: String,
-        reason: &str,
-        error: anyhow::Error,
-    ) -> Result<()> {
-        tracing::warn!(job = %job.id, %path, %reason, %error, "metadata processing failed");
-        self.put_input_item(&job.id, original, JobItem::failed(path, reason))
-            .await
-    }
+fn lookup_failure(
+    job: &Job,
+    path: &str,
+    catalog: Catalog,
+    field: Option<TagField>,
+    error: &anyhow::Error,
+) -> (LookupError, &'static str) {
+    let reason = error
+        .downcast_ref::<CatalogAccessError>()
+        .map_or("provider_failed", |error| error.code());
+    let message = error_message(error);
+    tracing::warn!(job=%job.id, %path, ?catalog, ?field, %reason, error=%message, "tag lookup failed");
+    (LookupError { field, message }, reason)
 }

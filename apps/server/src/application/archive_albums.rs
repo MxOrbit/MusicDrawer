@@ -57,6 +57,7 @@ impl Member {
             status,
             reason: reason.map(str::to_owned),
             media: Some(self.media),
+            details: None,
             updated_fields: Vec::new(),
             links: Vec::new(),
             missing: Vec::new(),

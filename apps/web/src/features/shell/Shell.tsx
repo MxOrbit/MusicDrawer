@@ -1,6 +1,6 @@
 import { ActionIcon, Badge } from '@mantine/core';
 import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
 import { LanguageSwitch } from '../../app/LanguageSwitch';
@@ -18,6 +18,28 @@ import { ShellProvider, useShell } from './ShellContext';
 import classes from './Shell.module.css';
 import sidebar from './Sidebar.module.css';
 
+/**
+ * Publishes the height of the top bar as `--shell-top-bar-height` on the main area. The bar is hidden on a wide
+ * screen, where its height is 0, so sticky page headers can sit directly below it at any width.
+ */
+function useTopBarHeight() {
+  const mainRef = useRef<HTMLDivElement>(null);
+  const topBarRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    const topBar = topBarRef.current;
+    if (main === null || topBar === null) return undefined;
+    const publish = () => main.style.setProperty('--shell-top-bar-height', `${topBar.getBoundingClientRect().height}px`);
+    const observer = new ResizeObserver(publish);
+    observer.observe(topBar);
+    publish();
+    return () => observer.disconnect();
+  }, []);
+
+  return { mainRef, topBarRef };
+}
+
 /** The persistent frame of the app. The sidebar, the queue and the inspector stay while pages change. */
 export function Shell() {
   return (
@@ -32,6 +54,7 @@ export function Shell() {
 function ShellFrame() {
   const { t } = useTranslation();
   const format = useFormatters();
+  const { mainRef, topBarRef } = useTopBarHeight();
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -89,8 +112,8 @@ function ShellFrame() {
         </div>
       </aside>
       <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
-      <div className={classes.main} id="main" tabIndex={-1}>
-        <div className={classes.topBar}>
+      <div ref={mainRef} className={classes.main} id="main" tabIndex={-1}>
+        <div ref={topBarRef} className={classes.topBar}>
           <ActionIcon variant="subtle" aria-label={t('shell.menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
             <IconMenu2 size={20} aria-hidden />
           </ActionIcon>

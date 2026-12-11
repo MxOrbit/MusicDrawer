@@ -24,6 +24,60 @@ pub enum InventoryChange {
     Unreadable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOutcome {
+    Discovered,
+    Updated,
+    Moved,
+    Removed,
+    Replaced,
+    Unchanged,
+    Unreadable,
+    Skipped,
+    Failed,
+    NoData,
+    MissingTags,
+}
+
+impl JobOutcome {
+    pub const ALL: [Self; 11] = [
+        Self::Discovered,
+        Self::Updated,
+        Self::Moved,
+        Self::Removed,
+        Self::Replaced,
+        Self::Unchanged,
+        Self::Unreadable,
+        Self::Skipped,
+        Self::Failed,
+        Self::NoData,
+        Self::MissingTags,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Updated => "updated",
+            Self::Moved => "moved",
+            Self::Removed => "removed",
+            Self::Replaced => "replaced",
+            Self::Unchanged => "unchanged",
+            Self::Unreadable => "unreadable",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+            Self::NoData => "no_data",
+            Self::MissingTags => "missing_tags",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct JobOutcomeCount {
+    pub outcome: JobOutcome,
+    pub count: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct FileRecord {
     pub id: String,
@@ -55,6 +109,7 @@ pub struct FileResult {
     pub path: String,
     pub actual_path: String,
     pub status: ItemStatus,
+    pub outcome: JobOutcome,
     pub reason: Option<String>,
     pub missing: Vec<String>,
     pub updated_fields: Vec<TagField>,
@@ -84,6 +139,7 @@ pub struct FileFilter {
     pub reason: Option<String>,
     pub status: Option<ItemStatus>,
     pub observation: Option<InventoryChange>,
+    pub outcomes: Option<Vec<JobOutcome>>,
     pub include_normal: bool,
 }
 

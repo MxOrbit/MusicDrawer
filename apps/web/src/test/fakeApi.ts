@@ -20,6 +20,9 @@ import {
   type FileScanResult,
   type Job,
   type JobFile,
+  type JobFileDetails,
+  type JobKind,
+  type JobOutcome,
   type MediaSummary,
   type RefinementPreview,
   type RefinementRequest,
@@ -29,7 +32,18 @@ import {
   type SourceConfig,
 } from '../api/types';
 import { pairQualifies } from '../features/duplicates/groups';
+import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
+
+/** The result type the server records for a result. Organizers report missing input tags, a tag job reports an empty answer. */
+export function deriveOutcome(result: Omit<FileResult, 'outcome'>, kind?: JobKind): JobOutcome {
+  if (kind === 'scan' && result.observation) return result.observation;
+  if (result.status === 'failed' || result.status === 'updated') return result.status;
+  if (kind !== 'tag' && result.reason === 'missing_tags') return 'missing_tags';
+  if (result.reason === 'tag_no_data' || result.reason === 'no_match') return 'no_data';
+  if (kind === 'tag' && result.status === 'unchanged' && result.missing.length > 0) return 'no_data';
+  return result.status;
+}
 
 export function makeJob(overrides: Partial<Job> = {}): Job {
   return {
@@ -76,22 +90,23 @@ export function makeFile(index: number, overrides: Partial<FileRecord> = {}): Fi
 export function makeJobFile(index: number, overrides: Partial<JobFile> = {}, result: Partial<JobFile['result']> = {}): JobFile {
   const current = overrides.current === undefined ? makeFile(index) : overrides.current;
   const path = current?.path ?? `Inbox/track-${String(index).padStart(4, '0')}.flac`;
+  const recorded = {
+    path,
+    actual_path: path,
+    status: 'skipped' as const,
+    reason: 'missing_tags',
+    missing: ['title'],
+    updated_fields: [],
+    links: [],
+    replaced_file_id: null,
+    observation: null,
+    ...result,
+  };
   return {
     id: `row-${index}`,
     file_id: current?.id ?? null,
     current,
-    result: {
-      path,
-      actual_path: path,
-      status: 'skipped',
-      reason: 'missing_tags',
-      missing: ['title'],
-      updated_fields: [],
-      links: [],
-      replaced_file_id: null,
-      observation: null,
-      ...result,
-    },
+    result: { ...recorded, outcome: result.outcome ?? deriveOutcome(recorded) },
     ...overrides,
   };
 }
@@ -100,7 +115,8 @@ export function makeJobFile(index: number, overrides: Partial<JobFile> = {}, res
  * A recorded result in the compact form older tests use: the path the file had, where it is now and
  * what the run said. The fake API turns it into a job row that points at the current file.
  */
-export interface FakeItem extends Omit<FileResult, 'observation' | 'replaced_file_id'> {
+export interface FakeItem extends Omit<FileResult, 'observation' | 'replaced_file_id' | 'outcome'> {
+  outcome?: FileResult['outcome'];
   media: MediaSummary | null;
   observation?: FileResult['observation'];
   replaced_file_id?: FileResult['replaced_file_id'];
@@ -170,6 +186,8 @@ export type FakeScanOutcome = FileScanResult | Error | ((signal?: AbortSignal) =
 export interface FakeApiState {
   /** Answers of single-file scans by path. A path with no entry answers `unchanged` for a listed file and 404 otherwise. */
   scans?: Record<string, FakeScanOutcome>;
+  /** What the server says about one result, by `jobId/rowKey`. A result without an entry has nothing recorded. */
+  fileDetails?: Record<string, JobFileDetails | Error>;
   /** Errors the viewer answers for a file ID. */
   viewerFailures?: Record<string, Error>;
   refinement?: FakeRefinementState;
@@ -197,6 +215,11 @@ export interface FakeApiState {
   deleteFailure?: Error;
   /** Closes the group as conflicting when the failing deletion happens. */
   conflictOnDeleteFailure?: boolean;
+}
+
+export interface DetailRequest {
+  jobId: string;
+  rowId: string;
 }
 
 export interface ListRequest {
@@ -243,17 +266,11 @@ function inDirectory(path: string, directory: string | undefined): boolean {
   return directory === undefined || directory === '' || path.startsWith(`${directory}/`);
 }
 
-/** A result that needs no attention. The default view of a job hides these. */
-function isNormalResult(result: FileResult): boolean {
-  return result.status === 'unchanged' && !result.reason && (result.observation ?? 'unchanged') === 'unchanged';
-}
-
+/** Without outcomes the server hides unchanged results. An empty list matches none. */
 function matchesOutcome(query: ListQuery, result: FileResult): boolean {
-  if (!query.includeUnchanged && isNormalResult(result)) return false;
-  if (query.reason !== undefined && result.reason !== query.reason) return false;
-  if (query.status !== undefined && result.status !== query.status) return false;
-  if (query.observation !== undefined && result.observation !== query.observation) return false;
-  return true;
+  const outcomes = query.outcomes ?? JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
+  if (!outcomes.includes(result.outcome)) return false;
+  return query.reason === undefined || result.reason === query.reason;
 }
 
 export function createFakeApi(state: FakeApiState) {
@@ -264,6 +281,8 @@ export function createFakeApi(state: FakeApiState) {
   const jobLookupRequests: { jobId: string; ids: string[] }[] = [];
   const created: unknown[] = [];
   const reasonCountRequests: string[] = [];
+  const outcomeRequests: string[] = [];
+  const detailRequests: DetailRequest[] = [];
   const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan' | 'backfill'; id?: string; config?: SourceConfig }[] = [];
   const duplicateRequests: { jobId: string; match_level: string; offset: number; limit: number }[] = [];
   const previews: { groupId: string; paths: string[] }[] = [];
@@ -317,13 +336,18 @@ export function createFakeApi(state: FakeApiState) {
     const files = inventory();
     return (state.items[jobId] ?? []).map((item, index): JobFile => {
       if (!isCompact(item)) return item;
-      const { media: _media, ...result } = item;
+      const { media: _media, outcome, ...result } = item;
       const current = files.find((record) => record.path === (item.actual_path === '' ? item.path : item.actual_path)) ?? null;
       return {
         id: `row-${index}`,
         file_id: current?.id ?? null,
         current,
-        result: { observation: null, replaced_file_id: null, ...result },
+        result: {
+          observation: null,
+          replaced_file_id: null,
+          ...result,
+          outcome: outcome ?? deriveOutcome({ observation: null, ...result }, state.jobs.find((job) => job.id === jobId)?.kind),
+        },
       };
     });
   }
@@ -594,6 +618,18 @@ export function createFakeApi(state: FakeApiState) {
       const ids = selectableIds(jobMatches(jobId, query));
       return selectedIds === undefined ? { ids, review: null } : { ids: [], review: review(ids, selectedIds) };
     },
+    async getJobFileDetails(jobId, rowId) {
+      detailRequests.push({ jobId, rowId });
+      const details = state.fileDetails?.[`${jobId}/${rowId}`];
+      if (details instanceof Error) throw details;
+      return details ?? { file_errors: [], sources: [] };
+    },
+    async getJobOutcomes(id) {
+      outcomeRequests.push(id);
+      const counts = new Map<JobOutcome, number>();
+      for (const { result } of jobRows(id)) counts.set(result.outcome, (counts.get(result.outcome) ?? 0) + 1);
+      return JOB_OUTCOMES.flatMap((outcome) => (counts.has(outcome) ? [{ outcome, count: counts.get(outcome) as number }] : []));
+    },
     async getReasonCounts(id) {
       reasonCountRequests.push(id);
       const counts: Record<string, number> = {};
@@ -747,6 +783,8 @@ export function createFakeApi(state: FakeApiState) {
     jobLookupRequests,
     created,
     reasonCountRequests,
+    outcomeRequests,
+    detailRequests,
     sourceRequests,
     duplicateRequests,
     previews,

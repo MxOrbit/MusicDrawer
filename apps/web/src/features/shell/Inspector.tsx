@@ -96,11 +96,12 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
             key={request.fileId}
             fileId={request.fileId}
             row={request.row}
+            jobId={request.jobId}
             jobKind={request.jobKind ?? null}
             editor={editor({ mode: 'single', fileId: request.fileId })}
           />
         ) : null}
-        {request.mode === 'record' ? <RecordPanel row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
+        {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
         {request.mode === 'scan_file' ? <ScanFilePanel key={request.directory} directory={request.directory} onClose={close} /> : null}
         {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
         {request.mode === 'action' ? (

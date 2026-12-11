@@ -1,3 +1,4 @@
+pub mod diagnostics;
 pub mod duplicates;
 pub mod inventory;
 pub mod jobs;

@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "Le impronte audio non sono disponibili su questo server",
     "fingerprint_unavailable_for_file": "Nessuna impronta audio per questo file",
     "duplicate_link_skipped": "Collegamento saltato",
-    "unknown": "Altro motivo ({{code}})"
+    "unknown": "Altro motivo ({{code}})",
+    "tags_already_complete": "I tag selezionati sono già completi",
+    "fields_filled_by_previous_sources": "Le fonti precedenti hanno compilato i campi selezionati",
+    "musicbrainz_fields_only": "I campi rimanenti possono arrivare solo da MusicBrainz"
   },
   "errors": {
     "directory_unavailable": "La cartella non è disponibile.",
@@ -794,8 +797,8 @@
     "openRecord": "Mostra cosa ha registrato il lavoro per {{name}}",
     "replaced": "Sostituito",
     "deleted": "Eliminato",
-    "cantRead": "Non leggibile ora",
-    "cantReadHint": "I tag mostrati risalgono all’ultima lettura riuscita.",
+    "cantRead": "Impossibile aprire ora · tag dell’ultima lettura",
+    "cantReadHint": "Al momento questo file non si può leggere. Titolo, artista e album mostrati vengono dall’ultima lettura.",
     "matching_one": "{{count, number}} file",
     "matching_many": "{{count, number}} file",
     "matching_other": "{{count, number}} file",
@@ -852,13 +855,13 @@
     "refine": "Modifica tag"
   },
   "outcome": {
-    "changes": "Modifiche e problemi {{formatted}}",
-    "missingData": "Dati mancanti {{formatted}}",
     "all": "Tutti i risultati {{formatted}}",
-    "byChange": "Filtra per modifica",
     "byReason": "Filtra per motivo",
-    "missingDataNoCount": "Dati mancanti",
-    "wholeJob": "I conteggi riguardano l’intero lavoro, non la ricerca o i filtri tag attuali."
+    "wholeJob": "I conteggi riguardano l’intero lavoro, non la ricerca o i filtri tag attuali.",
+    "noData": "Nessun dato",
+    "noneSelectedHint": "Nessun tipo di risultato è selezionato, quindi non viene mostrato alcun risultato.",
+    "showAll": "Mostra tutti i risultati",
+    "reset": "Ripristina predefiniti"
   },
   "observation": {
     "discovered": "Nuovo",
@@ -868,6 +871,26 @@
     "replaced": "File sostituito",
     "unchanged": "Invariato",
     "unreadable": "Non leggibile"
+  },
+  "diagnostics": {
+    "title": "Perché questo risultato",
+    "loading": "Caricamento dei dettagli",
+    "loadFailed": "Impossibile caricare i dettagli di questo risultato.",
+    "empty": "Per questo risultato non sono stati registrati altri dettagli.",
+    "fileErrors": "Errori del file",
+    "sources": "Fonti",
+    "stage": {
+      "read": "Impossibile leggere il file",
+      "write": "Impossibile scrivere il file"
+    },
+    "outcome": {
+      "found": "Dati trovati",
+      "no_data": "Nessun dato",
+      "no_match": "Nessuna corrispondenza",
+      "failed": "Errore",
+      "not_queried": "Non interrogata"
+    },
+    "fields": "Campi: {{fields}}"
   },
   "history": {
     "heading": "Cronologia dei lavori",

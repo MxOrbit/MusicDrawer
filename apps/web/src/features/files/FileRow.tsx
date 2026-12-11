@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { reasonLabel, tagFieldLabel } from '../jobs/labels';
-import { ItemStatusBadge } from '../jobs/StatusBadge';
+import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
 import { splitFilePath } from '../library/paths';
 import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
 import classes from './FileRow.module.css';
@@ -19,6 +19,9 @@ export const OBSERVATION_COLORS: Record<InventoryChange, string> = {
   unchanged: 'gray',
   unreadable: 'orange',
 };
+
+/** The reason a badge already says. The provider's no-data marker reason is not for people either. */
+const REASON_OF_OUTCOME: Partial<Record<FileResult['outcome'], string>> = { missing_tags: 'missing_tags', no_data: 'tag_no_data' };
 
 export interface FileRowProps {
   row: ListRow;
@@ -143,6 +146,7 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
           <span className={classes.path}>{path}</span>
           {copyButton}
         </span>
+        {unreadable ? <span className={classes.unreadable}>{t('fileList.cantRead')}</span> : null}
       </div>
       <div className={classes.meta}>
         {media === null ? (
@@ -156,13 +160,6 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
       </div>
       <div className={classes.numbers}>{numbers}</div>
       <div className={classes.flags}>
-        {unreadable ? (
-          <Tooltip label={t('fileList.cantReadHint')} withArrow>
-            <Badge variant="outline" color="yellow" size="sm" tabIndex={0}>
-              {t('fileList.cantRead')}
-            </Badge>
-          </Tooltip>
-        ) : null}
         {media?.has_cover ? (
           <span className={classes.flagIcon} title={t('files.cover')}>
             <IconPhoto size={14} aria-hidden />
@@ -188,20 +185,16 @@ export function RunZone({ result, kind, block = false }: { result: FileResult; k
   const folderChanged = result.actual_path !== '' && current.directory !== original.directory;
   const folderText = (directory: string) => (directory === '' ? t('directoryPicker.root') : `/${directory}`);
   const tagResultField = (field: string) => (field === 'artwork' ? t('tagging.artwork') : t(`refinement.fields.${field}`));
-  const observation = result.observation ?? null;
-  const showObservation = observation !== null && observation !== 'unchanged' && kind === 'scan';
+  // A reason the badge already gives is not repeated. One that says more, such as no match, adds a line.
+  const showReason = result.reason && result.reason !== REASON_OF_OUTCOME[result.outcome];
 
   return (
-    <div className={classes.run} data-block={block || undefined}>
+    <div className={classes.run} data-block={block || undefined} data-outcome={result.outcome}>
       <span className={classes.runCaption}>{t('fileList.thisRun')}</span>
-      {showObservation ? (
-        <Badge variant="light" color={OBSERVATION_COLORS[observation]} size="sm">
-          {t(`observation.${observation}`)}
-        </Badge>
-      ) : (
-        <ItemStatusBadge status={result.status} kind={kind} />
-      )}
-      {result.reason ? <span className={classes.reason}>{reasonLabel(t, result.reason)}</span> : null}
+      <Badge variant="light" color={OUTCOME_COLORS[result.outcome]} size="sm">
+        {outcomeLabel(t, kind, result.outcome)}
+      </Badge>
+      {showReason ? <span className={classes.reason}>{reasonLabel(t, result.reason as string)}</span> : null}
       {previousName === null ? null : (
         <span className={classes.renamed} title={result.path}>
           <IconArrowBackUp size={14} aria-hidden />

@@ -5,13 +5,14 @@ use std::{env, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicateState,
         },
         inventory::{
-            FileAvailability, FileFilter, InventoryChange, InventoryObservation, ObservationChange,
-            Publish, TagFilter,
+            FileAvailability, FileFilter, InventoryChange, InventoryObservation, JobOutcome,
+            ObservationChange, Publish, TagFilter,
         },
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
@@ -98,6 +99,7 @@ fn item(path: &str) -> JobItem {
         media: None,
         links: Vec::new(),
         updated_fields: Vec::new(),
+        details: None,
     }
 }
 
@@ -551,6 +553,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         before_change[0].result.observation,
         Some(InventoryChange::Discovered)
     );
+    assert_eq!(before_change[0].result.outcome, JobOutcome::Discovered);
     let row = &before_change[0].id;
     let revision = store.job_revision(&scan.id).await?;
 
@@ -578,6 +581,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         unchanged[0].result.observation,
         Some(InventoryChange::Unchanged)
     );
+    assert_eq!(unchanged[0].result.outcome, JobOutcome::Unchanged);
     let same_result = store.job_revision(&scan.id).await?;
     store
         .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
@@ -694,9 +698,31 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             identity: Some(latest.identity.clone()),
         },
     };
+    let read_failed = JobItem::failed(path.into(), "read_failed")
+        .with_file_error(FileErrorStage::Read, "fixture read error".into());
     assert_eq!(
-        published_id(store.observe_file(root, &unavailable).await?),
+        published_id(
+            store
+                .record_scan_observation(root, &scan.id, &unavailable, &read_failed, None)
+                .await?
+        ),
         file_id
+    );
+    let mut read_issue = FileFilter {
+        observation: Some(InventoryChange::Unreadable),
+        outcomes: Some(vec![JobOutcome::Unreadable, JobOutcome::NoData]),
+        ..FileFilter::default()
+    };
+    let unreadable_rows = store.job_files(root, &scan.id, &read_issue, 0, 5).await?;
+    assert_eq!(unreadable_rows.len(), 1);
+    assert_eq!(unreadable_rows[0].result.status, ItemStatus::Failed);
+    assert_eq!(unreadable_rows[0].result.outcome, JobOutcome::Unreadable);
+    read_issue.observation = Some(InventoryChange::Unchanged);
+    assert!(
+        store
+            .job_files(root, &scan.id, &read_issue, 0, 5)
+            .await?
+            .is_empty()
     );
     let current = store.inventory_file(root, &file_id).await?.unwrap();
     assert_eq!(current.availability, FileAvailability::Unreadable);
@@ -758,11 +784,19 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             .iter()
             .any(|result| result.id == *row && result.file_id.as_deref() == Some(file_id.as_str()))
     );
-    assert!(
-        results
-            .iter()
-            .any(|result| result.file_id.as_deref() == Some(reimport_id.as_str()))
-    );
+    let reimport_row = results
+        .iter()
+        .find(|result| result.file_id.as_deref() == Some(reimport_id.as_str()))
+        .unwrap();
+    for (row, expected) in [
+        (row, read_failed.details.as_deref().cloned().unwrap()),
+        (&reimport_row.id, JobFileDetails::default()),
+    ] {
+        assert_eq!(
+            store.job_file_details(root, &scan.id, row).await?,
+            Some(expected)
+        );
+    }
 
     let other_scan = Job {
         kind: JobKind::Scan,
@@ -817,6 +851,20 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     let history = store
         .job_files(root, &other_scan.id, &FileFilter::default(), 0, 5)
         .await?;
+    assert_eq!(
+        store.job_file_details(root, &other_scan.id, row).await?,
+        None
+    );
+    assert_eq!(
+        store.job_file_details("other-root", &scan.id, row).await?,
+        None
+    );
+    assert_eq!(
+        store
+            .job_file_details(root, &scan.id, "missing-row")
+            .await?,
+        None
+    );
     assert_eq!(history[0].file_id.as_deref(), Some(new_id.as_str()));
     assert_eq!(
         history[0].result.replaced_file_id.as_deref(),
@@ -868,9 +916,229 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     fixture
         .execute("DELETE FROM jobs WHERE root_key = 'inventory-contract-root'")
         .await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let details: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_file_details WHERE result_id = $1")
+                .bind(row)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        assert_eq!(details, 0);
+    });
     assert_eq!(store.prune_inventory(10).await?, 1);
     assert!(store.inventory_file(root, &file_id).await?.is_none());
     assert!(store.inventory_file(root, &new_id).await?.is_some());
+    Ok(())
+}
+
+async fn job_outcome_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use ItemStatus::{Failed, Skipped, Unchanged, Updated};
+    use JobOutcome::NoData;
+
+    let root = "job-outcome-contract";
+    let tagging = Job {
+        kind: JobKind::Tag,
+        ..job("job-outcome-contract-tag", 85)
+    };
+    let id = &tagging.id;
+    store.create_scoped(&tagging, root).await?;
+    let cases = [
+        ("Album/a-lyrics.wav", Unchanged, None, true, NoData),
+        (
+            "Album/b-current.wav",
+            Skipped,
+            Some("tag_no_data"),
+            true,
+            NoData,
+        ),
+        (
+            "Album/c-no-match.wav",
+            Skipped,
+            Some("no_match"),
+            false,
+            NoData,
+        ),
+        (
+            "Album/d-insufficient.wav",
+            Skipped,
+            Some("insufficient_evidence"),
+            true,
+            JobOutcome::Skipped,
+        ),
+        (
+            "Other/e-ambiguous.wav",
+            Skipped,
+            Some("ambiguous_match"),
+            false,
+            JobOutcome::Skipped,
+        ),
+        (
+            "Album/f-missing-tags.wav",
+            Skipped,
+            Some("missing_tags"),
+            true,
+            JobOutcome::MissingTags,
+        ),
+        (
+            "Album/g-partial.wav",
+            Updated,
+            Some("tag_no_data"),
+            true,
+            JobOutcome::Updated,
+        ),
+        (
+            "Album/h-failed.wav",
+            Failed,
+            Some("no_match"),
+            true,
+            JobOutcome::Failed,
+        ),
+        (
+            "Album/i-skipped.wav",
+            Skipped,
+            Some("tag_read_only"),
+            true,
+            JobOutcome::Skipped,
+        ),
+        (
+            "Album/j-complete.wav",
+            Unchanged,
+            None,
+            false,
+            JobOutcome::Unchanged,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (path, status, reason, missing_lyrics, _) in cases {
+        let result = JobItem {
+            status,
+            reason: reason.map(str::to_owned),
+            missing: if missing_lyrics {
+                vec!["lyrics".into()]
+            } else {
+                Vec::new()
+            },
+            ..item(path)
+        };
+        let observed = read_observation(
+            path,
+            None,
+            path,
+            "one",
+            Media {
+                artist: Some(
+                    if path.contains("insufficient") {
+                        "Another artist"
+                    } else {
+                        "Artist"
+                    }
+                    .into(),
+                ),
+                ..Media::default()
+            },
+        );
+        ids.push(published_id(
+            store
+                .record_observation(root, id, &observed, &result, false)
+                .await?,
+        ));
+    }
+    let default = store
+        .job_files(root, id, &FileFilter::default(), 0, 20)
+        .await?;
+    assert_eq!(default.len(), cases.len() - 1);
+    let all = store.job_records(root, id, &ids).await?;
+    assert_eq!(all.len(), cases.len());
+    for (path, status, reason, missing_lyrics, outcome) in cases {
+        let result = &all
+            .iter()
+            .find(|row| row.result.path == path)
+            .unwrap()
+            .result;
+        assert_eq!(
+            (result.status, result.reason.as_deref(), result.outcome),
+            (status, reason, outcome)
+        );
+        assert_eq!(
+            result.missing.first().map(String::as_str),
+            missing_lyrics.then_some("lyrics")
+        );
+        assert_eq!(
+            default.iter().any(|row| row.result.path == path),
+            outcome != JobOutcome::Unchanged,
+        );
+    }
+    assert_eq!(
+        store
+            .job_outcome_counts(root, id)
+            .await?
+            .into_iter()
+            .map(|row| (row.outcome, row.count))
+            .collect::<Vec<_>>(),
+        [
+            (JobOutcome::Failed, 1),
+            (JobOutcome::MissingTags, 1),
+            (NoData, 3),
+            (JobOutcome::Skipped, 3),
+            (JobOutcome::Unchanged, 1),
+            (JobOutcome::Updated, 1)
+        ],
+    );
+    assert!(store.job_outcome_counts("other-root", id).await?.is_empty());
+
+    let mut filter = FileFilter {
+        q: Some("Album/".into()),
+        tags: TagFilter {
+            artist: Some("ARTIST".into()),
+            ..TagFilter::default()
+        },
+        outcomes: Some(vec![NoData, JobOutcome::Unchanged]),
+        ..FileFilter::default()
+    };
+    let selected = [0, 1, 2, 9].map(|index| ids[index].clone());
+    let listed = store.job_files(root, id, &filter, 0, 20).await?;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|row| row.file_id.clone().unwrap())
+            .collect::<Vec<_>>(),
+        selected,
+    );
+    assert_eq!(
+        store.matching_file_ids(root, Some(id), &filter).await?,
+        selected
+    );
+    let review = store
+        .selection_review(root, Some(id), &filter, &ids)
+        .await?;
+    assert_eq!(
+        (review.matching, review.hidden, review.unavailable),
+        (4, 6, 0)
+    );
+
+    filter.reason = Some("no_match".into());
+    filter.status = Some(Skipped);
+    filter.outcomes = Some(vec![NoData, JobOutcome::Failed]);
+    assert_eq!(
+        store.matching_file_ids(root, Some(id), &filter).await?,
+        [ids[2].clone()],
+    );
+    filter.outcomes = Some(Vec::new());
+    assert!(store.job_files(root, id, &filter, 0, 20).await?.is_empty());
+    assert!(
+        store
+            .matching_file_ids(root, Some(id), &filter)
+            .await?
+            .is_empty()
+    );
+    let review = store
+        .selection_review(root, Some(id), &filter, &ids)
+        .await?;
+    assert_eq!((review.matching, review.hidden), (0, 10));
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'job-outcome-contract'")
+        .await?;
     Ok(())
 }
 
@@ -1981,6 +2249,8 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].result.path, next.path);
     assert_eq!(page[0].result.missing, next.missing);
+    assert_eq!(page[0].result.outcome, JobOutcome::MissingTags);
+    let first_row = store.job_files(root, id, &filter, 0, 1).await?.remove(0).id;
     filter.reason = Some("other".into());
     assert!(store.job_files(root, id, &filter, 0, 2).await?.is_empty());
     next.status = ItemStatus::Failed;
@@ -1994,6 +2264,9 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     moved.missing.clear();
     moved.status = ItemStatus::Updated;
     moved.links = vec!["Compilations/a'一.flac".into(), "Highlights/é.flac".into()];
+    let with_details = moved
+        .clone()
+        .with_file_error(FileErrorStage::Write, "fixture write issue".into());
 
     store.save_intent(id, &first.path, "old").await?;
     store.save_intent(id, &first.path, "new'payload").await?;
@@ -2010,14 +2283,21 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
          INSERT INTO hold_intent SELECT job_id, path FROM file_intents",
         )
         .await?;
-    assert!(reopened.complete_intent(id, &moved).await.is_err());
+    assert!(reopened.complete_intent(id, &with_details).await.is_err());
     assert_eq!(reopened.items(id, 0, 1, None).await?, vec![first]);
     assert_eq!(reopened.next_intent(id, None).await?, expected_intent);
     assert_eq!(reopened.get(id).await?.unwrap().updated, 0);
+    assert_eq!(
+        reopened.job_file_details(root, id, &first_row).await?,
+        Some(JobFileDetails::default())
+    );
     fixture.execute("DROP TABLE hold_intent").await?;
-    for _ in 0..2 {
-        reopened.complete_intent(id, &moved).await?;
-    }
+    reopened.complete_intent(id, &with_details).await?;
+    reopened.complete_intent(id, &moved).await?;
+    assert_eq!(
+        store.job_file_details(root, id, &first_row).await?,
+        with_details.details.map(|details| *details)
+    );
     assert_eq!(store.items(id, 0, 1, None).await?, vec![moved.clone()]);
     assert_eq!(store.next_intent(id, None).await?, None);
     assert!(store.has_input_item(id, &moved.path).await?);
@@ -3030,6 +3310,7 @@ async fn storage_contract() -> Result<()> {
     album_directory_relocation_contract(&store).await?;
     item_contract(url, &store, &mut fixture).await?;
     inventory_contract(&store, &mut fixture).await?;
+    job_outcome_contract(&store, &mut fixture).await?;
     concurrency_contract(&store).await?;
     source_queue_contract(url, &store).await?;
     source_scan_contract(url, &store).await?;

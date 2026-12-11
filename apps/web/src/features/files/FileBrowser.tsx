@@ -25,7 +25,7 @@ import { useCopyPaths } from './copy';
 import { FileList } from './FileList';
 import { FilterBar } from './FilterBar';
 import classes from './FileBrowser.module.css';
-import { isSelectable, isTombstone, listQuery, type ListRow } from './model';
+import { isSelectable, isTombstone, jobListQuery, listQuery, type ListRow } from './model';
 import { jobFileKeys, libraryKeys, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
 import { useSelection } from './selection';
 import { SelectionBar, type BarAction } from './SelectionBar';
@@ -43,6 +43,8 @@ export interface FileBrowserProps {
   outcomeControl?: ReactNode;
   /** Shown when nothing matches because the list has no files at all. */
   emptyState: ReactNode;
+  /** Shows the empty state even when a search or tag filter is active, because the outcome control hides every result. */
+  emptyStateFirst?: boolean;
   /** Rendered between the filter bar and the list, such as the "Tag N files missing tags" shortcut of a job. */
   summary?: ReactNode;
   searchLabel: string;
@@ -52,7 +54,7 @@ export interface FileBrowserProps {
  * The list both the library and a job use. It owns paging, filtering and selecting. It never opens a
  * dialog. What the user wants to see or do goes to the inspector as a request.
  */
-export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, summary, searchLabel }: FileBrowserProps) {
+export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, emptyStateFirst = false, summary, searchLabel }: FileBrowserProps) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -63,7 +65,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const [params, setParams] = useSearchParams();
   const variant = source.kind === 'job' ? 'job' : 'console';
 
-  const query: ListQuery = useMemo(() => listQuery(state, directory), [state, directory]);
+  const query: ListQuery = useMemo(
+    () => (source.kind === 'job' ? jobListQuery(state) : listQuery(state, directory)),
+    [source.kind, state, directory],
+  );
   const listing = useListRows(source, query);
   const review = useSelectionReview(source, query, selection.ids);
   const selectedOnly = state.selectedOnly;
@@ -352,7 +357,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         ) : null}
 
         {emptyList ? (
-          filtersActive || selectedOnly ? (
+          selectedOnly || (filtersActive && !emptyStateFirst) ? (
             <div className={classes.empty}>
               <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : t('fileList.noMatches')}</Text>
               <div className={classes.emptyActions}>
@@ -410,5 +415,12 @@ function requestForRow(row: ListRow, source: FileSource, jobKind: JobKind | null
   if (source.kind === 'job' && (isTombstone(row) || row.fileId === null)) {
     return { mode: 'record', rowKey: row.key, jobId: source.jobId, row, jobKind: jobKind ?? undefined };
   }
-  return { mode: 'file', fileId: row.fileId ?? row.key, rowKey: row.key, row, jobKind: jobKind ?? undefined };
+  return {
+    mode: 'file',
+    fileId: row.fileId ?? row.key,
+    rowKey: row.key,
+    row,
+    jobKind: jobKind ?? undefined,
+    ...(source.kind === 'job' ? { jobId: source.jobId } : {}),
+  };
 }

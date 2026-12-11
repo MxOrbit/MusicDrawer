@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { chooseOutcome, copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, knownJobIds, newJobSince, openJob, openLibrary, queueRow, queueSection, rowCheckbox, runSelectionAction, selectionBar, showAllResults, startFolderJob } from './support/console.ts';
+import { copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, knownJobIds, newJobSince, openJob, openLibrary, queueRow, queueSection, rowCheckbox, runSelectionAction, selectionBar, showAllResults, showOnlyOutcome, startFolderJob } from './support/console.ts';
 import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
 import { allItems } from './support/jobs.ts';
 import { text } from './support/text.ts';
@@ -19,7 +19,7 @@ test('scans a folder that was never scanned and lists what the scan read', async
 
   await openJob(page, scanId);
   await expect(page.getByRole('heading', { level: 2, name: text('jobKind.scan') })).toBeVisible();
-  await showAllResults(page, request, scanId);
+  await showAllResults(page);
   await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_SCAN.read }), { exact: true })).toBeVisible();
 });
 
@@ -33,7 +33,7 @@ test('renames from existing tags and selects exactly the missing-tag files acros
   });
 
   await openJob(page, renameId);
-  await chooseOutcome(page, text('outcome.missingData', { count: EXPECTED_RENAME.missingTags, formatted: EXPECTED_RENAME.missingTags.toLocaleString('en') }));
+  await showOnlyOutcome(page, text('reasons.missing_tags'));
   await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
 
   await rowCheckbox(page, 'untagged-0000.wav').check();
@@ -67,9 +67,9 @@ test('restores the library selection and job outcome filter when switching views
   await expect(rowCheckbox(page, selectedFile)).toBeChecked();
   await queueRow(page, 'rename', FIXTURE_DIRECTORY).getByRole('link').click();
   expect(jobIdFromUrl(page)).toBe(jobId);
-  await expect(outcome).toHaveValue('reason:destination_exists');
+  await expect(outcome).toHaveValue('destination_exists');
   await page.reload();
-  await expect(outcome).toHaveValue('reason:destination_exists');
+  await expect(outcome).toHaveValue('destination_exists');
 
   await rowCheckbox(page, 'twin-').first().check();
   await expect(selectionBar(page)).toBeVisible();
@@ -83,7 +83,7 @@ test('finds a missing-tag file beyond the first page and copies only the match',
   const rename = jobs.find((job) => job.kind === 'rename');
   expect(rename).toBeDefined();
   await openJob(page, (rename as { id: string }).id);
-  await chooseOutcome(page, text('outcome.missingData', { count: UNTAGGED_FILES, formatted: UNTAGGED_FILES.toLocaleString('en') }));
+  await showOnlyOutcome(page, text('reasons.missing_tags'));
 
   const name = `untagged-${String(UNTAGGED_FILES - 1).padStart(4, '0')}.wav`;
   await expect(fileBrowser(page).getByRole('listitem').first()).toBeVisible();

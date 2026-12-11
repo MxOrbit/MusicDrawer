@@ -156,12 +156,14 @@ async fn verifies_release_and_fetches_requested_artwork_and_timed_lyrics() {
     })
     .await;
 
-    let tags = fixture
+    let lookup = fixture
         .providers
         .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
         .unwrap();
+    assert!(lookup.asset_errors.is_empty());
+    let tags = lookup.values;
     assert_eq!(tags.album_artist.as_deref(), Some("Various Artists"));
     assert_eq!(tags.artist.as_deref(), Some("Artist & Guest"));
     assert_eq!(tags.recording_id.as_deref(), Some(RECORDING));
@@ -195,8 +197,9 @@ async fn identical_releases_are_ambiguous_in_relaxed_mode() {
             .providers
             .lookup_fields(&hints(), MatchMode::Relaxed, &TagField::ALL)
             .await
-            .unwrap(),
-        Err("ambiguous_match"),
+            .unwrap()
+            .unwrap_err(),
+        "ambiguous_match",
     );
 }
 
@@ -217,7 +220,8 @@ async fn release_duration_disambiguates_even_when_search_lengths_agree() {
         .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .values;
     assert_eq!(tags.release_id.as_deref(), Some(RELEASE));
 }
 
@@ -238,8 +242,9 @@ async fn known_ids_skip_search_but_still_require_a_unique_position() {
             .providers
             .lookup_fields(&known, MatchMode::Strict, &TagField::ALL)
             .await
-            .unwrap(),
-        Err("ambiguous_match")
+            .unwrap()
+            .unwrap_err(),
+        "ambiguous_match"
     );
 }
 
@@ -264,15 +269,22 @@ async fn optional_failure_and_oversized_chunked_image_leave_core_tags() {
         release_id: Some(RELEASE.into()),
         ..Default::default()
     };
-    let tags = fixture
+    let lookup = fixture
         .providers
         .lookup_fields(&known, MatchMode::Strict, &TagField::ALL)
         .await
         .unwrap()
         .unwrap();
+    let tags = lookup.values;
     assert_eq!(tags.track, Some(2));
     assert!(tags.artwork.is_none());
     assert!(tags.lyrics.is_none());
+    let failed_fields: Vec<_> = lookup
+        .asset_errors
+        .iter()
+        .map(|(field, _)| *field)
+        .collect();
+    assert_eq!(failed_fields, [TagField::Artwork, TagField::Lyrics]);
 }
 
 #[tokio::test]
@@ -293,8 +305,9 @@ async fn mandatory_http_failure_and_empty_search_are_distinct() {
             .providers
             .lookup_fields(&SearchHints::default(), MatchMode::Strict, &TagField::ALL)
             .await
-            .unwrap(),
-        Err("insufficient_evidence"),
+            .unwrap()
+            .unwrap_err(),
+        "insufficient_evidence",
     );
     assert!(
         fixture
@@ -312,8 +325,9 @@ async fn mandatory_http_failure_and_empty_search_are_distinct() {
             .providers
             .lookup_fields(&missing, MatchMode::Strict, &TagField::ALL)
             .await
-            .unwrap(),
-        Err("no_match")
+            .unwrap()
+            .unwrap_err(),
+        "no_match"
     );
 }
 
@@ -335,8 +349,9 @@ async fn incomplete_release_browse_cannot_confirm_a_unique_match() {
             .providers
             .lookup_fields(&hints(), MatchMode::Strict, &TagField::ALL)
             .await
-            .unwrap(),
-        Err("ambiguous_match"),
+            .unwrap()
+            .unwrap_err(),
+        "ambiguous_match",
     );
 }
 

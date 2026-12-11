@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "このサーバーでは音響指紋を利用できません",
     "fingerprint_unavailable_for_file": "このファイルの音響指紋を取得できませんでした",
     "duplicate_link_skipped": "リンクをスキップしました",
-    "unknown": "その他の理由（{{code}}）"
+    "unknown": "その他の理由（{{code}}）",
+    "tags_already_complete": "選択したタグはすでに揃っています",
+    "fields_filled_by_previous_sources": "前のソースが選択した項目を補いました",
+    "musicbrainz_fields_only": "残りの項目は MusicBrainz からのみ取得できます"
   },
   "errors": {
     "directory_unavailable": "フォルダーを利用できません。",
@@ -777,8 +780,8 @@
     "openRecord": "{{name}} についてジョブが記録した内容を表示",
     "replaced": "置き換え済み",
     "deleted": "削除済み",
-    "cantRead": "現在読み取れません",
-    "cantReadHint": "表示中のタグは最後に正常に読み取れたものです。",
+    "cantRead": "現在開けません · タグは前回の読み取り時のもの",
+    "cantReadHint": "現在このファイルを読み取れません。表示しているのは、前回読み取れた曲名・アーティスト・アルバムです。",
     "matching_other": "{{count, number}} 件",
     "updatingLive": "ファイルの処理に合わせて更新中",
     "noSelected": "選択したファイルは一覧にありません。",
@@ -828,13 +831,13 @@
     "refine": "タグを編集"
   },
   "outcome": {
-    "changes": "変更と問題 {{formatted}}",
-    "missingData": "データ不足 {{formatted}}",
     "all": "すべての結果 {{formatted}}",
-    "byChange": "変更で絞り込む",
     "byReason": "理由で絞り込む",
-    "missingDataNoCount": "データ不足",
-    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。"
+    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。",
+    "noData": "データなし",
+    "noneSelectedHint": "結果の種類が選択されていないため、結果は表示されません。",
+    "showAll": "すべての結果を表示",
+    "reset": "初期設定に戻す"
   },
   "observation": {
     "discovered": "新規",
@@ -844,6 +847,26 @@
     "replaced": "ファイルを置き換え",
     "unchanged": "変更なし",
     "unreadable": "読み取り不可"
+  },
+  "diagnostics": {
+    "title": "この結果の理由",
+    "loading": "詳細を読み込み中",
+    "loadFailed": "この結果の詳細を読み込めませんでした。",
+    "empty": "この結果に関する詳細は記録されていません。",
+    "fileErrors": "ファイルのエラー",
+    "sources": "ソース",
+    "stage": {
+      "read": "ファイルを読み取れませんでした",
+      "write": "ファイルに書き込めませんでした"
+    },
+    "outcome": {
+      "found": "データあり",
+      "no_data": "データなし",
+      "no_match": "一致なし",
+      "failed": "失敗",
+      "not_queried": "未照会"
+    },
+    "fields": "項目: {{fields}}"
   },
   "history": {
     "heading": "ジョブ履歴",

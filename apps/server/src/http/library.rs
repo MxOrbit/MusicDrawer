@@ -19,7 +19,8 @@ use crate::{
     application::{Application, FileScanError},
     domain::{
         inventory::{
-            FileFilter, FileRecord, FileScanResult, InventoryChange, SelectionReview, TagFilter,
+            FileFilter, FileRecord, FileScanResult, InventoryChange, JobOutcome, SelectionReview,
+            TagFilter,
         },
         jobs::ItemStatus,
     },
@@ -87,6 +88,8 @@ pub(super) struct BrowseQuery {
     pub(super) status: Option<ItemStatus>,
     /// Restrict library-scan results by their observed change.
     pub(super) observation: Option<InventoryChange>,
+    /// Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none.
+    outcomes: Option<String>,
     /// Include normally hidden no-op job results.
     pub(super) include_unchanged: Option<bool>,
     pub(super) offset: Option<u32>,
@@ -119,6 +122,7 @@ impl BrowseQuery {
         if !valid_directory || text.into_iter().flatten().any(|value| value.contains('\0')) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_query"));
         }
+        let outcomes = self.outcomes.as_deref().map(parse_outcomes).transpose()?;
         Ok(FileFilter {
             directory: self.directory,
             q: self.q.filter(|value| !value.is_empty()),
@@ -134,9 +138,26 @@ impl BrowseQuery {
             reason: self.reason,
             status: self.status,
             observation: self.observation,
+            outcomes,
             include_normal: self.include_unchanged.unwrap_or_default(),
         })
     }
+}
+
+fn parse_outcomes(value: &str) -> Result<Vec<JobOutcome>, ApiError> {
+    let mut outcomes = Vec::new();
+    if !value.trim().is_empty() {
+        for name in value.split(',').map(str::trim) {
+            let outcome = JobOutcome::ALL
+                .into_iter()
+                .find(|outcome| outcome.as_str() == name)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_query"))?;
+            if !outcomes.contains(&outcome) {
+                outcomes.push(outcome);
+            }
+        }
+    }
+    Ok(outcomes)
 }
 
 pub(super) fn page_size(limit: Option<u32>) -> Result<u32, ApiError> {

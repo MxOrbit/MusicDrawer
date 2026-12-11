@@ -26,7 +26,7 @@ test('archives a complete two-disc album whole and leaves a folder with mixed re
 
   const albumFolder = `${destination}/${whole.artist}/${whole.album}`;
   await openJob(page, jobId);
-  await showAllResults(page, request, jobId);
+  await showAllResults(page);
   await expect(fileRow(page, '01 One.wav').getByText(`/${albumFolder}/CD1`, { exact: true })).toBeVisible();
 
   const archived = await readFolder(request, destination);

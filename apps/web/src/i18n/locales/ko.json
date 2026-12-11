@@ -116,7 +116,10 @@
     "fingerprint_unavailable": "이 서버에서 오디오 지문을 사용할 수 없음",
     "fingerprint_unavailable_for_file": "이 파일의 오디오 지문이 없음",
     "duplicate_link_skipped": "링크를 건너뜀",
-    "unknown": "기타 사유 ({{code}})"
+    "unknown": "기타 사유 ({{code}})",
+    "tags_already_complete": "선택한 태그가 이미 모두 채워져 있습니다",
+    "fields_filled_by_previous_sources": "앞선 소스가 선택한 항목을 이미 채웠습니다",
+    "musicbrainz_fields_only": "나머지 항목은 MusicBrainz에서만 가져올 수 있습니다"
   },
   "errors": {
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
@@ -777,8 +780,8 @@
     "openRecord": "{{name}}에 대해 작업이 기록한 내용 보기",
     "replaced": "교체됨",
     "deleted": "삭제됨",
-    "cantRead": "지금은 읽을 수 없음",
-    "cantReadHint": "표시된 태그는 마지막으로 읽기에 성공했을 때의 값입니다.",
+    "cantRead": "지금은 열 수 없음 · 태그는 마지막 읽기 기준",
+    "cantReadHint": "지금은 이 파일을 읽을 수 없습니다. 마지막으로 읽은 곡명, 아티스트, 앨범을 표시하고 있습니다.",
     "matching_other": "파일 {{count, number}}개",
     "updatingLive": "파일이 처리되는 대로 갱신됩니다",
     "noSelected": "선택한 파일이 목록에 없습니다.",
@@ -828,13 +831,13 @@
     "refine": "태그 편집"
   },
   "outcome": {
-    "changes": "변경 및 문제 {{formatted}}",
-    "missingData": "데이터 없음 {{formatted}}",
     "all": "모든 결과 {{formatted}}",
-    "byChange": "변경 유형으로 필터",
     "byReason": "사유로 필터",
-    "missingDataNoCount": "데이터 없음",
-    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다."
+    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다.",
+    "noData": "데이터 없음",
+    "noneSelectedHint": "선택한 결과 유형이 없어 표시할 결과가 없습니다.",
+    "showAll": "모든 결과 표시",
+    "reset": "기본값으로 되돌리기"
   },
   "observation": {
     "discovered": "신규",
@@ -844,6 +847,26 @@
     "replaced": "파일 교체됨",
     "unchanged": "변경 없음",
     "unreadable": "읽을 수 없음"
+  },
+  "diagnostics": {
+    "title": "이 결과의 이유",
+    "loading": "세부 정보 불러오는 중",
+    "loadFailed": "이 결과의 세부 정보를 불러오지 못했습니다.",
+    "empty": "이 결과에 대해 기록된 추가 세부 정보가 없습니다.",
+    "fileErrors": "파일 오류",
+    "sources": "소스",
+    "stage": {
+      "read": "파일을 읽을 수 없습니다",
+      "write": "파일에 쓸 수 없습니다"
+    },
+    "outcome": {
+      "found": "데이터 찾음",
+      "no_data": "데이터 없음",
+      "no_match": "일치 없음",
+      "failed": "실패",
+      "not_queried": "조회 안 함"
+    },
+    "fields": "항목: {{fields}}"
   },
   "history": {
     "heading": "작업 기록",
