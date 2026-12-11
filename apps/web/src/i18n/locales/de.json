@@ -602,6 +602,7 @@
     "close": "Dateiansicht schließen",
     "loading": "Dateidetails werden geladen…",
     "unavailable": "Diese Datei ist nicht verfügbar.",
+    "changed": "Diese Datei wurde seit dem Öffnen geändert oder ersetzt.",
     "loadFailed": "Die Dateidetails konnten nicht geladen werden.",
     "path": "Pfad relativ zur Musikbibliothek",
     "copy": "Pfad kopieren",
@@ -915,24 +916,12 @@
     "files": "Dateien"
   },
   "scanFile": {
-    "menu": "Datei scannen…",
-    "title": "Datei scannen",
-    "subtitle": "Prüft eine einzelne Datei sofort. Es wird kein Auftrag erstellt.",
     "action": "Datei scannen",
     "actionHint": "Liest die Datei jetzt vom Datenträger und aktualisiert ihren Bibliothekseintrag. Es wird kein Auftrag erstellt.",
     "stop": "Nicht mehr warten",
     "scanning": "{{path}} wird gescannt …",
     "stopped": "Das Warten wurde beendet. Der Server schließt den Scan möglicherweise trotzdem ab, deshalb wurden die Listen neu geladen.",
-    "pathLabel": "Dateipfad",
-    "pathHint": "Relativ zum Musik-Hauptordner, zum Beispiel Interpret/Album/01 Titel.flac.",
-    "pathHintFolder": "Relativ zum Musik-Hauptordner, zum Beispiel Interpret/Album/01 Titel.flac. Der aktuelle Ordner {{folder}} ist bereits eingetragen.",
     "openCurrent": "Aktuelle Datei öffnen",
-    "staleFile": "Diese Datei wurde seit dem Öffnen geändert oder ersetzt. Scanne sie, um ihren aktuellen Zustand zu lesen.",
-    "problem": {
-      "required": "Gib den Pfad einer Datei ein.",
-      "absolute": "Verwende einen Pfad relativ zum Musik-Hauptordner, ohne führenden Schrägstrich.",
-      "invalid": "Trenne Ordnernamen mit „/“ und entferne leere Teile sowie „.“ und „..“."
-    },
     "error": {
       "invalid_query": "Der Server akzeptiert diesen Pfad nicht. Verwende einen Pfad innerhalb des Musik-Hauptordners.",
       "viewer_file_unavailable": "Unter diesem Pfad gibt es keine lesbare Audiodatei, oder sie lässt sich nicht sicher scannen.",

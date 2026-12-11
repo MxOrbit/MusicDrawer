@@ -616,6 +616,7 @@
     "close": "Fermer la visionneuse de fichiers",
     "loading": "Chargement des détails du fichier…",
     "unavailable": "Ce fichier est indisponible.",
+    "changed": "Ce fichier a changé ou a été remplacé depuis son ouverture.",
     "loadFailed": "Impossible de charger les détails du fichier.",
     "path": "Chemin relatif à la bibliothèque musicale",
     "copy": "Copier le chemin",
@@ -940,24 +941,12 @@
     "files": "Fichiers"
   },
   "scanFile": {
-    "menu": "Analyser un fichier…",
-    "title": "Analyser un fichier",
-    "subtitle": "Vérifie un seul fichier maintenant. Aucune tâche n’est créée.",
     "action": "Analyser le fichier",
     "actionHint": "Lit le fichier sur le disque maintenant et met à jour son enregistrement dans la bibliothèque. Aucune tâche n’est créée.",
     "stop": "Ne plus attendre",
     "scanning": "Analyse de {{path}}…",
     "stopped": "Attente interrompue. Le serveur peut encore terminer l’analyse, les listes ont donc été actualisées.",
-    "pathLabel": "Chemin du fichier",
-    "pathHint": "Relatif au dossier racine de la musique, par exemple Artiste/Album/01 Titre.flac.",
-    "pathHintFolder": "Relatif au dossier racine de la musique, par exemple Artiste/Album/01 Titre.flac. Le dossier actuel, {{folder}}, est déjà renseigné.",
     "openCurrent": "Ouvrir le fichier actuel",
-    "staleFile": "Ce fichier a changé ou a été remplacé depuis son ouverture. Analysez-le pour lire son état actuel.",
-    "problem": {
-      "required": "Saisissez le chemin d’un fichier.",
-      "absolute": "Utilisez un chemin relatif au dossier racine de la musique, sans barre oblique initiale.",
-      "invalid": "Séparez les noms de dossier par « / » et retirez les parties vides, « . » et « .. »."
-    },
     "error": {
       "invalid_query": "Le serveur n’accepte pas ce chemin. Utilisez un chemin situé dans le dossier racine de la musique.",
       "viewer_file_unavailable": "Aucun fichier audio lisible à ce chemin, ou il ne peut pas être analysé en toute sécurité.",

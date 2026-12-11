@@ -10,16 +10,14 @@ interface ScanResultProps {
   scannedPath: string;
   /** Opens the record the scan left at the path. Without it the result offers nothing to open. */
   onOpen?: (file: { id: string; path: string }) => void;
-  /** Offers to open the file for every outcome that leaves one. Otherwise only a replacement offers it. */
-  alwaysOfferOpen?: boolean;
 }
 
 /** What one scan found. It never carries the selection or job results of an old file to the new one. */
-export function ScanResult({ result, scannedPath, onOpen, alwaysOfferOpen = false }: ScanResultProps) {
+export function ScanResult({ result, scannedPath, onOpen }: ScanResultProps) {
   const { t } = useTranslation();
   const path = result.file?.path ?? scannedPath;
   const file = result.file;
-  const openable = file !== null && result.change !== 'removed' && (result.change === 'replaced' || alwaysOfferOpen);
+  const openable = file !== null && (result.change === 'replaced' || result.change === 'discovered');
   const messageKey = result.change === 'replaced' && file === null ? 'replacedUnreadable' : result.change;
   return (
     <Alert color={OBSERVATION_COLORS[result.change]} variant="light" role="status" p="xs">
@@ -38,12 +36,12 @@ export function ScanResult({ result, scannedPath, onOpen, alwaysOfferOpen = fals
   );
 }
 
-interface ScanOutcomeProps extends Pick<ScanResultProps, 'onOpen' | 'alwaysOfferOpen'> {
+interface ScanOutcomeProps extends Pick<ScanResultProps, 'onOpen'> {
   scan: ReturnType<typeof useScanFile>;
 }
 
 /** The progress, the result or the failure of the latest scan, as one live region. */
-export function ScanOutcome({ scan, onOpen, alwaysOfferOpen }: ScanOutcomeProps) {
+export function ScanOutcome({ scan, onOpen }: ScanOutcomeProps) {
   const { t } = useTranslation();
   const scannedPath = scan.variables ?? '';
   if (scan.isPending) {
@@ -62,5 +60,5 @@ export function ScanOutcome({ scan, onOpen, alwaysOfferOpen }: ScanOutcomeProps)
       <Alert color="red" variant="light" role="alert" p="xs">{scanErrorMessage(t, scan.error)}</Alert>
     );
   }
-  return scan.isSuccess ? <ScanResult result={scan.data} scannedPath={scannedPath} onOpen={onOpen} alwaysOfferOpen={alwaysOfferOpen} /> : null;
+  return scan.isSuccess ? <ScanResult result={scan.data} scannedPath={scannedPath} onOpen={onOpen} /> : null;
 }

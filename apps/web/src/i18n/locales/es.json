@@ -616,6 +616,7 @@
     "close": "Cerrar el visor de archivos",
     "loading": "Cargando los detalles del archivo…",
     "unavailable": "Este archivo no está disponible.",
+    "changed": "Este archivo cambió o fue reemplazado desde que se abrió.",
     "loadFailed": "No se pudieron cargar los detalles del archivo.",
     "path": "Ruta relativa a la biblioteca de música",
     "copy": "Copiar ruta",
@@ -940,24 +941,12 @@
     "files": "Archivos"
   },
   "scanFile": {
-    "menu": "Escanear archivo…",
-    "title": "Escanear un archivo",
-    "subtitle": "Comprueba un archivo ahora. No se crea ninguna tarea.",
     "action": "Escanear archivo",
     "actionHint": "Lee el archivo del disco ahora y actualiza su registro en la biblioteca. No se crea ninguna tarea.",
     "stop": "Dejar de esperar",
     "scanning": "Escaneando {{path}}…",
     "stopped": "Se dejó de esperar. Es posible que el servidor termine el escaneo, así que se actualizaron las listas.",
-    "pathLabel": "Ruta del archivo",
-    "pathHint": "Relativa a la carpeta raíz de música, por ejemplo Artista/Álbum/01 Pista.flac.",
-    "pathHintFolder": "Relativa a la carpeta raíz de música, por ejemplo Artista/Álbum/01 Pista.flac. La carpeta actual, {{folder}}, ya está rellenada.",
     "openCurrent": "Abrir archivo actual",
-    "staleFile": "Este archivo cambió o fue reemplazado desde que se abrió. Escanéalo para leer su estado actual.",
-    "problem": {
-      "required": "Escribe la ruta de un archivo.",
-      "absolute": "Usa una ruta relativa a la carpeta raíz de música, sin barra inicial.",
-      "invalid": "Separa los nombres de carpeta con «/» y quita las partes vacías, «.» y «..»."
-    },
     "error": {
       "invalid_query": "El servidor no acepta esta ruta. Usa una ruta dentro de la carpeta raíz de música.",
       "viewer_file_unavailable": "No hay ningún archivo de audio legible en esta ruta, o no se puede escanear con seguridad.",

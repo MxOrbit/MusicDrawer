@@ -14,6 +14,7 @@ import { rowPath, rowState, type ListRow } from '../files/model';
 import { splitFilePath } from '../library/paths';
 import { PlayerControls } from '../player/PlayerControls';
 import { ScanFileControl } from '../scanFile/ScanFileControl';
+import { isFileConflict } from '../scanFile/conflict';
 import classes from './Inspector.module.css';
 
 export function filePanelTitle(row: ListRow | undefined, fallback: string): string {
@@ -50,12 +51,16 @@ function CopyPath({ path }: { path: string }) {
   );
 }
 
-/** What this run recorded and why, ahead of anything about the file itself, so a failure to open the file hides neither. */
-function RunBlock({ jobId, row, result, jobKind }: { jobId?: string; row: ListRow; result: FileResult; jobKind: JobKind | null }) {
+/**
+ * What this run recorded and why, ahead of anything about the file itself, so a failure to open the file hides neither.
+ * A result that stopped on a conflict with the file also offers to read the file again, at `scanPath`.
+ */
+function RunBlock({ jobId, row, result, jobKind, scanPath }: { jobId?: string; row: ListRow; result: FileResult; jobKind: JobKind | null; scanPath: string }) {
   return (
     <Stack gap="sm">
       <RunZone result={result} kind={jobKind ?? 'scan'} block />
       {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} kind={jobKind ?? 'scan'} />}
+      {jobId !== undefined && isFileConflict(result) && scanPath !== '' ? <ScanFileControl key={row.key} path={scanPath} /> : null}
     </Stack>
   );
 }
@@ -69,7 +74,7 @@ export function RecordPanel({ jobId, row, jobKind, onClose }: { jobId?: string; 
     <div className={classes.content}>
       <div className={classes.body}>
         <Stack gap="md">
-          {row.result !== null ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} /> : null}
+          {row.result !== null ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} scanPath={path} /> : null}
           <Group gap="xs">
             <IconFileOff size={18} aria-hidden />
             <Text fw={600} dir="auto">{splitFilePath(path).name}</Text>
@@ -78,7 +83,6 @@ export function RecordPanel({ jobId, row, jobKind, onClose }: { jobId?: string; 
           <div className={classes.notice}>
             {state === 'replaced' ? t('inspector.replacedNotice') : state === 'deleted' ? t('inspector.deletedNotice') : t('inspector.unidentifiedNotice')}
           </div>
-          {state === 'unidentified' && path !== '' ? <ScanFileControl path={path} context="job" /> : null}
         </Stack>
       </div>
       <div className={classes.footer}>
@@ -109,23 +113,21 @@ export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProp
     refetchOnWindowFocus: false,
   });
 
-  // The path comes from the file the viewer opened, or else from the list row. A viewer that fails
-  // because the file changed or is gone still leaves the row's path to scan again.
-  const scanPath = query.data?.path ?? row?.current?.path ?? null;
+  // The path of the file the viewer opened, or else the path the row recorded.
+  const scanPath = query.data?.path ?? (row === undefined ? '' : rowPath(row));
 
   return (
     <div className={classes.content}>
       <div className={classes.body}>
         <Stack gap="lg">
-          {row?.result ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} /> : null}
+          {row?.result ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} scanPath={scanPath} /> : null}
           {query.isPending ? (
             <Group justify="center" p="md" role="status" aria-label={t('viewer.loading')}><Loader size="sm" /></Group>
           ) : query.isError ? (
-            <ViewerFailure error={query.error} canScan={scanPath !== null} onRetry={() => void query.refetch()} />
+            <ViewerFailure error={query.error} onRetry={() => void query.refetch()} />
           ) : (
             <FileHeader file={query.data} unreadable={row?.current?.availability === 'unreadable'} />
           )}
-          {scanPath === null ? null : <ScanFileControl path={scanPath} context={jobKind === null ? 'library' : 'job'} />}
           {editor}
         </Stack>
       </div>
@@ -133,21 +135,17 @@ export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProp
   );
 }
 
-/**
- * Says why the viewer could not open the file. A file that is gone or changed (404, 409) is not helped
- * by reading it again, so with a known path the scan below is the one action. Other failures keep Retry.
- */
-function ViewerFailure({ error, canScan, onRetry }: { error: Error; canScan: boolean; onRetry: () => void }) {
+/** Says why the viewer could not open the file. A file that is gone is not helped by reading it again, so it has no Retry. A changed file (409) names its cause and keeps Retry. */
+function ViewerFailure({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const { t } = useTranslation();
   const status = error instanceof ApiError ? error.status : null;
-  const stale = status === 404 || status === 409;
-  if (stale && canScan) {
-    return <Alert color="yellow" role="alert"><Text size="sm">{status === 409 ? t('scanFile.staleFile') : t('viewer.unavailable')}</Text></Alert>;
+  if (status === 404) {
+    return <Alert color="yellow" role="alert"><Text size="sm">{t('viewer.unavailable')}</Text></Alert>;
   }
   return (
     <Alert color="red" role="alert">
       <Group justify="space-between">
-        <Text size="sm">{status === 404 ? t('viewer.unavailable') : t('viewer.loadFailed')}</Text>
+        <Text size="sm">{status === 409 ? t('viewer.changed') : t('viewer.loadFailed')}</Text>
         <Button size="compact-sm" variant="default" onClick={onRetry}>{t('files.retry')}</Button>
       </Group>
     </Alert>

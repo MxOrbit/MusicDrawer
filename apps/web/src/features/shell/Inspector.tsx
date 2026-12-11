@@ -6,7 +6,6 @@ import type { Job } from '../../api/types';
 import type { EditorRequest } from '../console/editorContract';
 import { EditorInspector, type SelectionScope } from '../console/editor';
 import { useJob } from '../jobs/queries';
-import { ScanFilePanel } from '../scanFile/ScanFilePanel';
 import { ActionPanel } from './ActionPanel';
 import { FilePanel, filePanelTitle, RecordPanel } from './FilePanel';
 import { isWide, type InspectorRequest } from './inspectorRequest';
@@ -26,8 +25,6 @@ function useHeading(request: InspectorRequest): { title: string; subtitle?: stri
       return { title: filePanelTitle(request.row, t('inspector.file')), subtitle: t('inspector.recordOf') };
     case 'job':
       return { title: t('inspector.jobDetails'), subtitle: job.data ? `${t(`jobKind.${job.data.kind}`)} · ${folder(job.data.directory)}` : undefined };
-    case 'scan_file':
-      return { title: t('scanFile.title'), subtitle: t('scanFile.subtitle') };
     case 'editor':
       return {
         title: request.request.mode === 'release' ? t('selection.matchRelease') : t('selection.editTagsMany'),
@@ -102,7 +99,6 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
           />
         ) : null}
         {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
-        {request.mode === 'scan_file' ? <ScanFilePanel key={request.directory} directory={request.directory} onClose={close} /> : null}
         {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
         {request.mode === 'action' ? (
           <ActionPanel key={request.kind} action={request.kind} target={request.target} onCancel={close} onCreated={started} />

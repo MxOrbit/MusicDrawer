@@ -616,6 +616,7 @@
     "close": "Fechar o visualizador de arquivos",
     "loading": "Carregando os detalhes do arquivo…",
     "unavailable": "Este arquivo está indisponível.",
+    "changed": "Este arquivo mudou ou foi substituído depois de aberto.",
     "loadFailed": "Não foi possível carregar os detalhes do arquivo.",
     "path": "Caminho relativo à biblioteca de música",
     "copy": "Copiar caminho",
@@ -940,24 +941,12 @@
     "files": "Arquivos"
   },
   "scanFile": {
-    "menu": "Escanear arquivo…",
-    "title": "Escanear um arquivo",
-    "subtitle": "Verifica um arquivo agora. Nenhuma tarefa é criada.",
     "action": "Escanear arquivo",
     "actionHint": "Lê o arquivo do disco agora e atualiza o registro dele na biblioteca. Nenhuma tarefa é criada.",
     "stop": "Parar de esperar",
     "scanning": "Escaneando {{path}}…",
     "stopped": "A espera foi interrompida. O servidor ainda pode concluir o escaneamento, por isso as listas foram atualizadas.",
-    "pathLabel": "Caminho do arquivo",
-    "pathHint": "Relativo à pasta raiz de músicas, por exemplo Artista/Álbum/01 Faixa.flac.",
-    "pathHintFolder": "Relativo à pasta raiz de músicas, por exemplo Artista/Álbum/01 Faixa.flac. A pasta atual, {{folder}}, já está preenchida.",
     "openCurrent": "Abrir arquivo atual",
-    "staleFile": "Este arquivo mudou ou foi substituído depois de aberto. Escaneie para ler o estado atual.",
-    "problem": {
-      "required": "Digite o caminho de um arquivo.",
-      "absolute": "Use um caminho relativo à pasta raiz de músicas, sem barra no início.",
-      "invalid": "Separe os nomes das pastas com “/” e remova partes vazias, “.” e “..”."
-    },
     "error": {
       "invalid_query": "O servidor não aceita este caminho. Use um caminho dentro da pasta raiz de músicas.",
       "viewer_file_unavailable": "Não há arquivo de áudio legível neste caminho, ou ele não pode ser escaneado com segurança.",

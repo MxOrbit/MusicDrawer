@@ -113,7 +113,7 @@ describe('why a job result came out as it did', () => {
     expect(panel.getByText('Could not read the file')).toBeInTheDocument();
   });
 
-  it('puts the run and its diagnostics above the player and the scan control', async () => {
+  it('puts the run and its diagnostics above the player', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'tag', failed: 1 })],
@@ -126,10 +126,8 @@ describe('why a job result came out as it did', () => {
     const panel = await openRow(user, 'View a.flac');
     const diagnostics = await panel.findByRole('region', { name: 'Why this result' });
     const failure = await panel.findByText('The file details could not be loaded.');
-    const scan = panel.getByRole('button', { name: 'Scan file' });
     const before = (first: Element, second: Element) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(before(diagnostics, failure)).toBe(true);
-    expect(before(diagnostics, scan)).toBe(true);
   });
 
   it('says nothing was recorded for a failure or a tagging result, and stays quiet for an ordinary success', async () => {
@@ -141,7 +139,7 @@ describe('why a job result came out as it did', () => {
       items: { 'job-1': [makeJobFile(1, { current: file }, success)] },
     });
     const panel = await openRow(user, 'View a.flac');
-    await panel.findByRole('button', { name: 'Scan file' });
+    await panel.findByText('Intro');
     await waitFor(() => expect(panel.queryByRole('status', { name: 'Loading details' })).not.toBeInTheDocument());
     expect(panel.queryByText('No further details were recorded for this result.')).not.toBeInTheDocument();
   });

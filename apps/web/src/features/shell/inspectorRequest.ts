@@ -21,9 +21,7 @@ export type InspectorRequest =
   | { mode: 'record'; rowKey: string; jobId: string; row: ListRow; jobKind?: JobKind }
   | { mode: 'editor'; request: Exclude<EditorRequest, { mode: 'single' }>; scope?: SelectionScope; rowKey?: string }
   | { mode: 'action'; kind: JobKind; target: ActionTarget; rowKey?: string }
-  | { mode: 'job'; jobId: string }
-  /** Scans one file by its root-relative path. The form starts in `directory`. */
-  | { mode: 'scan_file'; directory: string };
+  | { mode: 'job'; jobId: string };
 
 /** Whether the request needs the wide inspector that overlays the list. */
 export function isWide(request: InspectorRequest | null): boolean {

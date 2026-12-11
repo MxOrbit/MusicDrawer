@@ -2,21 +2,14 @@ import { Button, Stack, Text } from '@mantine/core';
 import { IconFileSearch } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { ScanOutcome } from './ScanResult';
-import { useOpenCurrentFile, type ScanContext } from './useOpenCurrentFile';
+import { useOpenCurrentFile } from './useOpenCurrentFile';
 import { useScanFile } from './useScanFile';
 
-interface ScanFileControlProps {
-  /** The root-relative path of the file the inspector shows. */
-  path: string;
-  /** Where the inspector was opened. A job opens a replacement in the library. */
-  context: ScanContext;
-}
-
-/** Scans the file of the open inspector again and shows the answer in place. */
-export function ScanFileControl({ path, context }: ScanFileControlProps) {
+/** Reads one file again after a job stopped on a conflict with it, and shows the answer in place. */
+export function ScanFileControl({ path }: { path: string }) {
   const { t } = useTranslation();
   const scan = useScanFile();
-  const openCurrent = useOpenCurrentFile(context);
+  const openCurrent = useOpenCurrentFile();
   return (
     <Stack gap="xs">
       <Button

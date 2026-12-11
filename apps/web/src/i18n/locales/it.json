@@ -616,6 +616,7 @@
     "close": "Chiudi il visualizzatore di file",
     "loading": "Caricamento dettagli del file…",
     "unavailable": "Questo file non è disponibile.",
+    "changed": "Questo file è cambiato o è stato sostituito dopo l’apertura.",
     "loadFailed": "Impossibile caricare i dettagli del file.",
     "path": "Percorso relativo alla libreria musicale",
     "copy": "Copia percorso",
@@ -940,24 +941,12 @@
     "files": "File"
   },
   "scanFile": {
-    "menu": "Analizza file…",
-    "title": "Analizza un file",
-    "subtitle": "Controlla un file adesso. Non viene creato alcun lavoro.",
     "action": "Analizza file",
     "actionHint": "Legge il file dal disco adesso e aggiorna il suo record nella libreria. Non viene creato alcun lavoro.",
     "stop": "Smetti di attendere",
     "scanning": "Analisi di {{path}}…",
     "stopped": "Attesa interrotta. Il server potrebbe comunque completare l’analisi, quindi gli elenchi sono stati aggiornati.",
-    "pathLabel": "Percorso del file",
-    "pathHint": "Relativo alla cartella principale della musica, per esempio Artista/Album/01 Brano.flac.",
-    "pathHintFolder": "Relativo alla cartella principale della musica, per esempio Artista/Album/01 Brano.flac. La cartella corrente, {{folder}}, è già inserita.",
     "openCurrent": "Apri il file corrente",
-    "staleFile": "Questo file è cambiato o è stato sostituito dopo l’apertura. Analizzalo per leggerne lo stato attuale.",
-    "problem": {
-      "required": "Inserisci il percorso di un file.",
-      "absolute": "Usa un percorso relativo alla cartella principale della musica, senza barra iniziale.",
-      "invalid": "Separa i nomi delle cartelle con «/» e rimuovi le parti vuote, «.» e «..»."
-    },
     "error": {
       "invalid_query": "Il server non accetta questo percorso. Usa un percorso all’interno della cartella principale della musica.",
       "viewer_file_unavailable": "Nessun file audio leggibile a questo percorso, oppure non può essere analizzato in sicurezza.",
