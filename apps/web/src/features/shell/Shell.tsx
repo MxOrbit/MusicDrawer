@@ -1,6 +1,6 @@
 import { ActionIcon, Badge } from '@mantine/core';
 import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
 import { LanguageSwitch } from '../../app/LanguageSwitch';
@@ -8,7 +8,7 @@ import { ThemeSwitch } from '../../app/ThemeSwitch';
 import { isJobActive } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { useJobs } from '../jobs/queries';
-import { CONSOLE_VIEW, useViewState } from '../console/viewStore';
+import { CONSOLE_VIEW, useViewStore } from '../console/viewStore';
 import { MiniPlayer } from '../player/MiniPlayer';
 import { PlayerProvider } from '../player/PlayerContext';
 import { FolderTree } from './FolderTree';
@@ -40,6 +40,13 @@ function useTopBarHeight() {
   return { mainRef, topBarRef };
 }
 
+/** The folder the library page remembers. Only a change of the folder renders, so selecting files or typing a search leaves the folder tree alone. */
+function useRememberedDirectory(): string {
+  const store = useViewStore();
+  const subscribe = useCallback((listener: () => void) => store.subscribe(CONSOLE_VIEW, listener), [store]);
+  return useSyncExternalStore(subscribe, () => store.read(CONSOLE_VIEW).directory);
+}
+
 /** The persistent frame of the app. The sidebar, the queue and the inspector stay while pages change. */
 export function Shell() {
   return (
@@ -63,10 +70,10 @@ function ShellFrame() {
   const [menuOpen, setMenuOpen] = useState(false);
   const jobs = useJobs();
   const activeCount = jobs.data?.filter(isJobActive).length ?? 0;
-  const [consoleView] = useViewState(CONSOLE_VIEW);
+  const rememberedDirectory = useRememberedDirectory();
   // The same fallback as the library page, so the tree highlights the folder the list shows.
-  const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? consoleView.directory) : '';
-  const closeMenu = () => setMenuOpen(false);
+  const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? rememberedDirectory) : null;
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
 
@@ -90,9 +97,7 @@ function ShellFrame() {
         </h1>
         <section className={`${sidebar.section} ${sidebar.folders}`} aria-label={t('folders.label')}>
           <h2 className={sidebar.sectionTitle}>{t('folders.heading')}</h2>
-          <div className={sidebar.scroll}>
-            <FolderTree current={currentDirectory} onNavigate={closeMenu} />
-          </div>
+          <FolderTree current={currentDirectory} onNavigate={closeMenu} />
         </section>
         <QueueSection selectedId={jobMatch?.params.id ?? null} onNavigate={closeMenu} />
         <nav className={sidebar.nav} aria-label={t('nav.label')}>

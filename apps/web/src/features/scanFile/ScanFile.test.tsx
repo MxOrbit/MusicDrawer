@@ -216,7 +216,12 @@ describe('scanning a file a job could not change', () => {
 
     window.history.back();
     await waitFor(() => expect(window.location.pathname).toBe('/jobs/job-1'));
-    expect(await screen.findByRole('checkbox', { name: 'Select a.flac' })).toBeChecked();
+    // The address changes before the router renders the job. Until then the library row for the replacement has the
+    // same accessible name and is not checked, so the job page and its checked row are awaited together.
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Tag files' })).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'Select a.flac' })).toBeChecked();
+    });
   });
 
   it('offers to open a record the scan discovered, but not one it could not read', async () => {

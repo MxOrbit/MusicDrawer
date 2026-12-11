@@ -53,18 +53,22 @@
   overflow: auto;
 }
 
-.tree,
-.treeChildren {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.tree {
+  position: relative;
+}
+
+.treeRow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
 }
 
 .node {
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 1.75rem;
+  height: 100%;
   border-radius: var(--mantine-radius-sm);
 }
 
