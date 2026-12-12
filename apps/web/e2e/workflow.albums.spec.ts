@@ -30,6 +30,7 @@ test('keeps album and link folders readable in every language on desktop and mob
           for (const field of ['destination', 'additional']) {
             const hint = panel.getByText(text(`groupAlbums.${field}Hint`), { exact: true });
             const path = panel.getByRole('textbox', { name: text(`groupAlbums.${field}`), exact: true });
+            await expect(path).toHaveValue(text('directoryPicker.root'));
             expect(await hint.evaluate(element => element.clientWidth)).toBeGreaterThan(panelWidth * 0.75);
             expect(await path.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(panelWidth * 0.45);
           }
@@ -50,11 +51,15 @@ test('groups every tagged track of a folder into album folders, links them and r
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'group_albums');
 
-  await submitAction(panel, 'group_albums');
-  await expect(panel.getByText('Choose an albums folder.')).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Choose link folder…' })).toHaveCount(0);
+  const root = text('directoryPicker.root');
+  const additional = panel.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
+  await expect(panel.getByRole('textbox', { name: text('groupAlbums.destination'), exact: true })).toHaveValue(root);
+  await expect(panel.getByRole('button', { name: text('groupAlbums.chooseAdditional'), exact: true })).toHaveCount(0);
   await chooseAlbumsFolder(panel, page, destination);
   await panel.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
+  await expect(additional).toHaveValue(root);
+  await panel.getByRole('button', { name: text('groupAlbums.clearAdditional'), exact: true }).click();
+  await expect(additional).toHaveValue(text('groupAlbums.additionalNone'));
   await chooseExtraAlbumFolder(panel, page, extraFolder);
   const before = await knownJobIds(request);
   await submitAction(panel, 'group_albums');

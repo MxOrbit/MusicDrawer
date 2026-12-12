@@ -2,40 +2,31 @@ import { Button, Checkbox, Stack, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { useFolderLabel } from '../shell/labels';
 import classes from './GroupAlbumsFields.module.css';
 import type { GroupAlbumsForm } from './options';
 
 interface GroupAlbumsFieldsProps {
   value: GroupAlbumsForm;
   onChange: (value: GroupAlbumsForm) => void;
-  showErrors: boolean;
 }
 
 const actionClassNames = { root: classes.action, label: classes.actionLabel };
 
-export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFieldsProps) {
+export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
   const { t } = useTranslation();
   const [destinationPickerOpened, destinationPicker] = useDisclosure(false);
   const [additionalPickerOpened, additionalPicker] = useDisclosure(false);
 
-  const destinationText =
-    value.destination === null ? '' : value.destination === '' ? t('directoryPicker.root') : `/${value.destination}`;
-  const additionalText =
-    value.additionalDirectory === null
-      ? ''
-      : value.additionalDirectory === ''
-        ? t('directoryPicker.root')
-        : `/${value.additionalDirectory}`;
+  const folderLabel = useFolderLabel();
 
   return (
     <Stack gap="md">
       <TextInput
         label={t('groupAlbums.destination')}
         description={t('groupAlbums.destinationHint')}
-        placeholder={t('groupAlbums.destinationNone')}
-        value={destinationText}
+        value={folderLabel(value.destination)}
         readOnly
-        error={showErrors && value.destination === null ? t('groupAlbums.errors.destination') : undefined}
         classNames={{ input: classes.pathInput, wrapper: classes.pathField }}
         inputContainer={(input) => (
           <div className={classes.controls}>
@@ -63,8 +54,7 @@ export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFi
         <TextInput
           label={t('groupAlbums.additional')}
           description={t('groupAlbums.additionalHint')}
-          placeholder={t('groupAlbums.additionalNone')}
-          value={additionalText}
+          value={value.additionalDirectory === null ? t('groupAlbums.additionalNone') : folderLabel(value.additionalDirectory)}
           readOnly
           classNames={{ input: classes.pathInput, wrapper: classes.pathField }}
           inputContainer={(input) => (
@@ -94,7 +84,7 @@ export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFi
       <DirectoryPicker
         opened={destinationPickerOpened}
         title={t('groupAlbums.destinationPickerTitle')}
-        initialPath={value.destination ?? ''}
+        initialPath={value.destination}
         onClose={destinationPicker.close}
         onSelect={(destination) => onChange({ ...value, destination })}
       />

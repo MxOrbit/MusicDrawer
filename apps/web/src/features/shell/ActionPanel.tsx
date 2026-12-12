@@ -8,7 +8,7 @@ import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
 import { isArchiveAlbumsFormValid, toArchiveAlbumsOptions } from '../albumArchive/options';
 import { useArchiveAlbumsForm } from '../albumArchive/useArchiveAlbumsForm';
 import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
-import { isGroupAlbumsFormValid, toGroupAlbumsOptions } from '../albums/options';
+import { toGroupAlbumsOptions } from '../albums/options';
 import { useGroupAlbumsForm } from '../albums/useGroupAlbumsForm';
 import { ArchiveFields } from '../archive/ArchiveFields';
 import { isArchiveFormValid, toArchiveOptions } from '../archive/options';
@@ -67,8 +67,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     setAttempted(true);
     if (action === 'rename' && !templatesValid) return;
     if (action === 'tag' && !tagging.isValid) return;
-    if (action === 'archive_tracks' && (archive.awaitingPreferences || archive.form.destination === null || !isArchiveFormValid(archive.form))) return;
-    if (action === 'group_albums' && !isGroupAlbumsFormValid(groupAlbumsForm)) return;
+    if (action === 'archive_tracks' && (archive.awaitingPreferences || !isArchiveFormValid(archive.form))) return;
     if (action === 'archive_albums' && (archiveAlbums.awaitingPreferences || !isArchiveAlbumsFormValid(archiveAlbums.form))) return;
     createJob.mutate({
       kind: action,
@@ -79,19 +78,13 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       archive:
-        action === 'archive_tracks' && archive.form.destination !== null
-          ? toArchiveOptions({ ...archive.form, destination: archive.form.destination })
-          : undefined,
+        action === 'archive_tracks' ? toArchiveOptions(archive.form) : undefined,
       ...(action === 'archive_tracks' ? archive.rememberRequest : {}),
       archive_albums:
-        action === 'archive_albums' && archiveAlbums.form.destination !== null
-          ? toArchiveAlbumsOptions({ ...archiveAlbums.form, destination: archiveAlbums.form.destination })
-          : undefined,
+        action === 'archive_albums' ? toArchiveAlbumsOptions(archiveAlbums.form) : undefined,
       ...(action === 'archive_albums' ? archiveAlbums.rememberRequest : {}),
       group_albums:
-        action === 'group_albums' && groupAlbumsForm.destination !== null
-          ? toGroupAlbumsOptions({ ...groupAlbumsForm, destination: groupAlbumsForm.destination })
-          : undefined,
+        action === 'group_albums' ? toGroupAlbumsOptions(groupAlbumsForm) : undefined,
     });
   }
 
@@ -154,7 +147,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
           {action === 'archive_albums' ? (
             <ArchiveAlbumsFields value={archiveAlbums.form} onChange={archiveAlbums.setForm} showErrors={attempted} remember={archiveAlbums.remember} />
           ) : null}
-          {action === 'group_albums' ? <GroupAlbumsFields value={groupAlbumsForm} onChange={setGroupAlbumsForm} showErrors={attempted} /> : null}
+          {action === 'group_albums' ? <GroupAlbumsFields value={groupAlbumsForm} onChange={setGroupAlbumsForm} /> : null}
 
           {createJob.isError ? (
             <Alert color="red" role="alert">

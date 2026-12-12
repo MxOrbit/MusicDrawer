@@ -10,7 +10,7 @@ import {
 
 /**
  * Remembers the destination and link choice across jobs. The extra link folder is kept
- * only while the form is open, so a later job starts without it.
+ * only while the form is open, so a later job starts from the music root again.
  */
 export function useGroupAlbumsForm() {
   const [stored, setStored] = useLocalStorage({
@@ -20,7 +20,7 @@ export function useGroupAlbumsForm() {
     deserialize: parseStoredGroupAlbumsForm,
     getInitialValueInEffect: false,
   });
-  const [additionalDirectory, setAdditionalDirectory] = useState<string | null>(null);
+  const [additionalDirectory, setAdditionalDirectory] = useState(DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory);
 
   const form: GroupAlbumsForm = { ...stored, additionalDirectory };
 
@@ -30,7 +30,7 @@ export function useGroupAlbumsForm() {
   }
 
   function forgetAdditionalDirectory() {
-    setAdditionalDirectory(null);
+    setAdditionalDirectory(DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory);
   }
 
   return [form, setForm, forgetAdditionalDirectory] as const;

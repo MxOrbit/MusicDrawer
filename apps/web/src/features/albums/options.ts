@@ -4,25 +4,21 @@ export const GROUP_ALBUMS_STORAGE_KEY = 'musicdrawer.group-albums-options';
 
 /** The group-into-albums form as the user edits it. The API options are derived from it with toGroupAlbumsOptions. */
 export interface GroupAlbumsForm {
-  /** Root-relative destination folder. An empty string is the music root. Null until the user chooses one. */
-  destination: string | null;
+  /** Root-relative destination folder. An empty string is the music root. */
+  destination: string;
   linkOtherReleases: boolean;
-  /** An existing album folder that also receives links. It belongs to one selection, so it is never stored. */
+  /** An existing album folder that also receives links, where an empty string is the music root and null means none. It belongs to one selection, so it is never stored. */
   additionalDirectory: string | null;
 }
 
 export const DEFAULT_GROUP_ALBUMS_FORM: GroupAlbumsForm = {
-  destination: null,
+  destination: '',
   linkOtherReleases: false,
-  additionalDirectory: null,
+  additionalDirectory: '',
 };
 
-export function isGroupAlbumsFormValid(form: GroupAlbumsForm): boolean {
-  return form.destination !== null;
-}
-
-/** Converts a valid form to API options. The destination must have been chosen. An extra folder, where an empty string is the music root, only applies while links are on. */
-export function toGroupAlbumsOptions(form: GroupAlbumsForm & { destination: string }): GroupAlbumsOptions {
+/** Converts a form to API options. The extra folder only applies while links are on. */
+export function toGroupAlbumsOptions(form: GroupAlbumsForm): GroupAlbumsOptions {
   return {
     destination: form.destination,
     link_other_releases: form.linkOtherReleases,
@@ -30,12 +26,13 @@ export function toGroupAlbumsOptions(form: GroupAlbumsForm & { destination: stri
   };
 }
 
-/** Rebuilds the form a saved set of API options was made from. */
+/** Rebuilds the form a saved set of API options was made from. A saved rule with links on keeps a missing extra folder as none, while one with links off starts from the default. */
 export function toGroupAlbumsForm(options: GroupAlbumsOptions): GroupAlbumsForm {
+  const linkOtherReleases = options.link_other_releases ?? DEFAULT_GROUP_ALBUMS_FORM.linkOtherReleases;
   return {
     destination: options.destination,
-    linkOtherReleases: options.link_other_releases ?? DEFAULT_GROUP_ALBUMS_FORM.linkOtherReleases,
-    additionalDirectory: options.additional_directory ?? null,
+    linkOtherReleases,
+    additionalDirectory: options.additional_directory ?? (linkOtherReleases ? null : DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory),
   };
 }
 
@@ -52,7 +49,7 @@ export function parseStoredGroupAlbumsForm(raw: string | undefined): GroupAlbums
         destination: typeof stored.destination === 'string' ? stored.destination : DEFAULT_GROUP_ALBUMS_FORM.destination,
         linkOtherReleases:
           typeof stored.linkOtherReleases === 'boolean' ? stored.linkOtherReleases : DEFAULT_GROUP_ALBUMS_FORM.linkOtherReleases,
-        additionalDirectory: null,
+        additionalDirectory: DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory,
       };
     }
   } catch {

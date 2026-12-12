@@ -15,9 +15,9 @@ import {
 const chosen = { ...DEFAULT_ARCHIVE_ALBUMS_FORM, destination: 'Shelf' };
 
 describe('archive albums options', () => {
-  it('requires a destination but accepts the music root', () => {
-    expect(isArchiveAlbumsFormValid(DEFAULT_ARCHIVE_ALBUMS_FORM)).toBe(false);
-    expect(isArchiveAlbumsFormValid({ ...DEFAULT_ARCHIVE_ALBUMS_FORM, destination: '' })).toBe(true);
+  it('starts from the music root and checks only the template', () => {
+    expect(DEFAULT_ARCHIVE_ALBUMS_FORM.destination).toBe('');
+    expect(isArchiveAlbumsFormValid(DEFAULT_ARCHIVE_ALBUMS_FORM)).toBe(true);
   });
 
   it('defaults to the server template and names one for every preset', () => {
@@ -70,11 +70,11 @@ describe('archive albums options', () => {
   });
 
   it('shows where a sample album folder would end up', () => {
-    expect(sampleAlbumPath(chosen, '[destination]')).toBe('/Shelf/Example Artist/Example Album');
-    expect(sampleAlbumPath({ ...DEFAULT_ARCHIVE_ALBUMS_FORM, preset: 'artist_album_date' }, '[destination]')).toBe(
-      '/[destination]/Example Artist/Example Album (2020)',
+    expect(sampleAlbumPath(chosen)).toBe('/Shelf/Example Artist/Example Album');
+    expect(sampleAlbumPath({ ...DEFAULT_ARCHIVE_ALBUMS_FORM, preset: 'artist_album_date' })).toBe(
+      '/Example Artist/Example Album (2020)',
     );
-    expect(sampleAlbumPath({ ...chosen, destination: '', preset: 'album' }, '[destination]')).toBe('/Example Album (2020)');
+    expect(sampleAlbumPath({ ...chosen, destination: '', preset: 'album' })).toBe('/Example Album (2020)');
   });
 
   it('falls back to defaults for unreadable stored values', () => {

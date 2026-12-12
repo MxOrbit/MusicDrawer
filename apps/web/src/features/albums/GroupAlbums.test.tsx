@@ -56,22 +56,22 @@ describe('group into albums', () => {
     window.localStorage.clear();
   });
 
-  it('starts a batch job only after an albums folder is chosen and sends no selection', async () => {
+  it('starts a batch job in the music root by default and sends no selection', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
 
     await runFromMenu(user, 'Group into albums');
     expect(screen.queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-    expect(await screen.findByText('Choose an albums folder.')).toBeInTheDocument();
-    expect(created).toEqual([]);
+    expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('Music root');
 
     await user.click(screen.getByRole('button', { name: 'Choose albums folder…' }));
     const picker = await screen.findByRole('dialog', { name: 'Choose the albums folder' });
     await user.click(await within(picker).findByRole('button', { name: 'Open Albums' }));
     await user.click(await within(picker).findByRole('button', { name: 'Use Albums' }));
     await user.click(screen.getByRole('checkbox', { name: /Also link tracks into their other releases/ }));
-    expect(screen.getByRole('button', { name: 'Choose link folder…' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('Music root');
+    await user.click(screen.getByRole('button', { name: 'Remove link folder' }));
+    expect(screen.getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('None');
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
 
     await waitFor(() =>
@@ -101,7 +101,7 @@ describe('group into albums', () => {
     const picker = await screen.findByRole('dialog', { name: 'Choose the folder to link tracks into' });
     await user.click(await within(picker).findByRole('button', { name: 'Open Mixes' }));
     await user.click(await within(picker).findByRole('button', { name: 'Use Mixes' }));
-    expect(screen.getByText(/Every track this job groups also gets a link in this existing folder/)).toBeInTheDocument();
+    expect(screen.getByText(/Every track this job groups also gets a link in this folder/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
 
     await waitFor(() =>
@@ -117,7 +117,7 @@ describe('group into albums', () => {
       JSON.stringify({ destination: 'Albums', linkOtherReleases: true }),
     );
     await runFromMenu(user, 'Group into albums');
-    expect(await screen.findByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('');
+    expect(await screen.findByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('Music root');
   });
 
   it('keeps its options apart from the loose-track archive options', async () => {

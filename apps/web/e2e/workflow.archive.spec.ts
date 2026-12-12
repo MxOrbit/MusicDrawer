@@ -13,8 +13,7 @@ test('archives loose tracks with their lyrics and reports every outcome', async 
   await page.getByRole('menuitem', { name: text('jobKind.archive_tracks'), exact: true }).click();
   const panel = inspector(page);
 
-  await submitAction(panel, 'archive_tracks');
-  await expect(panel.getByText('Choose a destination folder.')).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await chooseDestination(panel, page, destination);
   await expect(panel.getByText(`Example: track01.flac is moved to /${destination}/Example Artist/track01.flac.`)).toBeVisible();
   const before = await knownJobIds(request);

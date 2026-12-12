@@ -252,7 +252,6 @@
     "deleteFailed": "Não foi possível excluir a origem.",
     "deleteFailedWithDetail": "Não foi possível excluir a origem ({{detail}}).",
     "form": {
-      "folderNone": "Nenhuma pasta escolhida",
       "folderLocked": "A pasta não pode ser alterada depois que a origem é criada.",
       "time": "Horário",
       "timeInvalid": "Digite um horário, como 03:30.",
@@ -399,8 +398,6 @@
   "archive": {
     "destination": "Pasta de destino",
     "destinationHint": "Use uma pasta existente. Escolha a pasta raiz de músicas para arquivar diretamente nela.",
-    "destinationNone": "Nenhuma pasta escolhida",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Escolher destino…",
     "pickerTitle": "Escolher a pasta de destino",
     "layout": "Subpastas no destino",
@@ -426,7 +423,6 @@
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
     "reset": "Restaurar padrões",
     "errors": {
-      "destination": "Escolha uma pasta de destino.",
       "empty": "Digite um modelo.",
       "unknownField": "Campo desconhecido: {{field}}.",
       "unbalanced": "Coloque o nome do campo entre chaves.",
@@ -439,26 +435,20 @@
   "groupAlbums": {
     "destination": "Pasta de álbuns",
     "destinationHint": "Use uma pasta existente. As faixas vão para pastas de álbuns dentro dela. Escolha a pasta raiz de músicas para agrupar diretamente nela.",
-    "destinationNone": "Nenhuma pasta escolhida",
     "chooseDestination": "Escolher pasta de álbuns…",
     "destinationPickerTitle": "Escolher a pasta de álbuns",
     "link": "Criar links para as faixas nas outras edições",
     "linkDescription": "Quando as tags do arquivo indicam mais de uma edição, o arquivo é movido uma só vez e cada outra edição recebe um link simbólico relativo para ele. Seu reprodutor precisa aceitar arquivos acessados por links.",
     "additional": "Também criar links para as faixas em",
-    "additionalHint": "Opcional. Cada faixa agrupada nesta tarefa também recebe um link nesta pasta existente. Escolha a pasta raiz de músicas para criar os links diretamente nela.",
+    "additionalHint": "Cada faixa agrupada também terá um link nesta pasta. Limpe a seleção para criar links apenas nas outras edições.",
     "additionalNone": "Nenhuma",
     "chooseAdditional": "Escolher pasta para os links…",
     "clearAdditional": "Limpar seleção da pasta de links",
-    "additionalPickerTitle": "Escolher a pasta para os links das faixas",
-    "errors": {
-      "destination": "Escolha uma pasta de álbuns."
-    }
+    "additionalPickerTitle": "Escolher a pasta para os links das faixas"
   },
   "archiveAlbums": {
     "destination": "Pasta de destino",
     "destinationHint": "Use uma pasta existente. Escolha a pasta raiz de músicas para arquivar diretamente nela.",
-    "destinationNone": "Nenhuma pasta escolhida",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Escolher destino…",
     "pickerTitle": "Escolher a pasta de destino",
     "layout": "Nome da pasta do álbum",
@@ -479,7 +469,6 @@
     "example": "Exemplo: a pasta do álbum é movida para {{path}}. Os arquivos, as pastas de discos, as letras, as capas e os encartes mantêm seus nomes.",
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
     "errors": {
-      "destination": "Escolha uma pasta de destino.",
       "empty": "Digite um modelo.",
       "unknownField": "Campo desconhecido: {{field}}. Use {album_artist}, {album} ou {date}.",
       "unbalanced": "Coloque o nome do campo entre chaves.",
@@ -641,7 +630,6 @@
     "addTitle": "Adicionar pasta",
     "editTitle": "Editar automação da pasta",
     "folder": "Pasta",
-    "folderRequired": "Escolha uma pasta.",
     "save": "Salvar configurações",
     "empty": "Nenhuma pasta configurada para automação.",
     "allFolders": "Todas as pastas",

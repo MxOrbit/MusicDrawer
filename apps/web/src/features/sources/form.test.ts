@@ -14,11 +14,10 @@ const tagging = defaultTaggingOptions(['musicbrainz', 'discogs']);
 const schedules = [{ time: '04:30', timezone: 'Asia/Shanghai' }, { time: '14:00', timezone: 'UTC' }];
 
 describe('source form', () => {
-  it('starts without any automatic triggers, with a five-minute write grace period', () => {
+  it('starts at the music root without triggers and with a five-minute write grace period', () => {
     const form = createSourceForm();
-    expect(form.directory).toBeNull();
     expect(Object.values(form.rules).every((rule) => rule.enabled)).toBe(true);
-    expect(toSourceConfig({ ...form, directory: '' })).toEqual({
+    expect(toSourceConfig(form)).toEqual({
       directory: '',
       watch: false,
       watch_quiet_seconds: 10,
@@ -69,7 +68,7 @@ describe('source form', () => {
       })),
     });
     const form = sourceToForm(source);
-    const config = toSourceConfig({ ...form, directory: source.config.directory });
+    const config = toSourceConfig(form);
     expect(config).toEqual(source.config);
     expect(form.includeExisting).toBe(false);
   });
@@ -107,6 +106,7 @@ describe('source form', () => {
     form.rules.scan = { ...form.rules.scan, schedules: schedules.map(({ time }, id) => ({ id, time, timezone: '' })) };
     form.rules.tag = { ...form.rules.tag, onDiscovery: true };
     form.rules.archive_tracks = { ...form.rules.archive_tracks, onDiscovery: true };
+    form.archive = { ...form.archive, layout: 'custom', customFolders: '' };
     form.rules.find_duplicates = {
       ...form.rules.find_duplicates,
       schedules: [{ id: 0, ...schedules[0]! }, { id: 1, ...schedules[0]! }],

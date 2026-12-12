@@ -113,7 +113,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
         <ArchiveFields value={form.archive} onChange={(archive) => updateOptions({ archive })} showErrors={showErrors} />
       ) : null}
       {kind === 'group_albums' ? (
-        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showErrors={showErrors} />
+        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} />
       ) : null}
       {kind === 'archive_albums' ? (
         <ArchiveAlbumsFields value={form.archiveAlbums} onChange={(archiveAlbums) => updateOptions({ archiveAlbums })} showErrors={showErrors} />

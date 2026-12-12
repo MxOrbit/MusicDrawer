@@ -70,16 +70,14 @@ describe('archive albums', () => {
     window.localStorage.clear();
   });
 
-  it('starts a batch job only after a destination is chosen and sends no selection', async () => {
+  it('starts a batch job in the music root by default and sends no selection', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Shelf'] } });
 
     await runFromMenu(user, 'Archive albums');
     expect(screen.getByLabelText('Album artist / Album')).toBeChecked();
-    expect(screen.getByText('Example: the album folder is moved to /[destination]/Example Artist/Example Album. Its files, disc folders, lyrics, covers and booklets keep their names.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
-    expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
-    expect(created).toEqual([]);
+    expect(screen.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
+    expect(screen.getByText('Example: the album folder is moved to /Example Artist/Example Album. Its files, disc folders, lyrics, covers and booklets keep their names.')).toBeInTheDocument();
 
     await chooseDestination(user, null, 'Shelf');
     await user.click(screen.getByRole('radio', { name: 'Album (Release date)' }));

@@ -252,7 +252,6 @@
     "deleteFailed": "소스를 삭제할 수 없습니다.",
     "deleteFailedWithDetail": "소스를 삭제할 수 없습니다 ({{detail}}).",
     "form": {
-      "folderNone": "선택 안 함",
       "folderLocked": "소스를 만든 후에는 폴더를 변경할 수 없습니다.",
       "time": "시간",
       "timeInvalid": "03:30과 같은 형식으로 시간을 입력하세요.",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "대상 폴더",
     "destinationHint": "기존 폴더를 선택하세요. 음악 루트를 선택하면 루트에 직접 보관합니다.",
-    "destinationNone": "선택 안 함",
-    "destinationPlaceholder": "[대상 폴더]",
     "chooseDestination": "대상 폴더 선택…",
     "pickerTitle": "대상 폴더 선택",
     "layout": "대상 폴더의 하위 폴더",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "템플릿을 수정하면 예시를 볼 수 있습니다.",
     "reset": "기본값 복원",
     "errors": {
-      "destination": "대상 폴더를 선택하세요.",
       "empty": "템플릿을 입력하세요.",
       "unknownField": "알 수 없는 필드: {{field}}.",
       "unbalanced": "필드 이름을 중괄호로 감싸세요.",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "앨범 폴더",
     "destinationHint": "기존 폴더를 선택하세요. 그 안에 앨범별 폴더를 만들어 트랙을 옮깁니다. 음악 루트를 선택하면 루트 바로 아래에 앨범별 폴더를 만듭니다.",
-    "destinationNone": "선택 안 함",
     "chooseDestination": "앨범 폴더 선택…",
     "destinationPickerTitle": "앨범 폴더 선택",
     "link": "트랙이 수록된 다른 발매판에도 링크 만들기",
     "linkDescription": "파일 태그에 여러 발매판이 있으면 파일을 한 번만 옮기고 다른 발매판 폴더에는 이동한 파일을 가리키는 상대 심볼릭 링크를 만듭니다. 미디어 플레이어가 링크를 지원해야 합니다.",
     "additional": "링크를 추가로 만들 폴더",
-    "additionalHint": "선택 사항입니다. 작업에서 묶은 모든 트랙의 링크를 이 기존 폴더에도 만듭니다. 음악 루트를 선택하면 루트에 직접 링크를 만듭니다.",
+    "additionalHint": "정리한 각 트랙의 링크를 이 폴더에도 만듭니다. 다른 발매 버전에만 링크를 만들려면 폴더 선택을 해제하세요.",
     "additionalNone": "없음",
     "chooseAdditional": "링크 폴더 선택…",
     "clearAdditional": "링크 폴더 선택 해제",
-    "additionalPickerTitle": "트랙 링크를 만들 폴더 선택",
-    "errors": {
-      "destination": "앨범 폴더를 선택하세요."
-    }
+    "additionalPickerTitle": "트랙 링크를 만들 폴더 선택"
   },
   "archiveAlbums": {
     "destination": "대상 폴더",
     "destinationHint": "기존 폴더를 선택하세요. 음악 루트를 선택하면 루트에 직접 보관합니다.",
-    "destinationNone": "선택 안 함",
-    "destinationPlaceholder": "[대상 폴더]",
     "chooseDestination": "대상 폴더 선택…",
     "pickerTitle": "대상 폴더 선택",
     "layout": "앨범 폴더 이름",
@@ -470,7 +460,6 @@
     "example": "예시: 앨범 폴더를 {{path}} 경로로 옮깁니다. 파일, 디스크 폴더, 가사, 커버, 북클릿의 이름은 그대로 유지됩니다.",
     "exampleUnavailable": "템플릿을 수정하면 예시를 볼 수 있습니다.",
     "errors": {
-      "destination": "대상 폴더를 선택하세요.",
       "empty": "템플릿을 입력하세요.",
       "unknownField": "알 수 없는 필드: {{field}}. {album_artist}, {album}, {date} 중 하나를 사용하세요.",
       "unbalanced": "필드 이름을 중괄호로 감싸세요.",
@@ -626,7 +615,6 @@
     "addTitle": "폴더 추가",
     "editTitle": "폴더 자동화 편집",
     "folder": "폴더",
-    "folderRequired": "폴더를 선택하세요.",
     "save": "설정 저장",
     "empty": "자동화가 설정된 폴더가 없습니다.",
     "allFolders": "모든 폴더",

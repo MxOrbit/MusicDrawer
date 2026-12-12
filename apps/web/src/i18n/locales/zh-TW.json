@@ -252,7 +252,6 @@
     "deleteFailed": "無法刪除來源。",
     "deleteFailedWithDetail": "無法刪除來源（{{detail}}）。",
     "form": {
-      "folderNone": "尚未選擇",
       "folderLocked": "建立來源後就無法更換資料夾。",
       "time": "時間",
       "timeInvalid": "請輸入時間，例如 03:30。",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "目的地資料夾",
     "destinationHint": "請選擇現有資料夾。若要直接歸檔至音樂根目錄，請選取音樂根目錄。",
-    "destinationNone": "尚未選擇",
-    "destinationPlaceholder": "[目的地]",
     "chooseDestination": "選擇目的地…",
     "pickerTitle": "選擇目的地資料夾",
     "layout": "目的地的子資料夾",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "請修正範本以查看範例。",
     "reset": "還原預設值",
     "errors": {
-      "destination": "請選擇目的地資料夾。",
       "empty": "請輸入範本。",
       "unknownField": "不明欄位 {{field}}。",
       "unbalanced": "請用大括號將欄位名稱括起來。",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "專輯資料夾",
     "destinationHint": "請選擇現有資料夾。曲目將移入其中的各個專輯子資料夾。若要直接在音樂根目錄下整理，請選取音樂根目錄。",
-    "destinationNone": "尚未選擇",
     "chooseDestination": "選擇專輯資料夾…",
     "destinationPickerTitle": "選擇專輯資料夾",
     "link": "也在其他發行版本中建立曲目連結",
     "linkDescription": "若檔案標籤列出多個發行版本，檔案只會移動一次，其他發行版本各會建立指向該檔案的相對符號連結。播放器必須支援透過連結播放檔案。",
     "additional": "也在此資料夾建立曲目連結",
-    "additionalHint": "選填。此任務整理的每首曲目都會在這個現有資料夾中建立連結。若要直接在音樂根目錄建立連結，請選取音樂根目錄。",
+    "additionalHint": "每首整理的曲目都會在此資料夾中額外建立一個連結。清除此欄後，只為其他發行版本建立連結。",
     "additionalNone": "無",
     "chooseAdditional": "選擇連結資料夾…",
     "clearAdditional": "清除連結資料夾選取",
-    "additionalPickerTitle": "選擇要建立曲目連結的資料夾",
-    "errors": {
-      "destination": "請選擇專輯資料夾。"
-    }
+    "additionalPickerTitle": "選擇要建立曲目連結的資料夾"
   },
   "archiveAlbums": {
     "destination": "目的地資料夾",
     "destinationHint": "請選擇現有資料夾。若要直接歸檔至音樂根目錄，請選取音樂根目錄。",
-    "destinationNone": "尚未選擇",
-    "destinationPlaceholder": "[目的地]",
     "chooseDestination": "選擇目的地…",
     "pickerTitle": "選擇目的地資料夾",
     "layout": "專輯資料夾名稱",
@@ -470,7 +460,6 @@
     "example": "例如，專輯資料夾會移至 {{path}}。其中的檔案、碟片資料夾、歌詞、封面和專輯小冊皆保留原名。",
     "exampleUnavailable": "請修正範本以查看範例。",
     "errors": {
-      "destination": "請選擇目的地資料夾。",
       "empty": "請輸入範本。",
       "unknownField": "不明欄位 {{field}}。請使用 {album_artist}、{album} 或 {date}。",
       "unbalanced": "請用大括號將欄位名稱括起來。",
@@ -626,7 +615,6 @@
     "addTitle": "新增資料夾",
     "editTitle": "編輯資料夾自動化",
     "folder": "資料夾",
-    "folderRequired": "請選擇資料夾。",
     "save": "儲存設定",
     "empty": "尚未設定任何自動化資料夾。",
     "allFolders": "所有資料夾",

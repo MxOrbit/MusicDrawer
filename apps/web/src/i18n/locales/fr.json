@@ -252,7 +252,6 @@
     "deleteFailed": "Impossible de supprimer la source.",
     "deleteFailedWithDetail": "Impossible de supprimer la source ({{detail}}).",
     "form": {
-      "folderNone": "Aucun dossier choisi",
       "folderLocked": "Le dossier ne peut plus être modifié après la création de la source.",
       "time": "Heure",
       "timeInvalid": "Saisissez une heure, par exemple 03:30.",
@@ -399,8 +398,6 @@
   "archive": {
     "destination": "Dossier de destination",
     "destinationHint": "Choisissez un dossier existant. Pour archiver directement à la racine, choisissez le dossier racine de la musique.",
-    "destinationNone": "Aucun dossier choisi",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Choisir la destination…",
     "pickerTitle": "Choisir le dossier de destination",
     "layout": "Sous-dossiers de destination",
@@ -426,7 +423,6 @@
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
     "reset": "Rétablir les valeurs par défaut",
     "errors": {
-      "destination": "Choisissez un dossier de destination.",
       "empty": "Saisissez un modèle.",
       "unknownField": "Champ inconnu : {{field}}.",
       "unbalanced": "Les accolades doivent entourer un nom de champ.",
@@ -439,26 +435,20 @@
   "groupAlbums": {
     "destination": "Dossier des albums",
     "destinationHint": "Choisissez un dossier existant. Les pistes seront déplacées dans ses sous-dossiers d’album. Pour regrouper les albums directement à la racine, choisissez le dossier racine de la musique.",
-    "destinationNone": "Aucun dossier choisi",
     "chooseDestination": "Choisir le dossier des albums…",
     "destinationPickerTitle": "Choisir le dossier des albums",
     "link": "Créer aussi des liens vers les pistes dans leurs autres éditions",
     "linkDescription": "Si les tags d’un fichier indiquent plusieurs éditions, le fichier est déplacé une seule fois. Un lien symbolique relatif y mène depuis chaque autre édition. Votre lecteur doit prendre en charge ces liens.",
     "additional": "Créer aussi des liens vers ces pistes dans",
-    "additionalHint": "Facultatif. Un lien vers chaque piste regroupée sera aussi créé dans ce dossier existant. Pour créer les liens directement à la racine, choisissez le dossier racine de la musique.",
+    "additionalHint": "Un lien vers chaque piste regroupée sera aussi créé dans ce dossier. Effacez la sélection pour créer des liens uniquement dans les autres éditions.",
     "additionalNone": "Aucun",
     "chooseAdditional": "Choisir le dossier des liens…",
     "clearAdditional": "Retirer le dossier des liens",
-    "additionalPickerTitle": "Choisir le dossier où créer les liens vers les pistes",
-    "errors": {
-      "destination": "Choisissez un dossier pour les albums."
-    }
+    "additionalPickerTitle": "Choisir le dossier où créer les liens vers les pistes"
   },
   "archiveAlbums": {
     "destination": "Dossier de destination",
     "destinationHint": "Choisissez un dossier existant. Pour archiver directement à la racine, choisissez le dossier racine de la musique.",
-    "destinationNone": "Aucun dossier choisi",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Choisir la destination…",
     "pickerTitle": "Choisir le dossier de destination",
     "layout": "Nom du dossier d’album",
@@ -479,7 +469,6 @@
     "example": "Exemple : le dossier d’album est déplacé vers {{path}}. Ses fichiers, dossiers de disques, paroles, pochettes et livrets gardent leur nom.",
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
     "errors": {
-      "destination": "Choisissez un dossier de destination.",
       "empty": "Saisissez un modèle.",
       "unknownField": "Champ inconnu : {{field}}. Utilisez {album_artist}, {album} ou {date}.",
       "unbalanced": "Les accolades doivent entourer un nom de champ.",
@@ -641,7 +630,6 @@
     "addTitle": "Ajouter un dossier",
     "editTitle": "Modifier l’automatisation du dossier",
     "folder": "Dossier",
-    "folderRequired": "Choisissez un dossier.",
     "save": "Enregistrer les réglages",
     "empty": "Aucun dossier n’est configuré pour l’automatisation.",
     "allFolders": "Tous les dossiers",

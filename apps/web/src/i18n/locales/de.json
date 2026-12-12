@@ -252,7 +252,6 @@
     "deleteFailed": "Die Quelle konnte nicht gelöscht werden.",
     "deleteFailedWithDetail": "Die Quelle konnte nicht gelöscht werden ({{detail}}).",
     "form": {
-      "folderNone": "Noch nicht ausgewählt",
       "folderLocked": "Nach dem Anlegen der Quelle lässt sich der Ordner nicht mehr ändern.",
       "time": "Uhrzeit",
       "timeInvalid": "Gib eine Uhrzeit ein, etwa 03:30.",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "Zielordner",
     "destinationHint": "Wähle einen vorhandenen Ordner. Mit dem Musik-Hauptordner als Ziel archivierst du direkt im Hauptordner.",
-    "destinationNone": "Noch nicht ausgewählt",
-    "destinationPlaceholder": "[Zielordner]",
     "chooseDestination": "Ziel auswählen…",
     "pickerTitle": "Zielordner auswählen",
     "layout": "Unterordner im Zielordner",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
     "reset": "Standard wiederherstellen",
     "errors": {
-      "destination": "Wähle einen Zielordner.",
       "empty": "Gib eine Vorlage ein.",
       "unknownField": "Unbekanntes Feld {{field}}.",
       "unbalanced": "Geschweifte Klammern müssen einen Feldnamen umschließen.",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "Ordner für Alben",
     "destinationHint": "Wähle einen vorhandenen Ordner für die Albumordner. Mit dem Musik-Hauptordner als Ziel werden die Albumordner direkt dort angelegt.",
-    "destinationNone": "Noch nicht ausgewählt",
     "chooseDestination": "Ordner für Alben auswählen…",
     "destinationPickerTitle": "Ordner für Alben auswählen",
     "link": "Titel auch in weiteren Veröffentlichungen verknüpfen",
     "linkDescription": "Wenn die Tags einer Datei mehrere Veröffentlichungen nennen, wird die Datei einmal verschoben. Jede weitere Veröffentlichung erhält einen relativen symbolischen Link auf die Datei. Dein Musikplayer muss solche Verknüpfungen unterstützen.",
     "additional": "Titel auch in diesem Ordner verknüpfen",
-    "additionalHint": "Optional. Jeder in diesem Auftrag gruppierte Titel erhält auch in diesem vorhandenen Ordner eine Verknüpfung. Wähle den Musik-Hauptordner, um die Verknüpfungen direkt dort anzulegen.",
+    "additionalHint": "Jeder gruppierte Titel erhält auch in diesem Ordner eine Verknüpfung. Entferne den Ordner aus der Auswahl, um nur andere Veröffentlichungen zu verknüpfen.",
     "additionalNone": "Kein zusätzlicher Ordner",
     "chooseAdditional": "Ordner für Verknüpfungen auswählen…",
     "clearAdditional": "Ordnerauswahl aufheben",
-    "additionalPickerTitle": "Ordner für Titelverknüpfungen auswählen",
-    "errors": {
-      "destination": "Wähle einen Ordner für die Alben."
-    }
+    "additionalPickerTitle": "Ordner für Titelverknüpfungen auswählen"
   },
   "archiveAlbums": {
     "destination": "Zielordner",
     "destinationHint": "Wähle einen vorhandenen Ordner. Mit dem Musik-Hauptordner als Ziel archivierst du direkt im Hauptordner.",
-    "destinationNone": "Noch nicht ausgewählt",
-    "destinationPlaceholder": "[Zielordner]",
     "chooseDestination": "Ziel auswählen…",
     "pickerTitle": "Zielordner auswählen",
     "layout": "Albumordner benennen",
@@ -470,7 +460,6 @@
     "example": "Beispiel: Der Albumordner wird nach {{path}} verschoben. Dateien, Disc-Unterordner, Liedtexte, Cover und Booklets behalten ihre Namen.",
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
     "errors": {
-      "destination": "Wähle einen Zielordner.",
       "empty": "Gib eine Vorlage ein.",
       "unknownField": "Unbekanntes Feld {{field}}. Verwende {album_artist}, {album} oder {date}.",
       "unbalanced": "Geschweifte Klammern müssen einen Feldnamen umschließen.",
@@ -626,7 +615,6 @@
     "addTitle": "Ordner hinzufügen",
     "editTitle": "Ordnerautomatisierung bearbeiten",
     "folder": "Ordner",
-    "folderRequired": "Wähle einen Ordner aus.",
     "save": "Einstellungen speichern",
     "empty": "Noch keine Ordner für die Automatisierung eingerichtet.",
     "allFolders": "Alle Ordner",

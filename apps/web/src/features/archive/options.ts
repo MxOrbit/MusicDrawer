@@ -16,8 +16,8 @@ export const DEFAULT_ARCHIVE_FOLDER_TEMPLATE = '{artist}';
 
 /** The archive form as the user edits it. The API options are derived from it with toArchiveOptions. */
 export interface ArchiveForm {
-  /** Root-relative destination folder. An empty string is the music root. Null until the user chooses one. */
-  destination: string | null;
+  /** Root-relative destination folder. An empty string is the music root. */
+  destination: string;
   layout: FolderLayout;
   customFolders: string;
   renameFiles: boolean;
@@ -26,7 +26,7 @@ export interface ArchiveForm {
 }
 
 export const DEFAULT_ARCHIVE_FORM: ArchiveForm = {
-  destination: null,
+  destination: '',
   layout: 'artist',
   customFolders: '{artist}/Singles',
   renameFiles: false,
@@ -97,14 +97,12 @@ export function validateFilenameTemplate(template: string): ArchiveTemplateError
 }
 
 export interface ArchiveFormErrors {
-  destination: boolean;
   folders: ArchiveTemplateError | null;
   filename: ArchiveTemplateError | null;
 }
 
 export function getArchiveErrors(form: ArchiveForm): ArchiveFormErrors {
   return {
-    destination: form.destination === null,
     folders: form.layout === 'custom' ? validateFolderTemplate(form.customFolders) : null,
     filename: form.renameFiles ? validateFilenameTemplate(form.filenameTemplate) : null,
   };
@@ -112,11 +110,11 @@ export function getArchiveErrors(form: ArchiveForm): ArchiveFormErrors {
 
 export function isArchiveFormValid(form: ArchiveForm): boolean {
   const errors = getArchiveErrors(form);
-  return !errors.destination && errors.folders === null && errors.filename === null;
+  return errors.folders === null && errors.filename === null;
 }
 
-/** Converts a valid form to API options. The destination must have been chosen. */
-export function toArchiveOptions(form: ArchiveForm & { destination: string }): ArchiveOptions {
+/** Converts a valid form to API options. */
+export function toArchiveOptions(form: ArchiveForm): ArchiveOptions {
   const directoryTemplates: Record<FolderLayout, string> = {
     artist: DEFAULT_ARCHIVE_FOLDER_TEMPLATE,
     custom: form.customFolders,
@@ -162,8 +160,8 @@ function fillSampleValues(template: string): string {
 }
 
 /** Builds the root-relative path a sample track would get from a valid form. */
-export function sampleArchivePath(form: ArchiveForm, destinationPlaceholder: string): string {
-  const options = toArchiveOptions({ ...form, destination: form.destination ?? destinationPlaceholder });
+export function sampleArchivePath(form: ArchiveForm): string {
+  const options = toArchiveOptions(form);
   const destination = options.destination === '' ? [] : options.destination.split('/');
   const folders = (options.directory_template ?? '').split('/').filter((folder) => folder !== '').map(fillSampleValues);
   const file =

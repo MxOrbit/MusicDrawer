@@ -92,11 +92,11 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   function submit(event: FormEvent) {
     event.preventDefault();
     setAttempted(true);
-    if (form.directory === null || errors.grace || errors.quiet || errors.actions.length > 0 || pending || waitingForCatalogs) {
+    if (errors.grace || errors.quiet || errors.actions.length > 0 || pending || waitingForCatalogs) {
       setOpenedRules((current) => [...new Set([...current, ...errors.actions])]);
       return;
     }
-    save.mutate({ config: toSourceConfig({ ...form, directory: form.directory }, tagging), includeExisting: form.includeExisting });
+    save.mutate({ config: toSourceConfig(form, tagging), includeExisting: form.includeExisting });
   }
 
   return (
@@ -132,17 +132,15 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                     flex={1}
                     label={t('folderAutomation.folder')}
                     description={editing ? t('sources.form.folderLocked') : undefined}
-                    placeholder={t('sources.form.folderNone')}
-                    value={form.directory === null ? '' : sourceFolderLabel(t, form.directory)}
+                    value={sourceFolderLabel(t, form.directory)}
                     readOnly
-                    error={attempted && form.directory === null ? t('folderAutomation.folderRequired') : undefined}
                     classNames={{ input: classes.pathInput }}
                   />
                   {editing ? null : (
                     <Button variant="default" onClick={picker.open} aria-haspopup="dialog">{t('newJob.browse')}</Button>
                   )}
                 </Group>
-                {form.directory === null ? null : <FolderScope directory={form.directory} sources={sources} preview />}
+                <FolderScope directory={form.directory} sources={sources} preview />
               </Stack>
               {form.watch ? (
                 <NumberInput
@@ -227,7 +225,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
               </Group>
             </Stack>
           </fieldset>
-          <DirectoryPicker opened={pickerOpened} initialPath={form.directory ?? ''} onClose={picker.close} onSelect={(directory) => update({ directory })} />
+          <DirectoryPicker opened={pickerOpened} initialPath={form.directory} onClose={picker.close} onSelect={(directory) => update({ directory })} />
         </form>
       )}
     </Modal>

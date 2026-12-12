@@ -252,7 +252,6 @@
     "deleteFailed": "无法删除来源。",
     "deleteFailedWithDetail": "无法删除来源（{{detail}}）。",
     "form": {
-      "folderNone": "尚未选择",
       "folderLocked": "创建来源后无法更改文件夹。",
       "time": "时间",
       "timeInvalid": "请输入时间，例如 03:30。",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "目标文件夹",
     "destinationHint": "请选择一个现有文件夹。选择音乐根目录可直接归档到根目录。",
-    "destinationNone": "尚未选择",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "选择目标文件夹…",
     "pickerTitle": "选择目标文件夹",
     "layout": "目标文件夹内的子文件夹",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "修正模板后即可查看示例。",
     "reset": "恢复默认设置",
     "errors": {
-      "destination": "请选择目标文件夹。",
       "empty": "请输入模板。",
       "unknownField": "未知字段 {{field}}。",
       "unbalanced": "花括号必须成对，并括住字段名。",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "专辑文件夹位置",
     "destinationHint": "请选择一个现有文件夹。曲目会移入其中的各个专辑文件夹。选择音乐根目录可直接在根目录下按专辑整理。",
-    "destinationNone": "尚未选择",
     "chooseDestination": "选择专辑文件夹位置…",
     "destinationPickerTitle": "选择专辑文件夹位置",
     "link": "同时为其他发行版本创建曲目链接",
     "linkDescription": "如果文件标签标明它属于多个发行版本，文件只移动一次，并在其他发行版本的文件夹中分别创建指向它的相对符号链接。媒体播放器须支持通过链接播放文件。",
     "additional": "同时在此位置创建曲目链接",
-    "additionalHint": "可选。此任务整理的每首曲目都会在这个现有文件夹中创建一个链接。选择音乐根目录可直接在根目录中创建链接。",
+    "additionalHint": "每首整理的曲目都会在此文件夹中额外创建一个链接。清空此项后，只为其他发行版本创建链接。",
     "additionalNone": "无",
     "chooseAdditional": "选择存放链接的文件夹…",
     "clearAdditional": "取消选择链接文件夹",
-    "additionalPickerTitle": "选择存放曲目链接的文件夹",
-    "errors": {
-      "destination": "请选择专辑文件夹位置。"
-    }
+    "additionalPickerTitle": "选择存放曲目链接的文件夹"
   },
   "archiveAlbums": {
     "destination": "目标文件夹",
     "destinationHint": "请选择一个现有文件夹。选择音乐根目录可直接归档到根目录。",
-    "destinationNone": "尚未选择",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "选择目标文件夹…",
     "pickerTitle": "选择目标文件夹",
     "layout": "专辑文件夹命名方式",
@@ -470,7 +460,6 @@
     "example": "示例：专辑文件夹将移至 {{path}}。其中的文件、分碟文件夹、歌词、封面和专辑手册均保留原名。",
     "exampleUnavailable": "修正模板后即可查看示例。",
     "errors": {
-      "destination": "请选择目标文件夹。",
       "empty": "请输入模板。",
       "unknownField": "未知字段 {{field}}。请使用 {album_artist}、{album} 或 {date}。",
       "unbalanced": "花括号必须成对，并括住字段名。",
@@ -626,7 +615,6 @@
     "addTitle": "添加目录",
     "editTitle": "编辑目录自动化",
     "folder": "目录",
-    "folderRequired": "请选择目录。",
     "save": "保存设置",
     "empty": "尚未配置任何自动化目录。",
     "allFolders": "所有目录",

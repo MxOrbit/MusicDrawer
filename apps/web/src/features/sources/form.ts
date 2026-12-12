@@ -2,7 +2,6 @@ import type { Catalog } from '../../api/refinement';
 import type { DuplicateOptions, RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
 import {
   DEFAULT_GROUP_ALBUMS_FORM,
-  isGroupAlbumsFormValid,
   toGroupAlbumsForm,
   toGroupAlbumsOptions,
   type GroupAlbumsForm,
@@ -46,7 +45,7 @@ interface RuleForm {
 }
 
 export interface SourceForm {
-  directory: string | null;
+  directory: string;
   watch: boolean;
   watchQuietSeconds: number | string;
   graceSeconds: number | string;
@@ -72,7 +71,7 @@ export function isActionEnabled(config: SourceConfig, kind: SourceActionKind): b
 export function createSourceForm(): SourceForm {
   const rule: RuleForm = { saved: false, editedOptions: false, enabled: true, schedules: [], onDiscovery: false, scope: 'incremental' };
   return {
-    directory: null,
+    directory: '',
     watch: false,
     watchQuietSeconds: DEFAULT_WATCH_QUIET_SECONDS,
     graceSeconds: DEFAULT_GRACE_SECONDS,
@@ -156,11 +155,11 @@ export function hasRule(form: SourceForm, kind: SourceActionKind): boolean {
 function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
   switch (kind) {
     case 'scan':
+    case 'group_albums':
     case 'find_duplicates': return true;
     case 'tag': return isTaggingValid(tagging, available);
     case 'rename': return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
     case 'archive_tracks': return isArchiveFormValid(form.archive);
-    case 'group_albums': return isGroupAlbumsFormValid(form.groupAlbums);
     case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums);
   }
 }
@@ -183,25 +182,13 @@ function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOpti
     case 'tag': return { kind, tagging };
     case 'rename': return { kind, options: form.rename };
     case 'find_duplicates': return { kind, duplicates: form.duplicates };
-    case 'archive_tracks': {
-      const { destination } = form.archive;
-      if (destination === null) throw new Error('An archive rule needs a destination');
-      return { kind, archive: toArchiveOptions({ ...form.archive, destination }) };
-    }
-    case 'group_albums': {
-      const { destination } = form.groupAlbums;
-      if (destination === null) throw new Error('A group-albums rule needs a destination');
-      return { kind, group_albums: toGroupAlbumsOptions({ ...form.groupAlbums, destination }) };
-    }
-    case 'archive_albums': {
-      const { destination } = form.archiveAlbums;
-      if (destination === null) throw new Error('An archive-albums rule needs a destination');
-      return { kind, archive_albums: toArchiveAlbumsOptions({ ...form.archiveAlbums, destination }) };
-    }
+    case 'archive_tracks': return { kind, archive: toArchiveOptions(form.archive) };
+    case 'group_albums': return { kind, group_albums: toGroupAlbumsOptions(form.groupAlbums) };
+    case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums) };
   }
 }
 
-export function toSourceConfig(form: SourceForm & { directory: string }, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
+export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
   const quietSeconds = isQuietValid(form.watchQuietSeconds) ? form.watchQuietSeconds : DEFAULT_WATCH_QUIET_SECONDS;
   if (form.watch && !isQuietValid(form.watchQuietSeconds)) throw new Error('Invalid watch quiet period');

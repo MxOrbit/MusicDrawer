@@ -43,6 +43,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await expect(addDialog.getByLabel('Enable Library scan', { exact: true })).toBeChecked();
   await expect(watch).toBeVisible();
   await expect(watch).not.toBeChecked();
+  await expect(addDialog.getByRole('textbox', { name: text('folderAutomation.folder'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await chooseDirectory(page, SOURCE_FIXTURE.directory);
   await addDialog.getByRole('button', { name: 'Save settings' }).click();
   await expect(addDialog).toBeHidden();
@@ -53,6 +54,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit folder automation' });
+  await expect(editor.getByRole('textbox', { name: text('folderAutomation.folder'), exact: true })).toHaveValue(`/${SOURCE_FIXTURE.directory}`);
   await expect(editor.getByText('The folder cannot be changed after the source is created.')).toBeVisible();
   await expect(editor.getByRole('button', { name: 'Browse…' })).toHaveCount(0);
   const scanHeader = editor.getByRole('button', { name: /^Library scan(?: |$)/ });

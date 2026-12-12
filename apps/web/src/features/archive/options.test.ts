@@ -45,10 +45,10 @@ describe('archive options', () => {
     expect(validateFilenameTemplate('x'.repeat(300))).toBeNull();
   });
 
-  it('requires an explicit destination and checks only the templates in use', () => {
+  it('starts from the music root and checks only the templates in use', () => {
     const form = { ...DEFAULT_ARCHIVE_FORM, layout: 'artist' as const, customFolders: '', filenameTemplate: '' };
-    expect(getArchiveErrors(form)).toEqual({ destination: true, folders: null, filename: null });
-    expect(getArchiveErrors({ ...form, destination: '' }).destination).toBe(false);
+    expect(DEFAULT_ARCHIVE_FORM.destination).toBe('');
+    expect(getArchiveErrors(form)).toEqual({ folders: null, filename: null });
   });
 
   it('converts each layout to API options', () => {
@@ -66,10 +66,10 @@ describe('archive options', () => {
 
   it('builds a sample path from the current form', () => {
     const form = { ...DEFAULT_ARCHIVE_FORM, destination: 'Archive' };
-    expect(sampleArchivePath(form, '[destination]')).toBe('/Archive/Example Artist/track01.flac');
-    expect(sampleArchivePath({ ...form, destination: '', layout: 'none' }, '[destination]')).toBe('/track01.flac');
-    expect(sampleArchivePath({ ...form, destination: null, renameFiles: true, filenameTemplate: '{track} {title}' }, '[destination]'))
-      .toBe('/[destination]/Example Artist/01 Example Song.flac');
+    expect(sampleArchivePath(form)).toBe('/Archive/Example Artist/track01.flac');
+    expect(sampleArchivePath({ ...form, destination: '', layout: 'none' })).toBe('/track01.flac');
+    expect(sampleArchivePath({ ...form, destination: '', renameFiles: true, filenameTemplate: '{track} {title}' }))
+      .toBe('/Example Artist/01 Example Song.flac');
   });
 
   it('falls back to defaults for unreadable stored values', () => {
@@ -87,7 +87,7 @@ describe('archive options', () => {
       { ...DEFAULT_ARCHIVE_FORM, destination: 'A/B', layout: 'custom' as const, customFolders: '{artist}/{album}', includeAlbumTracks: true },
     ];
     for (const form of forms) {
-      expect(toArchiveForm(toArchiveOptions({ ...form, destination: form.destination }))).toEqual(form);
+      expect(toArchiveForm(toArchiveOptions(form))).toEqual(form);
     }
   });
 

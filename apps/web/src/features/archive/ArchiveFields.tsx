@@ -3,6 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { useFolderLabel } from '../shell/labels';
 import { insertField } from '../organization/templates';
 import classes from './ArchiveFields.module.css';
 import type { RememberControl } from './preferences';
@@ -93,6 +94,7 @@ export function TemplateInput({ label, value, fields, error, onChange, remember 
 export function ArchiveFields({ value, onChange, showErrors, remember }: ArchiveFieldsProps) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
+  const folderLabel = useFolderLabel();
   const errors = getArchiveErrors(value);
 
   function describe(error: ArchiveTemplateError | null): string | undefined {
@@ -102,9 +104,7 @@ export function ArchiveFields({ value, onChange, showErrors, remember }: Archive
     return t(`archive.errors.${error.code}`, { field: 'field' in error ? error.field : '' });
   }
 
-  const destinationText =
-    value.destination === null ? '' : value.destination === '' ? t('directoryPicker.root') : `/${value.destination}`;
-  const examplePath = sampleArchivePath(value, t('archive.destinationPlaceholder'));
+  const examplePath = sampleArchivePath(value);
 
   return (
     <Stack gap="md">
@@ -113,10 +113,8 @@ export function ArchiveFields({ value, onChange, showErrors, remember }: Archive
           flex={1}
           label={t('archive.destination')}
           description={t('archive.destinationHint')}
-          placeholder={t('archive.destinationNone')}
-          value={destinationText}
+          value={folderLabel(value.destination)}
           readOnly
-          error={showErrors && errors.destination ? t('archive.errors.destination') : undefined}
           classNames={{ input: classes.pathInput }}
         />
         <Button variant="default" onClick={picker.open} aria-haspopup="dialog">
@@ -194,7 +192,7 @@ export function ArchiveFields({ value, onChange, showErrors, remember }: Archive
       <DirectoryPicker
         opened={pickerOpened}
         title={t('archive.pickerTitle')}
-        initialPath={value.destination ?? ''}
+        initialPath={value.destination}
         onClose={picker.close}
         onSelect={(destination) => onChange({ ...value, destination })}
       />

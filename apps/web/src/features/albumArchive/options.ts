@@ -20,14 +20,14 @@ export const DEFAULT_ALBUM_FOLDER_TEMPLATE = PRESET_TEMPLATES.artist_album;
 
 /** The archive-albums form as the user edits it. The API options are derived from it with toArchiveAlbumsOptions. */
 export interface ArchiveAlbumsForm {
-  /** Root-relative destination folder. An empty string is the music root. Null until the user chooses one. */
-  destination: string | null;
+  /** Root-relative destination folder. An empty string is the music root. */
+  destination: string;
   preset: AlbumFolderPreset;
   customTemplate: string;
 }
 
 export const DEFAULT_ARCHIVE_ALBUMS_FORM: ArchiveAlbumsForm = {
-  destination: null,
+  destination: '',
   preset: 'artist_album',
   customTemplate: '{album_artist}/{date} - {album}',
 };
@@ -38,24 +38,22 @@ export function albumFolderTemplate(form: ArchiveAlbumsForm): string {
 }
 
 export interface ArchiveAlbumsFormErrors {
-  destination: boolean;
   template: ArchiveTemplateError | null;
 }
 
 export function getArchiveAlbumsErrors(form: ArchiveAlbumsForm): ArchiveAlbumsFormErrors {
   return {
-    destination: form.destination === null,
     template: validateFolderTemplate(albumFolderTemplate(form), ALBUM_FOLDER_FIELDS),
   };
 }
 
 export function isArchiveAlbumsFormValid(form: ArchiveAlbumsForm): boolean {
   const errors = getArchiveAlbumsErrors(form);
-  return !errors.destination && errors.template === null;
+  return errors.template === null;
 }
 
-/** Converts a valid form to API options. The destination must have been chosen. */
-export function toArchiveAlbumsOptions(form: ArchiveAlbumsForm & { destination: string }): ArchiveAlbumsOptions {
+/** Converts a valid form to API options. */
+export function toArchiveAlbumsOptions(form: ArchiveAlbumsForm): ArchiveAlbumsOptions {
   return { destination: form.destination, directory_template: albumFolderTemplate(form) };
 }
 
@@ -77,12 +75,11 @@ const SAMPLE_VALUES: Record<string, string> = {
 };
 
 /** Builds the root-relative path a sample album folder would get from a valid form. */
-export function sampleAlbumPath(form: ArchiveAlbumsForm, destinationPlaceholder: string): string {
-  const destination = form.destination ?? destinationPlaceholder;
+export function sampleAlbumPath(form: ArchiveAlbumsForm): string {
   const folders = albumFolderTemplate(form)
     .split('/')
     .map((folder) => folder.replace(/\{([^{}]*)\}/g, (_, field: string) => SAMPLE_VALUES[field] ?? ''));
-  return `/${[...(destination === '' ? [] : destination.split('/')), ...folders].join('/')}`;
+  return `/${[...(form.destination === '' ? [] : form.destination.split('/')), ...folders].join('/')}`;
 }
 
 export function serializeArchiveAlbumsForm(form: ArchiveAlbumsForm): string {

@@ -252,7 +252,6 @@
     "deleteFailed": "No se pudo eliminar el origen.",
     "deleteFailedWithDetail": "No se pudo eliminar el origen ({{detail}}).",
     "form": {
-      "folderNone": "Sin seleccionar",
       "folderLocked": "La carpeta no se puede cambiar después de crear el origen.",
       "time": "Hora",
       "timeInvalid": "Introduce una hora, por ejemplo, 03:30.",
@@ -399,8 +398,6 @@
   "archive": {
     "destination": "Carpeta de destino",
     "destinationHint": "Elige una carpeta existente. Selecciona la carpeta raíz de música para archivar directamente en ella.",
-    "destinationNone": "Sin seleccionar",
-    "destinationPlaceholder": "[destino]",
     "chooseDestination": "Elegir destino…",
     "pickerTitle": "Elegir la carpeta de destino",
     "layout": "Subcarpetas del destino",
@@ -426,7 +423,6 @@
     "exampleUnavailable": "Corrige la plantilla para ver un ejemplo.",
     "reset": "Restaurar valores predeterminados",
     "errors": {
-      "destination": "Elige una carpeta de destino.",
       "empty": "Introduce una plantilla.",
       "unknownField": "Campo desconocido: {{field}}.",
       "unbalanced": "Las llaves deben encerrar el nombre de un campo.",
@@ -439,26 +435,20 @@
   "groupAlbums": {
     "destination": "Carpeta de álbumes",
     "destinationHint": "Elige una carpeta existente. Las pistas se mueven a carpetas de álbum dentro de ella. Selecciona la carpeta raíz de música para agrupar directamente en ella.",
-    "destinationNone": "Sin seleccionar",
     "chooseDestination": "Elegir carpeta de álbumes…",
     "destinationPickerTitle": "Elegir la carpeta de álbumes",
     "link": "Enlazar también las pistas en sus otras ediciones",
     "linkDescription": "Si las etiquetas de un archivo indican más de una edición, el archivo se mueve una sola vez y se crea un enlace simbólico relativo en cada una de las otras ediciones. Tu reproductor debe admitir archivos enlazados.",
     "additional": "Enlazar también estas pistas en",
-    "additionalHint": "Opcional. Cada pista agrupada por esta tarea tendrá también un enlace en esta carpeta existente. Selecciona la carpeta raíz de música para crear los enlaces directamente en ella.",
+    "additionalHint": "Se creará un enlace en esta carpeta para cada pista agrupada. Borra la selección para crear enlaces solo en otras ediciones.",
     "additionalNone": "Ninguna",
     "chooseAdditional": "Elegir carpeta para los enlaces…",
     "clearAdditional": "Quitar carpeta para los enlaces",
-    "additionalPickerTitle": "Elegir la carpeta para los enlaces a las pistas",
-    "errors": {
-      "destination": "Elige una carpeta de álbumes."
-    }
+    "additionalPickerTitle": "Elegir la carpeta para los enlaces a las pistas"
   },
   "archiveAlbums": {
     "destination": "Carpeta de destino",
     "destinationHint": "Elige una carpeta existente. Selecciona la carpeta raíz de música para archivar directamente en ella.",
-    "destinationNone": "Sin seleccionar",
-    "destinationPlaceholder": "[destino]",
     "chooseDestination": "Elegir destino…",
     "pickerTitle": "Elegir la carpeta de destino",
     "layout": "Nombre de la carpeta del álbum",
@@ -479,7 +469,6 @@
     "example": "Ejemplo: la carpeta del álbum se mueve a {{path}}. Los archivos, las carpetas de discos, las letras, las portadas y los folletos conservan sus nombres.",
     "exampleUnavailable": "Corrige la plantilla para ver un ejemplo.",
     "errors": {
-      "destination": "Elige una carpeta de destino.",
       "empty": "Introduce una plantilla.",
       "unknownField": "Campo desconocido: {{field}}. Usa {album_artist}, {album} o {date}.",
       "unbalanced": "Las llaves deben encerrar el nombre de un campo.",
@@ -641,7 +630,6 @@
     "addTitle": "Añadir carpeta",
     "editTitle": "Editar la automatización de la carpeta",
     "folder": "Carpeta",
-    "folderRequired": "Elige una carpeta.",
     "save": "Guardar ajustes",
     "empty": "Aún no hay carpetas configuradas para la automatización.",
     "allFolders": "Todas las carpetas",

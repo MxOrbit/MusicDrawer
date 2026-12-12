@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/ArchiveFields';
 import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { useFolderLabel } from '../shell/labels';
 import classes from './ArchiveAlbumsFields.module.css';
 import {
   ALBUM_FOLDER_FIELDS,
@@ -24,11 +25,8 @@ interface ArchiveAlbumsFieldsProps {
 export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: ArchiveAlbumsFieldsProps) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
-  const errors = getArchiveAlbumsErrors(value);
-  const templateError = errors.template;
-
-  const destinationText =
-    value.destination === null ? '' : value.destination === '' ? t('directoryPicker.root') : `/${value.destination}`;
+  const templateError = getArchiveAlbumsErrors(value).template;
+  const folderLabel = useFolderLabel();
 
   return (
     <Stack gap="md">
@@ -37,10 +35,8 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: A
           flex={1}
           label={t('archiveAlbums.destination')}
           description={t('archiveAlbums.destinationHint')}
-          placeholder={t('archiveAlbums.destinationNone')}
-          value={destinationText}
+          value={folderLabel(value.destination)}
           readOnly
-          error={showErrors && errors.destination ? t('archiveAlbums.errors.destination') : undefined}
           classNames={{ input: classes.pathInput }}
         />
         <Button variant="default" onClick={picker.open} aria-haspopup="dialog">
@@ -82,14 +78,14 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: A
 
       <p className={classes.example}>
         {templateError === null
-          ? t('archiveAlbums.example', { path: sampleAlbumPath(value, t('archiveAlbums.destinationPlaceholder')) })
+          ? t('archiveAlbums.example', { path: sampleAlbumPath(value) })
           : t('archiveAlbums.exampleUnavailable')}
       </p>
 
       <DirectoryPicker
         opened={pickerOpened}
         title={t('archiveAlbums.pickerTitle')}
-        initialPath={value.destination ?? ''}
+        initialPath={value.destination}
         onClose={picker.close}
         onSelect={(destination) => onChange({ ...value, destination })}
       />

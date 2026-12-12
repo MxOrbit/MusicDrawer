@@ -11,8 +11,7 @@ test('archives a complete two-disc album whole and leaves a folder with mixed re
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_albums');
 
-  await submitAction(panel, 'archive_albums');
-  await expect(panel.getByText('Choose a destination folder.')).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: text('archiveAlbums.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await chooseDestination(panel, page, destination);
   await expect(
     panel.getByText(`Example: the album folder is moved to /${destination}/Example Artist/Example Album.`, { exact: false }),

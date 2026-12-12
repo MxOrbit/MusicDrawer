@@ -252,7 +252,6 @@
     "deleteFailed": "Impossibile eliminare la sorgente.",
     "deleteFailedWithDetail": "Impossibile eliminare la sorgente ({{detail}}).",
     "form": {
-      "folderNone": "Nessuna cartella selezionata",
       "folderLocked": "Una volta creata la sorgente, non è più possibile cambiarne la cartella.",
       "time": "Orario",
       "timeInvalid": "Inserisci un orario, ad esempio 03:30.",
@@ -399,8 +398,6 @@
   "archive": {
     "destination": "Cartella di destinazione",
     "destinationHint": "Scegli una cartella esistente. Per archiviare direttamente nella cartella principale della musica, seleziona quella.",
-    "destinationNone": "Nessuna cartella selezionata",
-    "destinationPlaceholder": "[destinazione]",
     "chooseDestination": "Scegli destinazione…",
     "pickerTitle": "Scegli la cartella di destinazione",
     "layout": "Sottocartelle nella destinazione",
@@ -426,7 +423,6 @@
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
     "reset": "Ripristina i valori predefiniti",
     "errors": {
-      "destination": "Scegli una cartella di destinazione.",
       "empty": "Inserisci un modello.",
       "unknownField": "Campo sconosciuto: {{field}}.",
       "unbalanced": "Racchiudi il nome del campo tra parentesi graffe.",
@@ -439,26 +435,20 @@
   "groupAlbums": {
     "destination": "Cartella degli album",
     "destinationHint": "Scegli una cartella esistente in cui creare le cartelle degli album. Per raggruppare i brani direttamente nella cartella principale della musica, seleziona quella.",
-    "destinationNone": "Nessuna cartella selezionata",
     "chooseDestination": "Scegli la cartella degli album…",
     "destinationPickerTitle": "Scegli la cartella degli album",
     "link": "Crea collegamenti ai brani anche nelle altre edizioni",
     "linkDescription": "Se i tag indicano più edizioni, il file viene spostato una sola volta e nelle altre edizioni viene creato un collegamento simbolico relativo. Il lettore multimediale deve supportare questi collegamenti.",
     "additional": "Crea collegamenti ai brani anche in",
-    "additionalHint": "Facoltativo. Per ogni brano raggruppato verrà creato un collegamento anche in questa cartella esistente. Per creare i collegamenti direttamente nella cartella principale della musica, seleziona quella.",
+    "additionalHint": "In questa cartella verrà creato un collegamento per ogni brano raggruppato. Deseleziona la cartella per creare collegamenti solo nelle altre edizioni.",
     "additionalNone": "Nessuna",
     "chooseAdditional": "Scegli la cartella dei collegamenti…",
     "clearAdditional": "Deseleziona la cartella dei collegamenti",
-    "additionalPickerTitle": "Scegli la cartella in cui creare i collegamenti ai brani",
-    "errors": {
-      "destination": "Scegli una cartella per gli album."
-    }
+    "additionalPickerTitle": "Scegli la cartella in cui creare i collegamenti ai brani"
   },
   "archiveAlbums": {
     "destination": "Cartella di destinazione",
     "destinationHint": "Scegli una cartella esistente. Per archiviare direttamente nella cartella principale della musica, seleziona quella.",
-    "destinationNone": "Nessuna cartella selezionata",
-    "destinationPlaceholder": "[destinazione]",
     "chooseDestination": "Scegli destinazione…",
     "pickerTitle": "Scegli la cartella di destinazione",
     "layout": "Nome della cartella dell’album",
@@ -479,7 +469,6 @@
     "example": "Ad esempio, la cartella dell’album viene spostata in {{path}}. I nomi di file, sottocartelle dei dischi, testi, copertine e libretti restano invariati.",
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
     "errors": {
-      "destination": "Scegli una cartella di destinazione.",
       "empty": "Inserisci un modello.",
       "unknownField": "Campo sconosciuto: {{field}}. Usa {album_artist}, {album} o {date}.",
       "unbalanced": "Racchiudi il nome del campo tra parentesi graffe.",
@@ -641,7 +630,6 @@
     "addTitle": "Aggiungi cartella",
     "editTitle": "Modifica automazione della cartella",
     "folder": "Cartella",
-    "folderRequired": "Scegli una cartella.",
     "save": "Salva impostazioni",
     "empty": "Nessuna cartella configurata per l’automazione.",
     "allFolders": "Tutte le cartelle",

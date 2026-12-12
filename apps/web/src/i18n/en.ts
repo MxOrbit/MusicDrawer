@@ -257,7 +257,6 @@ export const en = {
     deleteFailed: 'The source could not be deleted.',
     deleteFailedWithDetail: 'The source could not be deleted ({{detail}}).',
     form: {
-      folderNone: 'Not chosen yet',
       folderLocked: 'The folder cannot be changed after the source is created.',
       time: 'Time',
       timeInvalid: 'Enter a time such as 03:30.',
@@ -395,8 +394,6 @@ export const en = {
   archive: {
     destination: 'Destination folder',
     destinationHint: 'An existing folder. Choose the music root to archive into the root itself.',
-    destinationNone: 'Not chosen yet',
-    destinationPlaceholder: '[destination]',
     chooseDestination: 'Choose destination…',
     pickerTitle: 'Choose the destination folder',
     layout: 'Subfolders in the destination',
@@ -422,7 +419,6 @@ export const en = {
     exampleUnavailable: 'Fix the template to see an example.',
     reset: 'Restore defaults',
     errors: {
-      destination: 'Choose a destination folder.',
       empty: 'Enter a template.',
       unknownField: 'Unknown field {{field}}.',
       unbalanced: 'Braces must surround a field name.',
@@ -435,27 +431,21 @@ export const en = {
   groupAlbums: {
     destination: 'Albums folder',
     destinationHint: 'An existing folder. Tracks are moved into album folders inside it. Choose the music root to group into the root itself.',
-    destinationNone: 'Not chosen yet',
     chooseDestination: 'Choose albums folder…',
     destinationPickerTitle: 'Choose the albums folder',
     link: 'Also link tracks into their other releases',
     linkDescription:
       'When a file’s tags name more than one release, the file is moved once and each other release gets a relative symbolic link to it. Your media player must support linked files.',
     additional: 'Also link these tracks into',
-    additionalHint: 'Optional. Every track this job groups also gets a link in this existing folder. Choose the music root to link into the root itself.',
+    additionalHint: 'Every track this job groups also gets a link in this folder. Clear it to link only to other releases.',
     additionalNone: 'None',
     chooseAdditional: 'Choose link folder…',
     clearAdditional: 'Remove link folder',
     additionalPickerTitle: 'Choose the folder to link tracks into',
-    errors: {
-      destination: 'Choose an albums folder.',
-    },
   },
   archiveAlbums: {
     destination: 'Destination folder',
     destinationHint: 'An existing folder. Choose the music root to archive into the root itself.',
-    destinationNone: 'Not chosen yet',
-    destinationPlaceholder: '[destination]',
     chooseDestination: 'Choose destination…',
     pickerTitle: 'Choose the destination folder',
     layout: 'Album folder name',
@@ -476,7 +466,6 @@ export const en = {
     example: 'Example: the album folder is moved to {{path}}. Its files, disc folders, lyrics, covers and booklets keep their names.',
     exampleUnavailable: 'Fix the template to see an example.',
     errors: {
-      destination: 'Choose a destination folder.',
       empty: 'Enter a template.',
       unknownField: 'Unknown field {{field}}. Use {album_artist}, {album} or {date}.',
       unbalanced: 'Braces must surround a field name.',
@@ -633,7 +622,6 @@ export const en = {
     addTitle: 'Add folder',
     editTitle: 'Edit folder automation',
     folder: 'Folder',
-    folderRequired: 'Choose a folder.',
     save: 'Save settings',
     empty: 'No folders configured for automation yet.',
     allFolders: 'All folders',

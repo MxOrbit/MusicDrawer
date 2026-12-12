@@ -252,7 +252,6 @@
     "deleteFailed": "ソースを削除できませんでした。",
     "deleteFailedWithDetail": "ソースを削除できませんでした（{{detail}}）。",
     "form": {
-      "folderNone": "未選択",
       "folderLocked": "ソースの作成後はフォルダーを変更できません。",
       "time": "時刻",
       "timeInvalid": "03:30 のように時刻を入力してください。",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "移動先フォルダー",
     "destinationHint": "既存のフォルダーを指定します。音楽ルート自体を移動先にする場合は、音楽ルートを選択してください。",
-    "destinationNone": "未選択",
-    "destinationPlaceholder": "[移動先]",
     "chooseDestination": "移動先を選択…",
     "pickerTitle": "移動先フォルダーを選択",
     "layout": "移動先のサブフォルダー",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
     "reset": "既定値に戻す",
     "errors": {
-      "destination": "移動先フォルダーを選択してください。",
       "empty": "テンプレートを入力してください。",
       "unknownField": "不明な項目「{{field}}」です。",
       "unbalanced": "項目名を波かっこで囲んでください。",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "アルバムの保存先",
     "destinationHint": "既存のフォルダーを指定します。その中にアルバム別のフォルダーを作り、曲を移動します。音楽ルート直下にアルバム別のフォルダーを作るには、音楽ルートを選択してください。",
-    "destinationNone": "未選択",
     "chooseDestination": "アルバムの保存先を選択…",
     "destinationPickerTitle": "アルバムの保存先を選択",
     "link": "ほかの収録リリースにも曲へのリンクを作る",
     "linkDescription": "タグに複数のリリースがある場合、ファイル本体を 1 か所に移動し、ほかのリリースには相対パスのシンボリックリンクを作ります。再生にはリンクに対応したプレーヤーが必要です。",
     "additional": "追加のリンク先",
-    "additionalHint": "任意。このジョブでまとめた曲すべてへのリンクを、指定した既存のフォルダーにも作ります。音楽ルート直下にリンクを作るには、音楽ルートを選択してください。",
+    "additionalHint": "まとめた各曲へのリンクをこのフォルダーにも作成します。他のリリースだけにリンクを作成するには、フォルダーの選択を解除してください。",
     "additionalNone": "なし",
     "chooseAdditional": "リンク先フォルダーを選択…",
     "clearAdditional": "リンク先の選択を解除",
-    "additionalPickerTitle": "曲へのリンクを作るフォルダーを選択",
-    "errors": {
-      "destination": "アルバムの保存先を選択してください。"
-    }
+    "additionalPickerTitle": "曲へのリンクを作るフォルダーを選択"
   },
   "archiveAlbums": {
     "destination": "移動先フォルダー",
     "destinationHint": "既存のフォルダーを指定します。音楽ルート自体を移動先にする場合は、音楽ルートを選択してください。",
-    "destinationNone": "未選択",
-    "destinationPlaceholder": "[移動先]",
     "chooseDestination": "移動先を選択…",
     "pickerTitle": "移動先フォルダーを選択",
     "layout": "アルバムフォルダーの命名規則",
@@ -470,7 +460,6 @@
     "example": "例：アルバムフォルダーを {{path}} に移動します。中のファイルやディスク別フォルダー、歌詞、ジャケット画像、ブックレットの名前は変わりません。",
     "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
     "errors": {
-      "destination": "移動先フォルダーを選択してください。",
       "empty": "テンプレートを入力してください。",
       "unknownField": "不明な項目「{{field}}」です。{album_artist}、{album}、{date} のいずれかを使ってください。",
       "unbalanced": "項目名を波かっこで囲んでください。",
@@ -626,7 +615,6 @@
     "addTitle": "フォルダーを追加",
     "editTitle": "フォルダーの自動化を編集",
     "folder": "フォルダー",
-    "folderRequired": "フォルダーを選択してください。",
     "save": "設定を保存",
     "empty": "自動化が設定されたフォルダーはありません。",
     "allFolders": "すべてのフォルダー",

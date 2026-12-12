@@ -71,10 +71,11 @@ describe('folder automation', () => {
     window.localStorage.clear();
   });
 
-  it('adds a folder with no automation and runs a manual scan independently', async () => {
+  it('saves the default music root with no automation and runs a manual scan independently', async () => {
     const user = userEvent.setup();
     const { sourceRequests, onJobStarted } = renderSources();
     const dialog = await clickAdd(user);
+    expect(within(dialog).getByRole('textbox', { name: 'Folder' })).toHaveValue('Music root');
     expect(within(dialog).queryByRole('checkbox', { name: 'Watch for file changes' })).not.toBeInTheDocument();
     for (const name of actionNames) {
       expect(ruleHeader(dialog, name)).toHaveAccessibleName(`${name} No schedule`);
@@ -86,21 +87,23 @@ describe('folder automation', () => {
         expect(panel.getByLabelText(trigger, { exact: true })).not.toBeChecked();
       }
       if (name === 'Library scan') expect(panel.getByLabelText('Watch for file changes')).not.toBeChecked();
+      if (name === 'Archive loose tracks' || name === 'Archive albums') {
+        expect(panel.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
+      }
+      if (name === 'Group into albums') {
+        expect(panel.getByRole('textbox', { name: 'Albums folder' })).toHaveValue('Music root');
+      }
     }
     expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    expect(within(dialog).getByText('Choose a folder.')).toBeVisible();
-
-    await chooseFolder(user, 'Inbox');
     expect(within(dialog).getByText(/These rules will apply here/)).toBeVisible();
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    expect(await screen.findByRole('heading', { name: '/Inbox' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Music root' })).toBeVisible();
     expect(screen.queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
     expect(screen.queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
     expect(detailRule('Library scan').getByText('No schedule', { exact: true })).toBeVisible();
     expect(sourceRequests).toEqual([
-      { method: 'create', config: { directory: 'Inbox', watch: false, watch_quiet_seconds: 10, grace_seconds: 300, actions: [] } },
+      { method: 'create', config: { directory: '', watch: false, watch_quiet_seconds: 10, grace_seconds: 300, actions: [] } },
     ]);
 
     await user.click(screen.getByRole('button', { name: 'Scan now' }));

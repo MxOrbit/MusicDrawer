@@ -806,19 +806,12 @@ describe('jobs started from the inspector', () => {
     expect(screen.queryByRole('button', { name: /files missing tags/ })).not.toBeInTheDocument();
   });
 
-  it('starts an archive job with an explicitly chosen music root destination', async () => {
+  it('archives into the music root without opening the folder picker', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', { directories: { '': ['Archive'] } });
+    const { created } = renderApp('/', {});
 
     await runMenu(user, 'Archive loose tracks');
-    await user.click(await screen.findByRole('button', { name: 'Start archiving' }));
-    expect(await screen.findByText('Choose a destination folder.')).toBeInTheDocument();
-    expect(created).toEqual([]);
-
-    await user.click(screen.getByRole('button', { name: 'Choose destination…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Choose the destination folder' });
-    await user.click(await within(dialog).findByRole('button', { name: 'Use this folder' }));
-    expect(screen.getByRole('textbox', { name: /Destination folder/ })).toHaveValue('Music root');
+    expect(await screen.findByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
 
     await waitFor(() =>
@@ -853,7 +846,7 @@ describe('jobs started from the inspector', () => {
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created[0]).toMatchObject({
       remember_directory_template: true, remember_filename_template: false,
-      archive: { directory_template: 'Singles/{artist}', filename_template: '{title}' },
+      archive: { destination: 'Archive', directory_template: 'Singles/{artist}', filename_template: '{title}' },
     }));
     expect(archivePreferences()).toEqual({
       album_directory_template: 'Albums/{album}', track_directory_template: 'Singles/{artist}', track_filename_template: null,

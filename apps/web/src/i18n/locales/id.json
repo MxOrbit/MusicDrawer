@@ -252,7 +252,6 @@
     "deleteFailed": "Sumber tidak dapat dihapus.",
     "deleteFailedWithDetail": "Sumber tidak dapat dihapus ({{detail}}).",
     "form": {
-      "folderNone": "Belum dipilih",
       "folderLocked": "Folder tidak dapat diubah setelah sumber dibuat.",
       "time": "Waktu",
       "timeInvalid": "Masukkan waktu, misalnya 03:30.",
@@ -390,8 +389,6 @@
   "archive": {
     "destination": "Folder tujuan",
     "destinationHint": "Gunakan folder yang sudah ada. Untuk mengarsipkan langsung ke folder induk musik, pilih folder tersebut.",
-    "destinationNone": "Belum dipilih",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Pilih tujuan…",
     "pickerTitle": "Pilih folder tujuan",
     "layout": "Subfolder di folder tujuan",
@@ -417,7 +414,6 @@
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
     "reset": "Pulihkan setelan bawaan",
     "errors": {
-      "destination": "Pilih folder tujuan.",
       "empty": "Masukkan templat.",
       "unknownField": "Kolom {{field}} tidak dikenal.",
       "unbalanced": "Nama kolom harus diapit kurung kurawal.",
@@ -430,26 +426,20 @@
   "groupAlbums": {
     "destination": "Folder album",
     "destinationHint": "Gunakan folder yang sudah ada. Trek dipindahkan ke subfolder masing-masing album. Untuk membuat subfolder album langsung di folder induk musik, pilih folder tersebut.",
-    "destinationNone": "Belum dipilih",
     "chooseDestination": "Pilih folder album…",
     "destinationPickerTitle": "Pilih folder album",
     "link": "Tautkan juga trek ke rilisan lainnya",
     "linkDescription": "Jika tag file mencantumkan lebih dari satu rilisan, file hanya dipindahkan sekali dan setiap rilisan lainnya mendapat tautan simbolis relatif ke file tersebut. Pemutar media Anda harus mendukung file yang ditautkan.",
     "additional": "Tautkan juga trek ini ke folder berikut",
-    "additionalHint": "Opsional. Setiap trek yang dikelompokkan oleh tugas ini juga mendapat tautan di folder yang sudah ada ini. Pilih folder induk musik untuk membuat tautan langsung di dalamnya.",
+    "additionalHint": "Tautan untuk setiap trek yang dikelompokkan juga akan dibuat di folder ini. Hapus pilihan folder agar tautan hanya dibuat di rilisan lain.",
     "additionalNone": "Tidak ada",
     "chooseAdditional": "Pilih folder tautan…",
     "clearAdditional": "Batalkan pilihan folder tautan",
-    "additionalPickerTitle": "Pilih folder tempat tautan trek dibuat",
-    "errors": {
-      "destination": "Pilih folder album."
-    }
+    "additionalPickerTitle": "Pilih folder tempat tautan trek dibuat"
   },
   "archiveAlbums": {
     "destination": "Folder tujuan",
     "destinationHint": "Gunakan folder yang sudah ada. Untuk mengarsipkan langsung ke folder induk musik, pilih folder tersebut.",
-    "destinationNone": "Belum dipilih",
-    "destinationPlaceholder": "[destination]",
     "chooseDestination": "Pilih tujuan…",
     "pickerTitle": "Pilih folder tujuan",
     "layout": "Nama folder album",
@@ -470,7 +460,6 @@
     "example": "Contoh: folder album dipindahkan ke {{path}}. Nama file, folder cakram, lirik, sampul, dan buklet tetap sama.",
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
     "errors": {
-      "destination": "Pilih folder tujuan.",
       "empty": "Masukkan templat.",
       "unknownField": "Kolom {{field}} tidak dikenal. Gunakan {album_artist}, {album}, atau {date}.",
       "unbalanced": "Nama kolom harus diapit kurung kurawal.",
@@ -626,7 +615,6 @@
     "addTitle": "Tambah folder",
     "editTitle": "Edit otomatisasi folder",
     "folder": "Folder",
-    "folderRequired": "Pilih folder.",
     "save": "Simpan pengaturan",
     "empty": "Belum ada folder yang dikonfigurasi untuk otomatisasi.",
     "allFolders": "Semua folder",
