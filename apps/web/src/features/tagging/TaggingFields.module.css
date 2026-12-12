@@ -1,0 +1,17 @@
+.searchField {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+/* After pills, cancel the Pill.Group gap so an empty search field takes no row of its own. */
+.searchField:not(:first-child) {
+  margin-inline-end: calc(-1 * var(--pg-gap));
+}
+
+/* Where supported, the field grows with typed text and wraps when it no longer fits. */
+@supports (field-sizing: content) {
+  .searchField {
+    field-sizing: content;
+    flex-basis: auto;
+  }
+}

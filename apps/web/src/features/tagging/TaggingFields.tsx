@@ -4,6 +4,7 @@ import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Catalog } from '../../api/refinement';
 import type { MatchMode } from '../../api/types';
+import classes from './TaggingFields.module.css';
 import { useCatalogs } from '../refinement/queries';
 import { catalogName } from './catalogs';
 import { MATCH_MODES, TAG_FIELDS, type TaggingOptions } from './options';
@@ -44,9 +45,11 @@ export function TaggingFields({ value, onChange, rememberSources, rememberPendin
           loading={catalogs.isPending}
           searchable
           withPillsReorder
+          classNames={{ inputField: classes.searchField }}
           inputContainer={onRememberSourcesChange ? (input) => (
             <>
               <Checkbox
+                mt="xs"
                 mb={6}
                 label={t('tagging.rememberSources')}
                 checked={rememberSources}
