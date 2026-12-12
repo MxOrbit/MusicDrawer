@@ -1,8 +1,9 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { fileBrowser, openLibrary, rowCheckbox, selectionBar } from './support/console.ts';
 import { SINGLES, SINGLES_DIRECTORY } from './support/fixture';
 import { scanFolder } from './support/jobs.ts';
 import { text, useLocale } from './support/text.ts';
+import { labelIsWhole } from './support/ui.ts';
 
 test.beforeAll(async ({ request }) => {
   await scanFolder(request, SINGLES_DIRECTORY);
@@ -12,16 +13,6 @@ async function selectOneFile(page: Page) {
   await openLibrary(page, SINGLES_DIRECTORY);
   await rowCheckbox(page, SINGLES[0].file).check();
   await expect(selectionBar(page)).toBeVisible();
-}
-
-/** Whether a button shows its whole label inside the window. */
-async function labelIsWhole(button: Locator): Promise<boolean> {
-  return button.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const inWindow = rect.left >= 0 && rect.right <= window.innerWidth;
-    const clipped = [element, ...element.querySelectorAll('*')].some((node) => node.scrollWidth > node.clientWidth + 1);
-    return inWindow && !clipped;
-  });
 }
 
 async function expectWholeLabels(page: Page) {

@@ -2,3 +2,29 @@
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);
 }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--mantine-spacing-xs);
+}
+
+.controls .pathField {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.controls .action {
+  height: auto;
+  min-height: var(--button-height);
+  padding-block: var(--mantine-spacing-xs);
+}
+
+.controls .actionLabel {
+  height: auto;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}

@@ -2,10 +2,49 @@ import { expect, test } from '@playwright/test';
 import { expectJobCounts, expectReasonCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { GROUP_FIXTURE } from './support/fixture.ts';
 import { allItems, readFolder, scanFolder } from './support/jobs.ts';
-import { text } from './support/text.ts';
-import { chooseAlbumsFolder, chooseExtraAlbumFolder } from './support/ui.ts';
+import { text, useLocale } from './support/text.ts';
+import { chooseAlbumsFolder, chooseExtraAlbumFolder, labelIsWhole } from './support/ui.ts';
 
 const { source, picks, destination, extraFolder, batchAlbum, picksAlbum } = GROUP_FIXTURE;
+
+test('keeps album and link folders readable in every language on desktop and mobile', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1536, height: 940 });
+  await openLibrary(page, source);
+  const picker = () => page.getByRole('combobox', { name: text('language.label'), exact: true });
+  const languages = await picker().evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
+  expect(languages.length).toBeGreaterThan(0);
+  const initialPanel = await openRunPanel(page, 'group_albums');
+  await initialPanel.getByRole('checkbox', { name: text('groupAlbums.link') }).check();
+  try {
+    for (const language of languages) {
+      await page.setViewportSize({ width: 1536, height: 940 });
+      await picker().selectOption(language);
+      useLocale(language);
+      await expect(page.locator('html')).toHaveAttribute('lang', language);
+      const panel = inspector(page);
+      for (const width of [1536, 1280, 390, 320]) {
+        await test.step(`${language} at ${width}px`, async () => {
+          await page.setViewportSize({ width, height: 940 });
+          const panelWidth = await panel.evaluate(element => element.clientWidth);
+          for (const field of ['destination', 'additional']) {
+            const hint = panel.getByText(text(`groupAlbums.${field}Hint`), { exact: true });
+            const path = panel.getByRole('textbox', { name: text(`groupAlbums.${field}`), exact: true });
+            expect(await hint.evaluate(element => element.clientWidth)).toBeGreaterThan(panelWidth * 0.75);
+            expect(await path.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(panelWidth * 0.45);
+          }
+          for (const action of ['chooseDestination', 'chooseAdditional', 'clearAdditional']) {
+            const button = panel.getByRole('button', { name: text(`groupAlbums.${action}`), exact: true });
+            expect(await labelIsWhole(button), action).toBe(true);
+          }
+          expect(await panel.locator('form > div').first().evaluate(body => body.scrollWidth <= body.clientWidth + 1)).toBe(true);
+        });
+      }
+    }
+  } finally {
+    useLocale('en');
+  }
+});
 
 test('groups every tagged track of a folder into album folders, links them and retags the rest', async ({ page, request }) => {
   await openLibrary(page, source);

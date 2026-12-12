@@ -1,4 +1,4 @@
-import { Button, Checkbox, Group, Stack, TextInput } from '@mantine/core';
+import { Button, Checkbox, Stack, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
@@ -10,6 +10,8 @@ interface GroupAlbumsFieldsProps {
   onChange: (value: GroupAlbumsForm) => void;
   showErrors: boolean;
 }
+
+const actionClassNames = { root: classes.action, label: classes.actionLabel };
 
 export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFieldsProps) {
   const { t } = useTranslation();
@@ -27,21 +29,28 @@ export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFi
 
   return (
     <Stack gap="md">
-      <Group gap="xs" align="flex-end" wrap="nowrap">
-        <TextInput
-          flex={1}
-          label={t('groupAlbums.destination')}
-          description={t('groupAlbums.destinationHint')}
-          placeholder={t('groupAlbums.destinationNone')}
-          value={destinationText}
-          readOnly
-          error={showErrors && value.destination === null ? t('groupAlbums.errors.destination') : undefined}
-          classNames={{ input: classes.pathInput }}
-        />
-        <Button variant="default" onClick={destinationPicker.open} aria-haspopup="dialog">
-          {t('groupAlbums.chooseDestination')}
-        </Button>
-      </Group>
+      <TextInput
+        label={t('groupAlbums.destination')}
+        description={t('groupAlbums.destinationHint')}
+        placeholder={t('groupAlbums.destinationNone')}
+        value={destinationText}
+        readOnly
+        error={showErrors && value.destination === null ? t('groupAlbums.errors.destination') : undefined}
+        classNames={{ input: classes.pathInput, wrapper: classes.pathField }}
+        inputContainer={(input) => (
+          <div className={classes.controls}>
+            {input}
+            <Button
+              variant="default"
+              classNames={actionClassNames}
+              onClick={destinationPicker.open}
+              aria-haspopup="dialog"
+            >
+              {t('groupAlbums.chooseDestination')}
+            </Button>
+          </div>
+        )}
+      />
 
       <Checkbox
         label={t('groupAlbums.link')}
@@ -51,27 +60,35 @@ export function GroupAlbumsFields({ value, onChange, showErrors }: GroupAlbumsFi
       />
 
       {value.linkOtherReleases ? (
-        <Group gap="xs" align="flex-end" wrap="nowrap">
-          <TextInput
-            flex={1}
-            label={t('groupAlbums.additional')}
-            description={t('groupAlbums.additionalHint')}
-            placeholder={t('groupAlbums.additionalNone')}
-            value={additionalText}
-            readOnly
-            classNames={{ input: classes.pathInput }}
-          />
-          <Button variant="default" onClick={additionalPicker.open} aria-haspopup="dialog">
-            {t('groupAlbums.chooseAdditional')}
-          </Button>
-          <Button
-            variant="subtle"
-            disabled={value.additionalDirectory === null}
-            onClick={() => onChange({ ...value, additionalDirectory: null })}
-          >
-            {t('groupAlbums.clearAdditional')}
-          </Button>
-        </Group>
+        <TextInput
+          label={t('groupAlbums.additional')}
+          description={t('groupAlbums.additionalHint')}
+          placeholder={t('groupAlbums.additionalNone')}
+          value={additionalText}
+          readOnly
+          classNames={{ input: classes.pathInput, wrapper: classes.pathField }}
+          inputContainer={(input) => (
+            <div className={classes.controls}>
+              {input}
+              <Button
+                variant="default"
+                classNames={actionClassNames}
+                onClick={additionalPicker.open}
+                aria-haspopup="dialog"
+              >
+                {t('groupAlbums.chooseAdditional')}
+              </Button>
+              <Button
+                variant="subtle"
+                classNames={actionClassNames}
+                disabled={value.additionalDirectory === null}
+                onClick={() => onChange({ ...value, additionalDirectory: null })}
+              >
+                {t('groupAlbums.clearAdditional')}
+              </Button>
+            </div>
+          )}
+        />
       ) : null}
 
       <DirectoryPicker

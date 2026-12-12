@@ -1,5 +1,14 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
+export async function labelIsWhole(button: Locator): Promise<boolean> {
+  return button.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const inWindow = rect.left >= 0 && rect.right <= window.innerWidth;
+    const clipped = [element, ...element.querySelectorAll('*')].some((node) => node.scrollWidth > node.clientWidth + 1);
+    return inWindow && !clipped;
+  });
+}
+
 export async function chooseDirectory(page: Page, directory: string, fieldLabel = 'Folder') {
   await page.getByRole('button', { name: 'Browse…' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
