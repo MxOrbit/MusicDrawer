@@ -1,4 +1,5 @@
 import { Alert, Button, Group, Loader, NativeSelect, Text } from '@mantine/core';
+import { IconChevronRight } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -34,15 +35,26 @@ function JobTable({ jobs, label }: { jobs: readonly Job[]; label: string }) {
       <tbody>
         {jobs.map((job) => (
           <tr key={job.id}>
-            <td><Link to={`/jobs/${encodeURIComponent(job.id)}`}>{t(`jobKind.${job.kind}`)}</Link></td>
-            <td><StatusBadge status={job.status} /></td>
-            <td><TriggerChip job={job} /></td>
+            <td className={classes.nameCell}>
+              <Link className={classes.jobLink} to={`/jobs/${encodeURIComponent(job.id)}`}>
+                {t(`jobKind.${job.kind}`)}
+                <IconChevronRight size={14} aria-hidden />
+              </Link>
+            </td>
+            <td className={classes.badgeCell}><StatusBadge status={job.status} /></td>
+            <td className={classes.badgeCell}><TriggerChip job={job} /></td>
             <td className={classes.mono}>{job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`}</td>
             <td>{format.dateTime(job.created_at)}</td>
-            <td>
-              <JobStateLine job={job} compact />
-              {isJobActive(job) ? null : <Text size="xs" c="dimmed">{t('queue.processed', { count: processedCount(job) })}</Text>}
-              <ResumeButton job={job} />
+            <td className={classes.progressCell}>
+              <div className={classes.historyProgress}>
+                <div className={classes.progressText}>
+                  {job.status === 'cancelled' || job.status === 'interrupted' ? (
+                    <Text size="xs">{t('detail.processedSoFar', { count: processedCount(job) })}</Text>
+                  ) : null}
+                  <JobStateLine job={job} compact />
+                </div>
+                <ResumeButton job={job} compact />
+              </div>
             </td>
           </tr>
         ))}

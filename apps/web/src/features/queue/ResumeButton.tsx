@@ -9,7 +9,7 @@ import { applyJobSnapshot, jobKeys } from '../jobs/queries';
 import { errorLabel } from '../jobs/labels';
 
 /** Continues the unfinished files of a job the server says it can resume. */
-export function ResumeButton({ job, onResumed }: { job: Job; onResumed?: (job: Job) => void }) {
+export function ResumeButton({ job, onResumed, compact = false }: { job: Job; onResumed?: (job: Job) => void; compact?: boolean }) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -31,14 +31,16 @@ export function ResumeButton({ job, onResumed }: { job: Job; onResumed?: (job: J
       <Group gap="xs" align="center">
         <Button
           size="compact-sm"
+          variant={compact ? 'default' : 'filled'}
           leftSection={<IconPlayerPlay size={14} aria-hidden />}
           loading={resume.isPending}
           onClick={() => resume.mutate()}
+          aria-description={compact ? t('jobState.resumeHint') : undefined}
           title={t('jobState.resumeHint')}
         >
           {t('jobState.resume')}
         </Button>
-        <Text size="xs" c="dimmed">{t('jobState.resumeHint')}</Text>
+        {compact ? null : <Text size="xs" c="dimmed">{t('jobState.resumeHint')}</Text>}
       </Group>
       {resume.isError ? (
         <Alert color="red" role="alert" p="xs">

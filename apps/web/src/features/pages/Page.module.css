@@ -149,16 +149,69 @@
   font-size: var(--mantine-font-size-xs);
   font-weight: 600;
   text-align: start;
+  white-space: nowrap;
 }
 
 .table td {
-  padding: 8px var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-xs);
   border-bottom: 1px solid var(--md-rule);
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .table tr:hover td {
   background: var(--md-hover);
+}
+
+.nameCell {
+  min-width: 8rem;
+}
+
+.badgeCell > * {
+  min-width: max-content;
+}
+
+.jobLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  text-wrap: balance;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.jobLink svg {
+  flex-shrink: 0;
+  color: var(--md-ink-muted);
+}
+
+.jobLink:is(:hover, :focus-visible),
+.jobLink:is(:hover, :focus-visible) svg {
+  color: var(--md-accent);
+}
+
+.jobLink:focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 3px;
+}
+
+.progressCell {
+  width: 34%;
+}
+
+.historyProgress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+}
+
+.progressText {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .mono {
@@ -176,25 +229,42 @@
   text-transform: uppercase;
 }
 
-@container main (max-width: 40rem) {
+@container main (max-width: 56rem) {
   .table thead {
     display: none;
   }
 
   .table,
   .table tbody,
-  .table tr,
   .table td {
     display: block;
   }
 
   .table tr {
-    padding: var(--mantine-spacing-xs) 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px var(--mantine-spacing-xs);
+    padding: var(--mantine-spacing-sm) var(--mantine-spacing-xs);
     border-bottom: 1px solid var(--md-rule);
   }
 
   .table td {
-    padding: 2px var(--mantine-spacing-xs);
+    flex-basis: 100%;
+    padding: 0;
     border: 0;
+  }
+
+  .table .nameCell {
+    flex: 1 1 auto;
+  }
+
+  .table .badgeCell {
+    flex: none;
+  }
+
+  .table .progressCell {
+    width: auto;
+    padding-top: 4px;
   }
 }
