@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../../app/App';
@@ -118,6 +118,60 @@ describe('archive albums', () => {
     await waitFor(() =>
       expect(created.at(-1)).toMatchObject({ archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' } }),
     );
+  });
+
+  it('saves a custom album template on submission and discards cancelled edits', async () => {
+    const user = userEvent.setup();
+    const key = 'musicdrawer.archive-albums-options';
+    window.localStorage.setItem(key, JSON.stringify({ destination: 'Shelf', preset: 'custom', customTemplate: 'Old local draft' }));
+    const { api, created, archivePreferences } = renderApp('/', {
+      jobs: [], items: {}, archivePreferences: { album_directory_template: '{date}/{album}' },
+    });
+    let finishRead!: () => void;
+    const pending = new Promise<void>((resolve) => { finishRead = resolve; });
+    api.getArchivePreferences = async () => {
+      await pending;
+      return archivePreferences();
+    };
+    await runFromMenu(user, 'Archive albums');
+    const remember = screen.getByLabelText('Remember album folder template');
+    expect(remember).toBeDisabled();
+    expect(screen.getByLabelText('Album folder template')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Album folder template: Insert album' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start archiving albums' })).toBeDisabled();
+    finishRead();
+    await waitFor(() => expect(remember).toBeChecked());
+    expect(screen.getByLabelText('Album folder template')).toHaveValue('{date}/{album}');
+    fireEvent.change(screen.getByLabelText('Album folder template'), { target: { value: 'Discard me' } });
+    await user.click(remember);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(created).toHaveLength(0);
+
+    await runFromMenu(user, 'Archive albums');
+    await waitFor(() => expect(screen.getByLabelText('Album folder template')).toHaveValue('{date}/{album}'));
+    fireEvent.change(screen.getByLabelText('Album folder template'), { target: { value: 'Releases/{album}' } });
+    expect(archivePreferences().album_directory_template).toBe('{date}/{album}');
+    await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
+    await waitFor(() => expect(archivePreferences().album_directory_template).toBe('Releases/{album}'));
+    expect(created[0]).toMatchObject({ remember_directory_template: true, archive_albums: { directory_template: 'Releases/{album}' } });
+    expect(window.localStorage.getItem(key)).not.toContain('Releases/{album}');
+  });
+
+  it('leaves a saved album template alone when switching to a preset', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem('musicdrawer.archive-albums-options', JSON.stringify({ destination: 'Shelf', preset: 'custom' }));
+    const { created, archivePreferences } = renderApp('/', {
+      jobs: [], items: {}, archivePreferences: { album_directory_template: 'Albums/{album}' },
+    });
+    await runFromMenu(user, 'Archive albums');
+    const remember = screen.getByLabelText('Remember album folder template');
+    await waitFor(() => expect(remember).toBeChecked());
+    await user.click(remember);
+    await user.click(screen.getByLabelText('Album (Release date)'));
+    await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).not.toHaveProperty('remember_directory_template');
+    expect(archivePreferences().album_directory_template).toBe('Albums/{album}');
   });
 
   it('archives the albums of the selected files from their folder and remembers the choices', async () => {

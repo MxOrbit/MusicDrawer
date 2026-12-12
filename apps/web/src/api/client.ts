@@ -12,6 +12,7 @@ import {
 } from './refinement';
 import type { components, paths } from './schema';
 import type {
+  ArchivePreferences,
   CreateJobRequest,
   DuplicateGroup,
   DuplicateMatchLevel,
@@ -164,6 +165,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       url.searchParams.set('file_id', fileId);
       url.searchParams.set('revision', revision);
       return url.toString();
+    },
+
+    async getArchivePreferences(signal?: AbortSignal): Promise<ArchivePreferences> {
+      return unwrap(await client.GET('/api/archive/preferences', { signal, cache: 'no-store' }));
     },
 
     async getTaggingPreferences(signal?: AbortSignal): Promise<TaggingPreferences> {

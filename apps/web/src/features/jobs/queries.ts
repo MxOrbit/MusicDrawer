@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClie
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, type CreateJobRequest, type Job } from '../../api/types';
+import { archivePreferenceKey } from '../archive/preferences';
 import { taggingPreferenceKey } from '../tagging/preferences';
 
 export const JOBS_PAGE_SIZE = 100;
@@ -159,6 +160,9 @@ export function useCreateJob(onCreated: (job: Job) => void) {
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
       if (request.remember_sources != null) {
         void queryClient.invalidateQueries({ queryKey: taggingPreferenceKey });
+      }
+      if (request.remember_directory_template != null || request.remember_filename_template != null) {
+        void queryClient.invalidateQueries({ queryKey: archivePreferenceKey });
       }
       onCreated(job);
     },

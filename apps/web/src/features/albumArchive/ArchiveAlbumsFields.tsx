@@ -2,6 +2,7 @@ import { Button, Group, Radio, Stack, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/ArchiveFields';
+import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import classes from './ArchiveAlbumsFields.module.css';
 import {
@@ -17,9 +18,10 @@ interface ArchiveAlbumsFieldsProps {
   value: ArchiveAlbumsForm;
   onChange: (value: ArchiveAlbumsForm) => void;
   showErrors: boolean;
+  remember?: RememberControl;
 }
 
-export function ArchiveAlbumsFields({ value, onChange, showErrors }: ArchiveAlbumsFieldsProps) {
+export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: ArchiveAlbumsFieldsProps) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const errors = getArchiveAlbumsErrors(value);
@@ -74,6 +76,7 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors }: ArchiveAlbu
               : undefined
           }
           onChange={(customTemplate) => onChange({ ...value, customTemplate })}
+          remember={remember === undefined ? undefined : { ...remember, label: t('archiveAlbums.rememberFolderTemplate') }}
         />
       ) : null}
 

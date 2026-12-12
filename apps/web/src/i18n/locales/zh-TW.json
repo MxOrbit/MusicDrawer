@@ -403,9 +403,11 @@
       "none": "所有曲目直接移入目的地。"
     },
     "folderTemplate": "資料夾範本",
+    "rememberFolderTemplate": "記住資料夾範本",
     "renameFiles": "歸檔時重新命名檔案",
     "renameFilesDescription": "關閉時會保留原檔名。",
     "filenameTemplate": "檔名範本",
+    "rememberFilenameTemplate": "記住檔名範本",
     "includeAlbumTracks": "一併歸檔有專輯標籤的曲目",
     "includeAlbumTracksDescription": "關閉時，有專輯標籤的曲目會留在原處。",
     "example": "例如，track01.flac 會移至 {{path}}。",
@@ -461,6 +463,7 @@
       "custom": "使用專輯標籤 {album_artist}、{album} 和 {date} 組成資料夾路徑。"
     },
     "folderTemplate": "專輯資料夾範本",
+    "rememberFolderTemplate": "記住專輯資料夾範本",
     "example": "例如，專輯資料夾會移至 {{path}}。其中的檔案、碟片資料夾、歌詞、封面和專輯小冊皆保留原名。",
     "exampleUnavailable": "請修正範本以查看範例。",
     "errors": {

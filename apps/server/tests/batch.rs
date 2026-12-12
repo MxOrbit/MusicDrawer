@@ -823,6 +823,9 @@ async fn remembers_tagging_sources_only_on_accepted_job_submission() -> Result<(
     Ok(())
 }
 
+#[path = "batch/archive_preferences.rs"]
+mod archive_preferences;
+
 #[path = "batch/cooldown.rs"]
 mod cooldown;
 

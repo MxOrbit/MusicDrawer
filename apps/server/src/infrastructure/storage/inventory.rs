@@ -11,7 +11,7 @@ use crate::domain::{
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
         JobOutcomeCount, ObservationChange, Publish, SelectionReview,
     },
-    jobs::{ItemStatus, Job, JobItem, TagSelection},
+    jobs::{ItemStatus, Job, JobItem, PreferenceUpdate, TagSelection},
 };
 
 const ACTIVE: &str = "availability IN ('available', 'unreadable')";
@@ -1157,16 +1157,16 @@ impl Store {
 
     /// Freeze the ID, path and both versions before the job is visible to a worker.
     pub async fn create_inventory_job(&self, job: &Job, root: &str, ids: &[String]) -> Result<()> {
-        self.create_inventory_job_with_tagging_preference(job, root, ids, None)
+        self.create_inventory_job_with_preferences(job, root, ids, PreferenceUpdate::default())
             .await
     }
 
-    pub(crate) async fn create_inventory_job_with_tagging_preference(
+    pub(crate) async fn create_inventory_job_with_preferences(
         &self,
         job: &Job,
         root: &str,
         ids: &[String],
-        remember_sources: Option<bool>,
+        preferences: PreferenceUpdate,
     ) -> Result<()> {
         let count = ids.iter().collect::<std::collections::HashSet<_>>().len();
         if count == 0 {
@@ -1228,7 +1228,7 @@ impl Store {
                 .bind(&job.id)
                 .execute(&mut *tx)
                 .await?;
-            super::tagging_preferences::update!(&mut *tx, job, remember_sources);
+            super::preferences::update!(&mut *tx, job, preferences);
             tx.commit().await?;
             Ok(())
         })

@@ -1,11 +1,46 @@
 use anyhow::Result;
 
 use super::{Pool, Store};
-use crate::domain::refinement::Catalog;
+use crate::domain::{
+    jobs::{ArchivePreferences, Job, PreferenceUpdate},
+    refinement::Catalog,
+};
+
+const ALBUM_DIRECTORY: &str = "album_directory";
+const TRACK_DIRECTORY: &str = "track_directory";
+const TRACK_FILENAME: &str = "track_filename";
+
+pub(super) fn template_updates<'a>(
+    job: &'a Job,
+    preferences: &PreferenceUpdate,
+) -> Vec<(&'static str, Option<&'a str>)> {
+    let mut updates = Vec::new();
+    if let Some(options) = &job.archive_albums
+        && let Some(remember) = preferences.directory_template
+    {
+        updates.push((
+            ALBUM_DIRECTORY,
+            remember.then_some(options.directory_template.as_str()),
+        ));
+    }
+    if let Some(options) = &job.archive {
+        if let Some(remember) = preferences.directory_template {
+            updates.push((
+                TRACK_DIRECTORY,
+                remember.then_some(options.directory_template.as_str()),
+            ));
+        }
+        if let Some(remember) = preferences.filename_template {
+            let template = options.filename_template.as_deref().filter(|_| remember);
+            updates.push((TRACK_FILENAME, template));
+        }
+    }
+    updates
+}
 
 macro_rules! update {
-    ($conn:expr, $job:expr, $remember_sources:expr) => {
-        if let Some(remember) = $remember_sources
+    ($conn:expr, $job:expr, $preferences:expr) => {
+        if let Some(remember) = $preferences.sources
             && $job.kind == $crate::domain::jobs::JobKind::Tag
         {
             let catalogs = remember
@@ -21,12 +56,46 @@ macro_rules! update {
             .execute($conn)
             .await?;
         }
+        for (key, template) in
+            $crate::infrastructure::storage::preferences::template_updates($job, &$preferences)
+        {
+            sqlx::query(
+                "INSERT INTO archive_preferences (template_key, template) VALUES ($1, $2)
+                 ON CONFLICT (template_key) DO UPDATE SET template = excluded.template",
+            )
+            .bind(key)
+            .bind(template)
+            .execute($conn)
+            .await?;
+        }
     };
 }
 
 pub(super) use update;
 
 impl Store {
+    pub(crate) async fn archive_preferences(&self) -> Result<ArchivePreferences> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let templates: Vec<(String, String)> = sqlx::query_as(
+                "SELECT template_key, template FROM archive_preferences WHERE template IS NOT NULL",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            let mut preferences = ArchivePreferences::default();
+            for (key, template) in templates {
+                match key.as_str() {
+                    ALBUM_DIRECTORY => preferences.album_directory_template = Some(template),
+                    TRACK_DIRECTORY => preferences.track_directory_template = Some(template),
+                    TRACK_FILENAME => preferences.track_filename_template = Some(template),
+                    _ => continue,
+                }
+            }
+            Ok(preferences)
+        })
+    }
+
     pub async fn remembered_tagging_catalogs(&self) -> Result<Option<Vec<Catalog>>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -51,12 +120,20 @@ mod tests {
         application::queued,
         domain::{
             inventory::{InventoryObservation, ObservationChange},
-            jobs::{Job, JobKind},
+            jobs::JobKind,
             media::Media,
+            organization::ArchiveOptions,
         },
     };
 
     const CATALOGS: [Catalog; 3] = [Catalog::Netease, Catalog::Discogs, Catalog::Musicbrainz];
+
+    fn remember_sources(remember: bool) -> PreferenceUpdate {
+        PreferenceUpdate {
+            sources: Some(remember),
+            ..Default::default()
+        }
+    }
 
     fn tag_job() -> Result<Job> {
         let mut job = queued(JobKind::Tag, String::new())?;
@@ -72,7 +149,7 @@ mod tests {
         assert_eq!(store.remembered_tagging_catalogs().await?, None);
         let saved = tag_job()?;
         store
-            .create_scoped_with_tagging_preference(&saved, "first-root", Some(true))
+            .create_scoped_with_preferences(&saved, "first-root", remember_sources(true))
             .await?;
         drop(store);
 
@@ -82,7 +159,7 @@ mod tests {
         store.create_scoped(&other, "second-root").await?;
         let rename = queued(JobKind::Rename, String::new())?;
         store
-            .create_scoped_with_tagging_preference(&rename, "second-root", Some(false))
+            .create_scoped_with_preferences(&rename, "second-root", remember_sources(false))
             .await?;
         assert_eq!(
             store.remembered_tagging_catalogs().await?,
@@ -90,7 +167,7 @@ mod tests {
         );
         assert!(
             store
-                .create_scoped_with_tagging_preference(&saved, "first-root", Some(false))
+                .create_scoped_with_preferences(&saved, "first-root", remember_sources(false))
                 .await
                 .is_err()
         );
@@ -100,7 +177,7 @@ mod tests {
         );
         let cleared = tag_job()?;
         store
-            .create_scoped_with_tagging_preference(&cleared, "second-root", Some(false))
+            .create_scoped_with_preferences(&cleared, "second-root", remember_sources(false))
             .await?;
         assert_eq!(
             store.get(&cleared.id).await?.unwrap().tagging.catalogs,
@@ -141,11 +218,11 @@ mod tests {
         let job = tag_job()?;
         assert!(
             store
-                .create_inventory_job_with_tagging_preference(
+                .create_inventory_job_with_preferences(
                     &job,
                     root,
                     &["missing-id".into()],
-                    Some(true),
+                    remember_sources(true),
                 )
                 .await
                 .is_err()
@@ -162,7 +239,7 @@ mod tests {
         .execute(pool)
         .await?;
         let error = store
-            .create_inventory_job_with_tagging_preference(&job, root, &selection, Some(true))
+            .create_inventory_job_with_preferences(&job, root, &selection, remember_sources(true))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("injected preference failure"));
@@ -179,7 +256,7 @@ mod tests {
             .execute(pool)
             .await?;
         store
-            .create_inventory_job_with_tagging_preference(&job, root, &selection, Some(true))
+            .create_inventory_job_with_preferences(&job, root, &selection, remember_sources(true))
             .await?;
         assert!(store.job_inputs_sealed(&job.id).await?);
         assert_eq!(
@@ -196,6 +273,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn both_templates_and_the_archive_job_commit_together() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let url = format!("sqlite://{}", dir.path().join("library.db").display());
+        let store = Store::connect(&url).await?;
+        let mut job = queued(JobKind::ArchiveTracks, String::new())?;
+        job.archive = Some(ArchiveOptions {
+            destination: "Library".into(),
+            directory_template: "Tracks/{artist}".into(),
+            filename_template: Some("{title} - {artist}".into()),
+            include_album_tracks: false,
+        });
+        let save_both = || PreferenceUpdate {
+            directory_template: Some(true),
+            filename_template: Some(true),
+            ..Default::default()
+        };
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        sqlx::raw_sql(
+            "CREATE TRIGGER reject_second_template BEFORE INSERT ON archive_preferences
+             WHEN (SELECT COUNT(*) FROM archive_preferences) = 1
+             BEGIN SELECT RAISE(ABORT, 'second template rejected'); END;",
+        )
+        .execute(pool)
+        .await?;
+        let error = store
+            .create_scoped_with_preferences(&job, "root", save_both())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("second template rejected"));
+        assert!(store.get(&job.id).await?.is_none());
+        let templates = store.archive_preferences().await?;
+        assert!(templates.track_directory_template.is_none());
+        assert!(templates.track_filename_template.is_none());
+        sqlx::raw_sql("DROP TRIGGER reject_second_template")
+            .execute(pool)
+            .await?;
+        store
+            .create_scoped_with_preferences(&job, "root", save_both())
+            .await?;
+        drop(store);
+
+        let store = Store::connect(&url).await?;
+        let saved = store.archive_preferences().await?;
+        assert_eq!(
+            saved.track_directory_template.as_deref(),
+            Some("Tracks/{artist}")
+        );
+        assert_eq!(
+            saved.track_filename_template.as_deref(),
+            Some("{title} - {artist}")
+        );
+        assert_eq!(store.get(&job.id).await?.unwrap().archive, job.archive);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn concurrent_save_and_clear_share_one_key() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let url = format!("sqlite://{}", dir.path().join("library.db").display());
@@ -204,8 +339,12 @@ mod tests {
         let saved = tag_job()?;
         let cleared = tag_job()?;
         tokio::try_join!(
-            writer.create_scoped_with_tagging_preference(&saved, "first-root", Some(true)),
-            clearer.create_scoped_with_tagging_preference(&cleared, "second-root", Some(false)),
+            writer.create_scoped_with_preferences(&saved, "first-root", remember_sources(true)),
+            clearer.create_scoped_with_preferences(
+                &cleared,
+                "second-root",
+                remember_sources(false)
+            ),
         )?;
         assert!(writer.get(&saved.id).await?.is_some());
         assert!(writer.get(&cleared.id).await?.is_some());

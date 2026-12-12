@@ -85,6 +85,10 @@ export function sampleAlbumPath(form: ArchiveAlbumsForm, destinationPlaceholder:
   return `/${[...(destination === '' ? [] : destination.split('/')), ...folders].join('/')}`;
 }
 
+export function serializeArchiveAlbumsForm(form: ArchiveAlbumsForm): string {
+  return JSON.stringify({ destination: form.destination, preset: form.preset });
+}
+
 export function parseStoredArchiveAlbumsForm(raw: string | undefined): ArchiveAlbumsForm {
   try {
     const parsed: unknown = raw === undefined ? null : JSON.parse(raw);
@@ -93,8 +97,7 @@ export function parseStoredArchiveAlbumsForm(raw: string | undefined): ArchiveAl
       return {
         destination: typeof stored.destination === 'string' ? stored.destination : DEFAULT_ARCHIVE_ALBUMS_FORM.destination,
         preset: ALBUM_FOLDER_PRESETS.find((preset) => preset === stored.preset) ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preset,
-        customTemplate:
-          typeof stored.customTemplate === 'string' ? stored.customTemplate : DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
+        customTemplate: DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
       };
     }
   } catch {

@@ -411,9 +411,11 @@
       "none": "Tutti i brani vengono spostati direttamente nella destinazione."
     },
     "folderTemplate": "Modello per le cartelle",
+    "rememberFolderTemplate": "Ricorda il modello per le cartelle",
     "renameFiles": "Rinomina i file durante l’archiviazione",
     "renameFilesDescription": "Se disattivi questa opzione, ogni file conserva il proprio nome.",
     "filenameTemplate": "Modello per i nomi dei file",
+    "rememberFilenameTemplate": "Ricorda il modello per i nomi dei file",
     "includeAlbumTracks": "Archivia anche i brani con il tag album",
     "includeAlbumTracksDescription": "Se disattivi questa opzione, i brani con il tag album restano dove sono.",
     "example": "Ad esempio, track01.flac viene spostato in {{path}}.",
@@ -469,6 +471,7 @@
       "custom": "Componi il percorso delle cartelle con i tag dell’album {album_artist}, {album} e {date}."
     },
     "folderTemplate": "Modello per le cartelle degli album",
+    "rememberFolderTemplate": "Ricorda il modello per le cartelle degli album",
     "example": "Ad esempio, la cartella dell’album viene spostata in {{path}}. I nomi di file, sottocartelle dei dischi, testi, copertine e libretti restano invariati.",
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
     "errors": {

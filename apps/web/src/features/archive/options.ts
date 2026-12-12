@@ -173,6 +173,15 @@ export function sampleArchivePath(form: ArchiveForm, destinationPlaceholder: str
   return `/${[...destination, ...folders, file].join('/')}`;
 }
 
+export function serializeArchiveForm(form: ArchiveForm): string {
+  return JSON.stringify({
+    destination: form.destination,
+    layout: form.layout,
+    renameFiles: form.renameFiles,
+    includeAlbumTracks: form.includeAlbumTracks,
+  });
+}
+
 export function parseStoredArchiveForm(raw: string | undefined): ArchiveForm {
   try {
     const parsed: unknown = raw === undefined ? null : JSON.parse(raw);
@@ -181,10 +190,9 @@ export function parseStoredArchiveForm(raw: string | undefined): ArchiveForm {
       return {
         destination: typeof stored.destination === 'string' ? stored.destination : DEFAULT_ARCHIVE_FORM.destination,
         layout: FOLDER_LAYOUTS.find((layout) => layout === stored.layout) ?? DEFAULT_ARCHIVE_FORM.layout,
-        customFolders: typeof stored.customFolders === 'string' ? stored.customFolders : DEFAULT_ARCHIVE_FORM.customFolders,
+        customFolders: DEFAULT_ARCHIVE_FORM.customFolders,
         renameFiles: typeof stored.renameFiles === 'boolean' ? stored.renameFiles : DEFAULT_ARCHIVE_FORM.renameFiles,
-        filenameTemplate:
-          typeof stored.filenameTemplate === 'string' ? stored.filenameTemplate : DEFAULT_ARCHIVE_FORM.filenameTemplate,
+        filenameTemplate: DEFAULT_ARCHIVE_FORM.filenameTemplate,
         includeAlbumTracks:
           typeof stored.includeAlbumTracks === 'boolean' ? stored.includeAlbumTracks : DEFAULT_ARCHIVE_FORM.includeAlbumTracks,
       };

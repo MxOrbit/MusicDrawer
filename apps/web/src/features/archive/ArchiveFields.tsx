@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { insertField } from '../organization/templates';
 import classes from './ArchiveFields.module.css';
+import type { RememberControl } from './preferences';
 import {
   DEFAULT_ARCHIVE_FORM,
   ARCHIVE_FIELDS,
@@ -20,6 +21,7 @@ interface ArchiveFieldsProps {
   value: ArchiveForm;
   onChange: (value: ArchiveForm) => void;
   showErrors: boolean;
+  remember?: { folders: RememberControl; filename: RememberControl };
 }
 
 interface TemplateInputProps {
@@ -28,9 +30,10 @@ interface TemplateInputProps {
   fields: readonly string[];
   error: string | undefined;
   onChange: (value: string) => void;
+  remember?: RememberControl & { label: string };
 }
 
-export function TemplateInput({ label, value, fields, error, onChange }: TemplateInputProps) {
+export function TemplateInput({ label, value, fields, error, onChange, remember }: TemplateInputProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
 
@@ -52,6 +55,7 @@ export function TemplateInput({ label, value, fields, error, onChange }: Templat
         value={value}
         onChange={(event) => onChange(event.currentTarget.value)}
         error={error}
+        disabled={remember?.disabled}
         ref={input}
         classNames={{ input: classes.templateInput }}
         spellCheck={false}
@@ -64,6 +68,7 @@ export function TemplateInput({ label, value, fields, error, onChange }: Templat
             type="button"
             variant="default"
             size="compact-xs"
+            disabled={remember?.disabled}
             onClick={() => insert(field)}
             aria-label={`${label}: ${t('templates.insertField', { field })}`}
           >
@@ -71,11 +76,21 @@ export function TemplateInput({ label, value, fields, error, onChange }: Templat
           </Button>
         ))}
       </Group>
+      {remember === undefined ? null : (
+        <Checkbox
+          size="sm"
+          mt={4}
+          label={remember.label}
+          checked={remember.checked}
+          disabled={remember.disabled}
+          onChange={(event) => remember.onChange(event.currentTarget.checked)}
+        />
+      )}
     </Stack>
   );
 }
 
-export function ArchiveFields({ value, onChange, showErrors }: ArchiveFieldsProps) {
+export function ArchiveFields({ value, onChange, showErrors, remember }: ArchiveFieldsProps) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const errors = getArchiveErrors(value);
@@ -133,6 +148,7 @@ export function ArchiveFields({ value, onChange, showErrors }: ArchiveFieldsProp
           fields={ARCHIVE_FIELDS}
           error={describe(errors.folders)}
           onChange={(customFolders) => onChange({ ...value, customFolders })}
+          remember={remember === undefined ? undefined : { ...remember.folders, label: t('archive.rememberFolderTemplate') }}
         />
       ) : null}
 
@@ -149,6 +165,7 @@ export function ArchiveFields({ value, onChange, showErrors }: ArchiveFieldsProp
           fields={ARCHIVE_FIELDS}
           error={describe(errors.filename)}
           onChange={(filenameTemplate) => onChange({ ...value, filenameTemplate })}
+          remember={remember === undefined ? undefined : { ...remember.filename, label: t('archive.rememberFilenameTemplate') }}
         />
       ) : null}
 

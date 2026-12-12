@@ -20,7 +20,8 @@ use crate::{
         diagnostics::{FileError, FileErrorStage},
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{
-            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
+            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate,
+            RenameOptions, TagSelection,
         },
         media::Media,
         organization::ArchiveOptions,
@@ -102,18 +103,18 @@ impl Application {
         &self,
         job: Job,
         ids: Option<&[String]>,
-        remember_sources: Option<bool>,
+        preferences: PreferenceUpdate,
     ) -> Result<Job> {
         let root = self.inventory_root_key()?;
         match ids {
             Some(ids) => {
                 self.store
-                    .create_inventory_job_with_tagging_preference(&job, root, ids, remember_sources)
+                    .create_inventory_job_with_preferences(&job, root, ids, preferences)
                     .await?
             }
             None => {
                 self.store
-                    .create_scoped_with_tagging_preference(&job, root, remember_sources)
+                    .create_scoped_with_preferences(&job, root, preferences)
                     .await?
             }
         }

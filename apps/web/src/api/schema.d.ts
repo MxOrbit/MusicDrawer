@@ -4,6 +4,22 @@
  */
 
 export interface paths {
+    "/api/archive/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["archive_preferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/directories": {
         parameters: {
             query?: never;
@@ -645,6 +661,11 @@ export interface components {
             filename_template?: string | null;
             include_album_tracks?: boolean;
         };
+        ArchivePreferences: {
+            album_directory_template: string | null;
+            track_directory_template: string | null;
+            track_filename_template: string | null;
+        };
         BrowseQuery: {
             album?: string | null;
             album_artist?: string | null;
@@ -682,6 +703,8 @@ export interface components {
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
+            remember_directory_template?: boolean | null;
+            remember_filename_template?: boolean | null;
             /**
              * @description For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
              *     The change takes effect when the job is accepted.
@@ -1329,6 +1352,33 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    archive_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchivePreferences"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     directories: {
         parameters: {
             query?: {

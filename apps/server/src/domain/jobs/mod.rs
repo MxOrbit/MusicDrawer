@@ -18,6 +18,23 @@ pub enum JobKind {
     GroupAlbums,
 }
 
+#[derive(Default)]
+pub(crate) struct PreferenceUpdate {
+    pub sources: Option<bool>,
+    pub directory_template: Option<bool>,
+    pub filename_template: Option<bool>,
+}
+
+#[derive(Default, Serialize, ToSchema)]
+pub(crate) struct ArchivePreferences {
+    #[schema(required = true)]
+    pub album_directory_template: Option<String>,
+    #[schema(required = true)]
+    pub track_directory_template: Option<String>,
+    #[schema(required = true)]
+    pub track_filename_template: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TagSelection {

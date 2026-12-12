@@ -403,9 +403,11 @@
       "none": "Semua trek langsung masuk ke folder tujuan."
     },
     "folderTemplate": "Templat folder",
+    "rememberFolderTemplate": "Ingat templat folder",
     "renameFiles": "Ubah nama file saat mengarsipkan",
     "renameFilesDescription": "Jika nonaktif, nama setiap file tetap sama.",
     "filenameTemplate": "Templat nama file",
+    "rememberFilenameTemplate": "Ingat templat nama file",
     "includeAlbumTracks": "Arsipkan juga trek yang memiliki tag album",
     "includeAlbumTracksDescription": "Jika nonaktif, trek yang memiliki tag album tetap di tempatnya.",
     "example": "Contoh: track01.flac dipindahkan ke {{path}}.",
@@ -461,6 +463,7 @@
       "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
     },
     "folderTemplate": "Templat folder album",
+    "rememberFolderTemplate": "Ingat templat folder album",
     "example": "Contoh: folder album dipindahkan ke {{path}}. Nama file, folder cakram, lirik, sampul, dan buklet tetap sama.",
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
     "errors": {

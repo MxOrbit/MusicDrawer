@@ -403,9 +403,11 @@
       "none": "Alle Titel kommen direkt in den Zielordner."
     },
     "folderTemplate": "Ordnervorlage",
+    "rememberFolderTemplate": "Ordnervorlage merken",
     "renameFiles": "Dateien beim Archivieren umbenennen",
     "renameFilesDescription": "Wenn diese Option aus ist, behält jede Datei ihren Namen.",
     "filenameTemplate": "Dateinamenvorlage",
+    "rememberFilenameTemplate": "Dateinamenvorlage merken",
     "includeAlbumTracks": "Auch Titel mit Album-Tag archivieren",
     "includeAlbumTracksDescription": "Wenn diese Option aus ist, bleiben Titel mit Album-Tag an ihrem bisherigen Ort.",
     "example": "Beispiel: track01.flac wird nach {{path}} verschoben.",
@@ -461,6 +463,7 @@
       "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
     },
     "folderTemplate": "Vorlage für Albumordner",
+    "rememberFolderTemplate": "Vorlage für Albumordner merken",
     "example": "Beispiel: Der Albumordner wird nach {{path}} verschoben. Dateien, Disc-Unterordner, Liedtexte, Cover und Booklets behalten ihre Namen.",
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
     "errors": {

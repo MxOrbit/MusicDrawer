@@ -47,8 +47,8 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     getInitialValueInEffect: false,
   });
   const tagging = useTaggingOptions(action === 'tag');
-  const [archiveForm, setArchiveForm] = useArchiveForm();
-  const [archiveAlbumsForm, setArchiveAlbumsForm] = useArchiveAlbumsForm();
+  const archive = useArchiveForm(action === 'archive_tracks');
+  const archiveAlbums = useArchiveAlbumsForm(action === 'archive_albums');
   const [groupAlbumsForm, setGroupAlbumsForm, forgetAdditionalDirectory] = useGroupAlbumsForm();
   const templateErrors = getTemplateErrors(templates);
   const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
@@ -67,9 +67,9 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     setAttempted(true);
     if (action === 'rename' && !templatesValid) return;
     if (action === 'tag' && !tagging.isValid) return;
-    if (action === 'archive_tracks' && (archiveForm.destination === null || !isArchiveFormValid(archiveForm))) return;
+    if (action === 'archive_tracks' && (archive.awaitingPreferences || archive.form.destination === null || !isArchiveFormValid(archive.form))) return;
     if (action === 'group_albums' && !isGroupAlbumsFormValid(groupAlbumsForm)) return;
-    if (action === 'archive_albums' && !isArchiveAlbumsFormValid(archiveAlbumsForm)) return;
+    if (action === 'archive_albums' && (archiveAlbums.awaitingPreferences || !isArchiveAlbumsFormValid(archiveAlbums.form))) return;
     createJob.mutate({
       kind: action,
       directory,
@@ -79,13 +79,15 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       archive:
-        action === 'archive_tracks' && archiveForm.destination !== null
-          ? toArchiveOptions({ ...archiveForm, destination: archiveForm.destination })
+        action === 'archive_tracks' && archive.form.destination !== null
+          ? toArchiveOptions({ ...archive.form, destination: archive.form.destination })
           : undefined,
+      ...(action === 'archive_tracks' ? archive.rememberRequest : {}),
       archive_albums:
-        action === 'archive_albums' && archiveAlbumsForm.destination !== null
-          ? toArchiveAlbumsOptions({ ...archiveAlbumsForm, destination: archiveAlbumsForm.destination })
+        action === 'archive_albums' && archiveAlbums.form.destination !== null
+          ? toArchiveAlbumsOptions({ ...archiveAlbums.form, destination: archiveAlbums.form.destination })
           : undefined,
+      ...(action === 'archive_albums' ? archiveAlbums.rememberRequest : {}),
       group_albums:
         action === 'group_albums' && groupAlbumsForm.destination !== null
           ? toGroupAlbumsOptions({ ...groupAlbumsForm, destination: groupAlbumsForm.destination })
@@ -146,8 +148,12 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
             />
           ) : null}
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
-          {action === 'archive_tracks' ? <ArchiveFields value={archiveForm} onChange={setArchiveForm} showErrors={attempted} /> : null}
-          {action === 'archive_albums' ? <ArchiveAlbumsFields value={archiveAlbumsForm} onChange={setArchiveAlbumsForm} showErrors={attempted} /> : null}
+          {action === 'archive_tracks' ? (
+            <ArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember} />
+          ) : null}
+          {action === 'archive_albums' ? (
+            <ArchiveAlbumsFields value={archiveAlbums.form} onChange={archiveAlbums.setForm} showErrors={attempted} remember={archiveAlbums.remember} />
+          ) : null}
           {action === 'group_albums' ? <GroupAlbumsFields value={groupAlbumsForm} onChange={setGroupAlbumsForm} showErrors={attempted} /> : null}
 
           {createJob.isError ? (
@@ -159,7 +165,15 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       </div>
       <div className={classes.footer}>
         <Button variant="default" onClick={onCancel}>{t('controls.cancel')}</Button>
-        <Button type="submit" loading={createJob.isPending} disabled={action === 'tag' && !tagging.isValid}>
+        <Button
+          type="submit"
+          loading={createJob.isPending}
+          disabled={
+            (action === 'tag' && !tagging.isValid)
+            || (action === 'archive_tracks' && archive.awaitingPreferences)
+            || (action === 'archive_albums' && archiveAlbums.awaitingPreferences)
+          }
+        >
           {t(`newJob.submit.${action}`)}
         </Button>
       </div>

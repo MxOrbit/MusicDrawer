@@ -9,6 +9,34 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/archive/preferences": {
+      "get": {
+        "tags": [],
+        "operationId": "archive_preferences",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchivePreferences"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/directories": {
       "get": {
         "tags": [],
@@ -2780,6 +2808,34 @@
         },
         "additionalProperties": false
       },
+      "ArchivePreferences": {
+        "type": "object",
+        "required": [
+          "album_directory_template",
+          "track_directory_template",
+          "track_filename_template"
+        ],
+        "properties": {
+          "album_directory_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_directory_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_filename_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "BrowseQuery": {
         "type": "object",
         "properties": {
@@ -2973,6 +3029,18 @@
           },
           "options": {
             "$ref": "#/components/schemas/RenameOptions"
+          },
+          "remember_directory_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remember_filename_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "remember_sources": {
             "type": [

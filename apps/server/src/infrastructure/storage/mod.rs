@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use crate::domain::{
     diagnostics::{FileError, JobFileDetails},
-    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, WatchBatch},
+    jobs::{
+        ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate, WatchBatch,
+    },
 };
 
 pub use inventory::InventorySelectionChanged;
@@ -245,11 +247,11 @@ mod archive_albums;
 mod duplicates;
 pub(crate) mod inventory;
 mod managed_links;
+mod preferences;
 mod queue;
 mod refinement;
 mod sources;
 mod statistics;
-mod tagging_preferences;
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Self> {
@@ -262,21 +264,22 @@ impl Store {
     }
 
     pub async fn create(&self, job: &Job) -> Result<()> {
-        self.insert_job(job, None, None).await
-    }
-
-    pub async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
-        self.create_scoped_with_tagging_preference(job, root_key, None)
+        self.insert_job(job, None, PreferenceUpdate::default())
             .await
     }
 
-    pub(crate) async fn create_scoped_with_tagging_preference(
+    pub async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
+        self.create_scoped_with_preferences(job, root_key, PreferenceUpdate::default())
+            .await
+    }
+
+    pub(crate) async fn create_scoped_with_preferences(
         &self,
         job: &Job,
         root_key: &str,
-        remember_sources: Option<bool>,
+        preferences: PreferenceUpdate,
     ) -> Result<()> {
-        self.insert_job(job, Some(root_key), remember_sources).await
+        self.insert_job(job, Some(root_key), preferences).await
     }
 
     pub async fn root_key(&self, id: &str) -> Result<Option<String>> {
@@ -296,12 +299,12 @@ impl Store {
         &self,
         job: &Job,
         root_key: Option<&str>,
-        remember_sources: Option<bool>,
+        preferences: PreferenceUpdate,
     ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             insert_job!(&mut *tx, job, root_key);
-            tagging_preferences::update!(&mut *tx, job, remember_sources);
+            preferences::update!(&mut *tx, job, preferences);
             tx.commit().await?;
             Ok(())
         })

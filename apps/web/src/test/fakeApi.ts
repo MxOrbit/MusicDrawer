@@ -14,6 +14,7 @@ import {
 } from '../api/refinement';
 import {
   isJobActive,
+  type ArchivePreferences,
   type DuplicateGroup,
   type FileRecord,
   type FileResult,
@@ -31,6 +32,8 @@ import {
   type SourceAction,
   type SourceConfig,
 } from '../api/types';
+import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../features/albumArchive/options';
+import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
 import { pairQualifies } from '../features/duplicates/groups';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
@@ -195,6 +198,8 @@ export interface FakeApiState {
   taggingPreference?: Catalog[] | null;
   /** Makes reading the remembered sources fail. */
   taggingPreferenceFailure?: Error;
+  archivePreferences?: Partial<ArchivePreferences>;
+  archivePreferenceFailure?: Error;
   jobs: Job[];
   /** Results of each job. Compact items and full job rows can be mixed. */
   items: Record<string, (FakeItem | JobFile)[]>;
@@ -286,6 +291,12 @@ export function createFakeApi(state: FakeApiState) {
   const created: unknown[] = [];
   let taggingPreference: Catalog[] | null = state.taggingPreference ?? null;
   let taggingPreferenceReads = 0;
+  const archivePreferences: ArchivePreferences = {
+    album_directory_template: null,
+    track_directory_template: null,
+    track_filename_template: null,
+    ...state.archivePreferences,
+  };
   const reasonCountRequests: string[] = [];
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
@@ -610,6 +621,18 @@ export function createFakeApi(state: FakeApiState) {
       if (body.kind === 'tag' && body.remember_sources != null) {
         taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
       }
+      if (body.archive_albums && body.remember_directory_template != null) {
+        archivePreferences.album_directory_template = body.remember_directory_template
+          ? body.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE : null;
+      }
+      if (body.archive && body.remember_directory_template != null) {
+        archivePreferences.track_directory_template = body.remember_directory_template
+          ? body.archive.directory_template ?? DEFAULT_ARCHIVE_FOLDER_TEMPLATE : null;
+      }
+      if (body.archive && body.remember_filename_template != null) {
+        archivePreferences.track_filename_template = body.remember_filename_template
+          ? body.archive.filename_template ?? null : null;
+      }
       return job;
     },
     async listJobFiles(jobId, query, offset, limit) {
@@ -756,6 +779,10 @@ export function createFakeApi(state: FakeApiState) {
     refinementCoverUrl(fileId, revision) {
       return `http://localhost/api/refinement/cover?file_id=${encodeURIComponent(fileId)}&revision=${encodeURIComponent(revision)}`;
     },
+    async getArchivePreferences() {
+      if (state.archivePreferenceFailure !== undefined) throw state.archivePreferenceFailure;
+      return { ...archivePreferences };
+    },
     async getTaggingPreferences() {
       taggingPreferenceReads += 1;
       if (state.taggingPreferenceFailure !== undefined) throw state.taggingPreferenceFailure;
@@ -794,6 +821,7 @@ export function createFakeApi(state: FakeApiState) {
     api,
     taggingPreference: () => taggingPreference,
     taggingPreferenceReads: () => taggingPreferenceReads,
+    archivePreferences: () => ({ ...archivePreferences }),
     itemRequests,
     libraryRequests,
     selectionRequests,

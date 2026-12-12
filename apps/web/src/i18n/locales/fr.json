@@ -411,9 +411,11 @@
       "none": "Toutes les pistes vont directement dans le dossier de destination."
     },
     "folderTemplate": "Modèle de chemin du dossier",
+    "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier",
     "renameFiles": "Renommer les fichiers lors de l’archivage",
     "renameFilesDescription": "Si cette option est désactivée, chaque fichier garde son nom.",
     "filenameTemplate": "Modèle de nom de fichier",
+    "rememberFilenameTemplate": "Mémoriser le modèle de nom de fichier",
     "includeAlbumTracks": "Archiver aussi les pistes avec un tag d’album",
     "includeAlbumTracksDescription": "Si cette option est désactivée, les pistes avec un tag d’album restent en place.",
     "example": "Exemple : track01.flac est déplacé vers {{path}}.",
@@ -469,6 +471,7 @@
       "custom": "Composez le chemin du dossier avec les tags d’album {album_artist}, {album} et {date}."
     },
     "folderTemplate": "Modèle de chemin du dossier d’album",
+    "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier d’album",
     "example": "Exemple : le dossier d’album est déplacé vers {{path}}. Ses fichiers, dossiers de disques, paroles, pochettes et livrets gardent leur nom.",
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
     "errors": {

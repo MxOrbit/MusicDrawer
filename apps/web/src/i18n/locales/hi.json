@@ -403,9 +403,11 @@
       "none": "सभी ट्रैक सीधे गंतव्य फ़ोल्डर में जाएँगे।"
     },
     "folderTemplate": "फ़ोल्डर का टेम्पलेट",
+    "rememberFolderTemplate": "फ़ोल्डर का टेम्पलेट याद रखें",
     "renameFiles": "आर्काइव करते समय फ़ाइलों के नाम बदलें",
     "renameFilesDescription": "यह बंद होने पर फ़ाइलों के नाम वैसे ही रहेंगे।",
     "filenameTemplate": "फ़ाइल नाम का टेम्पलेट",
+    "rememberFilenameTemplate": "फ़ाइल नाम का टेम्पलेट याद रखें",
     "includeAlbumTracks": "एल्बम टैग वाले ट्रैक भी आर्काइव करें",
     "includeAlbumTracksDescription": "यह बंद होने पर एल्बम टैग वाले ट्रैक अपनी जगह रहेंगे।",
     "example": "उदाहरण: track01.flac को {{path}} पर ले जाया जाएगा।",
@@ -461,6 +463,7 @@
       "custom": "एल्बम टैग {album_artist}, {album} और {date} से फ़ोल्डर का पाथ बनाएँ।"
     },
     "folderTemplate": "एल्बम फ़ोल्डर का टेम्पलेट",
+    "rememberFolderTemplate": "एल्बम फ़ोल्डर का टेम्पलेट याद रखें",
     "example": "उदाहरण: एल्बम फ़ोल्डर को {{path}} पर ले जाया जाएगा। उसकी फ़ाइलों, डिस्क फ़ोल्डरों, बोल, कवर और बुकलेट के नाम वैसे ही रहेंगे।",
     "exampleUnavailable": "उदाहरण देखने के लिए टेम्पलेट ठीक करें।",
     "errors": {

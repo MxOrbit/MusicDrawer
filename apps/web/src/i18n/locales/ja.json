@@ -403,9 +403,11 @@
       "none": "すべての曲を移動先の直下に配置します。"
     },
     "folderTemplate": "フォルダーテンプレート",
+    "rememberFolderTemplate": "フォルダーテンプレートを記憶する",
     "renameFiles": "整理時にファイル名を変更する",
     "renameFilesDescription": "オフの場合は、元のファイル名を維持します。",
     "filenameTemplate": "ファイル名テンプレート",
+    "rememberFilenameTemplate": "ファイル名テンプレートを記憶する",
     "includeAlbumTracks": "アルバムタグがある曲も整理する",
     "includeAlbumTracksDescription": "オフの場合は、アルバムタグがある曲を元の場所に残します。",
     "example": "例：track01.flac を {{path}} に移動します。",
@@ -461,6 +463,7 @@
       "custom": "アルバムタグの {album_artist}、{album}、{date} を使ってフォルダーのパスを組み立てます。"
     },
     "folderTemplate": "アルバムフォルダーのテンプレート",
+    "rememberFolderTemplate": "アルバムフォルダーのテンプレートを記憶する",
     "example": "例：アルバムフォルダーを {{path}} に移動します。中のファイルやディスク別フォルダー、歌詞、ジャケット画像、ブックレットの名前は変わりません。",
     "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
     "errors": {

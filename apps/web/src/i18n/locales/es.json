@@ -411,9 +411,11 @@
       "none": "Todas las pistas van directamente al destino."
     },
     "folderTemplate": "Plantilla de carpeta",
+    "rememberFolderTemplate": "Recordar la plantilla de carpeta",
     "renameFiles": "Cambiar los nombres de archivo al archivar",
     "renameFilesDescription": "Si se desactiva, cada archivo conserva su nombre.",
     "filenameTemplate": "Plantilla de nombre de archivo",
+    "rememberFilenameTemplate": "Recordar la plantilla de nombre de archivo",
     "includeAlbumTracks": "Archivar también las pistas con etiqueta de álbum",
     "includeAlbumTracksDescription": "Si se desactiva, las pistas con etiqueta de álbum se quedan donde están.",
     "example": "Ejemplo: track01.flac se mueve a {{path}}.",
@@ -469,6 +471,7 @@
       "custom": "Crea la ruta de la carpeta a partir de las etiquetas de álbum {album_artist}, {album} y {date}."
     },
     "folderTemplate": "Plantilla de carpeta de álbum",
+    "rememberFolderTemplate": "Recordar la plantilla de carpeta de álbum",
     "example": "Ejemplo: la carpeta del álbum se mueve a {{path}}. Los archivos, las carpetas de discos, las letras, las portadas y los folletos conservan sus nombres.",
     "exampleUnavailable": "Corrige la plantilla para ver un ejemplo.",
     "errors": {

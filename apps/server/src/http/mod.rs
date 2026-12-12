@@ -13,7 +13,7 @@ use crate::{
             DuplicatePreview, DuplicateState,
         },
         inventory::{FileFilter, JobFile, JobOutcomeCount},
-        jobs::{Job, JobKind, JobStatus, RenameOptions},
+        jobs::{ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, RenameOptions},
         media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, valid_archive_albums_options,
@@ -65,6 +65,8 @@ struct CreateJob {
     /// For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
     /// The change takes effect when the job is accepted.
     remember_sources: Option<bool>,
+    remember_directory_template: Option<bool>,
+    remember_filename_template: Option<bool>,
     archive: Option<ArchiveOptions>,
     /// Required for `group_albums` jobs.
     group_albums: Option<GroupAlbumsOptions>,
@@ -177,6 +179,15 @@ async fn tagging_preferences(
     ))
 }
 
+#[utoipa::path(get, path="/api/archive/preferences", responses(
+    (status=200, body=ArchivePreferences), (status=500, body=ErrorBody)))]
+async fn archive_preferences(
+    State(app): State<Application>,
+) -> Result<impl IntoResponse, ApiError> {
+    let preferences = app.store.archive_preferences().await.map_err(internal)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(preferences)))
+}
+
 /// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
 #[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
     (status=202, body=Job), (status=400, body=ErrorBody), (status=409, body=ErrorBody),
@@ -189,6 +200,9 @@ async fn create_job(
     if input.kind == JobKind::Refine
         || input.kind != JobKind::Tag
             && (input.tagging.is_some() || input.remember_sources.is_some())
+        || !matches!(input.kind, JobKind::ArchiveTracks | JobKind::ArchiveAlbums)
+            && input.remember_directory_template.is_some()
+        || input.kind != JobKind::ArchiveTracks && input.remember_filename_template.is_some()
         || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
         || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
@@ -221,6 +235,11 @@ async fn create_job(
         validate_rename_options(&input.options)?;
     }
     if let Some(archive) = &input.archive {
+        if input.remember_directory_template == Some(true) && archive.directory_template.is_empty()
+            || input.remember_filename_template == Some(true) && archive.filename_template.is_none()
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+        }
         validate_archive(&app, archive).await?;
     }
     if let Some(group_albums) = &input.group_albums {
@@ -254,8 +273,13 @@ async fn create_job(
         duplicates,
         ..queued(input.kind, input.directory).map_err(internal)?
     };
+    let preferences = PreferenceUpdate {
+        sources: input.remember_sources,
+        directory_template: input.remember_directory_template,
+        filename_template: input.remember_filename_template,
+    };
     let job = app
-        .submit_manual(job, selected.as_deref(), input.remember_sources)
+        .submit_manual(job, selected.as_deref(), preferences)
         .await
         .map_err(|error| {
             if error.is::<InventorySelectionChanged>() {
@@ -611,6 +635,7 @@ async fn resume(
         library::scan_file,
         library::events,
         tagging_preferences,
+        archive_preferences,
         create_job,
         jobs,
         job,
@@ -650,6 +675,7 @@ async fn resume(
     components(schemas(
         CreateJob,
         TaggingPreferences,
+        ArchivePreferences,
         Directories,
         ErrorBody,
         Job,
@@ -701,6 +727,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))
         .route("/tagging/preferences", get(tagging_preferences))
+        .route("/archive/preferences", get(archive_preferences))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))

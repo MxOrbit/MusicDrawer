@@ -411,9 +411,11 @@
       "none": "Todas as faixas vão direto para o destino."
     },
     "folderTemplate": "Modelo de pasta",
+    "rememberFolderTemplate": "Lembrar modelo de pasta",
     "renameFiles": "Renomear arquivos ao arquivar",
     "renameFilesDescription": "Quando desativado, cada arquivo mantém o nome atual.",
     "filenameTemplate": "Modelo de nome de arquivo",
+    "rememberFilenameTemplate": "Lembrar modelo de nome de arquivo",
     "includeAlbumTracks": "Arquivar também faixas com tag de álbum",
     "includeAlbumTracksDescription": "Quando desativado, as faixas com tag de álbum ficam onde estão.",
     "example": "Exemplo: track01.flac é movido para {{path}}.",
@@ -469,6 +471,7 @@
       "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
     },
     "folderTemplate": "Modelo de pasta do álbum",
+    "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
     "example": "Exemplo: a pasta do álbum é movida para {{path}}. Os arquivos, as pastas de discos, as letras, as capas e os encartes mantêm seus nomes.",
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
     "errors": {

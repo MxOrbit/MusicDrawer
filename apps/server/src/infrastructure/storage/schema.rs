@@ -53,6 +53,15 @@ where
     .execute(&mut **tx)
     .await
     .context("initializing tagging preferences")?;
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS archive_preferences (
+            template_key TEXT NOT NULL PRIMARY KEY,
+            template TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing archive preferences")?;
     Ok(())
 }
 
@@ -81,7 +90,7 @@ mod tests {
         initialize(&mut tx, INITIAL, false).await?;
         tx.commit().await?;
         // Simulate a database initialized before these optional tables were introduced.
-        sqlx::raw_sql("DROP TABLE job_file_details; DROP TABLE tagging_preferences")
+        sqlx::raw_sql("DROP TABLE job_file_details; DROP TABLE tagging_preferences; DROP TABLE archive_preferences")
             .execute(&mut conn)
             .await?;
         let mut tx = conn.begin().await?;
@@ -95,6 +104,10 @@ mod tests {
             .fetch_one(&mut conn)
             .await?;
         assert_eq!(preferences, 0);
+        let templates: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archive_preferences")
+            .fetch_one(&mut conn)
+            .await?;
+        assert_eq!(templates, 0);
         Ok(())
     }
 }

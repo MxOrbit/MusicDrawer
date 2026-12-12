@@ -729,6 +729,50 @@ describe('jobs started from the inspector', () => {
     );
   });
 
+  it('saves the loose-track folder and clears the filename preference independently at submission', async () => {
+    const user = userEvent.setup();
+    const key = 'musicdrawer.archive-options';
+    window.localStorage.setItem(key, JSON.stringify({ destination: 'Archive', filenameTemplate: 'Old local name' }));
+    const { created, archivePreferences } = renderApp('/', {
+      archivePreferences: { track_filename_template: '{title}', album_directory_template: 'Albums/{album}' },
+    });
+    await runMenu(user, 'Archive loose tracks');
+    await user.click(screen.getByLabelText('Custom folders'));
+    expect(screen.getByLabelText('Rename files while archiving')).not.toBeChecked();
+    await user.click(screen.getByLabelText('Rename files while archiving'));
+    const filename = screen.getByLabelText('Remember file name template');
+    await waitFor(() => expect(filename).toBeChecked());
+    expect(screen.getByLabelText('File name template')).toHaveValue('{title}');
+    await user.click(filename);
+    fireEvent.change(screen.getByLabelText('Folder template'), { target: { value: 'Singles/{artist}' } });
+    await user.click(screen.getByLabelText('Remember folder template'));
+    expect(archivePreferences()).toMatchObject({ track_directory_template: null, track_filename_template: '{title}' });
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created[0]).toMatchObject({
+      remember_directory_template: true, remember_filename_template: false,
+      archive: { directory_template: 'Singles/{artist}', filename_template: '{title}' },
+    }));
+    expect(archivePreferences()).toEqual({
+      album_directory_template: 'Albums/{album}', track_directory_template: 'Singles/{artist}', track_filename_template: null,
+    });
+    const stored = JSON.parse(window.localStorage.getItem(key) ?? '{}');
+    expect(stored).not.toHaveProperty('customFolders');
+    expect(stored).not.toHaveProperty('filenameTemplate');
+  });
+
+  it('uses the current template without clearing preferences if the archive preferences endpoint fails', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: '', layout: 'custom', renameFiles: true }));
+    const { created } = renderApp('/', { archivePreferenceFailure: new Error('Unavailable') });
+    await runMenu(user, 'Archive loose tracks');
+    const start = screen.getByRole('button', { name: 'Start archiving' });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).not.toHaveProperty('remember_directory_template');
+    expect(created[0]).not.toHaveProperty('remember_filename_template');
+  });
+
   it('archives selected files that sit in different folders from the music root', async () => {
     const user = userEvent.setup();
     window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive', layout: 'artist' }));
