@@ -333,6 +333,8 @@
     "copied_other": "{{count}} Pfade kopiert.",
     "selected_one": "{{count}} Datei ausgewählt.",
     "selected_other": "{{count}} Dateien ausgewählt.",
+    "deselected_one": "{{count}} Datei abgewählt.",
+    "deselected_other": "{{count}} Dateien abgewählt.",
     "failed": "Die Dateien konnten nicht geladen werden.",
     "nothingToCopy": "Keine Dateien zum Kopieren.",
     "editTags": "Tags bearbeiten",
@@ -351,7 +353,7 @@
     "jobStarted": "Auftrag „{{kind}}“ gestartet",
     "viewJob": "Ansehen",
     "more": "Mehr",
-    "loadingMatching": "{{total, number}} passende Dateien werden ausgewählt …"
+    "loadingMatching": "Passende Dateien werden gesucht …"
   },
   "tagging": {
     "matchMode": "Abgleichmodus",
@@ -780,7 +782,7 @@
     "currentFile": "Aktuelle Datei",
     "thisRun": "Dieser Lauf",
     "thisRunGroup": "Nach Ergebnis dieses Laufs filtern",
-    "selectLoaded": "Geladene Dateien auswählen",
+    "selectMatching": "Alle passenden Dateien auswählen",
     "columnTitle": "Titel",
     "columnArtistAlbum": "Interpret · Album",
     "columnNumber": "Disc–Titel",
@@ -800,10 +802,7 @@
     "noResults": "Dieser Auftrag hat keine Dateiergebnisse erfasst.",
     "selectableMatching_one": "{{count, number}} auswählbare Datei passt",
     "selectableMatching_other": "{{count, number}} auswählbare Dateien passen",
-    "groupsLabel": "Spaltengruppen",
-    "loadedSelected_one": "{{count, number}} geladene Datei ausgewählt",
-    "loadedSelected_other": "{{count, number}} geladene Dateien ausgewählt",
-    "selectAllSelectable": "Alle {{total, number}} auswählbaren Treffer auswählen"
+    "groupsLabel": "Spaltengruppen"
   },
   "filters": {
     "selectedOnly": "Nur ausgewählte",

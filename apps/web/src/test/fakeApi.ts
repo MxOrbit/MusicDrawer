@@ -390,17 +390,20 @@ export function createFakeApi(state: FakeApiState) {
   function review(matchingIds: readonly string[], selectedIds: readonly string[]): SelectionReview {
     const matching = new Set(matchingIds);
     const known = new Map(inventory().map((record) => [record.id, record]));
-    const existing = selectedIds.filter((id) => {
+    const selected = new Set(selectedIds);
+    const gone: string[] = [];
+    let hidden = 0;
+    for (const id of selected) {
       const record = known.get(id);
-      return record !== undefined && isListed(record);
-    });
-    const gone = selectedIds.filter((id) => !existing.includes(id));
+      if (record === undefined || !isListed(record)) gone.push(id);
+      else if (!matching.has(id)) hidden += 1;
+    }
     return {
-      total: existing.length,
-      hidden: existing.filter((id) => !matching.has(id)).length,
+      total: selected.size,
+      hidden,
       unavailable: gone.length,
       unavailable_ids: gone,
-      matching: matchingIds.length,
+      matching: matching.size,
     };
   }
 

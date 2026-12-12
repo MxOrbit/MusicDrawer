@@ -333,6 +333,8 @@
     "copied_other": "{{count}} 件のパスをコピーしました。",
     "selected_one": "{{count}} 件のファイルを選択しました。",
     "selected_other": "{{count}} 件のファイルを選択しました。",
+    "deselected_one": "{{count}} 件のファイルの選択を解除しました。",
+    "deselected_other": "{{count}} 件のファイルの選択を解除しました。",
     "failed": "ファイルを読み込めませんでした。",
     "nothingToCopy": "コピーできるファイルがありません。",
     "editTags": "タグを編集",
@@ -349,7 +351,7 @@
     "jobStarted": "{{kind}} を開始しました",
     "viewJob": "表示",
     "more": "その他",
-    "loadingMatching": "一致する {{total, number}} 件を選択中…",
+    "loadingMatching": "一致するファイルを検索中…",
     "hidden_one": "フィルターで {{count, number}} 件が非表示",
     "unavailable_one": "{{count, number}} 件が利用できません"
   },
@@ -780,7 +782,7 @@
     "currentFile": "現在のファイル",
     "thisRun": "今回の実行",
     "thisRunGroup": "今回の実行結果で絞り込む",
-    "selectLoaded": "読み込み済みのファイルを選択",
+    "selectMatching": "一致するファイルをすべて選択",
     "columnTitle": "タイトル",
     "columnArtistAlbum": "アーティスト · アルバム",
     "columnNumber": "ディスク–トラック",
@@ -800,10 +802,7 @@
     "matching_one": "{{count, number}} 件",
     "selectableMatching_one": "選択可能な一致 {{count, number}} 件",
     "selectableMatching_other": "選択可能な一致 {{count, number}} 件",
-    "groupsLabel": "列のグループ",
-    "loadedSelected_one": "読み込み済みの {{count, number}} 件を選択中",
-    "loadedSelected_other": "読み込み済みの {{count, number}} 件を選択中",
-    "selectAllSelectable": "選択可能な一致 {{total, number}} 件をすべて選択"
+    "groupsLabel": "列のグループ"
   },
   "filters": {
     "selectedOnly": "選択のみ",

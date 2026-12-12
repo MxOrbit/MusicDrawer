@@ -96,7 +96,7 @@ export function useSelectedRows(source: FileSource, ids: readonly string[], enab
 export function useSelectionReview(source: FileSource, query: ListQuery, selectedIds: readonly string[]) {
   const api = useApi();
   const [ids] = useDebouncedValue(selectedIds, REVIEW_DEBOUNCE_MS);
-  return useQuery({
+  const review = useQuery({
     queryKey: [...sourceKey(source), 'review', query, selectionKey(ids)],
     queryFn: ({ signal }) =>
       source.kind === 'library' ? api.selectLibraryFiles(query, ids, signal) : api.selectJobFiles(source.jobId, query, ids, signal),
@@ -104,6 +104,7 @@ export function useSelectionReview(source: FileSource, query: ListQuery, selecte
     placeholderData: keepPreviousData,
     retry: false,
   });
+  return { ...review, current: ids === selectedIds && !review.isPlaceholderData };
 }
 
 /** Refreshes the file lists when the library changes on the server. */

@@ -63,6 +63,7 @@ function JobResults({ job }: { job: Job }) {
   const view = jobView(job.id);
   const [state, update] = useViewState(view);
   const [duplicatesView, setDuplicatesView] = useState<'groups' | 'files'>('groups');
+  const [outcomePending, setOutcomePending] = useState(false);
   const stats = useJobStats(job, isJobActive(job));
   const outcomeCounts = useOutcomeCounts(job).data;
   const reasonCounts = useReasonCounts(job, true).data;
@@ -139,6 +140,7 @@ function JobResults({ job }: { job: Job }) {
           source={{ kind: 'job', jobId: job.id }}
           job={job}
           searchLabel={t('files.search')}
+          outcomePending={outcomePending}
           outcomeControl={(
             <OutcomeFilter
               job={job}
@@ -146,6 +148,7 @@ function JobResults({ job }: { job: Job }) {
               counts={outcomeCounts}
               reason={state.reason}
               onOutcomes={chooseOutcomes}
+              onPendingChange={setOutcomePending}
               onShowAll={() => update({ outcomes: 'all', reason: '' })}
               onReason={(reason) => update({ reason })}
             />

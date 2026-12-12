@@ -1,6 +1,6 @@
 import { Button, Checkbox } from '@mantine/core';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JobKind } from '../../api/types';
 import { FileRow } from './FileRow';
@@ -69,15 +69,13 @@ export interface FileListProps {
   kind?: JobKind;
   rows: readonly ListRow[];
   selected: ReadonlySet<string>;
-  /** Rows that can be selected, to drive the header checkbox. */
-  selectableCount: number;
-  selectedLoadedCount: number;
+  matching: MatchingCheckbox;
+  onToggleMatching: () => void;
   onToggle: (key: string, shiftKey: boolean) => void;
   /** Selects every selectable row between two rows, such as with Shift and the arrow keys. */
   onExtend: (fromKey: string, toKey: string) => void;
   /** The row the arrow keys moved to. The inspector follows it while it is open. */
   onActivate: (row: ListRow) => void;
-  onToggleLoaded: () => void;
   onView: (row: ListRow) => void;
   onCopyPath: (path: string) => void;
   /** True once the first page has loaded, which is when a saved scroll position can come back. */
@@ -90,17 +88,23 @@ export interface FileListProps {
   scroll: { initial: number; onChange: (offset: number) => void };
 }
 
+export interface MatchingCheckbox {
+  checked: boolean;
+  indeterminate: boolean;
+  disabled: boolean;
+  label: string;
+}
+
 export function FileList({
   variant,
   kind,
   rows,
   selected,
-  selectableCount,
-  selectedLoadedCount,
+  matching,
+  onToggleMatching,
   onToggle,
   onExtend,
   onActivate,
-  onToggleLoaded,
   onView,
   onCopyPath,
   ready,
@@ -111,6 +115,7 @@ export function FileList({
   scroll,
 }: FileListProps) {
   const { t } = useTranslation();
+  const selectMatchingId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   useStickyTop(frameRef);
@@ -275,8 +280,6 @@ export function FileList({
     }
   }
 
-  const allLoadedSelected = selectableCount > 0 && selectedLoadedCount === selectableCount;
-
   return (
     <div ref={frameRef} data-stale={stale || undefined} className={classes.frame}>
       <div className={classes.sticky}>
@@ -288,18 +291,20 @@ export function FileList({
         ) : null}
         <div className={rowClasses.row} data-variant={variant} data-header>
           <Checkbox
+            id={selectMatchingId}
             className={rowClasses.check}
-            checked={allLoadedSelected}
-            indeterminate={selectedLoadedCount > 0 && !allLoadedSelected}
-            disabled={selectableCount === 0}
-            onChange={onToggleLoaded}
-            aria-label={t('fileList.selectLoaded')}
+            checked={matching.checked}
+            indeterminate={matching.indeterminate}
+            disabled={matching.disabled}
+            onChange={onToggleMatching}
+            aria-label={matching.label}
           />
-          <span>{t('fileList.columnTitle')}</span>
-          <span>{t('fileList.columnArtistAlbum')}</span>
-          <span style={{ textAlign: 'end' }}>{t('fileList.columnNumber')}</span>
-          <span />
-          {variant === 'job' ? <span className={rowClasses.headerRun} aria-hidden /> : null}
+          <label htmlFor={selectMatchingId} className={rowClasses.headerSelect}>{matching.label}</label>
+          <span className={rowClasses.headerColumn}>{t('fileList.columnTitle')}</span>
+          <span className={rowClasses.headerColumn}>{t('fileList.columnArtistAlbum')}</span>
+          <span className={rowClasses.headerColumn} style={{ textAlign: 'end' }}>{t('fileList.columnNumber')}</span>
+          <span className={rowClasses.headerColumn} />
+          {variant === 'job' ? <span className={`${rowClasses.headerRun} ${rowClasses.headerColumn}`} aria-hidden /> : null}
         </div>
       </div>
       <div

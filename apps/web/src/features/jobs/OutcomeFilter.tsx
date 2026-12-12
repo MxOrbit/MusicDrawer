@@ -1,6 +1,6 @@
 import { Button, Chip, NativeSelect, Text } from '@mantine/core';
 import { useDebouncedCallback } from '@mantine/hooks';
-import { useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { processedCount, type Job, type JobOutcome, type JobOutcomeCount } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
@@ -38,13 +38,14 @@ export interface OutcomeFilterProps {
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
   onOutcomes: (outcomes: JobOutcome[]) => void;
+  onPendingChange: (pending: boolean) => void;
   /** Shows every result type of the job, also types that appear later. The reason goes too, because it would still hide rows. */
   onShowAll: () => void;
   onReason: (reason: string) => void;
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -55,6 +56,12 @@ export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onSho
   const gesture = useRef<Gesture | null>(null);
   const mouseActivation = useRef(false);
   const shown = preview?.from === outcomes ? preview.next : checked;
+  const pending = preview?.from === outcomes && !sameOutcomes(shown, checked);
+  useEffect(() => {
+    if (!pending) return;
+    onPendingChange(true);
+    return () => onPendingChange(false);
+  }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
   const reasons = job.kind === 'scan' ? [] : filterReasonsFor(job.kind);
 

@@ -333,6 +333,8 @@
     "copied_other": "경로 {{count}}개를 복사했습니다.",
     "selected_one": "파일 {{count}}개를 선택했습니다.",
     "selected_other": "파일 {{count}}개를 선택했습니다.",
+    "deselected_one": "파일 {{count}}개 선택을 해제했습니다.",
+    "deselected_other": "파일 {{count}}개 선택을 해제했습니다.",
     "failed": "파일을 불러올 수 없습니다.",
     "nothingToCopy": "경로를 복사할 파일이 없습니다.",
     "editTags": "태그 편집",
@@ -349,7 +351,7 @@
     "jobStarted": "{{kind}} 작업을 시작했습니다",
     "viewJob": "보기",
     "more": "더보기",
-    "loadingMatching": "일치하는 파일 {{total, number}}개 선택 중…",
+    "loadingMatching": "일치하는 파일을 찾는 중…",
     "hidden_one": "필터로 {{count, number}}개 숨김",
     "unavailable_one": "{{count, number}}개 사용할 수 없음"
   },
@@ -780,7 +782,7 @@
     "currentFile": "현재 파일",
     "thisRun": "이번 실행",
     "thisRunGroup": "이번 실행 결과로 필터",
-    "selectLoaded": "불러온 파일 선택",
+    "selectMatching": "일치하는 파일 모두 선택",
     "columnTitle": "제목",
     "columnArtistAlbum": "아티스트 · 앨범",
     "columnNumber": "디스크–트랙",
@@ -800,10 +802,7 @@
     "matching_one": "파일 {{count, number}}개",
     "selectableMatching_one": "선택할 수 있는 일치 파일 {{count, number}}개",
     "selectableMatching_other": "선택할 수 있는 일치 파일 {{count, number}}개",
-    "groupsLabel": "열 그룹",
-    "loadedSelected_one": "불러온 파일 {{count, number}}개 선택됨",
-    "loadedSelected_other": "불러온 파일 {{count, number}}개 선택됨",
-    "selectAllSelectable": "선택할 수 있는 일치 항목 {{total, number}}개 모두 선택"
+    "groupsLabel": "열 그룹"
   },
   "filters": {
     "selectedOnly": "선택 항목만",

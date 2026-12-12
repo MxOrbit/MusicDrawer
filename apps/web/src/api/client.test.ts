@@ -84,7 +84,7 @@ describe('file listing and selection', () => {
     expect([all.method, new URL(all.url).pathname]).toEqual(['POST', '/api/library/selection']);
     expect(await all.json()).toEqual({ directory: 'Inbox', q: 'live', artist: 'Band' });
 
-    const review = { total: 1, hidden: 1, unavailable: 1, unavailable_ids: ['file-9'], matching: 2 };
+    const review = { total: 2, hidden: 1, unavailable: 1, unavailable_ids: ['file-9'], matching: 2 };
     fetchStub.mockResolvedValue(jsonResponse({ ids: [], review }));
     expect(await api.selectJobFiles('job-1', { q: '', conditions: [], reason: 'missing_tags', outcomes: ['no_data'] }, ['file-1', 'file-9'])).toEqual({ ids: [], review });
     const reviewed = fetchStub.mock.calls[1]?.[0] as Request;

@@ -31,7 +31,7 @@ export function useSelection(view: string) {
     [current, replace],
   );
 
-  const clear = useCallback(() => replace([]), [replace]);
+  const clear = useCallback(() => store.update(view, { selected: [], selectedOnly: false }), [store, view]);
 
-  return { ids, selected, toggle, add, remove, replace, clear };
+  return { ids, selected, toggle, add, remove, clear };
 }

@@ -333,6 +333,8 @@
     "copied_other": "已複製 {{count}} 條路徑。",
     "selected_one": "已選取 {{count}} 個檔案。",
     "selected_other": "已選取 {{count}} 個檔案。",
+    "deselected_one": "已取消選取 {{count}} 個檔案。",
+    "deselected_other": "已取消選取 {{count}} 個檔案。",
     "failed": "無法載入檔案。",
     "nothingToCopy": "沒有可複製的檔案路徑。",
     "editTags": "編輯標籤",
@@ -349,7 +351,7 @@
     "jobStarted": "已開始{{kind}}",
     "viewJob": "檢視",
     "more": "更多",
-    "loadingMatching": "正在選取 {{total, number}} 個符合的檔案…",
+    "loadingMatching": "正在尋找符合的檔案…",
     "hidden_one": "{{count, number}} 個被篩選條件隱藏",
     "unavailable_one": "{{count, number}} 個已無法使用"
   },
@@ -780,7 +782,7 @@
     "currentFile": "目前檔案",
     "thisRun": "本次執行",
     "thisRunGroup": "依本次執行結果篩選",
-    "selectLoaded": "選取已載入的檔案",
+    "selectMatching": "選取所有符合的檔案",
     "columnTitle": "標題",
     "columnArtistAlbum": "演出者 · 專輯",
     "columnNumber": "碟–曲",
@@ -800,10 +802,7 @@
     "matching_one": "{{count, number}} 個檔案",
     "selectableMatching_one": "{{count, number}} 個可選取的檔案符合",
     "selectableMatching_other": "{{count, number}} 個可選取的檔案符合",
-    "groupsLabel": "欄位群組",
-    "loadedSelected_one": "已選取 {{count, number}} 個已載入的檔案",
-    "loadedSelected_other": "已選取 {{count, number}} 個已載入的檔案",
-    "selectAllSelectable": "選取全部 {{total, number}} 個可選取的符合項目"
+    "groupsLabel": "欄位群組"
   },
   "filters": {
     "selectedOnly": "僅已選取",

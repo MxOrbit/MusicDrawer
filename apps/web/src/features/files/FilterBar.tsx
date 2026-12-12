@@ -21,14 +21,20 @@ interface FilterBarProps {
   extraChips?: ReactNode;
   searchLabel: string;
   onClear: () => void;
+  onSearchPending?: (pending: boolean) => void;
 }
 
-export function FilterBar({ search, onSearch, conditions, onConditions, conditionSource, trailing, extraChips, searchLabel, onClear }: FilterBarProps) {
+export function FilterBar({ search, onSearch, conditions, onConditions, conditionSource, trailing, extraChips, searchLabel, onClear, onSearchPending }: FilterBarProps) {
   const { t } = useTranslation();
   const [input, setInput] = useState(search);
   const [debounced] = useDebouncedValue(input.trim(), SEARCH_DEBOUNCE_MS);
   const emitted = useRef(search);
   const field = useRef<HTMLInputElement>(null);
+  const pending = input.trim() !== search;
+
+  useEffect(() => {
+    onSearchPending?.(pending);
+  }, [pending, onSearchPending]);
 
   // "/" jumps to the search field, as in most list-based tools.
   useEffect(() => {

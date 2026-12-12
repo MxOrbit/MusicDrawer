@@ -333,6 +333,8 @@
     "copied_other": "已复制 {{count}} 条路径。",
     "selected_one": "已选中 {{count}} 个文件。",
     "selected_other": "已选中 {{count}} 个文件。",
+    "deselected_one": "已取消选中 {{count}} 个文件。",
+    "deselected_other": "已取消选中 {{count}} 个文件。",
     "failed": "无法加载文件。",
     "nothingToCopy": "没有可复制路径的文件。",
     "editTags": "编辑标签",
@@ -349,7 +351,7 @@
     "jobStarted": "已开始{{kind}}",
     "viewJob": "查看",
     "more": "更多",
-    "loadingMatching": "正在选择 {{total, number}} 个匹配的文件…",
+    "loadingMatching": "正在查找匹配的文件…",
     "hidden_one": "{{count, number}} 个被筛选条件隐藏",
     "unavailable_one": "{{count, number}} 个已不可用"
   },
@@ -780,7 +782,7 @@
     "currentFile": "当前文件",
     "thisRun": "本次运行",
     "thisRunGroup": "按本次运行结果筛选",
-    "selectLoaded": "选择已加载的文件",
+    "selectMatching": "选择所有匹配的文件",
     "columnTitle": "标题",
     "columnArtistAlbum": "艺术家 · 专辑",
     "columnNumber": "碟–曲",
@@ -800,10 +802,7 @@
     "matching_one": "{{count, number}} 个文件",
     "selectableMatching_one": "{{count, number}} 个可选文件匹配",
     "selectableMatching_other": "{{count, number}} 个可选文件匹配",
-    "groupsLabel": "列分组",
-    "loadedSelected_one": "已选择 {{count, number}} 个已加载的文件",
-    "loadedSelected_other": "已选择 {{count, number}} 个已加载的文件",
-    "selectAllSelectable": "选择全部 {{total, number}} 个可选匹配项"
+    "groupsLabel": "列分组"
   },
   "filters": {
     "selectedOnly": "仅已选择",

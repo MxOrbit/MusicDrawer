@@ -12,7 +12,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
@@ -22,7 +22,7 @@ import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
 import { useCopyPaths } from './copy';
-import { FileList } from './FileList';
+import { FileList, type MatchingCheckbox } from './FileList';
 import { FilterBar } from './FilterBar';
 import classes from './FileBrowser.module.css';
 import { isSelectable, isTombstone, jobListQuery, listQuery, type ListRow } from './model';
@@ -48,13 +48,14 @@ export interface FileBrowserProps {
   /** Rendered between the filter bar and the list, such as the "Tag N files missing tags" shortcut of a job. */
   summary?: ReactNode;
   searchLabel: string;
+  outcomePending?: boolean;
 }
 
 /**
  * The list both the library and a job use. It owns paging, filtering and selecting. It never opens a
  * dialog. What the user wants to see or do goes to the inspector as a request.
  */
-export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, emptyStateFirst = false, summary, searchLabel }: FileBrowserProps) {
+export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, emptyStateFirst = false, summary, searchLabel, outcomePending = false }: FileBrowserProps) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -77,25 +78,37 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const activeQuery = selectedOnly ? selectedRows : listing;
   const { rows, isError: failed, isPlaceholderData: stale } = activeQuery;
   const [selecting, setSelecting] = useState(false);
+  const [searchPending, setSearchPending] = useState(false);
+  const [confirmed, setConfirmed] = useState<{ selected: readonly string[]; scope: string; all: boolean } | null>(null);
   // One line of feedback for the latest action. A new action replaces what the previous one said.
-  const [message, setMessage] = useState('');
+  const [notice, setMessage] = useState<string | { scope: string; text: string }>('');
   const { copy, dialog: copyDialog } = useCopyPaths(setMessage);
   const controller = useRef<AbortController | null>(null);
   const lastToggled = useRef<string | null>(null);
   const jobKind: JobKind | null = job?.kind ?? null;
 
-  useEffect(() => () => controller.current?.abort(), []);
+  const abortMatching = useCallback(() => {
+    if (controller.current === null) return;
+    controller.current.abort();
+    controller.current = null;
+    setSelecting(false);
+  }, []);
 
-  const selectableRows = useMemo(() => rows.filter(isSelectable), [rows]);
-  const selectedLoadedCount = useMemo(
-    () => selectableRows.filter((row) => selection.selected.has(row.fileId ?? '')).length,
-    [selectableRows, selection.selected],
-  );
+  const scopeKey = JSON.stringify([view, source, query, selectedOnly]);
+  const message = typeof notice === 'string' ? notice : notice.scope === scopeKey ? notice.text : '';
+  useLayoutEffect(() => abortMatching, [scopeKey, selection.ids, outcomePending, searchPending, abortMatching]);
 
-  const matching = review.data?.matching ?? null;
+  useEffect(() => {
+    if (confirmed && (confirmed.selected !== selection.ids || confirmed.scope !== scopeKey || review.current)) {
+      setConfirmed(null);
+    }
+  }, [confirmed, selection.ids, scopeKey, review.current]);
+
+  const matching = review.isPlaceholderData ? null : review.data?.matching ?? null;
   const hidden = review.data?.hidden ?? 0;
   const unavailableIds = review.data?.unavailable_ids ?? [];
   const unavailable = review.data?.unavailable ?? 0;
+  const selectedMatching = review.data ? Math.max(0, review.data.total - review.data.hidden - review.data.unavailable) : 0;
   const filtersActive = state.search.trim() !== '' || state.conditions.length > 0;
   const scroll = useMemo(
     () => ({ initial: store.readScroll(view), onChange: (offset: number) => store.writeScroll(view, offset) }),
@@ -165,6 +178,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   function toggle(key: string, shiftKey: boolean) {
     const row = rows.find((candidate) => candidate.key === key);
     if (row === undefined || row.fileId === null || !isSelectable(row)) return;
+    setMessage('');
     const anchor = shiftKey ? rows.findIndex((candidate) => candidate.key === lastToggled.current) : -1;
     lastToggled.current = key;
     if (anchor !== -1) {
@@ -180,6 +194,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     const from = rows.findIndex((candidate) => candidate.key === fromKey);
     const to = rows.findIndex((candidate) => candidate.key === toKey);
     if (from === -1 || to === -1) return;
+    setMessage('');
     const [start, end] = from < to ? [from, to] : [to, from];
     selection.add(rows.slice(start, end + 1).filter(isSelectable).map((candidate) => candidate.fileId as string));
   }
@@ -196,15 +211,14 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     }
   }
 
-  function toggleLoaded() {
-    const ids = selectableRows.map((row) => row.fileId as string);
-    if (selectedLoadedCount === selectableRows.length) selection.remove(ids);
-    else selection.add(ids);
-  }
-
-  async function selectAllMatching() {
-    controller.current?.abort();
+  async function toggleMatching() {
+    if (selectedOnly && hasSelection) {
+      clearSelection();
+      return;
+    }
+    if (controller.current !== null) return;
     const own = new AbortController();
+    const before = store.read(view).selected;
     controller.current = own;
     setSelecting(true);
     setMessage('');
@@ -212,10 +226,19 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       const snapshot = source.kind === 'library'
         ? await api.selectLibraryFiles(query, undefined, own.signal)
         : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
-      if (!own.signal.aborted) {
+      if (own.signal.aborted || store.read(view).selected !== before || snapshot.ids.length === 0) return;
+      const already = before === selection.ids ? selection.selected : new Set(before);
+      const allSelected = snapshot.ids.every((id) => already.has(id));
+      if (allSelected) {
+        selection.remove(snapshot.ids);
+      } else {
         selection.add(snapshot.ids);
-        setMessage(t('selection.selected', { count: snapshot.ids.length }));
       }
+      setMessage({
+        scope: scopeKey,
+        text: t(allSelected ? 'selection.deselected' : 'selection.selected', { count: snapshot.ids.length }),
+      });
+      setConfirmed({ selected: store.read(view).selected, scope: scopeKey, all: !allSelected });
     } catch {
       if (!own.signal.aborted) setMessage(t('selection.failed'));
     } finally {
@@ -226,10 +249,9 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     }
   }
 
-  function cancelSelecting() {
-    controller.current?.abort();
-    controller.current = null;
-    setSelecting(false);
+  function clearSelection() {
+    selection.clear();
+    setMessage('');
   }
 
   /** The IDs and counts frozen for the panel that opens now. Unavailable files are left out. */
@@ -280,19 +302,33 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       icon: IconFolderPlus,
       disabled: busy,
       menu: [
-        { id: 'rename', label: t('jobKind.rename'), icon: IconArrowsShuffle, run: () => openAction('rename') },
-        { id: 'archive', label: t('jobKind.archive_tracks'), icon: IconArchive, run: () => openAction('archive_tracks') },
-        { id: 'group', label: t('jobKind.group_albums'), icon: IconFolderPlus, run: () => openAction('group_albums') },
-        { id: 'archiveAlbums', label: t('jobKind.archive_albums'), icon: IconBox, run: () => openAction('archive_albums') },
+        { id: 'rename', label: t('jobKind.rename'), icon: IconArrowsShuffle, disabled: busy, run: () => openAction('rename') },
+        { id: 'archive', label: t('jobKind.archive_tracks'), icon: IconArchive, disabled: busy, run: () => openAction('archive_tracks') },
+        { id: 'group', label: t('jobKind.group_albums'), icon: IconFolderPlus, disabled: busy, run: () => openAction('group_albums') },
+        { id: 'archiveAlbums', label: t('jobKind.archive_albums'), icon: IconBox, disabled: busy, run: () => openAction('archive_albums') },
       ],
     },
     { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => openAction('find_duplicates') },
     { id: 'copy', label: t('selection.copyPaths'), icon: IconClipboardCopy, disabled: busy, run: () => void copySelectedPaths() },
-    { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, disabled: busy, run: () => { selection.clear(); setMessage(''); update({ selectedOnly: false }); } },
+    { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, run: clearSelection },
   ];
 
   const initialLoad = activeQuery.isPending && (!selectedOnly || hasSelection);
   const emptyList = rows.length === 0 && !initialLoad && !failed && !stale;
+  const selectedView = selectedOnly && hasSelection;
+  const confirmedNow = confirmed !== null && confirmed.selected === selection.ids && confirmed.scope === scopeKey && !review.current ? confirmed : null;
+  const matchingCheckbox: MatchingCheckbox = selectedView
+    ? { checked: true, indeterminate: false, disabled: false, label: t('selection.clear') }
+    : {
+        checked: confirmedNow ? confirmedNow.all : hasSelection && matching !== null && matching > 0 && selectedMatching >= matching,
+        indeterminate: confirmedNow ? false : hasSelection && selectedMatching > 0 && (matching === null || selectedMatching < matching),
+        label: t('fileList.selectMatching'),
+        disabled: selecting
+          || searchPending
+          || outcomePending
+          || stale
+          || (review.current && matching === 0),
+      };
   const active = job !== undefined && (job.status === 'queued' || job.status === 'running' || job.status === 'waiting_for_writes');
 
   return (
@@ -307,6 +343,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           trailing={outcomeControl}
           searchLabel={searchLabel}
           onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
+          onSearchPending={setSearchPending}
           extraChips={files > 0 ? (
             <Chip checked={selectedOnly} onChange={(checked) => update({ selectedOnly: checked })} size="xs" variant="light">
               {t('filters.selectedOnly')}
@@ -320,27 +357,14 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           {selecting ? (
             <>
               <Loader size="xs" />
-              <Text size="sm" role="status">{t('selection.loadingMatching', { total: matching ?? 0 })}</Text>
-              <Button size="compact-sm" variant="subtle" onClick={cancelSelecting}>{t('selection.cancel')}</Button>
+              <Text size="sm" role="status">{t('selection.loadingMatching')}</Text>
+              <Button size="compact-sm" variant="subtle" onClick={abortMatching}>{t('selection.cancel')}</Button>
             </>
           ) : (
             <>
               <Text size="sm" c="dimmed" role="status">
                 {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
               </Text>
-              {matching !== null && matching > 0 && !selectedOnly && selection.ids.length < matching && selectedLoadedCount > 0 ? (
-                <>
-                  <Text size="sm" c="dimmed">{t('fileList.loadedSelected', { count: selectedLoadedCount })}</Text>
-                  <Button
-                    size="compact-sm"
-                    variant="subtle"
-                    styles={{ root: { height: 'auto', paddingBlock: 4 }, label: { whiteSpace: 'normal', textAlign: 'start' } }}
-                    onClick={() => void selectAllMatching()}
-                  >
-                    {t('fileList.selectAllSelectable', { total: matching })}
-                  </Button>
-                </>
-              ) : null}
               {message ? <Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text> : null}
             </>
           )}
@@ -373,12 +397,11 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             kind={job?.kind}
             rows={rows}
             selected={selection.selected}
-            selectableCount={selectableRows.length}
-            selectedLoadedCount={selectedLoadedCount}
+            matching={matchingCheckbox}
+            onToggleMatching={() => void toggleMatching()}
             onToggle={toggle}
             onExtend={extend}
             onActivate={follow}
-            onToggleLoaded={toggleLoaded}
             onView={openRow}
             onCopyPath={(path) => {
               setMessage('');

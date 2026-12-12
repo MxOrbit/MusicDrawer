@@ -337,6 +337,9 @@
     "selected_one": "Se seleccionó {{count}} archivo.",
     "selected_other": "Se seleccionaron {{count}} archivos.",
     "selected_many": "Se seleccionaron {{count}} archivos.",
+    "deselected_one": "Se deseleccionó {{count}} archivo.",
+    "deselected_other": "Se deseleccionaron {{count}} archivos.",
+    "deselected_many": "Se deseleccionaron {{count}} archivos.",
     "failed": "No se pudieron cargar los archivos.",
     "nothingToCopy": "No hay archivos cuyas rutas se puedan copiar.",
     "editTags": "Editar etiquetas",
@@ -357,7 +360,7 @@
     "jobStarted": "Tarea «{{kind}}» iniciada",
     "viewJob": "Ver",
     "more": "Más",
-    "loadingMatching": "Seleccionando {{total, number}} archivos coincidentes…"
+    "loadingMatching": "Buscando archivos coincidentes…"
   },
   "tagging": {
     "matchMode": "Modo de coincidencia",
@@ -797,7 +800,7 @@
     "currentFile": "Archivo actual",
     "thisRun": "Esta ejecución",
     "thisRunGroup": "Filtrar por resultado de esta ejecución",
-    "selectLoaded": "Seleccionar los archivos cargados",
+    "selectMatching": "Seleccionar todos los archivos coincidentes",
     "columnTitle": "Título",
     "columnArtistAlbum": "Artista · Álbum",
     "columnNumber": "Disco–pista",
@@ -819,11 +822,7 @@
     "selectableMatching_many": "{{count, number}} archivos seleccionables coinciden",
     "selectableMatching_one": "{{count, number}} archivo seleccionable coincide",
     "selectableMatching_other": "{{count, number}} archivos seleccionables coinciden",
-    "groupsLabel": "Grupos de columnas",
-    "loadedSelected_many": "{{count, number}} archivos cargados seleccionados",
-    "loadedSelected_one": "{{count, number}} archivo cargado seleccionado",
-    "loadedSelected_other": "{{count, number}} archivos cargados seleccionados",
-    "selectAllSelectable": "Seleccionar las {{total, number}} coincidencias seleccionables"
+    "groupsLabel": "Grupos de columnas"
   },
   "filters": {
     "selectedOnly": "Solo seleccionados",

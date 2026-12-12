@@ -333,6 +333,8 @@
     "copied_other": "{{count}} पाथ कॉपी किए गए।",
     "selected_one": "{{count}} फ़ाइल चुनी गई।",
     "selected_other": "{{count}} फ़ाइलें चुनी गईं।",
+    "deselected_one": "{{count}} फ़ाइल का चयन हटाया गया।",
+    "deselected_other": "{{count}} फ़ाइलों का चयन हटाया गया।",
     "failed": "फ़ाइलें लोड नहीं हो सकीं।",
     "nothingToCopy": "कॉपी करने के लिए कोई फ़ाइल नहीं है।",
     "editTags": "टैग संपादित करें",
@@ -351,7 +353,7 @@
     "jobStarted": "«{{kind}}» कार्य शुरू हुआ",
     "viewJob": "देखें",
     "more": "और",
-    "loadingMatching": "{{total, number}} मेल खाती फ़ाइलें चुनी जा रही हैं…"
+    "loadingMatching": "मेल खाती फ़ाइलें खोजी जा रही हैं…"
   },
   "tagging": {
     "matchMode": "मेल का तरीका",
@@ -780,7 +782,7 @@
     "currentFile": "वर्तमान फ़ाइल",
     "thisRun": "यह रन",
     "thisRunGroup": "इस रन के परिणाम से फ़िल्टर करें",
-    "selectLoaded": "लोड की गई फ़ाइलें चुनें",
+    "selectMatching": "मेल खाती सभी फ़ाइलें चुनें",
     "columnTitle": "शीर्षक",
     "columnArtistAlbum": "कलाकार · एल्बम",
     "columnNumber": "डिस्क–ट्रैक",
@@ -800,10 +802,7 @@
     "noResults": "इस कार्य ने किसी फ़ाइल का परिणाम दर्ज नहीं किया।",
     "selectableMatching_one": "चुनी जा सकने वाली {{count, number}} फ़ाइल मेल खाती है",
     "selectableMatching_other": "चुनी जा सकने वाली {{count, number}} फ़ाइलें मेल खाती हैं",
-    "groupsLabel": "कॉलम समूह",
-    "loadedSelected_one": "लोड की गई {{count, number}} फ़ाइल चुनी गई",
-    "loadedSelected_other": "लोड की गई {{count, number}} फ़ाइलें चुनी गईं",
-    "selectAllSelectable": "चुने जा सकने वाले सभी {{total, number}} मेल चुनें"
+    "groupsLabel": "कॉलम समूह"
   },
   "filters": {
     "selectedOnly": "केवल चुनी हुई",

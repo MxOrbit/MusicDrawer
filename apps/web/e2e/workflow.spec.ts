@@ -36,15 +36,31 @@ test('renames from existing tags and selects exactly the missing-tag files acros
   await showOnlyOutcome(page, text('reasons.missing_tags'));
   await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
 
-  await rowCheckbox(page, 'untagged-0000.wav').check();
-  await page.getByRole('button', { name: text('fileList.selectAllSelectable', { total: EXPECTED_RENAME.missingTags }) }).click();
+  const allMatches = fileBrowser(page).getByRole('checkbox', { name: text('fileList.selectMatching'), exact: true });
+  const listRequests: string[] = [];
+  page.on('request', (query) => {
+    const url = new URL(query.url());
+    if (url.pathname === `/api/jobs/${renameId}/items` && Number(url.searchParams.get('offset')) > 0) {
+      listRequests.push(url.search);
+    }
+  });
+  await allMatches.click();
   await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
+  await expect(allMatches).toBeChecked();
+  expect(listRequests).toEqual([]);
+  expect(await fileBrowser(page).getByRole('listitem').count()).toBeLessThan(EXPECTED_RENAME.missingTags);
 
   const expected = (await allItems(request, renameId, { reason: 'missing_tags' })).map((item) => item.actual_path).sort();
   expect(expected).toHaveLength(EXPECTED_RENAME.missingTags);
   expect(new Set(expected).size).toBe(EXPECTED_RENAME.missingTags);
   await runSelectionAction(page, text('selection.copyPaths'));
   await expect.poll(async () => (await copiedPaths(page)).sort()).toEqual(expected);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await allMatches.click();
+  await expect(selectionBar(page)).toBeHidden();
+  await allMatches.click();
+  await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
 });
 
 test('restores the library selection and job outcome filter when switching views', async ({ page }) => {

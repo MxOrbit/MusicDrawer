@@ -337,6 +337,9 @@
     "selected_one": "{{count}} fichier sélectionné.",
     "selected_other": "{{count}} fichiers sélectionnés.",
     "selected_many": "{{count}} fichiers sélectionnés.",
+    "deselected_one": "{{count}} fichier désélectionné.",
+    "deselected_other": "{{count}} fichiers désélectionnés.",
+    "deselected_many": "{{count}} fichiers désélectionnés.",
     "failed": "Impossible de charger les fichiers.",
     "nothingToCopy": "Aucun fichier à copier.",
     "editTags": "Modifier les tags",
@@ -357,7 +360,7 @@
     "jobStarted": "Tâche « {{kind}} » lancée",
     "viewJob": "Afficher",
     "more": "Plus",
-    "loadingMatching": "Sélection de {{total, number}} fichiers correspondants…"
+    "loadingMatching": "Recherche des fichiers correspondants…"
   },
   "tagging": {
     "matchMode": "Mode de recherche",
@@ -797,7 +800,7 @@
     "currentFile": "Fichier actuel",
     "thisRun": "Cette exécution",
     "thisRunGroup": "Filtrer par résultat de cette exécution",
-    "selectLoaded": "Sélectionner les fichiers chargés",
+    "selectMatching": "Sélectionner tous les fichiers correspondants",
     "columnTitle": "Titre",
     "columnArtistAlbum": "Artiste · Album",
     "columnNumber": "Disque–piste",
@@ -819,11 +822,7 @@
     "selectableMatching_many": "{{count, number}} fichiers sélectionnables correspondent",
     "selectableMatching_one": "{{count, number}} fichier sélectionnable correspond",
     "selectableMatching_other": "{{count, number}} fichiers sélectionnables correspondent",
-    "groupsLabel": "Groupes de colonnes",
-    "loadedSelected_many": "{{count, number}} fichiers chargés sélectionnés",
-    "loadedSelected_one": "{{count, number}} fichier chargé sélectionné",
-    "loadedSelected_other": "{{count, number}} fichiers chargés sélectionnés",
-    "selectAllSelectable": "Sélectionner les {{total, number}} correspondances sélectionnables"
+    "groupsLabel": "Groupes de colonnes"
   },
   "filters": {
     "selectedOnly": "Sélection uniquement",

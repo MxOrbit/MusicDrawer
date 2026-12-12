@@ -65,6 +65,11 @@
   padding-top: 2px;
 }
 
+.headerSelect {
+  display: none;
+  cursor: pointer;
+}
+
 .main {
   display: flex;
   flex-direction: column;
@@ -252,7 +257,15 @@ button.name:focus-visible {
 
 @container main (max-width: 40rem) {
   .row[data-header] {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+
+  .row[data-header] > .headerColumn {
     display: none;
+  }
+
+  .row[data-header] > .headerSelect {
+    display: block;
   }
 
   .row,

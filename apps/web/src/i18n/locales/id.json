@@ -333,6 +333,8 @@
     "copied_other": "{{count}} jalur disalin.",
     "selected_one": "{{count}} file dipilih.",
     "selected_other": "{{count}} file dipilih.",
+    "deselected_one": "{{count}} file batal dipilih.",
+    "deselected_other": "{{count}} file batal dipilih.",
     "failed": "File tidak dapat dimuat.",
     "nothingToCopy": "Tidak ada file untuk disalin.",
     "editTags": "Edit tag",
@@ -349,7 +351,7 @@
     "jobStarted": "Tugas {{kind}} dimulai",
     "viewJob": "Lihat",
     "more": "Lainnya",
-    "loadingMatching": "Memilih {{total, number}} file yang cocok…",
+    "loadingMatching": "Mencari file yang cocok…",
     "hidden_one": "{{count, number}} disembunyikan filter",
     "unavailable_one": "{{count, number}} tidak tersedia lagi"
   },
@@ -780,7 +782,7 @@
     "currentFile": "File saat ini",
     "thisRun": "Proses ini",
     "thisRunGroup": "Filter menurut hasil proses ini",
-    "selectLoaded": "Pilih file yang dimuat",
+    "selectMatching": "Pilih semua file yang cocok",
     "columnTitle": "Judul",
     "columnArtistAlbum": "Artis · Album",
     "columnNumber": "Disk–trek",
@@ -800,10 +802,7 @@
     "matching_one": "{{count, number}} file",
     "selectableMatching_one": "{{count, number}} file yang dapat dipilih cocok",
     "selectableMatching_other": "{{count, number}} file yang dapat dipilih cocok",
-    "groupsLabel": "Grup kolom",
-    "loadedSelected_one": "{{count, number}} file dimuat terpilih",
-    "loadedSelected_other": "{{count, number}} file dimuat terpilih",
-    "selectAllSelectable": "Pilih semua {{total, number}} kecocokan yang dapat dipilih"
+    "groupsLabel": "Grup kolom"
   },
   "filters": {
     "selectedOnly": "Hanya terpilih",
