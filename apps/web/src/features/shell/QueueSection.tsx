@@ -43,33 +43,33 @@ function QueueRow({ job, selected, fresh, onNavigate }: { job: Job; selected: bo
   const relative = batch ? format.relativeTime(batch.last_event_at, now) : '';
   const folderName = job.directory === '' ? t('directoryPicker.root') : (job.directory.split('/').pop() ?? job.directory);
   const cancelling = cancel.pending || cancel.requested;
+  const cancellable = active && !cancelling;
+  const cancelLabel = t('queue.cancelJob', { kind: t(`jobKind.${job.kind}`) });
   const line = cancelling ? t('queue.cancelling') : stateText(job, t, relative);
 
   return (
-    <li className={classes.queueRow} data-active={active || undefined} data-selected={selected || undefined} data-new={fresh || undefined}>
+    <li className={classes.queueRow} data-cancellable={cancellable || undefined} data-line={line ? true : undefined} data-selected={selected || undefined} data-new={fresh || undefined}>
       <Link className={classes.queueLink} to={`/jobs/${encodeURIComponent(job.id)}`} aria-current={selected ? 'page' : undefined} onClick={onNavigate}>
         <span className={classes.queueTop}>
           <span className={classes.dot} data-status={job.status} aria-hidden />
           <span className={classes.name}>{t(`jobKind.${job.kind}`)}</span>
           <span className={classes.queueStatus}>{t(`jobStatus.${job.status}`)}</span>
         </span>
-        <span className={classes.queueMeta}>
-          <TriggerIcon job={job} />
-          <span className={classes.folder} title={job.directory === '' ? undefined : `/${job.directory}`}>{folderName}</span>
-          {job.status === 'completed' || job.status === 'failed' ? <span>{t('queue.processed', { count: processedCount(job) })}</span> : null}
+        <span className={classes.queueFooter}>
+          <span className={classes.queueMeta}>
+            <TriggerIcon job={job} />
+            <span className={classes.folder} title={job.directory === '' ? undefined : `/${job.directory}`}>{folderName}</span>
+            {job.status === 'completed' || job.status === 'failed' ? <span>{t('queue.processed', { count: processedCount(job) })}</span> : null}
+          </span>
+          {job.status === 'running' ? <progress className={classes.progress} aria-label={t('detail.processing')} /> : null}
         </span>
-        {job.status === 'running' ? <progress className={classes.progress} aria-label={t('detail.processing')} /> : null}
       </Link>
-      {active && !cancelling ? (
-        <ActionIcon
-          className={classes.rowCancel}
-          variant="subtle"
-          color="red"
-          aria-label={t('queue.cancelJob', { kind: t(`jobKind.${job.kind}`) })}
-          onClick={() => cancel.mutate()}
-        >
-          <IconX size={14} aria-hidden />
-        </ActionIcon>
+      {cancellable ? (
+        <Tooltip label={cancelLabel} withArrow events={{ hover: true, focus: true, touch: false }}>
+          <ActionIcon className={classes.rowCancel} variant="subtle" color="red" aria-label={cancelLabel} onClick={() => cancel.mutate()}>
+            <IconX size={14} aria-hidden />
+          </ActionIcon>
+        </Tooltip>
       ) : null}
       {line ? <div className={classes.stateLine} role="status">{line}</div> : null}
     </li>
