@@ -82,12 +82,12 @@ describe('archive albums', () => {
     expect(created).toEqual([]);
 
     await chooseDestination(user, null, 'Shelf');
-    await user.click(screen.getByRole('radio', { name: 'Album only' }));
+    await user.click(screen.getByRole('radio', { name: 'Album (Release date)' }));
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
 
     await waitFor(() =>
       expect(created).toEqual([
-        { kind: 'archive_albums', directory: '', archive_albums: { destination: 'Shelf', directory_template: '{album}' } },
+        { kind: 'archive_albums', directory: '', archive_albums: { destination: 'Shelf', directory_template: '{album} ({date})' } },
       ]),
     );
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());

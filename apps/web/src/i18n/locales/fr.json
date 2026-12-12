@@ -459,13 +459,13 @@
     "layouts": {
       "artist_album": "Artiste de l’album / Album",
       "artist_album_date": "Artiste de l’album / Album (date)",
-      "album": "Album uniquement",
+      "album": "Album uniquement (date de sortie)",
       "custom": "Personnalisé"
     },
     "layoutDescriptions": {
       "artist_album": "Un dossier par artiste de l’album, avec un sous-dossier par album.",
       "artist_album_date": "Un dossier par artiste de l’album. Le nom de chaque sous-dossier d’album comprend la date de sortie.",
-      "album": "Chaque dossier d’album va directement dans le dossier de destination.",
+      "album": "Chaque dossier d’album va directement dans le dossier de destination, avec la date de sortie dans son nom.",
       "custom": "Composez le chemin du dossier avec les tags d’album {album_artist}, {album} et {date}."
     },
     "folderTemplate": "Modèle de chemin du dossier d’album",

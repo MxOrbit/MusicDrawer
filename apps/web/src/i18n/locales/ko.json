@@ -451,13 +451,13 @@
     "layouts": {
       "artist_album": "앨범 아티스트 / 앨범",
       "artist_album_date": "앨범 아티스트 / 앨범 (날짜)",
-      "album": "앨범만",
+      "album": "앨범만(발매일)",
       "custom": "사용자 지정"
     },
     "layoutDescriptions": {
       "artist_album": "앨범 아티스트별 폴더를 만들고 그 안에 앨범별 폴더를 둡니다.",
       "artist_album_date": "앨범 아티스트별로 나누고 앨범 폴더 이름에 발매일을 추가합니다.",
-      "album": "모든 앨범 폴더를 대상 폴더 바로 아래에 둡니다.",
+      "album": "모든 앨범 폴더를 대상 폴더 바로 아래에 두고, 폴더 이름에 발매일을 붙입니다.",
       "custom": "앨범 태그 {album_artist}, {album}, {date}로 폴더 경로를 구성합니다."
     },
     "folderTemplate": "앨범 폴더 템플릿",

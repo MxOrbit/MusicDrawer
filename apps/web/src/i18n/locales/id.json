@@ -451,13 +451,13 @@
     "layouts": {
       "artist_album": "Artis album / Album",
       "artist_album_date": "Artis album / Album (Tanggal)",
-      "album": "Album saja",
+      "album": "Album saja (tanggal rilis)",
       "custom": "Kustom"
     },
     "layoutDescriptions": {
       "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap albumnya.",
       "artist_album_date": "Sama seperti opsi pertama, dengan tanggal rilis pada nama folder album.",
-      "album": "Setiap folder album langsung masuk ke folder tujuan.",
+      "album": "Setiap folder album langsung masuk ke folder tujuan, dengan tanggal rilis pada nama folder.",
       "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
     },
     "folderTemplate": "Templat folder album",

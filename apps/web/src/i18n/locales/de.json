@@ -451,13 +451,13 @@
     "layouts": {
       "artist_album": "Albuminterpret / Album",
       "artist_album_date": "Albuminterpret / Album (Datum)",
-      "album": "Nur Album",
+      "album": "Nur Album (Erscheinungsdatum)",
       "custom": "Benutzerdefiniert"
     },
     "layoutDescriptions": {
       "artist_album": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album.",
       "artist_album_date": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album mit Veröffentlichungsdatum.",
-      "album": "Jeder Albumordner kommt direkt in den Zielordner.",
+      "album": "Jeder Albumordner kommt direkt in den Zielordner, mit dem Erscheinungsdatum im Ordnernamen.",
       "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
     },
     "folderTemplate": "Vorlage für Albumordner",

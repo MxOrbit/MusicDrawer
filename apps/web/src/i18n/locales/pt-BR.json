@@ -459,13 +459,13 @@
     "layouts": {
       "artist_album": "Artista do álbum / Álbum",
       "artist_album_date": "Artista do álbum / Álbum (data)",
-      "album": "Só o álbum",
+      "album": "Só o álbum (data de lançamento)",
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
       "artist_album": "Uma pasta por artista do álbum, com uma subpasta para cada álbum.",
       "artist_album_date": "Uma pasta por artista do álbum, com o nome e a data de lançamento na pasta de cada álbum.",
-      "album": "Cada pasta de álbum vai direto para o destino.",
+      "album": "Cada pasta de álbum vai direto para o destino, com a data de lançamento no nome.",
       "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
     },
     "folderTemplate": "Modelo de pasta do álbum",

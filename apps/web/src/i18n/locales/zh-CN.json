@@ -451,13 +451,13 @@
     "layouts": {
       "artist_album": "专辑艺人 / 专辑",
       "artist_album_date": "专辑艺人 / 专辑（发行日期）",
-      "album": "仅专辑名",
+      "album": "仅专辑（发行日期）",
       "custom": "自定义"
     },
     "layoutDescriptions": {
       "artist_album": "每位专辑艺人各有一个文件夹，其下每张专辑各有一个文件夹。",
       "artist_album_date": "按专辑艺人分文件夹，并在专辑文件夹名称中加上发行日期。",
-      "album": "所有专辑文件夹直接归入目标文件夹。",
+      "album": "所有专辑文件夹直接归入目标文件夹，文件夹名称中加上发行日期。",
       "custom": "根据专辑标签 {album_artist}、{album} 和 {date} 生成文件夹路径。"
     },
     "folderTemplate": "专辑文件夹模板",

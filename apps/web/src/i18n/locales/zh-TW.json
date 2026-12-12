@@ -451,13 +451,13 @@
     "layouts": {
       "artist_album": "專輯演出者 / 專輯",
       "artist_album_date": "專輯演出者 / 專輯（日期）",
-      "album": "僅專輯名稱",
+      "album": "僅專輯（發行日期）",
       "custom": "自訂"
     },
     "layoutDescriptions": {
       "artist_album": "先按專輯演出者分資料夾，再為每張專輯建立子資料夾。",
       "artist_album_date": "按專輯演出者分資料夾，並在專輯資料夾名稱加上發行日期。",
-      "album": "每個專輯資料夾都直接移入目的地。",
+      "album": "所有專輯資料夾直接放入目標資料夾，資料夾名稱會加上發行日期。",
       "custom": "使用專輯標籤 {album_artist}、{album} 和 {date} 組成資料夾路徑。"
     },
     "folderTemplate": "專輯資料夾範本",

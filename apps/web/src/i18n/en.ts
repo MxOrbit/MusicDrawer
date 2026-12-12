@@ -457,13 +457,13 @@ export const en = {
     layouts: {
       artist_album: 'Album artist / Album',
       artist_album_date: 'Album artist / Album (Date)',
-      album: 'Album only',
+      album: 'Album (Release date)',
       custom: 'Custom',
     },
     layoutDescriptions: {
       artist_album: 'One folder per album artist, with one folder per album inside it.',
       artist_album_date: 'Like the first, with the release date added to the album folder.',
-      album: 'Every album folder goes directly into the destination.',
+      album: 'Every album folder goes directly into the destination, with the release date in its name.',
       custom: 'Build the folder path from the album tags {album_artist}, {album} and {date}.',
     },
     folderTemplate: 'Album folder template',

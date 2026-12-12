@@ -459,13 +459,13 @@
     "layouts": {
       "artist_album": "Artista del álbum / Álbum",
       "artist_album_date": "Artista del álbum / Álbum (Fecha)",
-      "album": "Solo álbum",
+      "album": "Solo álbum (fecha de lanzamiento)",
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
       "artist_album": "Una carpeta por artista del álbum, con una subcarpeta por álbum.",
       "artist_album_date": "Una carpeta por artista del álbum, con una subcarpeta por álbum que incluye la fecha de edición.",
-      "album": "Cada carpeta de álbum va directamente al destino.",
+      "album": "Cada carpeta de álbum va directamente al destino, con la fecha de lanzamiento en el nombre.",
       "custom": "Crea la ruta de la carpeta a partir de las etiquetas de álbum {album_artist}, {album} y {date}."
     },
     "folderTemplate": "Plantilla de carpeta de álbum",

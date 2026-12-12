@@ -44,6 +44,7 @@ test('archives a complete two-disc album whole and leaves a folder with mixed re
 });
 
 test('moves an album whose files are all selected and skips an album selected only in part', async ({ page, request }) => {
+  const completeFolder = `${complete.album} (2020)`;
   await scanFolder(request, picks);
   await openLibrary(page, picks);
   const panel = await startSelectionAction(
@@ -54,7 +55,7 @@ test('moves an album whose files are all selected and skips an album selected on
   );
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 3 }), { exact: true })).toBeVisible();
   await chooseDestination(panel, page, picksDestination);
-  await panel.getByRole('radio', { name: 'Album only' }).check();
+  await panel.getByRole('radio', { name: text('archiveAlbums.layouts.album') }).check();
   const before = await knownJobIds(request);
   await submitAction(panel, 'archive_albums');
   const jobId = await newJobSince(request, before, 'archive_albums');
@@ -69,9 +70,9 @@ test('moves an album whose files are all selected and skips an album selected on
   await expect(filtered.first()).toContainText(partial.files[0]);
 
   const archived = await readFolder(request, picksDestination);
-  expect([...archived.keys()].sort()).toEqual(complete.files.map((file) => `${picksDestination}/${complete.album}/${file}`));
-  expect(archived.get(`${picksDestination}/${complete.album}/pair-1.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
-  expect(fileText(`${picksDestination}/${complete.album}/${companions[0]}`)).toBe(`cover of ${complete.album}`);
+  expect([...archived.keys()].sort()).toEqual(complete.files.map((file) => `${picksDestination}/${completeFolder}/${file}`));
+  expect(archived.get(`${picksDestination}/${completeFolder}/pair-1.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
+  expect(fileText(`${picksDestination}/${completeFolder}/${companions[0]}`)).toBe(`cover of ${complete.album}`);
   expect(pathExists(`${picks}/${complete.album}`)).toBe(false);
 
   const untouched = await readFolder(request, `${picks}/${partial.album}`);

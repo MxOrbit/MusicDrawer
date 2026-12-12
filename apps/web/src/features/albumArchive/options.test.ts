@@ -23,7 +23,7 @@ describe('archive albums options', () => {
   it('defaults to the server template and names one for every preset', () => {
     expect(albumFolderTemplate(DEFAULT_ARCHIVE_ALBUMS_FORM)).toBe(DEFAULT_ALBUM_FOLDER_TEMPLATE);
     expect(DEFAULT_ALBUM_FOLDER_TEMPLATE).toBe('{album_artist}/{album}');
-    expect(albumFolderTemplate({ ...chosen, preset: 'album' })).toBe('{album}');
+    expect(albumFolderTemplate({ ...chosen, preset: 'album' })).toBe('{album} ({date})');
     expect(albumFolderTemplate({ ...chosen, preset: 'artist_album_date' })).toBe('{album_artist}/{album} ({date})');
     expect(albumFolderTemplate({ ...chosen, preset: 'custom', customTemplate: '{date}/{album}' })).toBe('{date}/{album}');
   });
@@ -50,13 +50,18 @@ describe('archive albums options', () => {
     expect(toArchiveAlbumsOptions(chosen)).toEqual({ destination: 'Shelf', directory_template: '{album_artist}/{album}' });
     expect(toArchiveAlbumsOptions({ ...chosen, destination: '', preset: 'album' })).toEqual({
       destination: '',
-      directory_template: '{album}',
+      directory_template: '{album} ({date})',
     });
   });
 
   it('rebuilds a form from saved options, recognizing presets and keeping other templates as custom', () => {
     expect(toArchiveAlbumsForm({ destination: 'Shelf' } as ArchiveAlbumsOptions)).toMatchObject({ destination: 'Shelf', preset: 'artist_album' });
-    expect(toArchiveAlbumsForm({ destination: 'Shelf', directory_template: '{album}' })).toMatchObject({ preset: 'album' });
+    expect(toArchiveAlbumsForm({ destination: 'Shelf', directory_template: '{album} ({date})' })).toMatchObject({ preset: 'album' });
+    expect(toArchiveAlbumsForm({ destination: 'Shelf', directory_template: '{album}' })).toEqual({
+      destination: 'Shelf',
+      preset: 'custom',
+      customTemplate: '{album}',
+    });
     expect(toArchiveAlbumsForm({ destination: '', directory_template: '{date}/{album}' })).toEqual({
       destination: '',
       preset: 'custom',
@@ -69,7 +74,7 @@ describe('archive albums options', () => {
     expect(sampleAlbumPath({ ...DEFAULT_ARCHIVE_ALBUMS_FORM, preset: 'artist_album_date' }, '[destination]')).toBe(
       '/[destination]/Example Artist/Example Album (2020)',
     );
-    expect(sampleAlbumPath({ ...chosen, destination: '', preset: 'album' }, '[destination]')).toBe('/Example Album');
+    expect(sampleAlbumPath({ ...chosen, destination: '', preset: 'album' }, '[destination]')).toBe('/Example Album (2020)');
   });
 
   it('falls back to defaults for unreadable stored values', () => {

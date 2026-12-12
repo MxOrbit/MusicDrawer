@@ -459,13 +459,13 @@
     "layouts": {
       "artist_album": "Artista dell’album / Album",
       "artist_album_date": "Artista dell’album / Album (Data)",
-      "album": "Solo album",
+      "album": "Solo album (data di uscita)",
       "custom": "Personalizzato"
     },
     "layoutDescriptions": {
       "artist_album": "Una cartella per artista dell’album, con una sottocartella per ogni album.",
       "artist_album_date": "Una cartella per artista dell’album, con una sottocartella per ogni album che include la data di pubblicazione nel nome.",
-      "album": "Le cartelle degli album vanno direttamente nella destinazione.",
+      "album": "Le cartelle degli album vanno direttamente nella destinazione, con la data di uscita nel nome.",
       "custom": "Componi il percorso delle cartelle con i tag dell’album {album_artist}, {album} e {date}."
     },
     "folderTemplate": "Modello per le cartelle degli album",

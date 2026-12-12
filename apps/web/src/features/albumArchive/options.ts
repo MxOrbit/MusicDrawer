@@ -12,7 +12,7 @@ export type AlbumFolderPreset = (typeof ALBUM_FOLDER_PRESETS)[number];
 const PRESET_TEMPLATES: Record<Exclude<AlbumFolderPreset, 'custom'>, string> = {
   artist_album: '{album_artist}/{album}',
   artist_album_date: '{album_artist}/{album} ({date})',
-  album: '{album}',
+  album: '{album} ({date})',
 };
 
 /** The server applies this album folder template when a request omits one. */

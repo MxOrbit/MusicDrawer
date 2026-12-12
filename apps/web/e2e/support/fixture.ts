@@ -130,6 +130,7 @@ export interface WavTags {
   albumArtist?: string;
   track?: number;
   disc?: number;
+  year?: string;
 }
 
 function id3Chunk(tags: WavTags): Buffer {
@@ -140,6 +141,7 @@ function id3Chunk(tags: WavTags): Buffer {
     ...(tags.albumArtist === undefined ? [] : [id3TextFrame('TPE2', tags.albumArtist)]),
     ...(tags.track === undefined ? [] : [id3TextFrame('TRCK', String(tags.track))]),
     ...(tags.disc === undefined ? [] : [id3TextFrame('TPOS', String(tags.disc))]),
+    ...(tags.year === undefined ? [] : [id3TextFrame('TYER', tags.year)]),
   ]);
   const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0]), syncsafe(frames.length), frames]);
   const padded = tag.length % 2 === 0 ? tag : Buffer.concat([tag, Buffer.from([0])]);
@@ -277,7 +279,7 @@ function writeAlbumArchiveFixture(musicRoot: string): void {
     album.files.forEach((file, index) => {
       writeFileSync(
         join(folder, file),
-        wavFile({ artist: album.artist, albumArtist: album.artist, album: album.album, title: file.slice(0, -4), track: index + 1 }),
+        wavFile({ artist: album.artist, albumArtist: album.artist, album: album.album, title: file.slice(0, -4), track: index + 1, year: '2020' }),
       );
     });
     writeFileSync(join(folder, companions[0]), `cover of ${album.album}`);
