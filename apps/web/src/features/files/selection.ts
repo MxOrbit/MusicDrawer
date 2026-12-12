@@ -33,5 +33,5 @@ export function useSelection(view: string) {
 
   const clear = useCallback(() => store.update(view, { selected: [], selectedOnly: false }), [store, view]);
 
-  return { ids, selected, toggle, add, remove, clear };
+  return { ids, selected, toggle, add, remove, replace, clear };
 }

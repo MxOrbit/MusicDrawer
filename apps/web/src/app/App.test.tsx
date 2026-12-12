@@ -6,7 +6,7 @@ import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions } from '../features/tagging/options';
-import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState } from '../test/fakeApi';
+import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
 
@@ -62,6 +62,9 @@ function inspector() {
 }
 
 const library = (count: number) => Array.from({ length: count }, (_, index) => makeFile(index + 1));
+
+/** The requests that ask the server for every matching ID. A request that carries the selected IDs is a count review. */
+const fullSelectionRequests = (requests: readonly SelectionRequest[]) => requests.filter(({ selectedIds }) => selectedIds === undefined);
 
 describe('library', () => {
   beforeEach(() => window.localStorage.clear());
@@ -459,12 +462,19 @@ describe('selection', () => {
     await waitFor(() => expect(all).toBePartiallyChecked());
     await user.click(all);
     expect(await screen.findByText('650 files selected')).toBeInTheDocument();
-    expect(selectionRequests.filter((request) => request.selectedIds === undefined)).toHaveLength(1);
+    expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
 
     await pillAction(user, 'Copy paths');
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0]?.[0].split('\n')).toEqual(files.map((file) => file.path));
     expect(lookupRequests.flat()).toHaveLength(650);
+
+    await waitFor(() => expect(selectionRequests.some(({ selectedIds }) => selectedIds?.length === 650)).toBe(true));
+    await waitFor(() => expect(all).toBeChecked());
+    await user.click(all);
+    expect(store.read('console').selected).toEqual([]);
+    expect(all).not.toBeChecked();
+    expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
   }, 20_000);
 
   it('submits every selectable failure even when the first page contains only unavailable results', async ({ onTestFinished }) => {
@@ -500,7 +510,7 @@ describe('selection', () => {
     const user = userEvent.setup();
     const store = new ViewStore(null);
     store.update('console', { search: 'track-000', selected: ['file-10', 'file-11', 'gone', 'file-1'] });
-    renderApp('/', { files: library(11) }, store);
+    const { selectionRequests } = renderApp('/', { files: library(11) }, store);
     const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
     await waitFor(() => expect(all).toBePartiallyChecked());
     await user.click(all);
@@ -510,6 +520,52 @@ describe('selection', () => {
     await waitFor(() => expect(store.read('console').selected).toEqual(['file-10', 'file-11', 'gone']));
     await waitFor(() => expect(all).not.toBeChecked());
     expect(all).not.toBePartiallyChecked();
+    expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
+  });
+
+  it('keeps the hidden and unavailable files when a filter is applied after selecting everything', async () => {
+    const user = userEvent.setup();
+    const store = new ViewStore(null);
+    store.update('console', { selected: ['gone'] });
+    renderApp('/', { files: library(11) }, store);
+    const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
+    await screen.findByText('11 files');
+    await waitFor(() => expect(all).toBeEnabled());
+    await user.click(all);
+    await waitFor(() => expect(store.read('console').selected).toHaveLength(12));
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'track-001');
+    expect(await screen.findByRole('button', { name: '9 hidden by filters' })).toBeInTheDocument();
+    await waitFor(() => expect(all).toBeEnabled());
+    await waitFor(() => expect(all).toBeChecked());
+    await user.click(all);
+
+    await waitFor(() =>
+      expect(store.read('console').selected).toEqual(['gone', ...Array.from({ length: 9 }, (_, index) => `file-${index + 1}`)]),
+    );
+    await waitFor(() => expect(all).not.toBeChecked());
+  });
+
+  it('clears a selected job list in the browser without asking for its IDs again', async () => {
+    const user = userEvent.setup();
+    const failure = { status: 'failed' as const, reason: 'tag_failed', missing: [] };
+    const rows = Array.from({ length: 150 }, (_, index) => makeJobFile(index + 1, {}, failure));
+    const { selectionRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', failed: rows.length })],
+      items: { 'job-1': rows },
+    });
+    const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
+    await waitFor(() => expect(all).toBeEnabled());
+    await user.click(all);
+    expect(await screen.findByText('150 files selected')).toBeInTheDocument();
+    await waitFor(() => expect(selectionRequests.some(({ selectedIds }) => selectedIds?.length === 150)).toBe(true));
+    await waitFor(() => expect(all).toBeChecked());
+    expect(fullSelectionRequests(selectionRequests)).toMatchObject([{ jobId: 'job-1' }]);
+
+    await user.click(all);
+    expect(screen.queryByRole('region', { name: 'Actions for selected files' })).not.toBeInTheDocument();
+    expect(all).not.toBeChecked();
+    expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
   });
 
   it('discards a late selection response when the search changes', async () => {
@@ -537,7 +593,7 @@ describe('selection', () => {
 
   it('allows selecting and clearing all matches while the count for a single click is pending', async () => {
     const user = userEvent.setup();
-    const { api, store } = renderApp('/', { files: library(3) });
+    const { api, store, selectionRequests } = renderApp('/', { files: library(3) });
     const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
     await screen.findByText('3 files');
     const select = api.selectLibraryFiles;
@@ -553,8 +609,18 @@ describe('selection', () => {
       await user.click(all);
       await waitFor(() => expect(all).toBeChecked());
       expect(store.read('console').selected).toEqual(['file-1', 'file-2', 'file-3']);
+      expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
       await user.click(all);
-      await waitFor(() => expect(store.read('console').selected).toEqual([]));
+      expect(store.read('console').selected).toEqual([]);
+      expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
+
+      await user.click(all);
+      await waitFor(() => expect(all).toBeChecked());
+      await user.click(screen.getByRole('checkbox', { name: 'Select track-0002.flac' }));
+      expect([...store.read('console').selected].sort()).toEqual(['file-1', 'file-3']);
+      await user.click(all);
+      await waitFor(() => expect([...store.read('console').selected].sort()).toEqual(['file-1', 'file-2', 'file-3']));
+      expect(fullSelectionRequests(selectionRequests)).toHaveLength(3);
     } finally {
       release();
     }

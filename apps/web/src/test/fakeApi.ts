@@ -392,15 +392,18 @@ export function createFakeApi(state: FakeApiState) {
     const known = new Map(inventory().map((record) => [record.id, record]));
     const selected = new Set(selectedIds);
     const gone: string[] = [];
-    let hidden = 0;
+    const hidden: string[] = [];
     for (const id of selected) {
       const record = known.get(id);
       if (record === undefined || !isListed(record)) gone.push(id);
-      else if (!matching.has(id)) hidden += 1;
+      else if (!matching.has(id)) hidden.push(id);
     }
     return {
       total: selected.size,
-      hidden,
+      hidden: hidden.length,
+      ...(matching.size > 0 && selected.size - hidden.length - gone.length === matching.size
+        ? { hidden_ids: hidden }
+        : {}),
       unavailable: gone.length,
       unavailable_ids: gone,
       matching: matching.size,

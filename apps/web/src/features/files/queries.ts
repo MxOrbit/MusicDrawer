@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@t
 import { useDebouncedValue } from '@mantine/hooks';
 import { useEffect, useMemo } from 'react';
 import { useApi } from '../../api/ApiProvider';
+import type { SelectionResult } from '../../api/client';
 import type { ListQuery } from '../../api/query';
 import { consoleRow, jobRow, type ListRow } from './model';
 
@@ -95,16 +96,37 @@ export function useSelectedRows(source: FileSource, ids: readonly string[], enab
  */
 export function useSelectionReview(source: FileSource, query: ListQuery, selectedIds: readonly string[]) {
   const api = useApi();
+  const client = useQueryClient();
   const [ids] = useDebouncedValue(selectedIds, REVIEW_DEBOUNCE_MS);
+  const reviewKey = (selection: readonly string[]) => [...sourceKey(source), 'review', query, selectionKey(selection)];
   const review = useQuery({
-    queryKey: [...sourceKey(source), 'review', query, selectionKey(ids)],
+    queryKey: reviewKey(ids),
     queryFn: ({ signal }) =>
       source.kind === 'library' ? api.selectLibraryFiles(query, ids, signal) : api.selectJobFiles(source.jobId, query, ids, signal),
     select: (snapshot) => snapshot.review,
     placeholderData: keepPreviousData,
     retry: false,
   });
-  return { ...review, current: ids === selectedIds && !review.isPlaceholderData };
+  const current = ids === selectedIds && review.data != null && !review.isPlaceholderData;
+
+  function rememberDeselection(remaining: readonly string[], matching: number) {
+    // Clearing matches leaves only hidden and unavailable files. Their counts
+    // are known unless the previous selection was still awaiting review.
+    if (remaining.length > 0 && !current) return;
+    const unavailable = remaining.length ? review.data?.unavailable_ids ?? [] : [];
+    client.setQueryData<SelectionResult>(reviewKey(remaining), {
+      ids: [],
+      review: {
+        matching,
+        total: remaining.length,
+        hidden: remaining.length - unavailable.length,
+        unavailable: unavailable.length,
+        unavailable_ids: unavailable,
+      },
+    });
+  }
+
+  return { ...review, current, rememberDeselection };
 }
 
 /** Refreshes the file lists when the library changes on the server. */

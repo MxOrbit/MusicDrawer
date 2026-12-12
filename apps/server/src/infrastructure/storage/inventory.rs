@@ -1236,8 +1236,18 @@ impl Store {
                         result.unavailable_ids.push(id);
                     } else if matched == 0 {
                         result.hidden += 1;
+                        result.hidden_ids.push(id);
                     }
                 }
+            }
+            // Only a checked header needs the hidden IDs to deselect locally.
+            // Avoid echoing large selections while searching for new matches.
+            if result.matching == 0
+                || result.total - result.hidden - result.unavailable != result.matching
+            {
+                result.hidden_ids.clear();
+            } else {
+                result.hidden_ids.sort_unstable();
             }
             result.unavailable_ids.sort_unstable();
             Ok(result)

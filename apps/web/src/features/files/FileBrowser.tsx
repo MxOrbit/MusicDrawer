@@ -79,7 +79,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const { rows, isError: failed, isPlaceholderData: stale } = activeQuery;
   const [selecting, setSelecting] = useState(false);
   const [searchPending, setSearchPending] = useState(false);
-  const [confirmed, setConfirmed] = useState<{ selected: readonly string[]; scope: string; all: boolean } | null>(null);
+  const [confirmed, setConfirmed] = useState<{ selected: readonly string[]; scope: string; matches: readonly string[] } | null>(null);
   // One line of feedback for the latest action. A new action replaces what the previous one said.
   const [notice, setMessage] = useState<string | { scope: string; text: string }>('');
   const { copy, dialog: copyDialog } = useCopyPaths(setMessage);
@@ -109,6 +109,12 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const unavailableIds = review.data?.unavailable_ids ?? [];
   const unavailable = review.data?.unavailable ?? 0;
   const selectedMatching = review.data ? Math.max(0, review.data.total - review.data.hidden - review.data.unavailable) : 0;
+  const confirmedMatches = confirmed?.selected === selection.ids && confirmed.scope === scopeKey && !review.current
+    ? confirmed.matches
+    : null;
+  const allMatching = confirmedMatches !== null
+    ? confirmedMatches.length > 0
+    : review.current && matching !== null && matching > 0 && selectedMatching === matching;
   const filtersActive = state.search.trim() !== '' || state.conditions.length > 0;
   const scroll = useMemo(
     () => ({ initial: store.readScroll(view), onChange: (offset: number) => store.writeScroll(view, offset) }),
@@ -217,6 +223,24 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       return;
     }
     if (controller.current !== null) return;
+    if (allMatching) {
+      // Before the debounced review arrives, the select-all response is the
+      // exact set to remove. A later filter may have a different set of matches.
+      const count = confirmedMatches?.length ?? selectedMatching;
+      if (count === selection.ids.length) {
+        selection.clear();
+      } else if (confirmedMatches !== null) {
+        selection.remove(confirmedMatches);
+      } else {
+        const keep = new Set([...(review.data?.hidden_ids ?? []), ...unavailableIds]);
+        selection.replace(selection.ids.filter((id) => keep.has(id)));
+      }
+      const selected = store.read(view).selected;
+      review.rememberDeselection(selected, count);
+      setConfirmed({ selected, scope: scopeKey, matches: [] });
+      setMessage({ scope: scopeKey, text: t('selection.deselected', { count }) });
+      return;
+    }
     const own = new AbortController();
     const before = store.read(view).selected;
     controller.current = own;
@@ -227,18 +251,9 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         ? await api.selectLibraryFiles(query, undefined, own.signal)
         : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
       if (own.signal.aborted || store.read(view).selected !== before || snapshot.ids.length === 0) return;
-      const already = before === selection.ids ? selection.selected : new Set(before);
-      const allSelected = snapshot.ids.every((id) => already.has(id));
-      if (allSelected) {
-        selection.remove(snapshot.ids);
-      } else {
-        selection.add(snapshot.ids);
-      }
-      setMessage({
-        scope: scopeKey,
-        text: t(allSelected ? 'selection.deselected' : 'selection.selected', { count: snapshot.ids.length }),
-      });
-      setConfirmed({ selected: store.read(view).selected, scope: scopeKey, all: !allSelected });
+      selection.add(snapshot.ids);
+      setMessage({ scope: scopeKey, text: t('selection.selected', { count: snapshot.ids.length }) });
+      setConfirmed({ selected: store.read(view).selected, scope: scopeKey, matches: snapshot.ids });
     } catch {
       if (!own.signal.aborted) setMessage(t('selection.failed'));
     } finally {
@@ -316,12 +331,11 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const initialLoad = activeQuery.isPending && (!selectedOnly || hasSelection);
   const emptyList = rows.length === 0 && !initialLoad && !failed && !stale;
   const selectedView = selectedOnly && hasSelection;
-  const confirmedNow = confirmed !== null && confirmed.selected === selection.ids && confirmed.scope === scopeKey && !review.current ? confirmed : null;
   const matchingCheckbox: MatchingCheckbox = selectedView
     ? { checked: true, indeterminate: false, disabled: false, label: t('selection.clear') }
     : {
-        checked: confirmedNow ? confirmedNow.all : hasSelection && matching !== null && matching > 0 && selectedMatching >= matching,
-        indeterminate: confirmedNow ? false : hasSelection && selectedMatching > 0 && (matching === null || selectedMatching < matching),
+        checked: allMatching,
+        indeterminate: confirmedMatches === null && !allMatching && hasSelection && (!review.current || selectedMatching > 0),
         label: t('fileList.selectMatching'),
         disabled: selecting
           || searchPending

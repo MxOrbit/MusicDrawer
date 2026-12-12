@@ -1141,6 +1141,8 @@ export interface components {
         SelectionReview: {
             /** Format: int64 */
             hidden: number;
+            /** @description Selected files outside the filter, supplied when all matches are selected. */
+            hidden_ids?: string[];
             /** Format: int64 */
             matching: number;
             /** Format: int64 */

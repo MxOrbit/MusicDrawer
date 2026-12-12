@@ -151,6 +151,9 @@ pub struct SelectionReview {
     pub hidden: i64,
     pub unavailable: i64,
     pub matching: i64,
+    /// Selected files outside the filter, supplied when all matches are selected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_ids: Vec<String>,
     pub unavailable_ids: Vec<String>,
 }
 

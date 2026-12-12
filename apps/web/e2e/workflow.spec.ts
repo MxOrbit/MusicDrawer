@@ -44,10 +44,18 @@ test('renames from existing tags and selects exactly the missing-tag files acros
       listRequests.push(url.search);
     }
   });
+  const idRequests: string[] = [];
+  page.on('request', (query) => {
+    const body = query.postData();
+    if (query.method() === 'POST' && new URL(query.url()).pathname === `/api/jobs/${renameId}/selection` && body !== null && !('selected_ids' in JSON.parse(body))) {
+      idRequests.push(body);
+    }
+  });
   await allMatches.click();
   await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
   await expect(allMatches).toBeChecked();
   expect(listRequests).toEqual([]);
+  expect(idRequests).toHaveLength(1);
   expect(await fileBrowser(page).getByRole('listitem').count()).toBeLessThan(EXPECTED_RENAME.missingTags);
 
   const expected = (await allItems(request, renameId, { reason: 'missing_tags' })).map((item) => item.actual_path).sort();
@@ -59,8 +67,11 @@ test('renames from existing tags and selects exactly the missing-tag files acros
   await page.setViewportSize({ width: 390, height: 844 });
   await allMatches.click();
   await expect(selectionBar(page)).toBeHidden();
+  await expect(allMatches).not.toBeChecked();
+  expect(idRequests).toHaveLength(1);
   await allMatches.click();
   await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
+  expect(idRequests).toHaveLength(2);
 });
 
 test('restores the library selection and job outcome filter when switching views', async ({ page }) => {

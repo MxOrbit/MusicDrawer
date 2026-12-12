@@ -4843,6 +4843,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "hidden_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected files outside the filter, supplied when all matches are selected."
+          },
           "matching": {
             "type": "integer",
             "format": "int64"

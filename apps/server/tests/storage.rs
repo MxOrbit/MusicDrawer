@@ -516,6 +516,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         (2, 1, 1, 0)
     );
     assert_eq!(review.unavailable_ids, ["bogus"]);
+    assert!(review.hidden_ids.is_empty());
     filters.tags.track = Some(2);
 
     let chosen = Job {
@@ -1117,6 +1118,9 @@ async fn job_outcome_contract(store: &Store, fixture: &mut Fixture) -> Result<()
         (review.matching, review.hidden, review.unavailable),
         (4, 6, 0)
     );
+    let mut hidden = ids[3..9].to_vec();
+    hidden.sort_unstable();
+    assert_eq!(review.hidden_ids, hidden);
 
     filter.reason = Some("no_match".into());
     filter.status = Some(Skipped);
@@ -1137,6 +1141,7 @@ async fn job_outcome_contract(store: &Store, fixture: &mut Fixture) -> Result<()
         .selection_review(root, Some(id), &filter, &ids)
         .await?;
     assert_eq!((review.matching, review.hidden), (0, 10));
+    assert!(review.hidden_ids.is_empty());
     fixture
         .execute("DELETE FROM jobs WHERE root_key = 'job-outcome-contract'")
         .await?;
