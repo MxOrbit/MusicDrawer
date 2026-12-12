@@ -118,6 +118,7 @@ export const en = {
     album_archive_unsupported: 'Filesystem cannot safely move album folders',
     album_archive_pending: 'Archiving could not be verified; will retry after a restart',
     album_archive_failed: 'Album archiving failed',
+    album_date_conflict: 'Tracks have different release dates, so the whole album was skipped',
     refinement_changed: 'File changed after it was opened in the editor',
     duplicate_deleted: 'Deleted as a duplicate',
     fingerprint_unavailable: 'Audio fingerprints are unavailable on this server',
@@ -178,7 +179,7 @@ export const en = {
       rename: 'Renames audio files in the folder and its subfolders from their existing tags, together with each paired .lrc lyrics file. Files stay in their current folder.',
       tag: 'Looks up each audio file in the folder and its subfolders online and writes the tags it finds. By default, only missing tags are filled in.',
       archive_tracks:
-        'Move tracks into folders based on their tags. Paired .lrc files follow their tracks. By default, tracks with an album tag stay in place.',
+        'By default, only tracks with an empty album tag are archived. Tracks are moved into folders based on their tags, and each paired .lrc lyrics file moves with its track.',
       group_albums:
         'Move tracks into album folders based on the album tags already in the files. Nothing is looked up online. Paired .lrc files follow their tracks.',
       archive_albums:
@@ -472,10 +473,12 @@ export const en = {
     },
     layoutDescriptions: {
       artist_album: 'One folder per album artist, with one folder per album inside it.',
-      artist_album_date: 'Like the first, with the release date added to the album folder.',
-      album: 'Every album folder goes directly into the destination, with the release date in its name.',
+      artist_album_date: 'One folder per album artist. The release date is added after the album name when there is one.',
+      album: 'Album folders go directly into the destination. The release date is added after the album name when there is one.',
       custom: 'Build the folder path from the album tags {album_artist}, {album} and {date}.',
     },
+    dateHint:
+      'Use the release date shared by tracks that have one. If none have a date, omit it from the folder name. Conflicting dates skip the entire album.',
     folderTemplate: 'Album folder template',
     rememberFolderTemplate: 'Remember album folder template',
     example: 'Example: the album folder is moved to {{path}}. Its files, disc folders, lyrics, covers and booklets keep their names.',

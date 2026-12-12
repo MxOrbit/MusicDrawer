@@ -257,8 +257,25 @@ pub(super) fn plan(
             "Album tree changed without a verified audio version change".into(),
         ));
     }
-    let target = match archive_albums_target(&tracks, options) {
-        ArchiveAlbumsTarget::Directory(target) => target,
+    let (target, release_key) = match archive_albums_target(&tracks, options) {
+        ArchiveAlbumsTarget::Directory { path, release_key } => (path, release_key),
+        ArchiveAlbumsTarget::DateConflict {
+            first: (first, date),
+            other: (other, other_date),
+        } => {
+            let detail = error_message(&anyhow::anyhow!(
+                "Conflicting release dates: {date:?} in {:?} and {other_date:?} in {:?}",
+                items[first].path,
+                items[other].path,
+            ));
+            skip_items(&mut items, "album_date_conflict");
+            return Ok(Preparation::Done(
+                items
+                    .into_iter()
+                    .map(|item| item.with_file_error(FileErrorStage::Plan, detail.clone()))
+                    .collect(),
+            ));
+        }
         ArchiveAlbumsTarget::Skipped(reason) => {
             skip_items(&mut items, reason);
             return Ok(Preparation::Done(items));
@@ -278,7 +295,7 @@ pub(super) fn plan(
         Plan::Ready(intent) => Ok(Preparation::Move(Box::new(SavedAlbum {
             intent,
             members,
-            release_key: tracks.remove(0).release_key,
+            release_key,
             companions: Some(inventory.companions().to_vec()),
             replanned: previous.is_some(),
         }))),

@@ -114,6 +114,7 @@
     "album_archive_unsupported": "Sistem file tidak dapat memindahkan folder album dengan aman",
     "album_archive_pending": "Pengarsipan tidak dapat diverifikasi dan akan dicoba lagi setelah server dimulai ulang",
     "album_archive_failed": "Pengarsipan album gagal",
+    "album_date_conflict": "Tanggal rilis trek berbeda-beda, seluruh album dilewati",
     "refinement_changed": "File berubah setelah dibuka di editor",
     "duplicate_deleted": "Dihapus karena merupakan duplikat",
     "fingerprint_unavailable": "Sidik jari audio tidak tersedia di server ini",
@@ -175,7 +176,7 @@
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
       "rename": "Mengubah nama file audio di folder ini dan subfoldernya berdasarkan tag yang ada, beserta file lirik .lrc pasangannya. File tetap berada di folder masing-masing.",
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi.",
-      "archive_tracks": "Memindahkan trek ke folder berdasarkan tagnya. File .lrc ikut dipindahkan bersama trek pasangannya. Secara bawaan, trek yang memiliki tag album tetap di tempatnya.",
+      "archive_tracks": "Secara bawaan, hanya trek dengan tag album kosong yang diarsipkan. Trek dipindahkan ke folder berdasarkan tagnya, dan file lirik .lrc pasangannya ikut dipindahkan.",
       "group_albums": "Memindahkan trek ke folder album berdasarkan tag album yang sudah ada di file. Tidak ada pencarian online. File .lrc ikut dipindahkan bersama trek pasangannya.",
       "archive_albums": "Memindahkan folder album secara utuh ke folder tujuan dan menamainya berdasarkan tag album. Hanya folder yang berisi satu rilisan lengkap yang dipindahkan. Subfolder cakram, nama file, lirik, sampul, dan buklet tetap seperti semula."
     },
@@ -467,10 +468,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap albumnya.",
-      "artist_album_date": "Sama seperti opsi pertama, dengan tanggal rilis pada nama folder album.",
-      "album": "Setiap folder album langsung masuk ke folder tujuan, dengan tanggal rilis pada nama folder.",
+      "artist_album_date": "Satu folder untuk setiap artis album. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
+      "album": "Folder album langsung masuk ke folder tujuan. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
       "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
     },
+    "dateHint": "Gunakan tanggal rilis yang sama pada trek yang memilikinya. Jika tidak ada trek yang punya tanggal, tanggal dihilangkan dari nama folder. Tanggal yang bertentangan membuat seluruh album dilewati.",
     "folderTemplate": "Templat folder album",
     "rememberFolderTemplate": "Ingat templat folder album",
     "example": "Contoh: folder album dipindahkan ke {{path}}. Nama file, folder cakram, lirik, sampul, dan buklet tetap sama.",

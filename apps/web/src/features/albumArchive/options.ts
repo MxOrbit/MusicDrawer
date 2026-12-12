@@ -37,6 +37,12 @@ export function albumFolderTemplate(form: ArchiveAlbumsForm): string {
   return form.preset === 'custom' ? form.customTemplate : PRESET_TEMPLATES[form.preset];
 }
 
+/** Whether the folder name is one of the two dated presets, however it was entered. The server's release date rule applies to exactly these names. */
+export function usesReleaseDate(form: ArchiveAlbumsForm): boolean {
+  const template = albumFolderTemplate(form);
+  return template === PRESET_TEMPLATES.artist_album_date || template === PRESET_TEMPLATES.album;
+}
+
 export interface ArchiveAlbumsFormErrors {
   template: ArchiveTemplateError | null;
 }

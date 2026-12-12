@@ -114,6 +114,7 @@
     "album_archive_unsupported": "Das Dateisystem kann Albumordner nicht sicher verschieben",
     "album_archive_pending": "Archivierung konnte nicht überprüft werden. Nach einem Neustart folgt ein neuer Versuch",
     "album_archive_failed": "Archivieren des Albums fehlgeschlagen",
+    "album_date_conflict": "Titel haben unterschiedliche Erscheinungsdaten, das ganze Album wurde übersprungen",
     "refinement_changed": "Datei wurde nach dem Öffnen im Editor geändert",
     "duplicate_deleted": "Als Duplikat gelöscht",
     "fingerprint_unavailable": "Audiofingerabdrücke sind auf diesem Server nicht verfügbar",
@@ -175,7 +176,7 @@
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
       "rename": "Benennt Audiodateien im Ordner und seinen Unterordnern anhand ihrer vorhandenen Tags um. Zugehörige .lrc-Dateien werden ebenfalls umbenannt. Alle Dateien bleiben in ihren Ordnern.",
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt.",
-      "archive_tracks": "Verschiebt Titel anhand ihrer Tags in Ordner. Zugehörige .lrc-Dateien werden mitverschoben. Titel mit Album-Tag bleiben standardmäßig an ihrem bisherigen Ort.",
+      "archive_tracks": "Standardmäßig werden nur Titel archiviert, deren Album-Tag leer ist. Titel werden anhand ihrer Tags in Ordner verschoben, die zugehörige .lrc-Textdatei wandert mit.",
       "group_albums": "Verschiebt Titel anhand ihrer vorhandenen Album-Tags in Albumordner. Es findet keine Online-Suche statt. Zugehörige .lrc-Dateien werden mitverschoben.",
       "archive_albums": "Verschiebt ganze Albumordner an ein Ziel und benennt sie anhand der Album-Tags. Verschoben werden nur Ordner mit genau einer vollständigen Veröffentlichung. Disc-Unterordner, Dateinamen, Liedtexte, Cover und Booklets bleiben unverändert."
     },
@@ -467,10 +468,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album.",
-      "artist_album_date": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album mit Veröffentlichungsdatum.",
-      "album": "Jeder Albumordner kommt direkt in den Zielordner, mit dem Erscheinungsdatum im Ordnernamen.",
+      "artist_album_date": "Ein Ordner pro Albuminterpret. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
+      "album": "Die Albumordner kommen direkt in den Zielordner. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
       "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
     },
+    "dateHint": "Das Erscheinungsdatum nutzen, das die Titel mit Datum gemeinsam haben. Hat kein Titel ein Datum, entfällt es im Ordnernamen. Widersprüchliche Daten überspringen das ganze Album.",
     "folderTemplate": "Vorlage für Albumordner",
     "rememberFolderTemplate": "Vorlage für Albumordner merken",
     "example": "Beispiel: Der Albumordner wird nach {{path}} verschoben. Dateien, Disc-Unterordner, Liedtexte, Cover und Booklets behalten ihre Namen.",

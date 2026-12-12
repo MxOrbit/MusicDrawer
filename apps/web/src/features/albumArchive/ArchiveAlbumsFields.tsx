@@ -1,4 +1,4 @@
-import { Button, Group, Radio, Stack, TextInput } from '@mantine/core';
+import { Button, Group, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/ArchiveFields';
@@ -11,6 +11,7 @@ import {
   ALBUM_FOLDER_PRESETS,
   getArchiveAlbumsErrors,
   sampleAlbumPath,
+  usesReleaseDate,
   type AlbumFolderPreset,
   type ArchiveAlbumsForm,
 } from './options';
@@ -75,6 +76,8 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: A
           remember={remember === undefined ? undefined : { ...remember, label: t('archiveAlbums.rememberFolderTemplate') }}
         />
       ) : null}
+
+      {usesReleaseDate(value) ? <Text size="xs" c="dimmed">{t('archiveAlbums.dateHint')}</Text> : null}
 
       <p className={classes.example}>
         {templateError === null

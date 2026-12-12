@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::domain::media::Media;
 
@@ -31,13 +32,22 @@ fn default_directory_template() -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArchiveReleaseTrack {
-    pub release_key: String,
+    release_id: Option<Uuid>,
     album: String,
     album_artist: Result<Option<String>, ()>,
     date: Result<Option<String>, ()>,
 }
 
 impl ArchiveReleaseTrack {
+    fn same_release(&self, other: &Self, optional_date: bool) -> bool {
+        if self.release_id.is_some() || other.release_id.is_some() {
+            return self.release_id == other.release_id;
+        }
+        self.album == other.album
+            && self.album_artist == other.album_artist
+            && (optional_date || self.date == other.date)
+    }
+
     fn field(&self, field: &str) -> Result<Option<&str>, ()> {
         let value = match field {
             "album" => return Ok(Some(&self.album)),
@@ -60,7 +70,14 @@ pub enum ArchiveReleaseTrackError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArchiveAlbumsTarget {
-    Directory(String),
+    Directory {
+        path: String,
+        release_key: String,
+    },
+    DateConflict {
+        first: (usize, String),
+        other: (usize, String),
+    },
     /// One list per input member, in input order. Empty lists identify blocked peers.
     Missing(Vec<Vec<String>>),
     Skipped(&'static str),
@@ -69,13 +86,12 @@ pub enum ArchiveAlbumsTarget {
 const AMBIGUOUS: &str = "album_metadata_ambiguous";
 const INVALID_NAME: &str = "invalid_filename";
 
-fn parse_template(options: &ArchiveAlbumsOptions) -> Option<Vec<Vec<Part<'_>>>> {
-    if !valid_directory(&options.destination) {
+fn parse_template<'a>(destination: &str, template: &'a str) -> Option<Vec<Vec<Part<'a>>>> {
+    if !valid_directory(destination) {
         return None;
     }
-    let mut minimum_bytes = options.destination.len();
-    options
-        .directory_template
+    let mut minimum_bytes = destination.len();
+    template
         .split('/')
         .map(|component| {
             if component.chars().any(unsafe_component_char) {
@@ -103,7 +119,7 @@ fn parse_template(options: &ArchiveAlbumsOptions) -> Option<Vec<Vec<Part<'_>>>> 
 
 /// Checks relative path and template syntax. The filesystem checks destination existence.
 pub fn valid_archive_albums_options(options: &ArchiveAlbumsOptions) -> bool {
-    parse_template(options).is_some()
+    parse_template(&options.destination, &options.directory_template).is_some()
 }
 
 fn disc_directory(component: &str) -> bool {
@@ -152,21 +168,43 @@ pub fn archive_release_track(
         artist => artist,
     };
     let date = detail(&tags.dates, 0, albums.len());
-    let release_key = if let Some(id) = ids.first() {
-        format!("mb:{id}")
-    } else {
-        let (Ok(album_artist), Ok(date)) = (album_artist, date) else {
+    let release_id = ids.first().copied();
+    if release_id.is_none() {
+        let (Ok(artist), Ok(_)) = (album_artist, date) else {
             return Err(Skipped(AMBIGUOUS));
         };
-        let album_artist = album_artist.ok_or_else(|| Missing(vec!["album_artist".into()]))?;
-        tag_key(album, album_artist, date)
-    };
+        if artist.is_none() {
+            return Err(Missing(vec!["album_artist".into()]));
+        }
+    }
     Ok(ArchiveReleaseTrack {
-        release_key,
+        release_id,
         album: album.into(),
         album_artist: album_artist.map(|value| value.map(str::to_owned)),
         date: date.map(|value| value.map(str::to_owned)),
     })
+}
+
+// Resolve the date before computing the tag-based release key. The first
+// track can be undated even when the rest of the album agrees on a date.
+fn album_date(tracks: &[ArchiveReleaseTrack]) -> Result<Option<&str>, ArchiveAlbumsTarget> {
+    let mut known = None;
+    for (index, track) in tracks.iter().enumerate() {
+        let Ok(date) = track.field("date") else {
+            return Err(ArchiveAlbumsTarget::Skipped(AMBIGUOUS));
+        };
+        let Some(date) = date.filter(|date| !trim_component(date).is_empty()) else {
+            continue;
+        };
+        let (first, value) = *known.get_or_insert((index, date));
+        if value != date {
+            return Err(ArchiveAlbumsTarget::DateConflict {
+                first: (first, value.into()),
+                other: (index, date.into()),
+            });
+        }
+    }
+    Ok(known.map(|(_, value)| value))
 }
 
 /// Resolves the common destination of all audio members of the album directory.
@@ -175,17 +213,38 @@ pub fn archive_albums_target(
     options: &ArchiveAlbumsOptions,
 ) -> ArchiveAlbumsTarget {
     use ArchiveAlbumsTarget::{Directory, Missing, Skipped};
-    let (Some(first), Some(components)) = (tracks.first(), parse_template(options)) else {
+    let Some(first) = tracks.first() else {
         return Skipped(INVALID_NAME);
+    };
+    let template = options.directory_template.as_str();
+    let undated_template = match template {
+        "{album_artist}/{album} ({date})" => Some("{album_artist}/{album}"),
+        "{album} ({date})" => Some("{album}"),
+        _ => None,
     };
     if tracks
         .iter()
-        .any(|track| track.release_key != first.release_key)
+        .any(|track| !first.same_release(track, undated_template.is_some()))
     {
         return Skipped("album_mixed_releases");
     }
-
     let mut values = HashMap::new();
+    let (template, date) = if let Some(undated) = undated_template {
+        match album_date(tracks) {
+            Ok(Some(date)) => {
+                values.insert("date", trim_component(&sanitize(date)).to_owned());
+                (template, Some(date))
+            }
+            Ok(None) => (undated, None),
+            Err(reason) => return reason,
+        }
+    } else {
+        (template, first.field("date").unwrap_or_default())
+    };
+    let Some(components) = parse_template(&options.destination, template) else {
+        return Skipped(INVALID_NAME);
+    };
+
     let mut missing = vec![Vec::new(); tracks.len()];
     for part in components.iter().flatten() {
         let Part::Field(field) = *part else { continue };
@@ -241,7 +300,19 @@ pub fn archive_albums_target(
             return Skipped(INVALID_NAME);
         }
     }
-    Directory(target)
+    let release_key = match first.release_id {
+        Some(id) => format!("mb:{id}"),
+        None => {
+            let Ok(Some(artist)) = first.field("album_artist") else {
+                return Skipped(AMBIGUOUS);
+            };
+            tag_key(&first.album, artist, date)
+        }
+    };
+    Directory {
+        path: target,
+        release_key,
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +342,13 @@ mod tests {
 
     fn release(tags: &AlbumTags) -> Result<ArchiveReleaseTrack, ArchiveReleaseTrackError> {
         archive_release_track("Inbox/Original/CD 02/File.FLAC", &Media::default(), tags)
+    }
+
+    fn directory(path: &str, release_key: String) -> ArchiveAlbumsTarget {
+        ArchiveAlbumsTarget::Directory {
+            path: path.into(),
+            release_key,
+        }
     }
 
     #[test]
@@ -342,15 +420,18 @@ mod tests {
                 panic!("expected grouping target")
             };
             assert_eq!(
-                Some(release(&tags).unwrap().release_key),
-                primary.release_key
+                archive_albums_target(&[release(&tags).unwrap()], &options()),
+                directory("Archive/Artist/Album", primary.release_key.unwrap()),
             );
         }
 
         let mut tags = tags("Album", "Artist", "2001", FIRST);
         tags.albums.push("Collection".into());
         tags.release_ids.push(SECOND.into());
-        assert_eq!(release(&tags).unwrap().release_key, format!("mb:{FIRST}"));
+        assert_eq!(
+            archive_albums_target(&[release(&tags).unwrap()], &options()),
+            directory("Archive/Artist/Album", format!("mb:{FIRST}")),
+        );
         tags.albums.pop();
         assert_eq!(
             release(&tags),
@@ -381,6 +462,51 @@ mod tests {
     }
 
     #[test]
+    fn dated_presets_use_one_release_key_regardless_of_which_track_has_a_date() {
+        let mut options = options();
+        options.directory_template = "{album} ({date})".into();
+        for (id, key) in [
+            (FIRST, format!("mb:{FIRST}")),
+            ("", tag_key("Album", "Artist", Some("2001"))),
+        ] {
+            let mut tracks = [
+                release(&tags("Album", "Artist", " ", id)).unwrap(),
+                release(&tags("Album", "Artist", "2001", id)).unwrap(),
+            ];
+            let expected = directory("Archive/Album (2001)", key);
+            assert_eq!(archive_albums_target(&tracks, &options), expected);
+            tracks.reverse();
+            assert_eq!(archive_albums_target(&tracks, &options), expected);
+        }
+    }
+
+    #[test]
+    fn optional_dates_do_not_merge_distinct_releases() {
+        let mut options = options();
+        options.directory_template = "{album_artist}/{album} ({date})".into();
+        for (left, right) in [
+            (
+                tags("Album", "Artist", "", FIRST),
+                tags("Album", "Artist", "2001", SECOND),
+            ),
+            (
+                tags("Album", "Artist", "", FIRST),
+                tags("Album", "Artist", "2001", ""),
+            ),
+            (
+                tags("Album", "Artist", "", ""),
+                tags("Album", "Other", "2001", ""),
+            ),
+        ] {
+            let tracks = [release(&left).unwrap(), release(&right).unwrap()];
+            assert_eq!(
+                archive_albums_target(&tracks, &options),
+                ArchiveAlbumsTarget::Skipped("album_mixed_releases")
+            );
+        }
+    }
+
+    #[test]
     fn renders_sanitized_agreed_values_and_a_single_album_directory() {
         let tags = tags(" A/B ", "C:\\Performer", "2001/04", FIRST);
         let first = release(&tags).unwrap();
@@ -391,7 +517,7 @@ mod tests {
         options.directory_template = "{album_artist}/{album} [{date}]".into();
         assert_eq!(
             archive_albums_target(&[first, second], &options),
-            ArchiveAlbumsTarget::Directory("Archive/C__Performer/A_B [2001_04]".into())
+            directory("Archive/C__Performer/A_B [2001_04]", format!("mb:{FIRST}"))
         );
     }
 
@@ -415,7 +541,7 @@ mod tests {
         options.directory_template = "{album}".into();
         assert_eq!(
             archive_albums_target(&tracks, &options),
-            ArchiveAlbumsTarget::Directory("Archive/Album".into())
+            directory("Archive/Album", format!("mb:{FIRST}"))
         );
     }
 
@@ -447,7 +573,7 @@ mod tests {
         options.directory_template = "{album}".into();
         assert_eq!(
             archive_albums_target(&track, &options),
-            ArchiveAlbumsTarget::Directory("Archive/Album".into())
+            directory("Archive/Album", format!("mb:{FIRST}"))
         );
     }
 
@@ -457,10 +583,13 @@ mod tests {
         let mut tags = tags("Album", "", "2001", "");
         tags.track_artists = vec![" Artist ".into(), "Artist".into()];
         let track = release(&tags).unwrap();
-        assert_eq!(track.release_key, explicit.release_key);
+        assert_eq!(track, explicit);
         assert_eq!(
             archive_albums_target(&[track], &options()),
-            ArchiveAlbumsTarget::Directory("Archive/Artist/Album".into())
+            directory(
+                "Archive/Artist/Album",
+                tag_key("Album", "Artist", Some("2001"))
+            )
         );
         tags.compilation = true;
         assert_eq!(

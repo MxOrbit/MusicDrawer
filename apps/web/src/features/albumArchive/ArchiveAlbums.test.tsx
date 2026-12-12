@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
+import { appI18n } from '../../i18n';
 import { createFakeApi, makeItem, makeJob } from '../../test/fakeApi';
 
 function renderApp(path: string, state: Parameters<typeof createFakeApi>[0]) {
@@ -89,6 +90,26 @@ describe('archive albums', () => {
       ]),
     );
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+  });
+
+  it('explains how the release date is chosen only while the folder name carries it', async () => {
+    const user = userEvent.setup();
+    renderApp('/', { jobs: [], items: {}, directories: {} });
+    const hint = () => screen.queryAllByText(appI18n.t('archiveAlbums.dateHint'));
+
+    await runFromMenu(user, 'Archive albums');
+    expect(hint()).toHaveLength(0);
+    await user.click(screen.getByRole('radio', { name: 'Album artist / Album (Date)' }));
+    expect(hint()).toHaveLength(1);
+    await user.click(screen.getByRole('radio', { name: 'Album (Release date)' }));
+    expect(hint()).toHaveLength(1);
+    await user.click(screen.getByRole('radio', { name: 'Album artist / Album' }));
+    expect(hint()).toHaveLength(0);
+
+    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    expect(hint()).toHaveLength(0);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Album folder template' }), { target: { value: '{album} ({date})' } });
+    expect(hint()).toHaveLength(1);
   });
 
   it('blocks a custom template that uses a tag an album folder cannot use', async () => {
@@ -248,6 +269,7 @@ describe('archive albums', () => {
       'Filesystem cannot safely move album folders',
       'Archiving could not be verified; will retry after a restart',
       'Album archiving failed',
+      appI18n.t('reasons.album_date_conflict'),
       'Could not confirm the original file',
       'Template produced an invalid file name',
     ]) {

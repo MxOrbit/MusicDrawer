@@ -114,6 +114,7 @@
     "album_archive_unsupported": "Il file system non consente di spostare le cartelle degli album in sicurezza",
     "album_archive_pending": "Impossibile verificare l’archiviazione. Verrà ritentata dopo un riavvio",
     "album_archive_failed": "Archiviazione dell’album non riuscita",
+    "album_date_conflict": "I brani hanno date di uscita diverse, l’intero album è stato saltato",
     "refinement_changed": "Il file è cambiato dopo l’apertura nell’editor",
     "duplicate_deleted": "Eliminato come duplicato",
     "fingerprint_unavailable": "Le impronte audio non sono disponibili su questo server",
@@ -175,7 +176,7 @@
       "scan": "Legge tag, copertine e testi già presenti nei file audio della cartella e delle sottocartelle. Non modifica i file.",
       "rename": "Rinomina i file audio della cartella e delle sottocartelle usando i tag esistenti. Rinomina anche gli eventuali file .lrc abbinati. I file restano nelle cartelle attuali.",
       "tag": "Cerca online i tag di ogni file audio nella cartella e nelle sottocartelle e salva quelli trovati. Per impostazione predefinita compila solo i tag mancanti.",
-      "archive_tracks": "Sposta i brani in cartelle in base ai tag. Gli eventuali file .lrc vengono spostati insieme ai brani. Per impostazione predefinita, i brani con il tag album restano dove sono.",
+      "archive_tracks": "Per impostazione predefinita, vengono archiviati solo i brani con il tag album vuoto. I brani vengono spostati in cartelle in base ai tag e il file dei testi .lrc associato li segue.",
       "group_albums": "Sposta i brani nelle cartelle degli album usando i tag già presenti nei file, senza ricerche online. Gli eventuali file .lrc vengono spostati insieme ai brani.",
       "archive_albums": "Sposta intere cartelle di album nella destinazione e le rinomina in base ai tag dell’album. Sposta solo le cartelle che contengono una singola edizione completa. Sottocartelle dei dischi, nomi dei file, testi, copertine e libretti restano invariati."
     },
@@ -476,10 +477,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Una cartella per artista dell’album, con una sottocartella per ogni album.",
-      "artist_album_date": "Una cartella per artista dell’album, con una sottocartella per ogni album che include la data di pubblicazione nel nome.",
-      "album": "Le cartelle degli album vanno direttamente nella destinazione, con la data di uscita nel nome.",
+      "artist_album_date": "Una cartella per artista dell’album. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
+      "album": "Le cartelle degli album vanno direttamente nella destinazione. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
       "custom": "Componi il percorso delle cartelle con i tag dell’album {album_artist}, {album} e {date}."
     },
+    "dateHint": "Si usa la data di uscita condivisa dai brani che ce l’hanno. Se nessun brano ha una data, viene omessa dal nome della cartella. Date in conflitto fanno saltare l’intero album.",
     "folderTemplate": "Modello per le cartelle degli album",
     "rememberFolderTemplate": "Ricorda il modello per le cartelle degli album",
     "example": "Ad esempio, la cartella dell’album viene spostata in {{path}}. I nomi di file, sottocartelle dei dischi, testi, copertine e libretti restano invariati.",

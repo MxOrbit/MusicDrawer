@@ -114,6 +114,7 @@
     "album_archive_unsupported": "Le système de fichiers ne permet pas de déplacer les dossiers d’album en toute sécurité",
     "album_archive_pending": "Impossible de vérifier l’archivage. Une nouvelle tentative aura lieu après un redémarrage",
     "album_archive_failed": "Échec de l’archivage de l’album",
+    "album_date_conflict": "Les pistes ont des dates de sortie différentes, l’album entier a été ignoré",
     "refinement_changed": "Le fichier a changé depuis son ouverture dans l’éditeur",
     "duplicate_deleted": "Supprimé en tant que doublon",
     "fingerprint_unavailable": "Les empreintes audio sont indisponibles sur ce serveur",
@@ -175,7 +176,7 @@
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
       "rename": "Renomme les fichiers audio du dossier et de ses sous-dossiers à partir de leurs tags, ainsi que les fichiers de paroles .lrc associés. Les fichiers restent dans leur dossier actuel.",
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés.",
-      "archive_tracks": "Déplace les pistes dans des dossiers selon leurs tags, avec leurs fichiers .lrc associés. Par défaut, les pistes qui ont un tag d’album restent en place.",
+      "archive_tracks": "Par défaut, seules les pistes dont le tag d’album est vide sont archivées. Les pistes sont déplacées dans des dossiers selon leurs tags, et le fichier de paroles .lrc associé les suit.",
       "group_albums": "Déplace les pistes dans des dossiers d’album selon les tags déjà présents dans les fichiers. Aucune recherche en ligne n’est effectuée. Les fichiers .lrc associés suivent leurs pistes.",
       "archive_albums": "Déplace des dossiers d’album entiers vers une destination et les nomme d’après les tags de l’album. Seuls les dossiers contenant une édition complète sont déplacés. Les noms de fichiers, les sous-dossiers de disques, les paroles, les pochettes et les livrets sont conservés."
     },
@@ -476,10 +477,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Un dossier par artiste de l’album, avec un sous-dossier par album.",
-      "artist_album_date": "Un dossier par artiste de l’album. Le nom de chaque sous-dossier d’album comprend la date de sortie.",
-      "album": "Chaque dossier d’album va directement dans le dossier de destination, avec la date de sortie dans son nom.",
+      "artist_album_date": "Un dossier par artiste de l’album. Si la date de sortie existe, elle suit le nom de l’album.",
+      "album": "Les dossiers d’album vont directement dans le dossier de destination. Si la date de sortie existe, elle suit le nom de l’album.",
       "custom": "Composez le chemin du dossier avec les tags d’album {album_artist}, {album} et {date}."
     },
+    "dateHint": "On utilise la date de sortie commune aux pistes qui en ont une. Si aucune n’a de date, elle est omise du nom du dossier. Des dates contradictoires font ignorer l’album entier.",
     "folderTemplate": "Modèle de chemin du dossier d’album",
     "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier d’album",
     "example": "Exemple : le dossier d’album est déplacé vers {{path}}. Ses fichiers, dossiers de disques, paroles, pochettes et livrets gardent leur nom.",

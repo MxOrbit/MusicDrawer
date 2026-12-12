@@ -173,6 +173,16 @@ fn write_wav(path: &Path) -> Result<()> {
 }
 
 fn track(path: &Path, album: &str, disc: u32, release: &str) -> Result<()> {
+    write_track(path, album, disc, Some(release), None)
+}
+
+fn write_track(
+    path: &Path,
+    album: &str,
+    disc: u32,
+    release: Option<&str>,
+    date: Option<&str>,
+) -> Result<()> {
     write_wav(path)?;
     let mut tag = Tag::new(TagType::Id3v2);
     tag.set_title(format!("Song {disc}"));
@@ -181,8 +191,13 @@ fn track(path: &Path, album: &str, disc: u32, release: &str) -> Result<()> {
     tag.insert_text(ItemKey::AlbumArtist, "Album Artist".into());
     tag.set_disk(disc);
     tag.set_track(1);
+    if let Some(date) = date {
+        tag.insert_text(ItemKey::RecordingDate, date.into());
+    }
     let mut id3 = Id3v2Tag::from(tag);
-    id3.insert_user_text("MusicBrainz Album Id".into(), release.into());
+    if let Some(release) = release {
+        id3.insert_user_text("MusicBrainz Album Id".into(), release.into());
+    }
     id3.save_to_path(path, WriteOptions::default())?;
     Ok(())
 }
@@ -456,6 +471,121 @@ async fn explicit_full_release_moves_directory_and_sidecars_then_repeats_in_plac
             .all(|item| item.path == item.actual_path && item.reason.is_none())
     );
     assert_eq!(identity(&target)?, directory_identity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn date_presets_archive_undated_albums_and_lyrics_without_empty_parentheses() -> Result<()> {
+    for (template, target) in [
+        (
+            "{album_artist}/{album} ({date})",
+            "Library/Album Artist/Record",
+        ),
+        ("{album} ({date})", "Library/Record"),
+    ] {
+        let fixture = Fixture::new().await?;
+        let path = "Inbox/Searching/song.wav";
+        let source = fixture.root.join(path);
+        write_track(&source, "Record", 1, None, None)?;
+        let lyrics = b"[00:00.10]lyrics";
+        fs::write(source.with_extension("lrc"), lyrics)?;
+
+        let mut request = archive("Inbox");
+        request["archive_albums"]["directory_template"] = json!(template);
+        let (job, rows) = fixture.submit(request).await?;
+
+        assert_eq!(
+            (job.updated, job.skipped, job.failed),
+            (1, 0, 0),
+            "{template}: {rows:?}"
+        );
+        let item = row(&rows, path);
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(item.actual_path, format!("{target}/song.wav"));
+        assert!(!fixture.root.join("Inbox/Searching").exists());
+        assert!(fixture.root.join(&item.actual_path).is_file());
+        assert_eq!(
+            fs::read(fixture.root.join(target).join("song.lrc"))?,
+            lyrics
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_uses_the_only_known_date_for_the_whole_album() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let tracks = [
+        ("first.wav", None),
+        ("second.wav", Some("2001")),
+        ("third.wav", Some("2001")),
+    ];
+    let source = fixture.root.join("Inbox/Searching");
+    for (name, date) in tracks {
+        write_track(&source.join(name), "Record", 1, None, date)?;
+    }
+    let original = identity(&source)?;
+
+    let mut request = archive("Inbox");
+    request["archive_albums"]["directory_template"] = json!("{album_artist}/{album} ({date})");
+    let (job, rows) = fixture.submit(request).await?;
+
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (3, 0, 0),
+        "{rows:?}"
+    );
+    assert!(!source.exists());
+    let target = "Library/Album Artist/Record (2001)";
+    assert_eq!(identity(&fixture.root.join(target))?, original);
+    for (name, _) in tracks {
+        let item = row(&rows, &format!("Inbox/Searching/{name}"));
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(item.actual_path, format!("{target}/{name}"));
+        assert!(fixture.root.join(&item.actual_path).is_file());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_leaves_an_album_with_conflicting_dates_in_place() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let tracks = [
+        ("Inbox/Searching/first.wav", "2001"),
+        ("Inbox/Searching/second.wav", "2002"),
+    ];
+    for (path, date) in tracks {
+        write_track(&fixture.root.join(path), "Record", 1, None, Some(date))?;
+    }
+    let source = fixture.root.join("Inbox/Searching");
+    let original = identity(&source)?;
+
+    let mut request = archive("Inbox");
+    request["archive_albums"]["directory_template"] = json!("{album} ({date})");
+    let (job, rows) = fixture.submit(request).await?;
+
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (0, 2, 0),
+        "{rows:?}"
+    );
+    assert_eq!(identity(&source)?, original);
+    assert_eq!(fs::read_dir(fixture.root.join("Library"))?.count(), 0);
+    for (path, _) in tracks {
+        let item = row(&rows, path);
+        assert_eq!(item.status, ItemStatus::Skipped);
+        assert_eq!(item.reason.as_deref(), Some("album_date_conflict"));
+        assert_eq!(item.actual_path, path);
+        assert!(fixture.root.join(path).is_file());
+    }
+    let details = fixture.details(&job, tracks[0].0).await?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected release date conflict details: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Plan);
+    for (path, date) in tracks {
+        assert!(error.message.contains(path) && error.message.contains(date));
+    }
     Ok(())
 }
 

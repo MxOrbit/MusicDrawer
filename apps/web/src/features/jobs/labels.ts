@@ -76,6 +76,7 @@ const ARCHIVE_ALBUMS_REASONS = [
   'album_incomplete_metadata',
   'missing_tags',
   'album_mixed_releases',
+  'album_date_conflict',
   'album_metadata_ambiguous',
   'album_archive_unsafe',
   'destination_exists',

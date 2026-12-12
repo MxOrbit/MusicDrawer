@@ -114,6 +114,7 @@
     "album_archive_unsupported": "O sistema de arquivos não permite mover pastas de álbuns com segurança",
     "album_archive_pending": "Não foi possível verificar o arquivamento. O sistema tentará novamente após reiniciar",
     "album_archive_failed": "Não foi possível arquivar o álbum",
+    "album_date_conflict": "As faixas têm datas de lançamento diferentes, o álbum inteiro foi ignorado",
     "refinement_changed": "O arquivo mudou depois de ser aberto no editor",
     "duplicate_deleted": "Excluído por ser uma duplicata",
     "fingerprint_unavailable": "As impressões digitais de áudio não estão disponíveis neste servidor",
@@ -175,7 +176,7 @@
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
       "rename": "Usa as tags existentes para renomear os arquivos de áudio da pasta e das subpastas, junto com os arquivos de letra .lrc correspondentes. Os arquivos ficam nas pastas atuais.",
       "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes.",
-      "archive_tracks": "Move as faixas para pastas com base nas tags. Os arquivos .lrc acompanham as respectivas faixas. Por padrão, as faixas com tag de álbum ficam onde estão.",
+      "archive_tracks": "Por padrão, só são arquivadas as faixas com a tag de álbum vazia. As faixas vão para pastas com base nas tags, e o arquivo de letra .lrc correspondente acompanha cada uma.",
       "group_albums": "Move as faixas para pastas de álbuns com base nas tags já presentes nos arquivos. Nenhuma consulta é feita on-line. Os arquivos .lrc acompanham as respectivas faixas.",
       "archive_albums": "Move pastas inteiras de álbuns para o destino e usa as tags dos álbuns para nomeá-las. Só move pastas que contêm uma única edição completa. As subpastas de discos, os nomes dos arquivos, as letras, as capas e os encartes são preservados."
     },
@@ -476,10 +477,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Uma pasta por artista do álbum, com uma subpasta para cada álbum.",
-      "artist_album_date": "Uma pasta por artista do álbum, com o nome e a data de lançamento na pasta de cada álbum.",
-      "album": "Cada pasta de álbum vai direto para o destino, com a data de lançamento no nome.",
+      "artist_album_date": "Uma pasta por artista do álbum. Se houver data de lançamento, ela vem depois do nome do álbum.",
+      "album": "As pastas de álbum vão direto para o destino. Se houver data de lançamento, ela vem depois do nome do álbum.",
       "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
     },
+    "dateHint": "Usa-se a data de lançamento comum às faixas que a têm. Se nenhuma tiver data, ela é omitida do nome da pasta. Datas conflitantes fazem o álbum inteiro ser ignorado.",
     "folderTemplate": "Modelo de pasta do álbum",
     "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
     "example": "Exemplo: a pasta do álbum é movida para {{path}}. Os arquivos, as pastas de discos, as letras, as capas e os encartes mantêm seus nomes.",

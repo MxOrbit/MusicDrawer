@@ -114,6 +114,7 @@
     "album_archive_unsupported": "El sistema de archivos no permite mover carpetas de álbumes de forma segura",
     "album_archive_pending": "No se pudo verificar el archivado. Se volverá a intentar tras reiniciar",
     "album_archive_failed": "No se pudo archivar el álbum",
+    "album_date_conflict": "Las pistas tienen fechas de lanzamiento distintas, se omitió el álbum completo",
     "refinement_changed": "El archivo cambió después de abrirlo en el editor",
     "duplicate_deleted": "Eliminado por estar duplicado",
     "fingerprint_unavailable": "Las huellas acústicas no están disponibles en este servidor",
@@ -175,7 +176,7 @@
       "scan": "Lee las etiquetas, las portadas y las letras de los archivos de audio de la carpeta y sus subcarpetas. No modifica nada.",
       "rename": "Cambia el nombre de los archivos de audio de la carpeta y sus subcarpetas según sus etiquetas, junto con el de cada archivo de letra .lrc asociado. Los archivos permanecen en su carpeta.",
       "tag": "Busca en línea las etiquetas de cada archivo de audio de la carpeta y sus subcarpetas, y escribe las que encuentra. De forma predeterminada, solo se completan las etiquetas que faltan.",
-      "archive_tracks": "Mueve las pistas a carpetas según sus etiquetas. Los archivos .lrc asociados se mueven con sus pistas. De forma predeterminada, las pistas con etiqueta de álbum se quedan donde están.",
+      "archive_tracks": "De forma predeterminada, solo se archivan las pistas con la etiqueta de álbum vacía. Las pistas se mueven a carpetas según sus etiquetas, y el archivo de letras .lrc asociado se mueve con cada una.",
       "group_albums": "Mueve las pistas a carpetas de álbum usando las etiquetas de álbum de los archivos. No hace búsquedas en línea. Los archivos .lrc asociados se mueven con sus pistas.",
       "archive_albums": "Mueve carpetas de álbum completas a un destino y les asigna un nombre según las etiquetas del álbum. Solo se mueven las carpetas que contienen una única edición completa. Se conservan las subcarpetas de discos, los nombres de archivo, las letras, las portadas y los folletos."
     },
@@ -476,10 +477,11 @@
     },
     "layoutDescriptions": {
       "artist_album": "Una carpeta por artista del álbum, con una subcarpeta por álbum.",
-      "artist_album_date": "Una carpeta por artista del álbum, con una subcarpeta por álbum que incluye la fecha de edición.",
-      "album": "Cada carpeta de álbum va directamente al destino, con la fecha de lanzamiento en el nombre.",
+      "artist_album_date": "Una carpeta por artista del álbum. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
+      "album": "Las carpetas de álbum van directamente al destino. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
       "custom": "Crea la ruta de la carpeta a partir de las etiquetas de álbum {album_artist}, {album} y {date}."
     },
+    "dateHint": "Se usa la fecha de lanzamiento que comparten las pistas que la tienen. Si ninguna tiene fecha, se omite en el nombre de la carpeta. Si las fechas se contradicen, se omite el álbum completo.",
     "folderTemplate": "Plantilla de carpeta de álbum",
     "rememberFolderTemplate": "Recordar la plantilla de carpeta de álbum",
     "example": "Ejemplo: la carpeta del álbum se mueve a {{path}}. Los archivos, las carpetas de discos, las letras, las portadas y los folletos conservan sus nombres.",
