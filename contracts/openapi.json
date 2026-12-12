@@ -3483,6 +3483,7 @@
           "plan",
           "move",
           "link",
+          "copy",
           "write",
           "verify",
           "fingerprint",
@@ -3538,6 +3539,12 @@
         "properties": {
           "actual_path": {
             "type": "string"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "links": {
             "type": "array",
@@ -3650,14 +3657,19 @@
               "string",
               "null"
             ],
-            "description": "An existing root-relative album folder for extra links. Empty selects the root."
+            "description": "An existing root-relative folder for extra links in Link mode. Empty selects the root."
           },
           "destination": {
             "type": "string",
             "description": "An existing directory relative to the music root. Empty selects the root."
           },
-          "link_other_releases": {
-            "type": "boolean"
+          "release_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseMode"
+              }
+            ],
+            "default": "first"
           }
         },
         "additionalProperties": false
@@ -3873,6 +3885,13 @@
           "sources"
         ],
         "properties": {
+          "copies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Verified independent audio files placed in other release directories."
+          },
           "file_errors": {
             "type": "array",
             "items": {
@@ -4635,6 +4654,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReleaseMode": {
+        "type": "string",
+        "enum": [
+          "first",
+          "link",
+          "copy"
+        ]
       },
       "ReleaseReference": {
         "type": "object",

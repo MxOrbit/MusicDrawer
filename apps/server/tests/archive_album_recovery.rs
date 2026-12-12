@@ -272,7 +272,7 @@ async fn active_archive_retries_the_published_alias_checkpoint_until_receipt_is_
         &app,
         json!({
             "kind":"group_albums", "directory":"Inbox",
-            "group_albums":{"destination":"Grouped", "link_other_releases":true, "additional_directory":"Extras"}
+            "group_albums":{"destination":"Grouped", "release_mode":"link", "additional_directory":"Extras"}
         }),
     ).await?;
     let (grouped, items) = completed(&app, &grouped.id).await?;
@@ -421,7 +421,7 @@ fn restart_acknowledges_directory_rename_and_managed_alias_once() -> Result<()> 
         let app = library.start(&store)?;
         let grouping = submit(&app, json!({
             "kind":"group_albums", "directory":"Inbox",
-            "group_albums":{"destination":"Grouped", "link_other_releases":true, "additional_directory":"Extras"}
+            "group_albums":{"destination":"Grouped", "release_mode":"link", "additional_directory":"Extras"}
         })).await?;
         let (job, items) = completed(&app, &grouping.id).await?;
         assert_eq!((job.updated, job.failed), (1, 0), "{items:?}");

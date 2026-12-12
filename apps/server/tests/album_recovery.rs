@@ -152,7 +152,7 @@ fn group_request(path: &str) -> Value {
     json!({
         "kind":"group_albums",
         "group_albums":{
-            "destination":"Albums", "link_other_releases":true, "additional_directory":"Extras"
+            "destination":"Albums", "release_mode":"link", "additional_directory":"Extras"
         },
         "directory":directory
     })

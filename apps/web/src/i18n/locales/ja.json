@@ -102,6 +102,8 @@
     "album_link_failed": "アルバムへのリンクを作成できませんでした",
     "album_link_pending": "リンクの更新が中断されました。再試行します",
     "album_link_unsupported": "このファイルシステムではアルバムへのリンクを安全に更新できません",
+    "album_copy_conflict": "アルバムのコピー先のパスはすでに使われています",
+    "album_copy_failed": "アルバムのコピーを作成できませんでした",
     "group_failed": "アルバムにまとめられませんでした",
     "group_unverified": "アルバムにまとめた結果を確認できませんでした",
     "album_partial_selection": "アルバム内のファイルが一部しか選択されていません",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "この重複グループは存在しません。",
     "fingerprint_unavailable": "このサーバーでは類似音声を照合できません。完全一致のスキャンを実行してください。",
     "invalid_job": "ジョブの設定が無効です。",
-    "invalid_group_albums": "アルバムにまとめる設定が無効です。アルバムの保存先と追加のリンク先フォルダーを確認してください。",
+    "invalid_group_albums": "アルバムにまとめる設定が無効です。アルバムの保存先とリンク先フォルダーを確認してください。",
     "invalid_source": "ソースの設定が無効です。",
     "invalid_schedule": "スケジュールが無効です。時刻とタイムゾーンを確認してください。",
     "source_not_found": "ソースが見つかりません。削除された可能性があります。",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "対象に含める",
     "albumTracksLeftOut": "元の場所に残す",
     "otherReleases": "ほかのリリース",
+    "otherReleasesFirst": "最初のアルバムにだけ入れる",
     "otherReleasesLinked": "移動したファイルへのリンクを作成",
-    "otherReleasesLeftOut": "リンクなし",
-    "additionalFolder": "追加のリンク先フォルダー",
+    "otherReleasesCopied": "別ファイルとしてコピー",
+    "additionalFolder": "リンク先フォルダー",
     "albumFolders": "アルバムフォルダー",
     "failureReason": "ジョブが失敗しました",
     "withAlbum": "アルバムタグあり",
@@ -428,13 +431,26 @@
     "destinationHint": "既存のフォルダーを指定します。その中にアルバム別のフォルダーを作り、曲を移動します。音楽ルート直下にアルバム別のフォルダーを作るには、音楽ルートを選択してください。",
     "chooseDestination": "アルバムの保存先を選択…",
     "destinationPickerTitle": "アルバムの保存先を選択",
-    "link": "ほかの収録リリースにも曲へのリンクを作る",
-    "linkDescription": "タグに複数のリリースがある場合、ファイル本体を 1 か所に移動し、ほかのリリースには相対パスのシンボリックリンクを作ります。再生にはリンクに対応したプレーヤーが必要です。",
+    "releaseMode": "1 曲に複数のアルバムタグがあるとき",
+    "releaseModes": {
+      "first": "最初のアルバムにだけ入れる",
+      "link": "シンボリックリンクを作成",
+      "copy": "ファイルをコピー"
+    },
+    "releaseModeDescriptions": {
+      "first": "元のファイルを最初のアルバムに移動します。ほかのアルバムには何も作りません。",
+      "link": "元のファイルを最初のアルバムに移動し、ほかのアルバムごとに相対パスのシンボリックリンクを 1 つ作ります。",
+      "copy": "元のファイルを最初のアルバムに移動し、ほかのアルバムごとにコピーを 1 つ置きます。"
+    },
+    "releaseModeNotes": {
+      "link": "再生にはリンクに対応したプレーヤーが必要です。元のファイルを削除するか MusicDrawer の外で移動すると、リンクは無効になります。.lrc ファイルは元のファイルにだけ付いていきます。",
+      "copy": "コピーの分だけ空き容量を使い、元のタグはそのまま残ります。対応する .lrc ファイルも一緒にコピーします。片方のコピーを後から編集しても、ほかには反映されません。"
+    },
+    "additionalEnable": "さらに別のフォルダーにも各曲のリンクを作る",
+    "additionalEnableHint": "ほかのアルバムのリンクに加えて、各曲のリンクをこのフォルダーにも 1 つ作ります。",
     "additional": "追加のリンク先",
-    "additionalHint": "まとめた各曲へのリンクをこのフォルダーにも作成します。他のリリースだけにリンクを作成するには、フォルダーの選択を解除してください。",
-    "additionalNone": "なし",
+    "additionalHint": "初期値は音楽ルートです。",
     "chooseAdditional": "リンク先フォルダーを選択…",
-    "clearAdditional": "リンク先の選択を解除",
     "additionalPickerTitle": "曲へのリンクを作るフォルダーを選択"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "計画",
       "move": "移動",
       "link": "リンク作成",
+      "copy": "コピー作成",
       "write": "書き込み",
       "verify": "検証",
       "fingerprint": "フィンガープリント取得",
@@ -871,7 +888,8 @@
       "not_queried": "未照会"
     },
     "fields": "項目: {{fields}}",
-    "noCause": "この失敗した結果には原因が記録されていません。"
+    "noCause": "この失敗した結果には原因が記録されていません。",
+    "copies": "コピー"
   },
   "history": {
     "heading": "ジョブ履歴",

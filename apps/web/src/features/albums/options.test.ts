@@ -8,63 +8,66 @@ import {
 } from './options';
 
 describe('group-into-albums options', () => {
-  it('starts from the music root for the destination and the extra folder', () => {
-    expect(DEFAULT_GROUP_ALBUMS_FORM).toEqual({ destination: '', linkOtherReleases: false, additionalDirectory: '' });
+  it('defaults to the first album only and sends no extra folder', () => {
+    expect(DEFAULT_GROUP_ALBUMS_FORM).toEqual({ destination: '', releaseMode: 'first', additionalDirectory: null });
     expect(toGroupAlbumsOptions(DEFAULT_GROUP_ALBUMS_FORM)).toEqual({
       destination: '',
-      link_other_releases: false,
+      release_mode: 'first',
       additional_directory: null,
     });
-    expect(toGroupAlbumsOptions({ ...DEFAULT_GROUP_ALBUMS_FORM, linkOtherReleases: true }).additional_directory).toBe('');
   });
 
-  it('treats an empty extra folder as the music root and keeps it only while links are on', () => {
-    const form = { destination: 'Albums', linkOtherReleases: true, additionalDirectory: '' };
+  it('keeps the music root as an explicit extra folder only in link mode', () => {
+    const form = { destination: 'Albums', releaseMode: 'link' as const, additionalDirectory: '' };
     expect(toGroupAlbumsOptions(form).additional_directory).toBe('');
-    expect(toGroupAlbumsOptions({ ...form, linkOtherReleases: false }).additional_directory).toBeNull();
-    expect(toGroupAlbumsForm({ destination: 'Albums', link_other_releases: true, additional_directory: '' }).additionalDirectory).toBe('');
+    expect(toGroupAlbumsOptions({ ...form, additionalDirectory: 'Mixes/Best Of' }).additional_directory).toBe('Mixes/Best Of');
+    expect(toGroupAlbumsOptions({ ...form, additionalDirectory: null }).additional_directory).toBeNull();
   });
 
-  it('sends the extra folder only while links are on', () => {
-    const form = { destination: 'Albums', linkOtherReleases: true, additionalDirectory: 'Mixes/Best Of' };
-    expect(toGroupAlbumsOptions(form)).toEqual({
-      destination: 'Albums',
-      link_other_releases: true,
-      additional_directory: 'Mixes/Best Of',
-    });
-    expect(toGroupAlbumsOptions({ ...form, linkOtherReleases: false })).toEqual({
-      destination: 'Albums',
-      link_other_releases: false,
-      additional_directory: null,
-    });
+  it('sends no extra folder in the first and copy modes but leaves it in the form', () => {
+    for (const releaseMode of ['first', 'copy'] as const) {
+      expect(toGroupAlbumsOptions({ destination: 'Albums', releaseMode, additionalDirectory: 'Mixes' })).toEqual({
+        destination: 'Albums',
+        release_mode: releaseMode,
+        additional_directory: null,
+      });
+    }
   });
 
-  it('rebuilds a form from saved options and fills in omitted fields', () => {
-    expect(toGroupAlbumsForm({ destination: 'Albums' })).toEqual({
+  it('rebuilds the form from saved options', () => {
+    expect(toGroupAlbumsForm({ destination: 'Albums', release_mode: 'first' })).toEqual({ destination: 'Albums', releaseMode: 'first', additionalDirectory: null });
+    expect(toGroupAlbumsForm({ destination: 'Albums', release_mode: 'copy', additional_directory: 'Mixes' })).toEqual({
       destination: 'Albums',
-      linkOtherReleases: false,
-      additionalDirectory: '',
-    });
-    expect(toGroupAlbumsForm({ destination: 'Albums', link_other_releases: true, additional_directory: null })).toEqual({
-      destination: 'Albums',
-      linkOtherReleases: true,
+      releaseMode: 'copy',
       additionalDirectory: null,
     });
-    expect(toGroupAlbumsForm({ destination: '', link_other_releases: true, additional_directory: 'Mixes' })).toEqual({
+    expect(toGroupAlbumsForm({ destination: '', release_mode: 'link', additional_directory: '' }).additionalDirectory).toBe('');
+    expect(toGroupAlbumsForm({ destination: '', release_mode: 'link', additional_directory: null }).additionalDirectory).toBeNull();
+    expect(toGroupAlbumsForm({ destination: '', release_mode: 'link', additional_directory: 'Mixes' })).toEqual({
       destination: '',
-      linkOtherReleases: true,
+      releaseMode: 'link',
       additionalDirectory: 'Mixes',
     });
   });
 
-  it('stores the destination and link choice but never the extra folder', () => {
-    const stored = serializeGroupAlbumsForm({ destination: 'Albums', linkOtherReleases: true, additionalDirectory: 'Mixes' });
-    expect(parseStoredGroupAlbumsForm(stored)).toEqual({ destination: 'Albums', linkOtherReleases: true, additionalDirectory: '' });
+  it('remembers the destination and release mode but never the extra folder', () => {
+    const stored = serializeGroupAlbumsForm({ destination: 'Albums', releaseMode: 'copy', additionalDirectory: 'Mixes' });
+    expect(stored).toBe(JSON.stringify({ destination: 'Albums', releaseMode: 'copy' }));
+    expect(parseStoredGroupAlbumsForm(stored)).toEqual({ destination: 'Albums', releaseMode: 'copy', additionalDirectory: null });
   });
 
-  it('falls back to defaults for unreadable stored values', () => {
+  it('restores a choice remembered before the three-way setting existed', () => {
+    expect(parseStoredGroupAlbumsForm('{"destination":"Albums","linkOtherReleases":true}')).toEqual({
+      destination: 'Albums',
+      releaseMode: 'link',
+      additionalDirectory: null,
+    });
+    expect(parseStoredGroupAlbumsForm('{"destination":"Albums","linkOtherReleases":false}').releaseMode).toBe('first');
+  });
+
+  it('falls back to the defaults for missing or unusable values', () => {
     expect(parseStoredGroupAlbumsForm(undefined)).toEqual(DEFAULT_GROUP_ALBUMS_FORM);
     expect(parseStoredGroupAlbumsForm('{not json')).toEqual(DEFAULT_GROUP_ALBUMS_FORM);
-    expect(parseStoredGroupAlbumsForm('{"destination":3,"linkOtherReleases":"yes"}')).toEqual(DEFAULT_GROUP_ALBUMS_FORM);
+    expect(parseStoredGroupAlbumsForm('{"destination":3,"releaseMode":"hard"}')).toEqual(DEFAULT_GROUP_ALBUMS_FORM);
   });
 });

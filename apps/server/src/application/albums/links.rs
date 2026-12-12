@@ -20,12 +20,6 @@ use crate::{
     },
 };
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct LinkRequest {
-    pub path: String,
-    pub anchor: String,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct LinkTask {
     path: String,
@@ -156,7 +150,7 @@ impl Application {
         let MovedFile {
             item,
             identity,
-            links,
+            others,
         } = moved;
         let mut tasks = BTreeMap::new();
         let root = self
@@ -177,7 +171,7 @@ impl Application {
             }
         }
         if matches!(item.status, ItemStatus::Updated | ItemStatus::Unchanged) {
-            for request in links {
+            for request in others {
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     tasks.entry(request.path.clone())
                 {

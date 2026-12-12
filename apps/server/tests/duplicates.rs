@@ -926,7 +926,7 @@ async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Resul
     let grouped = f.submit(json!({
         "kind":"group_albums",
         "directory":"Inbox",
-        "group_albums":{"destination":"Grouped","link_other_releases":true,"additional_directory":"Links"}
+        "group_albums":{"destination":"Grouped","release_mode":"link","additional_directory":"Links"}
     })).await?;
     let (status, body) = f
         .request("GET", &format!("/api/jobs/{}/items", grouped.id), None)

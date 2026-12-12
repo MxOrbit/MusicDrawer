@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -12,16 +12,48 @@ use super::{
     tag, trim_component,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseMode {
+    #[default]
+    First,
+    Link,
+    Copy,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupAlbumsOptions {
     /// An existing directory relative to the music root. Empty selects the root.
     pub destination: String,
-    #[serde(default)]
-    pub link_other_releases: bool,
-    /// An existing root-relative album folder for extra links. Empty selects the root.
+    #[serde(
+        default,
+        alias = "link_other_releases",
+        deserialize_with = "deserialize_release_mode"
+    )]
+    #[schema(default = ReleaseMode::default)]
+    pub release_mode: ReleaseMode,
+    /// An existing root-relative folder for extra links in Link mode. Empty selects the root.
     #[serde(default)]
     pub additional_directory: Option<String>,
+}
+
+fn deserialize_release_mode<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ReleaseMode, D::Error> {
+    // Stored jobs and source rules used a boolean for alternate release links.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StoredReleaseMode {
+        Mode(ReleaseMode),
+        LinkOtherReleases(bool),
+    }
+
+    Ok(match StoredReleaseMode::deserialize(deserializer)? {
+        StoredReleaseMode::Mode(mode) => mode,
+        StoredReleaseMode::LinkOtherReleases(true) => ReleaseMode::Link,
+        StoredReleaseMode::LinkOtherReleases(false) => ReleaseMode::First,
+    })
 }
 
 /// Ordered embedded values from a single tag format, before correlating releases.
@@ -48,7 +80,7 @@ pub struct AlbumPlacement {
 pub enum GroupAlbumsTarget {
     Targets {
         primary: AlbumPlacement,
-        links: Vec<AlbumPlacement>,
+        others: Vec<AlbumPlacement>,
     },
     Missing(Vec<String>),
     Skipped(&'static str),
@@ -67,7 +99,9 @@ pub fn valid_group_albums_options(options: &GroupAlbumsOptions) -> bool {
         && options
             .additional_directory
             .as_deref()
-            .is_none_or(|directory| options.link_other_releases && valid_directory(directory))
+            .is_none_or(|directory| {
+                options.release_mode == ReleaseMode::Link && valid_directory(directory)
+            })
 }
 
 fn clean(value: &str) -> Option<&str> {
@@ -232,7 +266,7 @@ fn placement(directory: &str, name: &str, release_key: Option<String>) -> Option
 }
 
 /// Resolve paths from embedded release evidence. The caller reserves the actual
-/// album directory by release key before moving the file or creating links.
+/// album directory by release key before moving, linking or copying the file.
 pub fn group_album_targets(
     path: &str,
     media: &Media,
@@ -256,11 +290,11 @@ pub fn group_album_targets(
     let primary_name = track_filename(name, media, disc, track);
     // Ordinary track/disc tags describe the primary release. They carry no
     // position association for the other releases or the user-chosen folder.
-    let link_name = track_filename(name, media, None, None);
+    let unnumbered_name = track_filename(name, media, None, None);
     let mut placements = Vec::new();
     let mut keys = HashSet::new();
     for (index, album) in albums.iter().copied().enumerate() {
-        if index > 0 && !options.link_other_releases {
+        if index > 0 && options.release_mode == ReleaseMode::First {
             break;
         }
         let artist = detail(&tags.album_artists, index, albums.len());
@@ -290,7 +324,7 @@ pub fn group_album_targets(
         let filename = if index == 0 {
             &primary_name
         } else {
-            &link_name
+            &unnumbered_name
         };
         let Some(target) = placement(&directory, filename, Some(key)) else {
             return INVALID_NAME;
@@ -300,14 +334,14 @@ pub fn group_album_targets(
 
     let mut placements = placements.into_iter();
     let primary = placements.next().expect("there is at least one album");
-    let mut links: Vec<_> = placements.collect();
+    let mut others: Vec<_> = placements.collect();
     if let Some(directory) = &options.additional_directory {
-        let Some(target) = placement(directory, &link_name, None) else {
+        let Some(target) = placement(directory, &unnumbered_name, None) else {
             return INVALID_NAME;
         };
-        links.push(target);
+        others.push(target);
     }
-    GroupAlbumsTarget::Targets { primary, links }
+    GroupAlbumsTarget::Targets { primary, others }
 }
 
 #[cfg(test)]
@@ -335,14 +369,14 @@ mod tests {
     #[test]
     fn validates_root_relative_existing_folder_options() {
         let mut options = options();
-        assert!(!options.link_other_releases);
+        assert_eq!(options.release_mode, ReleaseMode::First);
         assert!(options.additional_directory.is_none());
         assert!(valid_group_albums_options(&options));
         options.destination.clear();
         assert!(valid_group_albums_options(&options));
         options.additional_directory = Some("Extras/Album".into());
         assert!(!valid_group_albums_options(&options));
-        options.link_other_releases = true;
+        options.release_mode = ReleaseMode::Link;
         assert!(valid_group_albums_options(&options));
         options.additional_directory = Some(String::new());
         assert!(valid_group_albums_options(&options));
@@ -355,6 +389,96 @@ mod tests {
         ] {
             options.additional_directory = Some(path.into());
             assert!(!valid_group_albums_options(&options), "{path:?}");
+        }
+        options.release_mode = ReleaseMode::Copy;
+        options.additional_directory = Some(String::new());
+        assert!(!valid_group_albums_options(&options));
+        options.additional_directory = None;
+        assert!(valid_group_albums_options(&options));
+    }
+
+    #[test]
+    fn serializes_release_modes_and_reads_stored_group_options() {
+        for (mode, wire) in [
+            (ReleaseMode::First, "first"),
+            (ReleaseMode::Link, "link"),
+            (ReleaseMode::Copy, "copy"),
+        ] {
+            let mut options = options();
+            options.release_mode = mode;
+            let value = serde_json::to_value(&options).unwrap();
+            assert_eq!(value["release_mode"], wire);
+            assert!(value.get("link_other_releases").is_none());
+            assert_eq!(from_value::<GroupAlbumsOptions>(value).unwrap(), options);
+        }
+        for (legacy, expected) in [(false, ReleaseMode::First), (true, ReleaseMode::Link)] {
+            let options: GroupAlbumsOptions = from_value(json!({
+                "destination": "Library",
+                "link_other_releases": legacy,
+                "additional_directory": legacy.then(String::new),
+            }))
+            .unwrap();
+            assert_eq!(options.release_mode, expected);
+            assert!(valid_group_albums_options(&options));
+        }
+    }
+
+    #[test]
+    fn release_modes_share_ordered_and_deduplicated_alternate_placements() {
+        let second = "1f2a8d0f-2124-4c24-b8d0-c7f59e4510b1";
+        let tags = AlbumTags {
+            albums: ["Original", "Collection", "Original", "Collection"]
+                .map(String::from)
+                .to_vec(),
+            release_ids: [MBID, second, MBID, second].map(String::from).to_vec(),
+            discs: vec![Some(2)],
+            tracks: vec![Some(4)],
+            ..Default::default()
+        };
+        let media = Media {
+            title: Some("The Song".into()),
+            ..Default::default()
+        };
+        for mode in [ReleaseMode::First, ReleaseMode::Link, ReleaseMode::Copy] {
+            let mut options = options();
+            options.release_mode = mode;
+            let GroupAlbumsTarget::Targets { primary, others } =
+                group_album_targets("Inbox/Keep Me.FLAC", &media, &tags, &options)
+            else {
+                panic!("expected targets for {mode:?}");
+            };
+            assert_eq!(primary.path, "Library/Original/2-04 - The Song.FLAC");
+            assert_eq!(primary.release_key, Some(format!("mb:{MBID}")));
+            if mode == ReleaseMode::First {
+                assert!(others.is_empty());
+            } else {
+                let [alternate] = others.as_slice() else {
+                    panic!("expected one alternate for {mode:?}: {others:?}");
+                };
+                assert_eq!(alternate.path, "Library/Collection/The Song.FLAC");
+                assert_eq!(alternate.release_key, Some(format!("mb:{second}")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_album_works_in_every_release_mode() {
+        let tags = AlbumTags {
+            albums: vec!["Album".into()],
+            track_artists: vec!["Artist".into()],
+            ..Default::default()
+        };
+        let expected = target(&tags);
+        assert!(
+            matches!(&expected, GroupAlbumsTarget::Targets { others, .. } if others.is_empty())
+        );
+        for mode in [ReleaseMode::Link, ReleaseMode::Copy] {
+            let mut options = options();
+            options.release_mode = mode;
+            assert_eq!(
+                group_album_targets("Inbox/Keep Me.FLAC", &Media::default(), &tags, &options),
+                expected
+            );
         }
     }
 
@@ -427,22 +551,22 @@ mod tests {
     #[test]
     fn distinct_keys_keep_alternates_even_when_their_paths_sanitize_to_the_same_name() {
         let mut options = options();
-        options.link_other_releases = true;
+        options.release_mode = ReleaseMode::Link;
         options.additional_directory = Some("Extra".into());
         let tags = AlbumTags {
             albums: vec!["A/B".into(), "A_B".into()],
             album_artists: vec!["Artist".into(), "Artist".into()],
             ..Default::default()
         };
-        let GroupAlbumsTarget::Targets { primary, links } =
+        let GroupAlbumsTarget::Targets { primary, others } =
             group_album_targets("Inbox/Keep Me.FLAC", &Media::default(), &tags, &options)
         else {
             panic!("expected target");
         };
-        assert_eq!(primary.path, links[0].path);
-        assert_ne!(primary.release_key, links[0].release_key);
-        assert_eq!(links[1].path, "Extra/Keep Me.FLAC");
-        assert_eq!(links[1].release_key, None);
+        assert_eq!(primary.path, others[0].path);
+        assert_ne!(primary.release_key, others[0].release_key);
+        assert_eq!(others[1].path, "Extra/Keep Me.FLAC");
+        assert_eq!(others[1].release_key, None);
     }
 
     #[test]

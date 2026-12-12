@@ -7,6 +7,7 @@ use sqlx::{
 
 use super::{Pool, Store, enum_value, item_status_name};
 use crate::domain::{
+    diagnostics::JobFileDetails,
     inventory::{
         CachedMedia, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
@@ -150,6 +151,11 @@ where
             missing: serde_json::from_str(row.try_get("missing")?)?,
             updated_fields: serde_json::from_str(row.try_get("updated_fields")?)?,
             links: serde_json::from_str(row.try_get("links")?)?,
+            copies: row
+                .try_get::<Option<&str>, _>("album_details")?
+                .map(serde_json::from_str::<JobFileDetails>)
+                .transpose()?
+                .map_or_else(Vec::new, |details| details.copies),
             replaced_file_id: row.try_get("replaced_file_id")?,
             observation: row
                 .try_get::<Option<&str>, _>("observation")?
@@ -469,7 +475,10 @@ const RECORD_COLUMNS: &str =
     "f.id, f.path, f.revision, f.identity, f.version, f.availability, f.media";
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
-     i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation";
+     i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
+     CASE WHEN i.kind = 'group_albums' THEN
+         (SELECT details FROM job_file_details WHERE result_id = i.id)
+     END AS album_details";
 
 // Project the same outcome for result rows, selections and counts without rewriting job history.
 macro_rules! job_outcome_scope {
@@ -477,7 +486,7 @@ macro_rules! job_outcome_scope {
         $query
             .push(
                 " FROM (
-                    SELECT i.*, j.root_key,
+                    SELECT i.*, j.root_key, j.kind,
                         CASE
                             WHEN j.kind = 'scan' AND i.observation IS NOT NULL THEN i.observation
                             WHEN i.status IN ('failed', 'updated') THEN i.status

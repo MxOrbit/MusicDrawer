@@ -1,3 +1,4 @@
+mod copies;
 mod links;
 
 use std::{path::Path, time::Duration};
@@ -17,7 +18,8 @@ use crate::{
         jobs::{ItemStatus, Job, JobItem, JobKind},
         media::Media,
         organization::{
-            AlbumPlacement, GroupAlbumsTarget, MAX_COMPONENT_BYTES, group_album_targets,
+            AlbumPlacement, GroupAlbumsTarget, MAX_COMPONENT_BYTES, ReleaseMode,
+            group_album_targets,
         },
     },
     infrastructure::{
@@ -26,14 +28,20 @@ use crate::{
     },
 };
 
-use links::LinkRequest;
 pub(super) use links::LinkWork;
+
+#[derive(Serialize, Deserialize)]
+struct AlbumDestination {
+    path: String,
+    anchor: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct GroupPlan {
     physical: GroupFile,
     identity: FileIdentity,
-    links: Vec<LinkRequest>,
+    #[serde(alias = "links")]
+    others: Vec<AlbumDestination>,
 }
 
 impl GroupPlan {
@@ -42,7 +50,7 @@ impl GroupPlan {
             GroupFile::Move(intent) => intent.affected_paths(),
             GroupFile::InPlace(item) => vec![item.actual_path.clone()],
         };
-        paths.extend(self.links.iter().map(|request| request.path.clone()));
+        paths.extend(self.others.iter().map(|request| request.path.clone()));
         paths
     }
 }
@@ -56,7 +64,7 @@ enum GroupFile {
 struct MovedFile {
     item: JobItem,
     identity: FileIdentity,
-    links: Vec<LinkRequest>,
+    others: Vec<AlbumDestination>,
 }
 
 enum AlbumPath {
@@ -135,24 +143,25 @@ impl Application {
             Publish::Applied { file_id, .. } => file_id,
             Publish::Stale => return Err(Deferred::new("file_busy", Duration::from_secs(1)).into()),
         };
-        let skipped = |reason: &str, missing| JobItem {
+        let result = |status, reason: Option<&str>, missing| JobItem {
             path: original.clone(),
             actual_path: path.clone(),
             media: Some(media.clone()),
-            status: ItemStatus::Skipped,
-            reason: Some(reason.to_owned()),
+            status,
+            reason: reason.map(str::to_owned),
             missing,
             updated_fields: Vec::new(),
             links: Vec::new(),
             details: None,
         };
+        let skipped = |reason, missing| result(ItemStatus::Skipped, Some(reason), missing);
         let tags = &media
             .cache
             .as_ref()
             .expect("verified album metadata")
             .albums;
         let (primary, placements) = match group_album_targets(&path, &media, tags, options) {
-            GroupAlbumsTarget::Targets { primary, links } => (primary, links),
+            GroupAlbumsTarget::Targets { primary, others } => (primary, others),
             GroupAlbumsTarget::Missing(fields) => {
                 return self
                     .put_observed_item(
@@ -188,7 +197,8 @@ impl Application {
                     .await;
             }
         };
-        let mut requests = Vec::new();
+        let copying = options.release_mode == ReleaseMode::Copy;
+        let mut requests: Vec<AlbumDestination> = Vec::new();
         for placement in placements {
             let explicit = placement.release_key.is_none();
             let anchor = if !explicit {
@@ -199,27 +209,36 @@ impl Application {
                     .as_ref()
                     .context("missing additional folder")?
             };
-            let alias = match self.album_path(&key, anchor, placement).await? {
+            let destination = match self.album_path(&key, anchor, placement).await? {
                 AlbumPath::Available(path) => path,
                 outcome => {
-                    let item = group_placement_failure(
-                        job,
-                        &path,
-                        skipped("album_link_conflict", vec![]),
-                        outcome,
-                    );
+                    let reason = if copying {
+                        "album_copy_conflict"
+                    } else {
+                        "album_link_conflict"
+                    };
+                    let item =
+                        group_placement_failure(job, &path, skipped(reason, vec![]), outcome);
                     return self
                         .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                         .await;
                 }
             };
-            if explicit && self.same_album_folder(&primary, &alias).await? {
+            // A whole-library rerun also sees the independent copies. They
+            // retain the original tags, including the first release.
+            if copying && destination == path {
+                let item = result(ItemStatus::Unchanged, None, vec![]);
+                return self
+                    .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                    .await;
+            }
+            if explicit && self.same_album_folder(&primary, &destination).await? {
                 continue;
             }
-            if alias != primary && !requests.iter().any(|r: &LinkRequest| r.path == alias) {
-                requests.push(LinkRequest {
+            if destination != primary && !requests.iter().any(|r| r.path == destination) {
+                requests.push(AlbumDestination {
                     anchor: anchor.clone(),
-                    path: alias,
+                    path: destination,
                 });
             }
         }
@@ -269,7 +288,7 @@ impl Application {
         let operation = Operation::Group(Box::new(GroupPlan {
             physical,
             identity,
-            links: requests,
+            others: requests,
         }));
         self.store
             .save_intent(&job.id, &original, &serde_json::to_string(&operation)?)
@@ -375,7 +394,7 @@ impl Application {
             MovedFile {
                 item,
                 identity,
-                links: vec![],
+                others: vec![],
             },
             source_path,
             version,
@@ -453,7 +472,7 @@ impl Application {
                         filesystem::apply(&root, &intent)?
                     },
                     identity: intent.output_identity().clone(),
-                    links: vec![],
+                    others: vec![],
                 },
                 Operation::Archive(intent) => MovedFile {
                     item: archive::apply_observed(
@@ -463,7 +482,7 @@ impl Application {
                         evidence.as_mut().map(|(evidence, _)| evidence),
                     )?,
                     identity: intent.output_identity().clone(),
-                    links: vec![],
+                    others: vec![],
                 },
                 Operation::Group(group) => {
                     let item = match group.physical {
@@ -471,7 +490,7 @@ impl Application {
                             anyhow::ensure!(!published_only, "album track has not been moved");
                             anyhow::ensure!(
                                 filesystem::identity(&root, &item.actual_path)? == group.identity,
-                                "album track changed before linking"
+                                "album track changed before processing other releases"
                             );
                             *item
                         }
@@ -485,7 +504,7 @@ impl Application {
                     MovedFile {
                         item,
                         identity: group.identity,
-                        links: group.links,
+                        others: group.others,
                     }
                 }
                 _ => anyhow::bail!("expected a file move"),
@@ -529,9 +548,9 @@ impl Application {
                     _ => "rename_unverified",
                 };
                 let detail = error_message(&error.context(format!(
-                    "Verify track {source_path:?} before creating album links"
+                    "Verify track {source_path:?} before processing other releases"
                 )));
-                tracing::warn!(job=%job.id, %path, source=%source_path, stage="verify", %detail, "could not verify link target");
+                tracing::warn!(job=%job.id, %path, source=%source_path, stage="verify", %detail, "could not verify primary album track");
                 let mut item =
                     JobItem::failed(path, reason).with_file_error(FileErrorStage::Verify, detail);
                 item.actual_path.clear();
@@ -543,6 +562,22 @@ impl Application {
         };
         moved.item.path = path;
         log_physical_details(job, &moved.item, &source_path, target_path.as_deref());
+        if job
+            .group_albums
+            .as_ref()
+            .is_some_and(|options| options.release_mode == ReleaseMode::Copy)
+        {
+            let copies = std::mem::take(&mut moved.others);
+            if !published_only
+                && matches!(
+                    moved.item.status,
+                    ItemStatus::Updated | ItemStatus::Unchanged
+                )
+            {
+                self.copy_releases(job, &mut moved.item, &moved.identity, copies)
+                    .await?;
+            }
+        }
         let actual = moved.item.actual_path.clone();
         let status = moved.item.status;
         let source = source_path.clone();

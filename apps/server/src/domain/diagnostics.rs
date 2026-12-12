@@ -7,6 +7,9 @@ use super::{refinement::Catalog, tagging::TagField};
 pub struct JobFileDetails {
     pub file_errors: Vec<FileError>,
     pub sources: Vec<SourceLookup>,
+    /// Verified independent audio files placed in other release directories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -23,6 +26,7 @@ pub enum FileErrorStage {
     Plan,
     Move,
     Link,
+    Copy,
     Write,
     Verify,
     Fingerprint,

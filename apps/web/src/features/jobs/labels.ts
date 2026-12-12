@@ -64,6 +64,11 @@ const ALBUM_LINK_REASONS = [
   'album_link_unsupported',
 ];
 
+const ALBUM_COPY_REASONS = [
+  'album_copy_conflict',
+  'album_copy_failed',
+];
+
 const ARCHIVE_ALBUMS_REASONS = [
   ...ALBUM_LINK_REASONS,
   'directory_unavailable',
@@ -92,6 +97,7 @@ const GROUP_ALBUMS_REASONS = [
   'group_failed',
   'group_unverified',
   ...ALBUM_LINK_REASONS,
+  ...ALBUM_COPY_REASONS,
   'archive_conflict',
   'archive_incomplete',
   'archive_failed',

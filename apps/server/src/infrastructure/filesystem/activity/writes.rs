@@ -24,6 +24,7 @@ pub(crate) struct WriteEvidence {
 enum WriteEffect {
     Moves(Vec<MoveEvidence>),
     Replacement(String, EntryStamp),
+    Copies(Vec<(String, FileIdentity)>),
 }
 
 struct MoveEvidence {
@@ -132,6 +133,29 @@ impl WriteEvidence {
         })
     }
 
+    pub(crate) fn copy(root: &Path, path: &str) -> Result<Self> {
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        Ok(Self {
+            entries: vec![(parent.to_owned(), entry_stamp(root, parent)?)],
+            created_directories: Vec::new(),
+            effect: WriteEffect::Copies(Vec::new()),
+        })
+    }
+
+    pub(in crate::infrastructure::filesystem) fn copied_file(
+        &mut self,
+        path: &str,
+        identity: &FileIdentity,
+    ) {
+        if let WriteEffect::Copies(files) = &mut self.effect {
+            files.push((path.to_owned(), identity.clone()));
+        }
+    }
+
+    pub(crate) fn has_copies(&self) -> bool {
+        matches!(&self.effect, WriteEffect::Copies(files) if !files.is_empty())
+    }
+
     pub(in crate::infrastructure::filesystem) fn created_directory(
         &mut self,
         path: String,
@@ -181,6 +205,21 @@ impl WriteEvidence {
                     before: Some(before),
                     after: Some(after),
                 });
+            }
+            WriteEffect::Copies(files) => {
+                for (path, expected) in files {
+                    let (parent, name) = open_parent(root, &path)?;
+                    let Some(entry) = stat(&parent, name.as_ref())? else {
+                        continue;
+                    };
+                    if FileIdentity::of(&entry) == Some(expected) {
+                        changes.push(OwnChange {
+                            path: path.into(),
+                            before: None,
+                            after: Some(EntryStamp::of(&entry)),
+                        });
+                    }
+                }
             }
         }
         for (path, created) in self.created_directories {

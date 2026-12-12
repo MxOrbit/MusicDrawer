@@ -275,7 +275,6 @@ impl Application {
     ) -> Result<()> {
         let track = self.telemetry.track(&job.id, &original);
         let mut details = Box::new(JobFileDetails {
-            file_errors: Vec::new(),
             sources: job
                 .tagging
                 .catalogs
@@ -288,6 +287,7 @@ impl Application {
                     errors: Vec::new(),
                 })
                 .collect(),
+            ..Default::default()
         });
         let root = self.root.clone();
         let source = path.clone();

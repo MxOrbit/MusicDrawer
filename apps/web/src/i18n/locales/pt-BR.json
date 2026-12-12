@@ -102,6 +102,8 @@
     "album_link_failed": "Não foi possível criar o link do álbum",
     "album_link_pending": "Atualização do link interrompida. O sistema tentará novamente",
     "album_link_unsupported": "O sistema de arquivos não permite atualizar links de álbuns com segurança",
+    "album_copy_conflict": "O caminho da cópia do álbum já está ocupado",
+    "album_copy_failed": "Não foi possível criar a cópia do álbum",
     "group_failed": "Não foi possível agrupar",
     "group_unverified": "Não foi possível verificar o agrupamento",
     "album_partial_selection": "A seleção não inclui todos os arquivos do álbum",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Este grupo de duplicatas não existe mais.",
     "fingerprint_unavailable": "A comparação por áudio semelhante não está disponível neste servidor. Faça uma busca apenas por correspondências exatas.",
     "invalid_job": "As opções da tarefa são inválidas.",
-    "invalid_group_albums": "As opções de agrupamento são inválidas. Confira a pasta de álbuns e a pasta adicional.",
+    "invalid_group_albums": "As opções de agrupamento são inválidas. Confira a pasta de álbuns e a pasta de links.",
     "invalid_source": "As configurações da origem são inválidas.",
     "invalid_schedule": "O agendamento é inválido. Confira o horário e o fuso horário.",
     "source_not_found": "Não foi possível encontrar esta origem. Ela pode ter sido excluída.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Incluídas",
     "albumTracksLeftOut": "Mantidas onde estão",
     "otherReleases": "Outras edições",
+    "otherReleasesFirst": "Só no primeiro álbum",
     "otherReleasesLinked": "Com links para o arquivo movido",
-    "otherReleasesLeftOut": "Sem links",
-    "additionalFolder": "Pasta adicional de álbuns",
+    "otherReleasesCopied": "Copiadas como arquivos separados",
+    "additionalFolder": "Pasta de links",
     "albumFolders": "Pastas de álbuns",
     "failureReason": "A tarefa falhou",
     "withAlbum": "Com álbum",
@@ -437,13 +440,26 @@
     "destinationHint": "Use uma pasta existente. As faixas vão para pastas de álbuns dentro dela. Escolha a pasta raiz de músicas para agrupar diretamente nela.",
     "chooseDestination": "Escolher pasta de álbuns…",
     "destinationPickerTitle": "Escolher a pasta de álbuns",
-    "link": "Criar links para as faixas nas outras edições",
-    "linkDescription": "Quando as tags do arquivo indicam mais de uma edição, o arquivo é movido uma só vez e cada outra edição recebe um link simbólico relativo para ele. Seu reprodutor precisa aceitar arquivos acessados por links.",
+    "releaseMode": "Quando uma música tem várias tags de álbum",
+    "releaseModes": {
+      "first": "Só no primeiro álbum",
+      "link": "Criar links simbólicos",
+      "copy": "Copiar arquivos"
+    },
+    "releaseModeDescriptions": {
+      "first": "O original vai para o primeiro álbum. Os demais álbuns não recebem nada.",
+      "link": "O original vai para o primeiro álbum. Cada um dos demais recebe um link simbólico relativo para ele.",
+      "copy": "O original vai para o primeiro álbum. Cada um dos demais recebe uma cópia própria."
+    },
+    "releaseModeNotes": {
+      "link": "Seu reprodutor precisa aceitar arquivos acessados por links. Um link deixa de funcionar se o original for excluído ou movido fora do MusicDrawer. O arquivo .lrc acompanha apenas o original.",
+      "copy": "As cópias ocupam espaço extra em disco e mantêm as tags originais. O arquivo .lrc correspondente também é copiado. Edições posteriores em uma cópia não são aplicadas às outras."
+    },
+    "additionalEnable": "Criar também um link de cada faixa em mais uma pasta",
+    "additionalEnableHint": "Além dos links nos outros álbuns, cada faixa ganha um link nesta pasta.",
     "additional": "Também criar links para as faixas em",
-    "additionalHint": "Cada faixa agrupada também terá um link nesta pasta. Limpe a seleção para criar links apenas nas outras edições.",
-    "additionalNone": "Nenhuma",
+    "additionalHint": "Começa como a raiz de músicas.",
     "chooseAdditional": "Escolher pasta para os links…",
-    "clearAdditional": "Limpar seleção da pasta de links",
     "additionalPickerTitle": "Escolher a pasta para os links das faixas"
   },
   "archiveAlbums": {
@@ -881,6 +897,7 @@
       "plan": "Planejamento",
       "move": "Mover",
       "link": "Criar link",
+      "copy": "Criar cópia",
       "write": "Gravação",
       "verify": "Verificação",
       "fingerprint": "Calcular impressão digital",
@@ -895,7 +912,8 @@
       "not_queried": "Não consultada"
     },
     "fields": "Campos: {{fields}}",
-    "noCause": "Nenhuma causa foi registrada para este resultado com falha."
+    "noCause": "Nenhuma causa foi registrada para este resultado com falha.",
+    "copies": "Cópias"
   },
   "history": {
     "heading": "Histórico de tarefas",

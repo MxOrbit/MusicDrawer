@@ -102,6 +102,8 @@
     "album_link_failed": "Albumverknüpfung konnte nicht erstellt werden",
     "album_link_pending": "Aktualisierung der Verknüpfung unterbrochen. Ein neuer Versuch folgt",
     "album_link_unsupported": "Das Dateisystem kann Albumverknüpfungen nicht sicher aktualisieren",
+    "album_copy_conflict": "Der Pfad für die Albumkopie ist bereits belegt",
+    "album_copy_failed": "Albumkopie konnte nicht erstellt werden",
     "group_failed": "Gruppieren fehlgeschlagen",
     "group_unverified": "Gruppierung konnte nicht überprüft werden",
     "album_partial_selection": "Es wurden nicht alle Dateien des Albums ausgewählt",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Diese Duplikatgruppe gibt es nicht mehr.",
     "fingerprint_unavailable": "Die Suche nach ähnlichen Audioinhalten ist auf diesem Server nicht verfügbar. Starte eine Suche nur nach exakten Treffern.",
     "invalid_job": "Diese Auftragseinstellungen sind ungültig.",
-    "invalid_group_albums": "Die Einstellungen zum Gruppieren sind ungültig. Prüfe den Albumordner und den zusätzlichen Ordner für Verknüpfungen.",
+    "invalid_group_albums": "Die Einstellungen zum Gruppieren sind ungültig. Prüfe den Albumordner und den Ordner für Verknüpfungen.",
     "invalid_source": "Diese Quelleinstellungen sind ungültig.",
     "invalid_schedule": "Der Zeitplan ist ungültig. Prüfe Uhrzeit und Zeitzone.",
     "source_not_found": "Diese Quelle wurde nicht gefunden. Möglicherweise wurde sie gelöscht.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Einbezogen",
     "albumTracksLeftOut": "Am bisherigen Ort belassen",
     "otherReleases": "Weitere Veröffentlichungen",
+    "otherReleasesFirst": "Nur im ersten Album",
     "otherReleasesLinked": "Mit der verschobenen Datei verknüpft",
-    "otherReleasesLeftOut": "Nicht verknüpft",
-    "additionalFolder": "Zusätzlicher Ordner für Verknüpfungen",
+    "otherReleasesCopied": "Als eigene Dateien kopiert",
+    "additionalFolder": "Ordner für Verknüpfungen",
     "albumFolders": "Albumordner",
     "failureReason": "Auftrag fehlgeschlagen",
     "withAlbum": "Mit Album-Tag",
@@ -428,13 +431,26 @@
     "destinationHint": "Wähle einen vorhandenen Ordner für die Albumordner. Mit dem Musik-Hauptordner als Ziel werden die Albumordner direkt dort angelegt.",
     "chooseDestination": "Ordner für Alben auswählen…",
     "destinationPickerTitle": "Ordner für Alben auswählen",
-    "link": "Titel auch in weiteren Veröffentlichungen verknüpfen",
-    "linkDescription": "Wenn die Tags einer Datei mehrere Veröffentlichungen nennen, wird die Datei einmal verschoben. Jede weitere Veröffentlichung erhält einen relativen symbolischen Link auf die Datei. Dein Musikplayer muss solche Verknüpfungen unterstützen.",
-    "additional": "Titel auch in diesem Ordner verknüpfen",
-    "additionalHint": "Jeder gruppierte Titel erhält auch in diesem Ordner eine Verknüpfung. Entferne den Ordner aus der Auswahl, um nur andere Veröffentlichungen zu verknüpfen.",
-    "additionalNone": "Kein zusätzlicher Ordner",
+    "releaseMode": "Wenn ein Titel mehrere Album-Tags hat",
+    "releaseModes": {
+      "first": "Nur im ersten Album ablegen",
+      "link": "Symbolische Links erstellen",
+      "copy": "Dateien kopieren"
+    },
+    "releaseModeDescriptions": {
+      "first": "Das Original kommt ins erste Album. Die anderen Alben erhalten nichts.",
+      "link": "Das Original kommt ins erste Album. Jedes andere Album erhält einen relativen symbolischen Link darauf.",
+      "copy": "Das Original kommt ins erste Album. Jedes andere Album erhält eine eigene Kopie."
+    },
+    "releaseModeNotes": {
+      "link": "Dein Musikplayer muss verknüpfte Dateien unterstützen. Ein Link funktioniert nicht mehr, wenn das Original gelöscht oder außerhalb von MusicDrawer verschoben wird. Die .lrc-Datei folgt nur dem Original.",
+      "copy": "Kopien belegen zusätzlichen Speicherplatz und behalten die ursprünglichen Tags. Die zugehörige .lrc-Datei wird mitkopiert. Spätere Änderungen an einer Kopie werden nicht auf die anderen übertragen."
+    },
+    "additionalEnable": "Zusätzlich jeden Titel in einem weiteren Ordner verknüpfen",
+    "additionalEnableHint": "Zusätzlich zu den Links in den anderen Alben erhält jeder Titel einen Link in diesem Ordner.",
+    "additional": "Titel zusätzlich verknüpfen in",
+    "additionalHint": "Zunächst der Musik-Hauptordner.",
     "chooseAdditional": "Ordner für Verknüpfungen auswählen…",
-    "clearAdditional": "Ordnerauswahl aufheben",
     "additionalPickerTitle": "Ordner für Titelverknüpfungen auswählen"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "Planen",
       "move": "Verschieben",
       "link": "Verknüpfung erstellen",
+      "copy": "Kopie erstellen",
       "write": "Schreiben",
       "verify": "Überprüfen",
       "fingerprint": "Fingerabdruck berechnen",
@@ -871,7 +888,8 @@
       "not_queried": "Nicht abgefragt"
     },
     "fields": "Felder: {{fields}}",
-    "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst."
+    "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst.",
+    "copies": "Kopien"
   },
   "history": {
     "heading": "Auftragsverlauf",

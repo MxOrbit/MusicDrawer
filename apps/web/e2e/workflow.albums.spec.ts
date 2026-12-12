@@ -15,7 +15,8 @@ test('keeps album and link folders readable in every language on desktop and mob
   const languages = await picker().evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
   expect(languages.length).toBeGreaterThan(0);
   const initialPanel = await openRunPanel(page, 'group_albums');
-  await initialPanel.getByRole('checkbox', { name: text('groupAlbums.link') }).check();
+  await initialPanel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
+  await initialPanel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
   try {
     for (const language of languages) {
       await page.setViewportSize({ width: 1536, height: 940 });
@@ -34,7 +35,13 @@ test('keeps album and link folders readable in every language on desktop and mob
             expect(await hint.evaluate(element => element.clientWidth)).toBeGreaterThan(panelWidth * 0.75);
             expect(await path.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(panelWidth * 0.45);
           }
-          for (const action of ['chooseDestination', 'chooseAdditional', 'clearAdditional']) {
+          for (const mode of ['first', 'link', 'copy']) {
+            await expect(panel.getByRole('radio', { name: text(`groupAlbums.releaseModes.${mode}`), exact: true })).toHaveCount(1);
+            for (const key of [`releaseModes.${mode}`, `releaseModeDescriptions.${mode}`]) {
+              expect(await labelIsWhole(panel.getByText(text(`groupAlbums.${key}`), { exact: true })), key).toBe(true);
+            }
+          }
+          for (const action of ['chooseDestination', 'chooseAdditional']) {
             const button = panel.getByRole('button', { name: text(`groupAlbums.${action}`), exact: true });
             expect(await labelIsWhole(button), action).toBe(true);
           }
@@ -47,6 +54,38 @@ test('keeps album and link folders readable in every language on desktop and mob
   }
 });
 
+test('selects a release mode from its radio dot, description or padding, and keeps the extra folder while switching', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openLibrary(page, source);
+  const panel = await openRunPanel(page, 'group_albums');
+  const radio = (mode: string) => panel.getByRole('radio', { name: text(`groupAlbums.releaseModes.${mode}`), exact: true });
+  for (const mode of ['copy', 'link', 'first']) {
+    const description = panel.getByText(text(`groupAlbums.releaseModeDescriptions.${mode}`), { exact: true });
+    for (const region of ['description', 'padding']) {
+      await radio(mode === 'first' ? 'copy' : 'first').check();
+      await description.scrollIntoViewIfNeeded();
+      const box = await description.boundingBox();
+      if (!box) throw new Error(`Missing ${mode} description`);
+      const offset = region === 'description' ? box.height / 2 : box.height + 4;
+      await page.mouse.click(box.x + box.width / 2, box.y + offset);
+      await expect(radio(mode), `${mode}: ${region}`).toBeChecked();
+      if (mode !== 'first') {
+        await expect(panel.getByRole('note')).toBeInViewport({ ratio: 0.99 });
+      }
+    }
+  }
+
+  await radio('link').check();
+  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
+  await chooseExtraAlbumFolder(panel, page, extraFolder);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  for (const mode of ['copy', 'first', 'link']) {
+    await radio(mode).check();
+  }
+  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).toBeChecked();
+  await expect(panel.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true })).toHaveValue(`/${extraFolder}`);
+});
+
 test('groups every tagged track of a folder into album folders, links them and retags the rest', async ({ page, request }) => {
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'group_albums');
@@ -54,12 +93,15 @@ test('groups every tagged track of a folder into album folders, links them and r
   const root = text('directoryPicker.root');
   const additional = panel.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
   await expect(panel.getByRole('textbox', { name: text('groupAlbums.destination'), exact: true })).toHaveValue(root);
-  await expect(panel.getByRole('button', { name: text('groupAlbums.chooseAdditional'), exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('radio', { name: text('groupAlbums.releaseModes.first'), exact: true })).toBeChecked();
+  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).toHaveCount(0);
+  await expect(additional).toHaveCount(0);
   await chooseAlbumsFolder(panel, page, destination);
-  await panel.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
+  await panel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
+  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).not.toBeChecked();
+  await expect(additional).toHaveCount(0);
+  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
   await expect(additional).toHaveValue(root);
-  await panel.getByRole('button', { name: text('groupAlbums.clearAdditional'), exact: true }).click();
-  await expect(additional).toHaveValue(text('groupAlbums.additionalNone'));
   await chooseExtraAlbumFolder(panel, page, extraFolder);
   const before = await knownJobIds(request);
   await submitAction(panel, 'group_albums');
@@ -102,7 +144,8 @@ test('groups only the selected files and links them into an extra album folder',
   const panel = await startSelectionAction(page, ['c-a.wav', 'c-b.wav'], text('selection.organize'), text('jobKind.group_albums'));
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
   await chooseAlbumsFolder(panel, page, destination);
-  await panel.getByRole('checkbox', { name: /Also link tracks into their other releases/ }).check();
+  await panel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
+  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
   await chooseExtraAlbumFolder(panel, page, extraFolder);
   const before = await knownJobIds(request);
   await submitAction(panel, 'group_albums');

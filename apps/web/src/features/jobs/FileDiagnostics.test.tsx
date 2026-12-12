@@ -330,6 +330,7 @@ describe('a per-file skip for an unavailable folder', () => {
     expect(await panel.findByText('Library/Album: No such file or directory (os error 2)')).toBeInTheDocument();
     expect(screen.getAllByText('The folder is unavailable').length).toBeGreaterThan(0);
     expect(screen.queryByText(/directory_unavailable/)).not.toBeInTheDocument();
+    await appI18n.loadLanguages('zh-CN');
     expect(appI18n.t('reasons.directory_unavailable', { lng: 'zh-CN' })).toBe('此文件夹不可用。');
   });
 });

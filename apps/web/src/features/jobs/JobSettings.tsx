@@ -8,6 +8,12 @@ import classes from './JobSettings.module.css';
 import { JobOriginText } from './JobRunStatus';
 import { selectedTagFieldLabel } from './labels';
 
+const RELEASE_MODE_LABELS = {
+  first: 'detail.otherReleasesFirst',
+  link: 'detail.otherReleasesLinked',
+  copy: 'detail.otherReleasesCopied',
+} as const;
+
 /** The settings the job was submitted with. */
 export function JobSettings({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
@@ -72,7 +78,7 @@ export function JobSettings({ job }: { job: Job }) {
         </div>
         <div>
           <dt>{t('detail.otherReleases')}</dt>
-          <dd>{job.group_albums.link_other_releases ? t('detail.otherReleasesLinked') : t('detail.otherReleasesLeftOut')}</dd>
+          <dd>{t(RELEASE_MODE_LABELS[job.group_albums.release_mode ?? 'first'])}</dd>
         </div>
         {job.group_albums.additional_directory === null || job.group_albums.additional_directory === undefined ? null : (
           <div>

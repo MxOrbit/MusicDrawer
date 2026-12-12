@@ -117,6 +117,26 @@ macro_rules! own_output {
     };
 }
 
+macro_rules! record_own_output {
+    ($tx:ident, $root:expr, $path:expr, $version:expr) => {
+        sqlx::query(
+            "INSERT INTO own_outputs (root_key, path, version)
+             SELECT $1, $2, $3 WHERE EXISTS (
+                 SELECT 1 FROM sources
+                 WHERE root_key = $1 AND (
+                     directory = '' OR substr($2, 1, length(directory) + 1) = directory || '/'
+                 )
+             )
+             ON CONFLICT (root_key, path, version) DO NOTHING",
+        )
+        .bind($root)
+        .bind($path)
+        .bind($version)
+        .execute(&mut *$tx)
+        .await?;
+    };
+}
+
 macro_rules! record_claim {
     ($tx:ident, $job_id:expr, $path:expr, $version:expr) => {
         sqlx::query("INSERT INTO source_claims (job_id, path, version) VALUES ($1, $2, $3)")
@@ -1522,6 +1542,32 @@ impl Store {
         .await
     }
 
+    /// A copy gets its own inventory ID. It never redirects pending work
+    /// or moves the original track's source claims to the new path.
+    pub(crate) async fn record_album_copy(
+        &self,
+        root: &str,
+        observation: &InventoryObservation,
+        created: bool,
+    ) -> Result<()> {
+        let ObservationChange::Read { version, .. } = &observation.change else {
+            anyhow::bail!("expected a verified album copy");
+        };
+        with_source_write!(&self.pool, tx, pg, {
+            lock_root!(tx, pg, root);
+            let receipt = super::inventory::publish(&mut tx, root, observation).await?;
+            ensure!(
+                matches!(receipt, Publish::Applied { .. }),
+                "album copy inventory changed"
+            );
+            if created {
+                record_own_output!(tx, root, &observation.path, version);
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     async fn put_item_observed(
         &self,
         id: &str,
@@ -1664,21 +1710,7 @@ impl Store {
                     .bind(version)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "INSERT INTO own_outputs (root_key, path, version)
-                         SELECT $1, $2, $3 WHERE EXISTS (
-                             SELECT 1 FROM sources
-                             WHERE root_key = $1 AND (
-                                 directory = '' OR substr($2, 1, length(directory) + 1) = directory || '/'
-                             )
-                         )
-                         ON CONFLICT (root_key, path, version) DO NOTHING",
-                    )
-                    .bind(&root)
-                    .bind(&item.actual_path)
-                    .bind(version)
-                    .execute(&mut *tx)
-                    .await?;
+                    record_own_output!(tx, &root, &item.actual_path, version);
                 }
             }
             write_file_item!(

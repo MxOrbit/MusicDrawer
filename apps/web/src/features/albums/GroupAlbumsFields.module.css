@@ -28,3 +28,64 @@
   overflow-wrap: anywhere;
   text-align: center;
 }
+
+.option {
+  position: relative;
+  isolation: isolate;
+  cursor: pointer;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.option:hover {
+  background: var(--md-hover);
+}
+
+.option:has(input:checked) {
+  border-color: var(--md-accent);
+  background: var(--md-selected);
+}
+
+.option:has(input:focus-visible) {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 2px;
+}
+
+.optionBody {
+  min-width: 0;
+}
+
+.optionLabel,
+.optionDescription {
+  overflow-wrap: anywhere;
+}
+
+/* Keep the radio itself clickable above the stretched label. */
+.optionControl {
+  position: relative;
+  z-index: 1;
+}
+
+.optionLabel {
+  position: static;
+  cursor: pointer;
+}
+
+.optionLabel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.note {
+  overflow-wrap: anywhere;
+  scroll-margin-block-end: var(--mantine-spacing-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .option {
+    transition: none;
+  }
+}

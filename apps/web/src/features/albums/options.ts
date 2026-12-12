@@ -2,44 +2,52 @@ import type { GroupAlbumsOptions } from '../../api/types';
 
 export const GROUP_ALBUMS_STORAGE_KEY = 'musicdrawer.group-albums-options';
 
+/** What a track does for a release other than its first one. */
+export const RELEASE_MODES = ['first', 'link', 'copy'] as const;
+export type ReleaseMode = (typeof RELEASE_MODES)[number];
+
 /** The group-into-albums form as the user edits it. The API options are derived from it with toGroupAlbumsOptions. */
 export interface GroupAlbumsForm {
   /** Root-relative destination folder. An empty string is the music root. */
   destination: string;
-  linkOtherReleases: boolean;
-  /** An existing album folder that also receives links, where an empty string is the music root and null means none. It belongs to one selection, so it is never stored. */
+  releaseMode: ReleaseMode;
+  /** An existing album folder that also receives links, where an empty string is the music root and null means the extra folder is off. It stays in the form while another mode is chosen, but only link mode sends it. It applies to one job or rule, so it is never stored in the browser. */
   additionalDirectory: string | null;
 }
 
 export const DEFAULT_GROUP_ALBUMS_FORM: GroupAlbumsForm = {
   destination: '',
-  linkOtherReleases: false,
-  additionalDirectory: '',
+  releaseMode: 'first',
+  additionalDirectory: null,
 };
 
-/** Converts a form to API options. The extra folder only applies while links are on. */
+function isReleaseMode(value: unknown): value is ReleaseMode {
+  return RELEASE_MODES.some((mode) => mode === value);
+}
+
+/** Converts a form to API options. The extra folder only applies in link mode, so it is sent as null with another mode. */
 export function toGroupAlbumsOptions(form: GroupAlbumsForm): GroupAlbumsOptions {
   return {
     destination: form.destination,
-    link_other_releases: form.linkOtherReleases,
-    additional_directory: form.linkOtherReleases ? form.additionalDirectory : null,
+    release_mode: form.releaseMode,
+    additional_directory: form.releaseMode === 'link' ? form.additionalDirectory : null,
   };
 }
 
-/** Rebuilds the form a saved set of API options was made from. A saved rule with links on keeps a missing extra folder as none, while one with links off starts from the default. */
+/** Rebuilds the form a saved set of API options was made from. The server always returns release_mode, filling in first for rules saved before it existed. */
 export function toGroupAlbumsForm(options: GroupAlbumsOptions): GroupAlbumsForm {
-  const linkOtherReleases = options.link_other_releases ?? DEFAULT_GROUP_ALBUMS_FORM.linkOtherReleases;
   return {
     destination: options.destination,
-    linkOtherReleases,
-    additionalDirectory: options.additional_directory ?? (linkOtherReleases ? null : DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory),
+    releaseMode: options.release_mode,
+    additionalDirectory: options.release_mode === 'link' ? options.additional_directory ?? null : null,
   };
 }
 
 export function serializeGroupAlbumsForm(form: GroupAlbumsForm): string {
-  return JSON.stringify({ destination: form.destination, linkOtherReleases: form.linkOtherReleases });
+  return JSON.stringify({ destination: form.destination, releaseMode: form.releaseMode });
 }
 
+/** Reads the remembered form. A value saved before the three-way choice only held a link checkbox. */
 export function parseStoredGroupAlbumsForm(raw: string | undefined): GroupAlbumsForm {
   try {
     const parsed: unknown = raw === undefined ? null : JSON.parse(raw);
@@ -47,8 +55,11 @@ export function parseStoredGroupAlbumsForm(raw: string | undefined): GroupAlbums
       const stored = parsed as Record<string, unknown>;
       return {
         destination: typeof stored.destination === 'string' ? stored.destination : DEFAULT_GROUP_ALBUMS_FORM.destination,
-        linkOtherReleases:
-          typeof stored.linkOtherReleases === 'boolean' ? stored.linkOtherReleases : DEFAULT_GROUP_ALBUMS_FORM.linkOtherReleases,
+        releaseMode: isReleaseMode(stored.releaseMode)
+          ? stored.releaseMode
+          : stored.linkOtherReleases === true
+            ? 'link'
+            : DEFAULT_GROUP_ALBUMS_FORM.releaseMode,
         additionalDirectory: DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory,
       };
     }

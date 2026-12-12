@@ -9,8 +9,8 @@ import {
 } from './options';
 
 /**
- * Remembers the destination and link choice across jobs. The extra link folder is kept
- * only while the form is open, so a later job starts from the music root again.
+ * Remembers the destination and release mode across jobs. The extra link folder is kept
+ * only while the form is open, so a later job starts with it off again.
  */
 export function useGroupAlbumsForm() {
   const [stored, setStored] = useLocalStorage({

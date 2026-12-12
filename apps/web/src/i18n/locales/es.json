@@ -102,6 +102,8 @@
     "album_link_failed": "No se pudo crear el enlace al álbum",
     "album_link_pending": "Se interrumpió la actualización del enlace. Se volverá a intentar",
     "album_link_unsupported": "El sistema de archivos no permite actualizar los enlaces a álbumes de forma segura",
+    "album_copy_conflict": "La ruta de la copia del álbum ya está ocupada",
+    "album_copy_failed": "No se pudo crear la copia del álbum",
     "group_failed": "No se pudo agrupar",
     "group_unverified": "No se pudo verificar la agrupación",
     "album_partial_selection": "No se seleccionaron todos los archivos del álbum",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Este grupo de duplicados ya no existe.",
     "fingerprint_unavailable": "La detección de audio similar no está disponible en este servidor. Inicia una búsqueda estricta.",
     "invalid_job": "Las opciones de esta tarea no son válidas.",
-    "invalid_group_albums": "Las opciones para agrupar álbumes no son válidas. Revisa la carpeta de álbumes y la carpeta adicional.",
+    "invalid_group_albums": "Las opciones para agrupar álbumes no son válidas. Revisa la carpeta de álbumes y la carpeta para los enlaces.",
     "invalid_source": "La configuración de este origen no es válida.",
     "invalid_schedule": "La programación no es válida. Revisa la hora y la zona horaria.",
     "source_not_found": "No se encontró este origen. Es posible que se haya eliminado.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Incluidas",
     "albumTracksLeftOut": "Se quedan donde están",
     "otherReleases": "Otras ediciones",
+    "otherReleasesFirst": "Solo en el primer álbum",
     "otherReleasesLinked": "Con enlaces al archivo movido",
-    "otherReleasesLeftOut": "Sin enlaces",
-    "additionalFolder": "Carpeta adicional de álbumes",
+    "otherReleasesCopied": "Copiadas como archivos independientes",
+    "additionalFolder": "Carpeta para los enlaces",
     "albumFolders": "Carpetas de álbumes",
     "failureReason": "La tarea falló",
     "withAlbum": "Con álbum",
@@ -437,13 +440,26 @@
     "destinationHint": "Elige una carpeta existente. Las pistas se mueven a carpetas de álbum dentro de ella. Selecciona la carpeta raíz de música para agrupar directamente en ella.",
     "chooseDestination": "Elegir carpeta de álbumes…",
     "destinationPickerTitle": "Elegir la carpeta de álbumes",
-    "link": "Enlazar también las pistas en sus otras ediciones",
-    "linkDescription": "Si las etiquetas de un archivo indican más de una edición, el archivo se mueve una sola vez y se crea un enlace simbólico relativo en cada una de las otras ediciones. Tu reproductor debe admitir archivos enlazados.",
+    "releaseMode": "Cuando una canción tiene varias etiquetas de álbum",
+    "releaseModes": {
+      "first": "Solo en el primer álbum",
+      "link": "Crear enlaces simbólicos",
+      "copy": "Copiar archivos"
+    },
+    "releaseModeDescriptions": {
+      "first": "El original va al primer álbum. Los demás álbumes no reciben nada.",
+      "link": "El original va al primer álbum. Cada uno de los demás recibe un enlace simbólico relativo hacia él.",
+      "copy": "El original va al primer álbum. Cada uno de los demás recibe su propia copia."
+    },
+    "releaseModeNotes": {
+      "link": "Tu reproductor debe admitir archivos enlazados. Un enlace deja de funcionar si se elimina el original o se mueve fuera de MusicDrawer. El archivo .lrc solo acompaña al original.",
+      "copy": "Las copias ocupan más espacio en disco y conservan las etiquetas originales. El archivo .lrc asociado también se copia. Los cambios posteriores en una copia no se aplican a las demás."
+    },
+    "additionalEnable": "Enlazar también cada pista en una carpeta más",
+    "additionalEnableHint": "Además de los enlaces en los demás álbumes, cada pista recibe un enlace en esta carpeta.",
     "additional": "Enlazar también estas pistas en",
-    "additionalHint": "Se creará un enlace en esta carpeta para cada pista agrupada. Borra la selección para crear enlaces solo en otras ediciones.",
-    "additionalNone": "Ninguna",
+    "additionalHint": "Al principio es la raíz de música.",
     "chooseAdditional": "Elegir carpeta para los enlaces…",
-    "clearAdditional": "Quitar carpeta para los enlaces",
     "additionalPickerTitle": "Elegir la carpeta para los enlaces a las pistas"
   },
   "archiveAlbums": {
@@ -881,6 +897,7 @@
       "plan": "Planificación",
       "move": "Mover",
       "link": "Crear enlace",
+      "copy": "Crear copia",
       "write": "Escritura",
       "verify": "Verificación",
       "fingerprint": "Calcular huella",
@@ -895,7 +912,8 @@
       "not_queried": "No consultada"
     },
     "fields": "Campos: {{fields}}",
-    "noCause": "No se registró ninguna causa para este resultado fallido."
+    "noCause": "No se registró ninguna causa para este resultado fallido.",
+    "copies": "Copias"
   },
   "history": {
     "heading": "Historial de tareas",

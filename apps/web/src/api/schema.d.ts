@@ -809,7 +809,7 @@ export interface components {
             stage: components["schemas"]["FileErrorStage"];
         };
         /** @enum {string} */
-        FileErrorStage: "discover" | "read" | "plan" | "move" | "link" | "write" | "verify" | "fingerprint" | "delete" | "run";
+        FileErrorStage: "discover" | "read" | "plan" | "move" | "link" | "copy" | "write" | "verify" | "fingerprint" | "delete" | "run";
         FileRecord: {
             availability: components["schemas"]["FileAvailability"];
             id: string;
@@ -820,6 +820,7 @@ export interface components {
         };
         FileResult: {
             actual_path: string;
+            copies?: string[];
             links: string[];
             missing: string[];
             observation?: null | components["schemas"]["InventoryChange"];
@@ -842,11 +843,12 @@ export interface components {
             paths: string[];
         };
         GroupAlbumsOptions: {
-            /** @description An existing root-relative album folder for extra links. Empty selects the root. */
+            /** @description An existing root-relative folder for extra links in Link mode. Empty selects the root. */
             additional_directory?: string | null;
             /** @description An existing directory relative to the music root. Empty selects the root. */
             destination: string;
-            link_other_releases?: boolean;
+            /** @default first */
+            release_mode: components["schemas"]["ReleaseMode"];
         };
         /** @enum {string} */
         InventoryChange: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable";
@@ -897,6 +899,8 @@ export interface components {
             result: components["schemas"]["FileResult"];
         };
         JobFileDetails: {
+            /** @description Verified independent audio files placed in other release directories. */
+            copies?: string[];
             file_errors: components["schemas"]["FileError"][];
             sources: components["schemas"]["SourceLookup"][];
         };
@@ -1089,6 +1093,8 @@ export interface components {
             /** @description Zero-based index in the versioned release's track list. */
             track_index: number;
         };
+        /** @enum {string} */
+        ReleaseMode: "first" | "link" | "copy";
         ReleaseReference: {
             id: string;
             revision: string;

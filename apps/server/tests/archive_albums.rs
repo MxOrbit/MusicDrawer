@@ -708,7 +708,7 @@ async fn existing_managed_external_alias_follows_the_archived_release() -> Resul
         .submit(json!({
             "kind":"group_albums",
             "directory":"Inbox",
-            "group_albums":{"destination":"Grouped","link_other_releases":true,"additional_directory":"Extras"}
+            "group_albums":{"destination":"Grouped","release_mode":"link","additional_directory":"Extras"}
         }))
         .await?;
     assert_eq!((grouped.updated, grouped.failed), (1, 0), "{rows:?}");

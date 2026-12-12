@@ -8,8 +8,8 @@ use crate::domain::media::Media;
 
 pub use crate::domain::jobs::RenameOptions;
 pub use albums::{
-    AlbumPlacement, AlbumTags, GroupAlbumsOptions, GroupAlbumsTarget, group_album_targets,
-    valid_group_albums_options,
+    AlbumPlacement, AlbumTags, GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode,
+    group_album_targets, valid_group_albums_options,
 };
 pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
 pub use archive_albums::{

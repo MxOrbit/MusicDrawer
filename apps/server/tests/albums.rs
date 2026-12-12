@@ -24,6 +24,7 @@ use musicdrawer::{
         diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
+        organization::ReleaseMode,
     },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
@@ -272,7 +273,7 @@ async fn move_diagnostics_distinguish_an_occupied_lyric_and_a_failed_link_after_
 
     fs::write(fixture.root.join("Extras/First.wav"), b"foreign entry")?;
     let mut request = group("Inbox");
-    request["group_albums"]["link_other_releases"] = json!(true);
+    request["group_albums"]["release_mode"] = json!("link");
     request["group_albums"]["additional_directory"] = json!("Extras");
     let (group, rows) = fixture.submit(request).await?;
     let result = row(&rows, SOURCE);
@@ -364,7 +365,7 @@ async fn whole_directory_groups_without_links_and_exposes_missing_tags_for_taggi
         .group_albums
         .context("group options in durable snapshot")?;
     assert_eq!(options.destination, "Albums");
-    assert!(!options.link_other_releases);
+    assert_eq!(options.release_mode, ReleaseMode::First);
     assert_eq!(options.additional_directory, None);
     assert_eq!((job.updated, job.missing_tags, job.failed), (1, 1, 0));
     assert_eq!(rows.len(), 2);
@@ -530,7 +531,7 @@ async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Re
     let root = &fixture.root;
     album_track(&root.join("Inbox/one.wav"), "First", 1, 1)?;
     let mut input = group("Inbox");
-    input["group_albums"]["link_other_releases"] = json!(true);
+    input["group_albums"]["release_mode"] = json!("link");
     input["group_albums"]["additional_directory"] = json!("Extras");
     let (job, rows) = fixture.submit(input.clone()).await?;
     assert_eq!((job.updated, job.failed), (1, 0));
@@ -602,7 +603,7 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
             "invalid_group_albums",
         ),
         (
-            json!({"kind":"group_albums","group_albums":{"destination":"Albums","link_other_releases":true,"additional_directory":"Alias"}}),
+            json!({"kind":"group_albums","group_albums":{"destination":"Albums","release_mode":"link","additional_directory":"Alias"}}),
             "directory_unavailable",
         ),
         (
@@ -644,7 +645,7 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
             json!({"code":"invalid_group_albums"})
         )
     );
-    config["actions"][0]["action"]["group_albums"]["link_other_releases"] = json!(true);
+    config["actions"][0]["action"]["group_albums"]["release_mode"] = json!("link");
     let (status, source) = fixture
         .request("POST", "/api/sources", config.clone())
         .await?;
@@ -673,7 +674,7 @@ async fn validates_group_options_for_jobs_and_source_create_update_and_scan() ->
             "PUT",
             &source_path,
             json!({"directory":"Inbox","grace_seconds":0,"actions":[{"action":{"kind":"group_albums","group_albums":{
-                "destination":"Albums","link_other_releases":true,"additional_directory":""
+                "destination":"Albums","release_mode":"link","additional_directory":""
             }}}]}),
         )
         .await?;

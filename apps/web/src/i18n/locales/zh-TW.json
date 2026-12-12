@@ -102,6 +102,8 @@
     "album_link_failed": "無法建立專輯連結",
     "album_link_pending": "連結更新中斷，稍後會重試",
     "album_link_unsupported": "檔案系統無法安全地更新專輯連結",
+    "album_copy_conflict": "專輯副本路徑已被占用",
+    "album_copy_failed": "無法建立專輯副本",
     "group_failed": "專輯整理失敗",
     "group_unverified": "無法確認是否已完成專輯整理",
     "album_partial_selection": "未選取專輯內的所有檔案",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "這組重複檔案已不存在。",
     "fingerprint_unavailable": "此伺服器不支援比對相似音訊。請改用嚴格比對掃描。",
     "invalid_job": "任務設定無效。",
-    "invalid_group_albums": "專輯整理設定無效。請檢查專輯資料夾和額外的連結資料夾。",
+    "invalid_group_albums": "專輯整理設定無效。請檢查專輯資料夾和連結資料夾。",
     "invalid_source": "來源設定無效。",
     "invalid_schedule": "排程無效。請檢查時間與時區。",
     "source_not_found": "找不到這個來源，可能已被刪除。",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "已納入",
     "albumTracksLeftOut": "留在原處",
     "otherReleases": "其他發行版本",
+    "otherReleasesFirst": "僅放入第一張專輯",
     "otherReleasesLinked": "連結至移動後的檔案",
-    "otherReleasesLeftOut": "不建立連結",
-    "additionalFolder": "額外的連結資料夾",
+    "otherReleasesCopied": "複製為獨立檔案",
+    "additionalFolder": "連結資料夾",
     "albumFolders": "專輯資料夾",
     "failureReason": "任務失敗",
     "withAlbum": "有專輯標籤",
@@ -428,13 +431,26 @@
     "destinationHint": "請選擇現有資料夾。曲目將移入其中的各個專輯子資料夾。若要直接在音樂根目錄下整理，請選取音樂根目錄。",
     "chooseDestination": "選擇專輯資料夾…",
     "destinationPickerTitle": "選擇專輯資料夾",
-    "link": "也在其他發行版本中建立曲目連結",
-    "linkDescription": "若檔案標籤列出多個發行版本，檔案只會移動一次，其他發行版本各會建立指向該檔案的相對符號連結。播放器必須支援透過連結播放檔案。",
-    "additional": "也在此資料夾建立曲目連結",
-    "additionalHint": "每首整理的曲目都會在此資料夾中額外建立一個連結。清除此欄後，只為其他發行版本建立連結。",
-    "additionalNone": "無",
+    "releaseMode": "一首歌有多個專輯標籤時",
+    "releaseModes": {
+      "first": "只放入第一張專輯",
+      "link": "建立符號連結",
+      "copy": "複製檔案"
+    },
+    "releaseModeDescriptions": {
+      "first": "依檔案中的標籤順序，只移入第一張專輯的資料夾。",
+      "link": "原始檔移入第一張專輯，其他專輯各放一個指向它的連結。",
+      "copy": "原始檔移入第一張專輯，其他專輯各放一份獨立副本。"
+    },
+    "releaseModeNotes": {
+      "link": "播放器需要支援符號連結。刪除原始檔或用其他程式移動它，可能導致連結失效。外掛歌詞只會保留在原始檔旁。",
+      "copy": "每份副本都會額外佔用磁碟空間，保留原標籤和對應的 .lrc 歌詞。之後修改任一份，其他檔案不會同步更新。"
+    },
+    "additionalEnable": "同時在另一個資料夾中為每首曲目建立連結",
+    "additionalEnableHint": "只有一個專輯標籤的曲目也會建立連結。",
+    "additional": "額外的連結資料夾",
+    "additionalHint": "預設為音樂根目錄。",
     "chooseAdditional": "選擇連結資料夾…",
-    "clearAdditional": "清除連結資料夾選取",
     "additionalPickerTitle": "選擇要建立曲目連結的資料夾"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "規劃",
       "move": "移動",
       "link": "建立連結",
+      "copy": "建立副本",
       "write": "寫入",
       "verify": "核驗",
       "fingerprint": "擷取指紋",
@@ -871,7 +888,8 @@
       "not_queried": "未查詢"
     },
     "fields": "欄位：{{fields}}",
-    "noCause": "此失敗結果沒有記錄原因。"
+    "noCause": "此失敗結果沒有記錄原因。",
+    "copies": "副本"
   },
   "history": {
     "heading": "工作歷史",

@@ -102,6 +102,8 @@
     "album_link_failed": "앨범 링크를 만들 수 없음",
     "album_link_pending": "링크 업데이트가 중단됨. 다시 시도할 예정",
     "album_link_unsupported": "파일 시스템에서 앨범 링크를 안전하게 업데이트할 수 없음",
+    "album_copy_conflict": "앨범 복사본 경로가 이미 사용 중임",
+    "album_copy_failed": "앨범 복사본을 만들 수 없음",
     "group_failed": "앨범으로 묶기 실패",
     "group_unverified": "앨범으로 묶은 결과를 확인할 수 없음",
     "album_partial_selection": "앨범의 일부 파일만 선택됨",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "이 중복 그룹은 더 이상 존재하지 않습니다.",
     "fingerprint_unavailable": "이 서버는 유사 오디오 비교를 지원하지 않습니다. 동일 항목만 검색하세요.",
     "invalid_job": "작업 옵션이 올바르지 않습니다.",
-    "invalid_group_albums": "앨범 묶기 옵션이 올바르지 않습니다. 앨범 폴더와 추가 링크 폴더를 확인하세요.",
+    "invalid_group_albums": "앨범 묶기 옵션이 올바르지 않습니다. 앨범 폴더와 링크 폴더를 확인하세요.",
     "invalid_source": "소스 설정이 올바르지 않습니다.",
     "invalid_schedule": "예약 설정이 올바르지 않습니다. 시간과 시간대를 확인하세요.",
     "source_not_found": "이 소스를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "포함",
     "albumTracksLeftOut": "기존 위치에 유지",
     "otherReleases": "다른 발매판",
+    "otherReleasesFirst": "첫 번째 앨범에만 넣기",
     "otherReleasesLinked": "이동한 파일로 링크됨",
-    "otherReleasesLeftOut": "링크 없음",
-    "additionalFolder": "추가 링크 폴더",
+    "otherReleasesCopied": "별도 파일로 복사됨",
+    "additionalFolder": "링크 폴더",
     "albumFolders": "앨범 폴더",
     "failureReason": "작업 실패",
     "withAlbum": "앨범 태그 있음",
@@ -428,13 +431,26 @@
     "destinationHint": "기존 폴더를 선택하세요. 그 안에 앨범별 폴더를 만들어 트랙을 옮깁니다. 음악 루트를 선택하면 루트 바로 아래에 앨범별 폴더를 만듭니다.",
     "chooseDestination": "앨범 폴더 선택…",
     "destinationPickerTitle": "앨범 폴더 선택",
-    "link": "트랙이 수록된 다른 발매판에도 링크 만들기",
-    "linkDescription": "파일 태그에 여러 발매판이 있으면 파일을 한 번만 옮기고 다른 발매판 폴더에는 이동한 파일을 가리키는 상대 심볼릭 링크를 만듭니다. 미디어 플레이어가 링크를 지원해야 합니다.",
+    "releaseMode": "한 곡에 앨범 태그가 여러 개일 때",
+    "releaseModes": {
+      "first": "첫 번째 앨범에만 넣기",
+      "link": "심볼릭 링크 만들기",
+      "copy": "파일 복사"
+    },
+    "releaseModeDescriptions": {
+      "first": "원본을 첫 번째 앨범으로 옮깁니다. 나머지 앨범에는 아무것도 만들지 않습니다.",
+      "link": "원본을 첫 번째 앨범으로 옮기고, 나머지 앨범마다 상대 심볼릭 링크를 하나씩 만듭니다.",
+      "copy": "원본을 첫 번째 앨범으로 옮기고, 나머지 앨범마다 복사본을 하나씩 둡니다."
+    },
+    "releaseModeNotes": {
+      "link": "미디어 플레이어가 링크된 파일을 지원해야 합니다. 원본을 삭제하거나 MusicDrawer 밖에서 옮기면 링크가 작동하지 않습니다. .lrc 파일은 원본만 따라갑니다.",
+      "copy": "복사본은 저장 공간을 추가로 사용하며 원래 태그를 그대로 유지합니다. 짝이 되는 .lrc 파일도 함께 복사합니다. 한 복사본을 나중에 편집해도 다른 복사본에는 반영되지 않습니다."
+    },
+    "additionalEnable": "폴더 하나에도 모든 트랙의 링크 추가 만들기",
+    "additionalEnableHint": "다른 앨범의 링크와 별개로, 각 트랙의 링크를 이 폴더에도 하나 만듭니다.",
     "additional": "링크를 추가로 만들 폴더",
-    "additionalHint": "정리한 각 트랙의 링크를 이 폴더에도 만듭니다. 다른 발매 버전에만 링크를 만들려면 폴더 선택을 해제하세요.",
-    "additionalNone": "없음",
+    "additionalHint": "처음에는 음악 루트입니다.",
     "chooseAdditional": "링크 폴더 선택…",
-    "clearAdditional": "링크 폴더 선택 해제",
     "additionalPickerTitle": "트랙 링크를 만들 폴더 선택"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "계획",
       "move": "이동",
       "link": "링크 만들기",
+      "copy": "복사본 만들기",
       "write": "쓰기",
       "verify": "검증",
       "fingerprint": "지문 추출",
@@ -871,7 +888,8 @@
       "not_queried": "조회 안 함"
     },
     "fields": "항목: {{fields}}",
-    "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다."
+    "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다.",
+    "copies": "복사본"
   },
   "history": {
     "heading": "작업 기록",

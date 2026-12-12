@@ -50,7 +50,7 @@ describe('source form', () => {
         kind: 'archive_tracks',
         archive: { destination: 'Shelf', directory_template: '{artist}/{album}', filename_template: '{title}', include_album_tracks: true },
       },
-      { kind: 'group_albums', group_albums: { destination: '', link_other_releases: true, additional_directory: '' } },
+      { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: '' } },
       { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' } },
       { kind: 'find_duplicates', duplicates: { include_weak: true } },
     ];

@@ -102,6 +102,8 @@
     "album_link_failed": "Impossibile creare il collegamento all’album",
     "album_link_pending": "Aggiornamento del collegamento interrotto. Verrà ritentato",
     "album_link_unsupported": "Il file system non consente di aggiornare i collegamenti agli album in sicurezza",
+    "album_copy_conflict": "Il percorso della copia dell’album è già occupato",
+    "album_copy_failed": "Impossibile creare la copia dell’album",
     "group_failed": "Raggruppamento non riuscito",
     "group_unverified": "Impossibile verificare il raggruppamento",
     "album_partial_selection": "Non sono stati selezionati tutti i file dell’album",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Questo gruppo di duplicati non esiste più.",
     "fingerprint_unavailable": "Il confronto per somiglianza audio non è disponibile su questo server. Cerca solo le corrispondenze esatte.",
     "invalid_job": "Le opzioni dell’operazione non sono valide.",
-    "invalid_group_albums": "Le opzioni di raggruppamento non sono valide. Controlla la cartella degli album e quella aggiuntiva.",
+    "invalid_group_albums": "Le opzioni di raggruppamento non sono valide. Controlla la cartella degli album e la cartella dei collegamenti.",
     "invalid_source": "Le impostazioni della sorgente non sono valide.",
     "invalid_schedule": "Pianificazione non valida. Controlla l’orario e il fuso orario.",
     "source_not_found": "Sorgente non trovata. Potrebbe essere stata eliminata.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Inclusi",
     "albumTracksLeftOut": "Lasciati dove sono",
     "otherReleases": "Altre edizioni",
+    "otherReleasesFirst": "Solo nel primo album",
     "otherReleasesLinked": "Collegate al file spostato",
-    "otherReleasesLeftOut": "Senza collegamenti",
-    "additionalFolder": "Cartella aggiuntiva per gli album",
+    "otherReleasesCopied": "Copiate come file separati",
+    "additionalFolder": "Cartella dei collegamenti",
     "albumFolders": "Cartelle degli album",
     "failureReason": "Operazione non riuscita",
     "withAlbum": "Con album",
@@ -437,13 +440,26 @@
     "destinationHint": "Scegli una cartella esistente in cui creare le cartelle degli album. Per raggruppare i brani direttamente nella cartella principale della musica, seleziona quella.",
     "chooseDestination": "Scegli la cartella degli album…",
     "destinationPickerTitle": "Scegli la cartella degli album",
-    "link": "Crea collegamenti ai brani anche nelle altre edizioni",
-    "linkDescription": "Se i tag indicano più edizioni, il file viene spostato una sola volta e nelle altre edizioni viene creato un collegamento simbolico relativo. Il lettore multimediale deve supportare questi collegamenti.",
+    "releaseMode": "Quando un brano ha più tag album",
+    "releaseModes": {
+      "first": "Solo nel primo album",
+      "link": "Crea collegamenti simbolici",
+      "copy": "Copia i file"
+    },
+    "releaseModeDescriptions": {
+      "first": "L’originale va nel primo album. Gli altri album non ricevono nulla.",
+      "link": "L’originale va nel primo album. Ogni altro album riceve un collegamento simbolico relativo.",
+      "copy": "L’originale va nel primo album. Ogni altro album riceve una copia propria."
+    },
+    "releaseModeNotes": {
+      "link": "Il lettore multimediale deve supportare i file collegati. Un collegamento smette di funzionare se l’originale viene eliminato o spostato fuori da MusicDrawer. Il file .lrc segue solo l’originale.",
+      "copy": "Le copie occupano spazio su disco aggiuntivo e mantengono i tag originali. Anche il file .lrc associato viene copiato. Le modifiche successive a una copia non vengono applicate alle altre."
+    },
+    "additionalEnable": "Crea anche un collegamento a ogni brano in un’altra cartella",
+    "additionalEnableHint": "Oltre ai collegamenti negli altri album, ogni brano riceve un collegamento in questa cartella.",
     "additional": "Crea collegamenti ai brani anche in",
-    "additionalHint": "In questa cartella verrà creato un collegamento per ogni brano raggruppato. Deseleziona la cartella per creare collegamenti solo nelle altre edizioni.",
-    "additionalNone": "Nessuna",
+    "additionalHint": "All’inizio è la radice della musica.",
     "chooseAdditional": "Scegli la cartella dei collegamenti…",
-    "clearAdditional": "Deseleziona la cartella dei collegamenti",
     "additionalPickerTitle": "Scegli la cartella in cui creare i collegamenti ai brani"
   },
   "archiveAlbums": {
@@ -881,6 +897,7 @@
       "plan": "Pianificazione",
       "move": "Spostamento",
       "link": "Creazione del collegamento",
+      "copy": "Creazione della copia",
       "write": "Scrittura",
       "verify": "Verifica",
       "fingerprint": "Calcolo dell’impronta",
@@ -895,7 +912,8 @@
       "not_queried": "Non interrogata"
     },
     "fields": "Campi: {{fields}}",
-    "noCause": "Nessuna causa è stata registrata per questo risultato non riuscito."
+    "noCause": "Nessuna causa è stata registrata per questo risultato non riuscito.",
+    "copies": "Copie"
   },
   "history": {
     "heading": "Cronologia dei lavori",

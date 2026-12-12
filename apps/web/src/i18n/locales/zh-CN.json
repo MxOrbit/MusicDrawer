@@ -102,6 +102,8 @@
     "album_link_failed": "无法创建专辑链接",
     "album_link_pending": "链接更新中断，将重试",
     "album_link_unsupported": "文件系统不支持安全更新专辑链接",
+    "album_copy_conflict": "专辑副本路径已被占用",
+    "album_copy_failed": "无法创建专辑副本",
     "group_failed": "按专辑整理失败",
     "group_unverified": "无法验证专辑整理结果",
     "album_partial_selection": "未选中专辑中的全部文件",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "这组重复文件已不存在。",
     "fingerprint_unavailable": "此服务器不支持相似音频匹配，请使用严格扫描。",
     "invalid_job": "任务选项无效。",
-    "invalid_group_albums": "专辑整理选项无效。请检查专辑文件夹和额外的专辑文件夹。",
+    "invalid_group_albums": "专辑整理选项无效。请检查专辑文件夹和链接文件夹。",
     "invalid_source": "音乐来源设置无效。",
     "invalid_schedule": "定时设置无效。请检查时间和时区。",
     "source_not_found": "找不到此音乐来源，它可能已被删除。",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "一并归档",
     "albumTracksLeftOut": "留在原处",
     "otherReleases": "其他发行版本",
+    "otherReleasesFirst": "仅放入第一张专辑",
     "otherReleasesLinked": "链接到移动后的文件",
-    "otherReleasesLeftOut": "不创建链接",
-    "additionalFolder": "额外的专辑文件夹",
+    "otherReleasesCopied": "复制为独立文件",
+    "additionalFolder": "链接文件夹",
     "albumFolders": "专辑文件夹",
     "failureReason": "任务失败",
     "withAlbum": "有专辑标签",
@@ -428,13 +431,26 @@
     "destinationHint": "请选择一个现有文件夹。曲目会移入其中的各个专辑文件夹。选择音乐根目录可直接在根目录下按专辑整理。",
     "chooseDestination": "选择专辑文件夹位置…",
     "destinationPickerTitle": "选择专辑文件夹位置",
-    "link": "同时为其他发行版本创建曲目链接",
-    "linkDescription": "如果文件标签标明它属于多个发行版本，文件只移动一次，并在其他发行版本的文件夹中分别创建指向它的相对符号链接。媒体播放器须支持通过链接播放文件。",
-    "additional": "同时在此位置创建曲目链接",
-    "additionalHint": "每首整理的曲目都会在此文件夹中额外创建一个链接。清空此项后，只为其他发行版本创建链接。",
-    "additionalNone": "无",
+    "releaseMode": "一首歌有多个专辑标签时",
+    "releaseModes": {
+      "first": "只放入第一张专辑",
+      "link": "创建符号链接",
+      "copy": "复制文件"
+    },
+    "releaseModeDescriptions": {
+      "first": "按文件里的标签顺序，只移入第一张专辑的文件夹。",
+      "link": "原文件移入第一张专辑，其他专辑各放一个指向它的链接。",
+      "copy": "原文件移入第一张专辑，其他专辑各放一份独立副本。"
+    },
+    "releaseModeNotes": {
+      "link": "播放器需要支持符号链接。删除原文件或用其他程序移动它，可能导致链接失效。外置歌词只保存在原文件旁。",
+      "copy": "每份副本都会额外占用磁盘空间，保留原标签和配套的 .lrc 歌词。之后修改任意一份，其他文件不会同步更新。"
+    },
+    "additionalEnable": "同时在另一个文件夹中为每首曲目创建链接",
+    "additionalEnableHint": "只有一个专辑标签的曲目也会创建链接。",
+    "additional": "额外的链接文件夹",
+    "additionalHint": "默认为音乐根目录。",
     "chooseAdditional": "选择存放链接的文件夹…",
-    "clearAdditional": "取消选择链接文件夹",
     "additionalPickerTitle": "选择存放曲目链接的文件夹"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "规划",
       "move": "移动",
       "link": "创建链接",
+      "copy": "创建副本",
       "write": "写入",
       "verify": "核验",
       "fingerprint": "提取指纹",
@@ -871,7 +888,8 @@
       "not_queried": "未查询"
     },
     "fields": "字段：{{fields}}",
-    "noCause": "此失败结果没有记录原因。"
+    "noCause": "此失败结果没有记录原因。",
+    "copies": "副本"
   },
   "history": {
     "heading": "任务历史",

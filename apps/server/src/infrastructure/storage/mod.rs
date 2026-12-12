@@ -917,26 +917,25 @@ where
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(details) = item.details.as_deref() {
-        let details_changed: Option<String> =
-            if details.file_errors.is_empty() && details.sources.is_empty() {
-                sqlx::query_scalar(
-                    "DELETE FROM job_file_details WHERE result_id = $1 RETURNING result_id",
-                )
-                .bind(&row_id)
-                .fetch_optional(&mut *conn)
-                .await?
-            } else {
-                sqlx::query_scalar(
-                    "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
+        let details_changed: Option<String> = if *details == JobFileDetails::default() {
+            sqlx::query_scalar(
+                "DELETE FROM job_file_details WHERE result_id = $1 RETURNING result_id",
+            )
+            .bind(&row_id)
+            .fetch_optional(&mut *conn)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
                  ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
                  WHERE job_file_details.details IS DISTINCT FROM excluded.details
                  RETURNING result_id",
-                )
-                .bind(&row_id)
-                .bind(serde_json::to_string(details)?)
-                .fetch_optional(&mut *conn)
-                .await?
-            };
+            )
+            .bind(&row_id)
+            .bind(serde_json::to_string(details)?)
+            .fetch_optional(&mut *conn)
+            .await?
+        };
         if changed.is_none() && details_changed.is_some() {
             sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                 .bind(job)

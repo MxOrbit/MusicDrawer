@@ -102,6 +102,8 @@
     "album_link_failed": "Impossible de créer le lien d’album",
     "album_link_pending": "Mise à jour du lien interrompue. Une nouvelle tentative est prévue",
     "album_link_unsupported": "Le système de fichiers ne permet pas de mettre à jour les liens d’album en toute sécurité",
+    "album_copy_conflict": "Le chemin de la copie d’album est déjà occupé",
+    "album_copy_failed": "Impossible de créer la copie d’album",
     "group_failed": "Échec du regroupement",
     "group_unverified": "Impossible de vérifier le regroupement",
     "album_partial_selection": "Certains fichiers de l’album n’ont pas été sélectionnés",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Ce groupe de doublons n’existe plus.",
     "fingerprint_unavailable": "La recherche par similarité audio est indisponible sur ce serveur. Lancez une recherche stricte.",
     "invalid_job": "Les options de cette tâche ne sont pas valides.",
-    "invalid_group_albums": "Les options de regroupement ne sont pas valides. Vérifiez le dossier des albums et le dossier supplémentaire.",
+    "invalid_group_albums": "Les options de regroupement ne sont pas valides. Vérifiez le dossier des albums et le dossier des liens.",
     "invalid_source": "Les paramètres de cette source ne sont pas valides.",
     "invalid_schedule": "La planification n’est pas valide. Vérifiez l’heure et le fuseau horaire.",
     "source_not_found": "Cette source est introuvable. Elle a peut-être été supprimée.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Incluses",
     "albumTracksLeftOut": "Laissées en place",
     "otherReleases": "Autres éditions",
+    "otherReleasesFirst": "Premier album uniquement",
     "otherReleasesLinked": "Liens vers le fichier déplacé",
-    "otherReleasesLeftOut": "Aucun lien créé",
-    "additionalFolder": "Dossier d’album supplémentaire",
+    "otherReleasesCopied": "Copiées en fichiers distincts",
+    "additionalFolder": "Dossier des liens",
     "albumFolders": "Dossiers d’album",
     "failureReason": "Échec de la tâche",
     "withAlbum": "Avec album",
@@ -437,13 +440,26 @@
     "destinationHint": "Choisissez un dossier existant. Les pistes seront déplacées dans ses sous-dossiers d’album. Pour regrouper les albums directement à la racine, choisissez le dossier racine de la musique.",
     "chooseDestination": "Choisir le dossier des albums…",
     "destinationPickerTitle": "Choisir le dossier des albums",
-    "link": "Créer aussi des liens vers les pistes dans leurs autres éditions",
-    "linkDescription": "Si les tags d’un fichier indiquent plusieurs éditions, le fichier est déplacé une seule fois. Un lien symbolique relatif y mène depuis chaque autre édition. Votre lecteur doit prendre en charge ces liens.",
+    "releaseMode": "Quand un titre porte plusieurs tags d’album",
+    "releaseModes": {
+      "first": "Premier album uniquement",
+      "link": "Créer des liens symboliques",
+      "copy": "Copier les fichiers"
+    },
+    "releaseModeDescriptions": {
+      "first": "L’original va dans le premier album. Les autres albums ne reçoivent rien.",
+      "link": "L’original va dans le premier album. Chacun des autres reçoit un lien symbolique relatif vers lui.",
+      "copy": "L’original va dans le premier album. Chacun des autres reçoit sa propre copie."
+    },
+    "releaseModeNotes": {
+      "link": "Votre lecteur doit prendre en charge les fichiers liés. Un lien cesse de fonctionner si l’original est supprimé ou déplacé hors de MusicDrawer. Le fichier .lrc suit uniquement l’original.",
+      "copy": "Les copies occupent de l’espace disque supplémentaire et gardent les tags d’origine. Le fichier .lrc associé est copié aussi. Les modifications ultérieures d’une copie ne sont pas reportées sur les autres."
+    },
+    "additionalEnable": "Créer aussi un lien vers chaque piste dans un dossier de plus",
+    "additionalEnableHint": "En plus des liens dans les autres albums, chaque piste reçoit un lien dans ce dossier.",
     "additional": "Créer aussi des liens vers ces pistes dans",
-    "additionalHint": "Un lien vers chaque piste regroupée sera aussi créé dans ce dossier. Effacez la sélection pour créer des liens uniquement dans les autres éditions.",
-    "additionalNone": "Aucun",
+    "additionalHint": "Au départ, la racine de la musique.",
     "chooseAdditional": "Choisir le dossier des liens…",
-    "clearAdditional": "Retirer le dossier des liens",
     "additionalPickerTitle": "Choisir le dossier où créer les liens vers les pistes"
   },
   "archiveAlbums": {
@@ -881,6 +897,7 @@
       "plan": "Planification",
       "move": "Déplacement",
       "link": "Création du lien",
+      "copy": "Création de la copie",
       "write": "Écriture",
       "verify": "Vérification",
       "fingerprint": "Calcul de l’empreinte",
@@ -895,7 +912,8 @@
       "not_queried": "Non interrogée"
     },
     "fields": "Champs : {{fields}}",
-    "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec."
+    "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec.",
+    "copies": "Copies"
   },
   "history": {
     "heading": "Historique des tâches",

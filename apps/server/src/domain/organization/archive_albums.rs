@@ -247,7 +247,9 @@ pub fn archive_albums_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::organization::{GroupAlbumsOptions, GroupAlbumsTarget, group_album_targets};
+    use crate::domain::organization::{
+        GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode, group_album_targets,
+    };
     use serde_json::{from_value, json};
 
     const FIRST: &str = "5a271ed1-b8e4-4a9b-a568-5aa60f9c319a";
@@ -333,7 +335,7 @@ mod tests {
                 &tags,
                 &GroupAlbumsOptions {
                     destination: "Archive".into(),
-                    link_other_releases: false,
+                    release_mode: ReleaseMode::First,
                     additional_directory: None,
                 },
             ) else {

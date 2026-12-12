@@ -19,7 +19,7 @@ use musicdrawer::{
             WatchBatch,
         },
         media::Media,
-        organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
+        organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, ReleaseMode},
         refinement::Catalog,
         sources::{
             DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, SourceRule,
@@ -1178,7 +1178,7 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
     group.kind = JobKind::GroupAlbums;
     group.group_albums = Some(GroupAlbumsOptions {
         destination: "Albums/现场's Records".into(),
-        link_other_releases: true,
+        release_mode: ReleaseMode::Link,
         additional_directory: Some("Compilations/精选".into()),
     });
     group.selection = Some(TagSelection::Paths {

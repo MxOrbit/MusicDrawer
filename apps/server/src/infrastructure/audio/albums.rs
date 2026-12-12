@@ -103,7 +103,9 @@ pub(super) fn mp4_tags(ilst: &Ilst) -> AlbumTags {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::organization::{GroupAlbumsOptions, GroupAlbumsTarget, group_album_targets};
+    use crate::domain::organization::{
+        GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode, group_album_targets,
+    };
     use crate::infrastructure::audio::{read_albums, read_with_identity, tests::write_wav};
     use crate::infrastructure::filesystem::identity;
     use anyhow::{Result, ensure};
@@ -118,7 +120,7 @@ mod tests {
     fn options() -> GroupAlbumsOptions {
         GroupAlbumsOptions {
             destination: "Library".into(),
-            link_other_releases: true,
+            release_mode: ReleaseMode::Link,
             additional_directory: Some(String::new()),
         }
     }
@@ -144,28 +146,28 @@ mod tests {
         assert_eq!(media.album.as_deref(), Some("Original/Release"));
         assert_eq!(tags.albums, ["Original/Release", "The Collection"]);
         assert_eq!(tags.release_ids, [FIRST, SECOND]);
-        let GroupAlbumsTarget::Targets { primary, links } =
+        let GroupAlbumsTarget::Targets { primary, others } =
             group_album_targets(path, &media, &tags, &options())
         else {
             panic!("expected targets for {tags:?}");
         };
         assert_eq!(primary.path, "Library/Original_Release/2-04 - The Song.WAV");
         assert_eq!(primary.release_key, Some(format!("mb:{FIRST}")));
-        assert_eq!(links.len(), 2);
-        assert_eq!(links[0].path, "Library/The Collection/The Song.WAV");
-        assert_eq!(links[0].release_key, Some(format!("mb:{SECOND}")));
-        assert_eq!(links[1].path, "The Song.WAV");
-        assert_eq!(links[1].release_key, None);
+        assert_eq!(others.len(), 2);
+        assert_eq!(others[0].path, "Library/The Collection/The Song.WAV");
+        assert_eq!(others[0].release_key, Some(format!("mb:{SECOND}")));
+        assert_eq!(others[1].path, "The Song.WAV");
+        assert_eq!(others[1].release_key, None);
 
         let mut options = options();
-        options.link_other_releases = false;
+        options.release_mode = ReleaseMode::First;
         options.additional_directory = None;
-        let GroupAlbumsTarget::Targets { links, .. } =
+        let GroupAlbumsTarget::Targets { others, .. } =
             group_album_targets(path, &media, &tags, &options)
         else {
             panic!("expected primary target");
         };
-        assert!(links.is_empty());
+        assert!(others.is_empty());
         Ok(())
     }
 
@@ -245,13 +247,13 @@ mod tests {
             assert_eq!(identity, observed);
             assert_eq!(cached, media);
             assert_eq!(cached.cache.unwrap().albums, tags);
-            let GroupAlbumsTarget::Targets { primary, links } =
+            let GroupAlbumsTarget::Targets { primary, others } =
                 group_album_targets(path, &media, &tags, &options())
             else {
                 panic!("expected targets for {tags:?}");
             };
             assert_eq!(primary.path, format!("Library/Original_Release/{path}"));
-            assert_eq!(links[0].path, format!("Library/Collection/{path}"));
+            assert_eq!(others[0].path, format!("Library/Collection/{path}"));
         }
         Ok(())
     }

@@ -102,6 +102,8 @@
     "album_link_failed": "Tautan album tidak dapat dibuat",
     "album_link_pending": "Pembaruan tautan terputus dan akan dicoba lagi",
     "album_link_unsupported": "Sistem file tidak dapat memperbarui tautan album dengan aman",
+    "album_copy_conflict": "Jalur untuk salinan album sudah digunakan",
+    "album_copy_failed": "Salinan album tidak dapat dibuat",
     "group_failed": "Pengelompokan gagal",
     "group_unverified": "Pengelompokan tidak dapat diverifikasi",
     "album_partial_selection": "Tidak semua file album dipilih",
@@ -133,7 +135,7 @@
     "duplicate_group_not_found": "Grup duplikat ini sudah tidak ada.",
     "fingerprint_unavailable": "Pencocokan audio serupa tidak tersedia di server ini. Gunakan pemindaian ketat.",
     "invalid_job": "Opsi tugas ini tidak valid.",
-    "invalid_group_albums": "Opsi pengelompokan album ini tidak valid. Periksa folder album dan folder album tambahan.",
+    "invalid_group_albums": "Opsi pengelompokan album ini tidak valid. Periksa folder album dan folder tautan.",
     "invalid_source": "Pengaturan sumber ini tidak valid.",
     "invalid_schedule": "Jadwal tidak valid. Periksa waktu dan zona waktu.",
     "source_not_found": "Sumber ini tidak ditemukan. Sumber mungkin sudah dihapus.",
@@ -282,9 +284,10 @@
     "albumTracksIncluded": "Disertakan",
     "albumTracksLeftOut": "Tetap di tempatnya",
     "otherReleases": "Rilisan lain",
+    "otherReleasesFirst": "Hanya di album pertama",
     "otherReleasesLinked": "Ditautkan ke file yang dipindahkan",
-    "otherReleasesLeftOut": "Tidak ditautkan",
-    "additionalFolder": "Folder album tambahan",
+    "otherReleasesCopied": "Disalin sebagai file terpisah",
+    "additionalFolder": "Folder tautan",
     "albumFolders": "Folder album",
     "failureReason": "Tugas gagal",
     "withAlbum": "Dengan album",
@@ -428,13 +431,26 @@
     "destinationHint": "Gunakan folder yang sudah ada. Trek dipindahkan ke subfolder masing-masing album. Untuk membuat subfolder album langsung di folder induk musik, pilih folder tersebut.",
     "chooseDestination": "Pilih folder album…",
     "destinationPickerTitle": "Pilih folder album",
-    "link": "Tautkan juga trek ke rilisan lainnya",
-    "linkDescription": "Jika tag file mencantumkan lebih dari satu rilisan, file hanya dipindahkan sekali dan setiap rilisan lainnya mendapat tautan simbolis relatif ke file tersebut. Pemutar media Anda harus mendukung file yang ditautkan.",
+    "releaseMode": "Jika satu lagu punya beberapa tag album",
+    "releaseModes": {
+      "first": "Hanya di album pertama",
+      "link": "Buat tautan simbolis",
+      "copy": "Salin file"
+    },
+    "releaseModeDescriptions": {
+      "first": "File asli masuk ke album pertama. Album lainnya tidak mendapat apa-apa.",
+      "link": "File asli masuk ke album pertama. Setiap album lainnya mendapat tautan simbolis relatif ke file itu.",
+      "copy": "File asli masuk ke album pertama. Setiap album lainnya mendapat salinannya sendiri."
+    },
+    "releaseModeNotes": {
+      "link": "Pemutar media Anda harus mendukung file tertaut. Tautan tidak berfungsi lagi jika file asli dihapus atau dipindahkan di luar MusicDrawer. File .lrc hanya ikut file asli.",
+      "copy": "Salinan memakai ruang disk tambahan dan mempertahankan tag aslinya. File .lrc pasangannya ikut disalin. Perubahan berikutnya pada satu salinan tidak diterapkan ke salinan lain."
+    },
+    "additionalEnable": "Tautkan juga setiap trek ke satu folder lagi",
+    "additionalEnableHint": "Selain tautan di album lain, setiap trek mendapat satu tautan di folder ini.",
     "additional": "Tautkan juga trek ini ke folder berikut",
-    "additionalHint": "Tautan untuk setiap trek yang dikelompokkan juga akan dibuat di folder ini. Hapus pilihan folder agar tautan hanya dibuat di rilisan lain.",
-    "additionalNone": "Tidak ada",
+    "additionalHint": "Awalnya folder induk musik.",
     "chooseAdditional": "Pilih folder tautan…",
-    "clearAdditional": "Batalkan pilihan folder tautan",
     "additionalPickerTitle": "Pilih folder tempat tautan trek dibuat"
   },
   "archiveAlbums": {
@@ -857,6 +873,7 @@
       "plan": "Merencanakan",
       "move": "Memindahkan",
       "link": "Membuat tautan",
+      "copy": "Membuat salinan",
       "write": "Menulis",
       "verify": "Memverifikasi",
       "fingerprint": "Menghitung sidik jari",
@@ -871,7 +888,8 @@
       "not_queried": "Tidak ditanya"
     },
     "fields": "Kolom: {{fields}}",
-    "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini."
+    "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini.",
+    "copies": "Salinan"
   },
   "history": {
     "heading": "Riwayat tugas",

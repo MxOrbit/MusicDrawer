@@ -219,6 +219,12 @@ export function RunZone({ result, kind, block = false }: { result: FileResult; k
           <span className={classes.folderPath}>{`/${link}`}</span>
         </span>
       ))}
+      {(result.copies ?? []).map((copy) => (
+        <span key={copy} className={classes.folderChange} title={copy}>
+          <span className={classes.folderLabel}>{t('diagnostics.copies')}</span>
+          <span className={classes.folderPath}>{`/${copy}`}</span>
+        </span>
+      ))}
       {kind === 'tag' && result.updated_fields.length > 0 ? (
         <span className={classes.muted}>
           {t('files.updatedFields')}

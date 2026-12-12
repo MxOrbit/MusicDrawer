@@ -114,6 +114,8 @@ pub struct FileResult {
     pub missing: Vec<String>,
     pub updated_fields: Vec<TagField>,
     pub links: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<String>,
     pub replaced_file_id: Option<String>,
     pub observation: Option<InventoryChange>,
 }

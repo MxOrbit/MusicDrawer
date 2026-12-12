@@ -491,13 +491,17 @@ fn valid_relative(path: &str) -> bool {
 pub(crate) fn is_staging_path(path: &str) -> bool {
     path.split('/').any(|component| {
         (component.starts_with(".musicdrawer-") && component.ends_with(".tmp"))
-            || [".musicdrawer-link-", ".musicdrawer-delete-"]
-                .iter()
-                .any(|prefix| {
-                    component
-                        .strip_prefix(prefix)
-                        .is_some_and(|token| uuid::Uuid::parse_str(token).is_ok())
-                })
+            || [
+                ".musicdrawer-link-",
+                ".musicdrawer-delete-",
+                ".musicdrawer-copy-",
+            ]
+            .iter()
+            .any(|prefix| {
+                component
+                    .strip_prefix(prefix)
+                    .is_some_and(|token| uuid::Uuid::parse_str(token).is_ok())
+            })
     })
 }
 
