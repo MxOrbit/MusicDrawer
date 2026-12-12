@@ -117,8 +117,11 @@ describe('library', () => {
     });
     await screen.findByText('2 files');
 
-    await user.click(screen.getByRole('button', { name: 'Tag filters' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Tag filters', hidden: true });
+    const trigger = screen.getByRole('button', { name: 'Tag filters' });
+    // Mantine hides a popover when its anchor has jsdom's zero-sized rectangle.
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 120, 32));
+    await user.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Tag filters' });
     fireEvent.change(within(dialog).getByRole('combobox', { name: 'Field', hidden: true }), { target: { value: 'album' } });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Value of Album', hidden: true }), { target: { value: 'Blue Train' } });
     await user.click(within(dialog).getByRole('button', { name: 'Apply', hidden: true }));

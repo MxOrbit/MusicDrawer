@@ -25,6 +25,7 @@ use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::{FileErrorStage, JobFileDetails};
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
+use crate::domain::organization::AlbumTags;
 use crate::domain::tagging::{SearchHints, TagField, TagValues, TaggingOptions, lyrics_have_body};
 use crate::infrastructure::filesystem::{
     DirectoryId, FileIdentity, PinnedDirectory,
@@ -44,6 +45,10 @@ mod selection;
 pub use selection::TagBusy;
 pub(crate) use selection::{Inspection, inspect as inspect_selected};
 use selection::{Report, front_cover, has_embedded_lyrics, has_sidecar, present_fields};
+
+pub(crate) fn embedded_fields(file: &TaggedFile) -> Vec<TagField> {
+    present_fields(file, false, &TagField::ALL)
+}
 
 const COVER_BYTES: usize = 5 * 1024 * 1024;
 
@@ -162,21 +167,35 @@ impl TagIntent {
 }
 
 pub(super) fn parse(file: &File, path: &str) -> Result<TaggedFile> {
+    parse_tagged(file, path, false).map(|(tagged, _)| tagged)
+}
+
+fn parse_tagged(file: &File, path: &str, include_albums: bool) -> Result<(TaggedFile, AlbumTags)> {
+    let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
     let mut reader = BufReader::new(file);
     reader.rewind()?;
-    let probe = Probe::new(reader)
-        .options(ParseOptions::new().parsing_mode(ParsingMode::Strict))
-        .guess_file_type()?;
+    let probe = Probe::new(reader).options(options).guess_file_type()?;
     ensure!(
         probe
             .file_type()
             .is_some_and(|kind| supported_types(Path::new(path)).contains(&kind)),
         "unsupported music format"
     );
-    if probe.file_type() == Some(FileType::Mpeg) {
-        return Ok(mpeg::read_strict(probe.into_inner())?.into());
-    }
-    Ok(probe.read()?)
+    let tagged = match probe.file_type() {
+        Some(FileType::Mpeg) => mpeg::read_strict(probe.into_inner())?.into(),
+        Some(FileType::Mp4) if include_albums => {
+            let mp4 = lofty::mp4::Mp4File::read_from(&mut probe.into_inner(), options)?;
+            let albums = mp4.ilst().map(super::albums::mp4_tags).unwrap_or_default();
+            return Ok((mp4.into(), albums));
+        }
+        _ => probe.read()?,
+    };
+    let albums = if include_albums {
+        super::albums::generic_tags(&tagged)
+    } else {
+        AlbumTags::default()
+    };
+    Ok((tagged, albums))
 }
 
 fn read_id3(file: &File, container: FileType) -> Result<Id3v2Tag> {

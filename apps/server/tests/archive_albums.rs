@@ -26,7 +26,7 @@ use musicdrawer::{
         sources::Trigger,
     },
     http::router,
-    infrastructure::{providers::Providers, storage::Store},
+    infrastructure::{audio, filesystem::release_archive, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -35,6 +35,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
     app: Router,
+    store: Store,
 }
 
 impl Fixture {
@@ -46,14 +47,16 @@ impl Fixture {
             fs::create_dir_all(root.join(directory))?;
         }
         let url = format!("sqlite://{}", parent.join("jobs.db").display());
+        let store = Store::connect(&url).await?;
         let app = router(
-            Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+            Application::start(root.clone(), store.clone(), Providers::new()?),
             parent.join("web"),
         );
         Ok(Self {
             _temp: temp,
             root,
             app,
+            store,
         })
     }
 
@@ -206,6 +209,180 @@ fn row<'a>(rows: &'a [FileResult], path: &str) -> &'a FileResult {
 fn identity(path: &Path) -> Result<(u64, u64)> {
     let meta = fs::metadata(path)?;
     Ok((meta.dev(), meta.ino()))
+}
+
+#[tokio::test]
+async fn archive_uses_same_file_tags_edited_after_library_scan() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let relative = "Inbox/Searching/song.wav";
+    let source = fixture.root.join(relative);
+    track(&source, "Old Album", 1, RELEASE)?;
+    let selection = fixture.select_files(&[relative]).await?;
+    let original = identity(&source)?;
+
+    track(&source, "Updated Album", 1, RELEASE)?;
+    assert_eq!(identity(&source)?, original);
+    let mut request = archive("Inbox");
+    request["selection"] = selection;
+    let (job, rows) = fixture.submit(request).await?;
+
+    let target = "Library/Album Artist/Updated Album/song.wav";
+    assert_eq!((job.updated, job.skipped, job.failed), (1, 0, 0));
+    assert_eq!(row(&rows, relative).actual_path, target);
+    assert_eq!(identity(&fixture.root.join(target))?, original);
+    assert!(!source.exists());
+    assert!(!fixture.root.join("Library/Album Artist/Old Album").exists());
+    Ok(())
+}
+
+const SAVED_ALBUM: &str = "Inbox/Searching";
+const SAVED_TRACK: &str = "Inbox/Searching/song.wav";
+const SAVED_TARGET: &str = "Library/Album Artist/Old Album";
+
+async fn interrupted_archive(fixture: &Fixture) -> Result<Job> {
+    let album = SAVED_ALBUM;
+    let path = SAVED_TRACK;
+    let source = fixture.root.join(path);
+    let lyric = source.with_extension("lrc");
+    track(&source, "Old Album", 1, RELEASE)?;
+    fs::write(&lyric, b"old lyrics")?;
+    let (scan, _) = fixture.submit(json!({"kind":"scan"})).await?;
+    let key = fixture
+        .store
+        .root_key(&scan.id)
+        .await?
+        .context("scan root")?;
+    let version = fixture
+        .store
+        .inventory_path(&key, path)
+        .await?
+        .context("scanned track")?;
+    let release_archive::Inspection::Ready(inventory) =
+        release_archive::inventory(&fixture.root, album)?
+    else {
+        anyhow::bail!("expected a verified album inventory");
+    };
+    let release_archive::Plan::Ready(intent) =
+        release_archive::prepare(&fixture.root, &inventory, "Library", SAVED_TARGET)?
+    else {
+        anyhow::bail!("expected an unpublished album move");
+    };
+    let metadata = fs::metadata(&source)?;
+    let payload = json!({
+        "intent": intent,
+        "release_key": format!("mb:{RELEASE}"),
+        "companions": inventory.companions(),
+        "members": [{
+            "path": path,
+            "identity": inventory.audio()[0].1,
+            "media": audio::read(&fixture.root, path)?,
+            "version": {
+                "physical_identity": version.identity,
+                "version": version.version,
+                "changed": [metadata.ctime(), metadata.ctime_nsec()]
+            }
+        }]
+    });
+    let job = Job {
+        id: "unpublished-album".into(),
+        kind: JobKind::ArchiveAlbums,
+        status: JobStatus::Interrupted,
+        directory: "Inbox".into(),
+        archive_albums: Some(serde_json::from_value(
+            archive("Inbox")["archive_albums"].clone(),
+        )?),
+        ..scan
+    };
+    fixture
+        .store
+        .create_inventory_job(&job, &key, &[version.id])
+        .await?;
+    fixture
+        .store
+        .add_archive_inputs(&job.id, &[(album.into(), path.into())])
+        .await?;
+    fixture.store.seal_archive_inputs(&job.id).await?;
+    fixture
+        .store
+        .save_archive_group_intent(&job.id, album, &payload.to_string())
+        .await?;
+    Ok(job)
+}
+
+async fn resume_archive(fixture: &Fixture, job: &Job) -> Result<(Job, Vec<FileResult>)> {
+    let (status, output) = fixture
+        .request("POST", &format!("/api/jobs/{}/resume", job.id), Value::Null)
+        .await?;
+    ensure!(status == StatusCode::ACCEPTED, "resume: {status} {output}");
+    fixture.finish(&job.id).await
+}
+
+#[tokio::test]
+async fn archive_replaces_an_unpublished_plan_after_same_file_edits() -> Result<()> {
+    for edited_album in [None, Some("Updated Album")] {
+        let fixture = Fixture::new().await?;
+        let job = interrupted_archive(&fixture).await?;
+        let source = fixture.root.join(SAVED_TRACK);
+        let original = identity(&source)?;
+        if let Some(album) = edited_album {
+            track(&source, album, 1, RELEASE)?;
+        }
+        fs::write(source.with_extension("lrc"), b"new lyrics")?;
+        assert_eq!(identity(&source)?, original);
+
+        let (job, rows) = resume_archive(&fixture, &job).await?;
+        let album = edited_album.unwrap_or("Old Album");
+        let target = format!("Library/Album Artist/{album}/song.wav");
+        assert_eq!(
+            (job.updated, job.skipped, job.failed),
+            (1, 0, 0),
+            "{rows:?}"
+        );
+        assert_eq!(row(&rows, SAVED_TRACK).actual_path, target);
+        assert_eq!(
+            fs::read(fixture.root.join(target).with_extension("lrc"))?,
+            b"new lyrics"
+        );
+        if edited_album.is_some() {
+            assert!(!fixture.root.join(SAVED_TARGET).exists());
+        }
+        assert!(
+            fixture
+                .store
+                .archive_group_intent(&job.id, SAVED_ALBUM)
+                .await?
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_reports_a_changed_published_tree_at_its_verified_destination() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let job = interrupted_archive(&fixture).await?;
+    let target = fixture.root.join(SAVED_TARGET);
+    fs::create_dir_all(target.parent().context("archive parent")?)?;
+    fs::rename(fixture.root.join(SAVED_ALBUM), &target)?;
+    let actual = target.join("song.wav");
+    let original = identity(&actual)?;
+    track(&actual, "Edited after publication", 1, RELEASE)?;
+    assert_eq!(identity(&actual)?, original);
+
+    let (job, rows) = resume_archive(&fixture, &job).await?;
+    let item = row(&rows, SAVED_TRACK);
+    assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+    assert_eq!(item.reason.as_deref(), Some("album_archive_conflict"));
+    assert_eq!(item.actual_path, format!("{SAVED_TARGET}/song.wav"));
+    let details = fixture.details(&job, SAVED_TRACK).await?;
+    assert!(
+        details
+            .file_errors
+            .iter()
+            .any(|error| error.stage == FileErrorStage::Verify)
+    );
+    assert_eq!(identity(&actual)?, original);
+    Ok(())
 }
 
 #[tokio::test]

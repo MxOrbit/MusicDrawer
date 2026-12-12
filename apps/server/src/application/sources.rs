@@ -1,7 +1,7 @@
 mod scheduler;
 mod watch;
 
-use std::path::Path;
+use std::{path::Path, thread, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use tokio::{
@@ -20,8 +20,8 @@ use crate::{
         },
     },
     infrastructure::{
-        discovery::{self, WalkError},
-        filesystem::{self, FileIdentity, FileObservation},
+        discovery::{self, ReadChanged, WalkError},
+        filesystem::{self, FileObservation},
         monitor,
     },
 };
@@ -177,88 +177,54 @@ impl Application {
             .await
     }
 
-    /// A newer version is safe for a queued organizer only if the exact
-    /// transition from its discovery claim is in a committed write receipt.
-    pub(super) async fn source_observation_matches(
+    /// Verify an ordinary source claim against the file the caller just opened.
+    pub(super) async fn verify_source_claim(
         &self,
         job: &Job,
         path: &str,
         version: &str,
-    ) -> Result<bool> {
-        let Some(expected) = self.store.source_version(&job.id, path).await? else {
-            return Ok(false);
+        observed: &FileObservation,
+    ) -> Result<Option<bool>> {
+        let Some(claim) = self.store.source_claim(&job.id, path).await? else {
+            return Ok(None);
         };
-        if version == expected {
-            return Ok(true);
+        if claim.imported {
+            return Ok(Some(false));
         }
-        let key = self
-            .store
-            .root_key(&job.id)
-            .await?
-            .context("source job missing root")?;
-        self.store
-            .source_transition_matches(&key, path, &expected, version)
-            .await
-    }
-
-    pub(super) async fn current_claim(
-        &self,
-        job: &Job,
-        path: &str,
-    ) -> Result<Option<FileIdentity>> {
-        let owned = path.to_owned();
-        let root = self.root.clone();
-        let observed = spawn_blocking(move || monitor::fingerprint(&root, &owned)).await?;
-        let Ok((version, id)) = observed else {
-            return Ok(None);
-        };
-        Ok(self
-            .source_observation_matches(job, path, &version)
-            .await?
-            .then_some(id))
-    }
-
-    /// An unfinished Tag input can reread the same file after an in-place edit.
-    pub(super) async fn retry_source_tag_observation(
-        &self,
-        job: &Job,
-        original: &str,
-        candidate: &str,
-        expected: &FileObservation,
-    ) -> Result<Option<FileIdentity>> {
-        if job.kind != JobKind::Tag || job.origin.is_none() {
-            return Ok(None);
+        if version == claim.version {
+            let saved = match claim.observation {
+                Some(saved) => Some(saved),
+                None => {
+                    self.store
+                        .bind_file_observation(&job.id, path, observed)
+                        .await?
+                }
+            };
+            return Ok(Some(saved.is_some_and(|saved| {
+                saved.identity.same_file(&observed.identity)
+                    && saved
+                        .birth
+                        .is_none_or(|birth| observed.birth == Some(birth))
+            })));
         }
-        let Some(previous) = self.store.source_version(&job.id, original).await? else {
-            return Ok(None);
-        };
-        let path = candidate.to_owned();
-        let root = self.root.clone();
-        let observed = spawn_blocking(move || -> Result<_> {
-            let (version, id) = monitor::fingerprint(&root, &path)?;
-            let observation = filesystem::observe_identity(&root, &path)?;
-            ensure!(
-                observation.identity == id,
-                "tag retry input changed during observation"
-            );
-            Ok((version, observation))
-        })
-        .await?;
-        let Ok((version, observed)) = observed else {
-            return Ok(None);
-        };
-        if !expected.identity.same_file(&observed.identity)
-            || expected
-                .birth
-                .is_some_and(|birth| observed.birth != Some(birth))
+        let same_file = claim.observation.is_some_and(|saved| {
+            saved.birth.is_some()
+                && saved.birth == observed.birth
+                && saved.identity.same_file(&observed.identity)
+        });
+        if same_file
+            && self
+                .store
+                .refresh_source_version(job, &claim.root_key, path, &claim.version, version)
+                .await?
         {
-            return Ok(None);
+            return Ok(Some(true));
         }
-        let updated = self
-            .store
-            .refresh_source_tag_version(job, original, candidate, &previous, &version)
-            .await?;
-        Ok(updated.then_some(observed.identity))
+        Ok(Some(
+            self.store
+                .source_transition_matches(&claim.root_key, path, &claim.version, version)
+                .await?,
+        ))
     }
 
     // Capture bounded pages before any writes. A sealed run never claims new
@@ -292,13 +258,17 @@ impl Application {
                 Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == PAGE_SIZE {
-                self.store.claim_source_page(job, &key, &page).await?;
+                self.store
+                    .claim_observed_source_page(job, &key, &page)
+                    .await?;
                 page.clear();
             }
         }
         let walked = walker.await.context("joining source discovery")?;
         if !page.is_empty() {
-            self.store.claim_source_page(job, &key, &page).await?;
+            self.store
+                .claim_observed_source_page(job, &key, &page)
+                .await?;
         }
         if walked.is_ok() {
             self.store.seal_automation(&job.id).await?;
@@ -475,11 +445,36 @@ impl Application {
     }
 }
 
+pub(super) fn observe_source_file(root: &Path, path: &str) -> Result<(String, FileObservation)> {
+    retry_source_observation(|| {
+        let observed = filesystem::observe_identity(root, path)?;
+        let (version, identity) = monitor::fingerprint(root, path)?;
+        ensure!(observed.identity == identity, ReadChanged);
+        Ok((version, observed))
+    })
+}
+
+fn retry_source_observation<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut delays = [5, 10, 20].into_iter();
+    loop {
+        match read() {
+            Err(error) if error.is::<ReadChanged>() => {
+                let Some(delay) = delays.next() else {
+                    return Err(error
+                        .context("audio or lyrics kept changing after three observation retries"));
+                };
+                thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn discover_versions(
     root: &Path,
     directory: &str,
     exclusions: &[String],
-    mut visit: impl FnMut(Result<(String, String), WalkError>) -> bool,
+    mut visit: impl FnMut(Result<(String, String, FileObservation), WalkError>) -> bool,
 ) -> Result<()> {
     discovery::walk(root, directory, |entry| {
         let path = match &entry {
@@ -489,12 +484,112 @@ fn discover_versions(
         if monitor::is_staging_path(path) || exclusions.iter().any(|dir| contains_path(dir, path)) {
             return true;
         }
-        visit(entry.and_then(|path| match monitor::version(root, &path) {
-            Ok(version) => Ok((path, version)),
-            Err(error) => Err(WalkError::new(
-                path,
-                error.context("read discovered audio version"),
-            )),
-        }))
+        visit(
+            entry.and_then(|path| match observe_source_file(root, &path) {
+                Ok((version, observed)) => Ok((path, version, observed)),
+                Err(error) => Err(WalkError::new(
+                    path,
+                    error.context("read discovered audio version"),
+                )),
+            }),
+        )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::jobs::JobStatus,
+        infrastructure::{providers::Providers, storage::Store},
+    };
+
+    #[test]
+    fn source_observation_only_retries_observed_changes_with_a_bound() {
+        let mut attempts = 0;
+        let version = retry_source_observation(|| {
+            attempts += 1;
+            ensure!(attempts >= 3, ReadChanged);
+            Ok("current")
+        })
+        .unwrap();
+        assert_eq!((version, attempts), ("current", 3));
+
+        attempts = 0;
+        let error = retry_source_observation::<()>(|| {
+            attempts += 1;
+            Err(ReadChanged.into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 4);
+        assert!(
+            error.is::<ReadChanged>() && error.to_string().contains("three observation retries")
+        );
+
+        attempts = 0;
+        let error = retry_source_observation::<()>(|| {
+            attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(error.is::<std::io::Error>());
+    }
+
+    #[tokio::test]
+    async fn legacy_exact_claim_pins_the_first_verified_object() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "track.wav";
+        std::fs::write(root.join(path), b"original")?;
+        let (version, observed) = observe_source_file(&root, path)?;
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = Source {
+            id: "source".into(),
+            root_key: root_key(&root)?,
+            revision: 1,
+            config: Default::default(),
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let job = source_job(
+            &source,
+            &SourceAction::Rename {
+                options: Default::default(),
+            },
+            Trigger::Manual,
+        )?;
+        assert!(
+            store
+                .start_automation(&source, &job, SourceRunMode::WholeDirectory)
+                .await?
+        );
+        store
+            .claim_source_page(&job, &source.root_key, &[(path.into(), version.clone())])
+            .await?;
+        // Keep the worker from taking the fixture while testing claim verification directly.
+        store
+            .set_status(&job.id, JobStatus::Completed, None)
+            .await?;
+        let app = Application::start(root.clone(), store.clone(), Providers::new()?);
+        assert!(store.bound_file_identity(&job.id, path).await?.is_none());
+        assert_eq!(
+            app.verify_source_claim(&job, path, &version, &observed)
+                .await?,
+            Some(true)
+        );
+        assert_eq!(
+            store.bound_file_identity(&job.id, path).await?,
+            Some(observed.identity)
+        );
+
+        std::fs::write(root.join("replacement.wav"), b"different file")?;
+        std::fs::rename(root.join("replacement.wav"), root.join(path))?;
+        let (current, replacement) = observe_source_file(&root, path)?;
+        assert_eq!(
+            app.verify_source_claim(&job, path, &current, &replacement)
+                .await?,
+            Some(false)
+        );
+        Ok(())
+    }
 }

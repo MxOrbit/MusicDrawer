@@ -11,9 +11,8 @@ use crate::{
         media::Media,
     },
     infrastructure::{
-        audio, discovery,
+        discovery,
         filesystem::{self, FileIdentity},
-        monitor,
     },
 };
 
@@ -31,16 +30,13 @@ pub(super) fn verified_read<T>(
     root: &Path,
     path: &str,
     expected: &FileIdentity,
-    read: impl FnOnce() -> Result<T>,
+    read: impl FnOnce(&discovery::FileObservation) -> Result<T>,
 ) -> Result<(T, discovery::FileObservation)> {
     let before = discovery::observe_file(root, path, expected)?;
-    let read = read()?;
+    let read = read(&before);
     let after = discovery::observe_file(root, path, expected)?;
-    anyhow::ensure!(
-        before.identity == after.identity && before.version == after.version,
-        "file or sidecar changed during read"
-    );
-    Ok((read, after))
+    ensure!(before == after, discovery::ReadChanged);
+    Ok((read?, after))
 }
 
 impl Application {
@@ -181,17 +177,19 @@ impl Application {
         let moved = !item.actual_path.is_empty() && item.actual_path != source;
         let key = root_key(&self.root)?;
         let (verified, observation, verification_error) = if !item.actual_path.is_empty() {
-            let prior = if moved {
-                self.store.inventory_path(&key, source).await?
+            let (prior, source_cache) = if moved {
+                self.store.inventory_read(&key, source).await?
             } else {
-                None
+                (None, None)
             };
-            let destination = self.store.inventory_path(&key, &item.actual_path).await?;
+            let (destination, destination_cache) =
+                self.store.inventory_read(&key, &item.actual_path).await?;
+            let cached = source_cache.or(destination_cache);
             let root = self.root.clone();
             let target = item.actual_path.clone();
             let identity = expected.clone();
             let (read, verification_error) = spawn_blocking(move || {
-                let read = verified_read(&root, &target, &identity, || audio::read(&root, &target));
+                let read = discovery::read_cached(&root, &target, &identity, cached.as_ref());
                 let verification_error = if read.is_ok() {
                     None
                 } else {
@@ -319,7 +317,7 @@ impl Application {
                     "The original file is no longer active in the music library",
                 )));
             };
-            if imported && !self.source_path_owned(job, &current.path).await? {
+            if job.origin.is_some() && !self.source_path_owned(job, &current.path).await? {
                 return Ok(Err(verification_issue(
                     "The file moved outside this folder automation's scope",
                 )));
@@ -336,13 +334,10 @@ impl Application {
                         stamp.physical_identity() == current.file.identity,
                         "A different file is present at this path"
                     );
-                    let identity = filesystem::identity(&root, &current.path)?;
-                    let observed = discovery::observe_file(&root, &current.path, &identity)?;
-                    ensure!(
-                        observed.identity == current.file.identity,
-                        "The audio file changed while it was being verified"
-                    );
-                    if observed.identity.ends_with(":-") {
+                    // A birth-backed identity still names the selected file after
+                    // a tag or lyric edit. Its current version is read by the job.
+                    if current.file.identity.ends_with(":-") {
+                        let observed = scan.observe(&current.path, &stamp)?;
                         ensure!(
                             observed.version == current.file.version
                                 && (!imported
@@ -351,7 +346,7 @@ impl Application {
                             "The recorded file or its lyrics changed since it was observed"
                         );
                     }
-                    Ok::<_, anyhow::Error>(identity)
+                    Ok::<_, anyhow::Error>(stamp.file_identity().clone())
                 })()
                 .with_context(|| format!("Verify selected file {:?}", current.path))?;
                 Ok(ResolvedInput {
@@ -368,14 +363,7 @@ impl Application {
             )));
         }
         let path = original_path.to_owned();
-        let has_claim =
-            job.origin.is_some() && self.store.source_version(&job.id, &path).await?.is_some();
-        if !has_claim {
-            if job.origin.is_some() && job.kind != JobKind::ArchiveAlbums {
-                return Ok(Err(verification_issue(
-                    "This file was not recorded for the folder automation",
-                )));
-            }
+        if job.origin.is_none() {
             let root = self.root.clone();
             let resolved = spawn_blocking(move || {
                 filesystem::identity(&root, &path).map(|identity| ResolvedInput { path, identity })
@@ -385,56 +373,25 @@ impl Application {
         }
         let root = self.root.clone();
         let owned_path = path.clone();
-        let observed = spawn_blocking(move || {
-            let observed = filesystem::observe_identity(&root, &owned_path)?;
-            let (version, identity) = monitor::fingerprint(&root, &owned_path)?;
-            ensure!(
-                observed.identity == identity,
-                "Audio changed while verifying the file and its lyrics"
-            );
-            Ok::<_, anyhow::Error>((observed, version))
-        })
-        .await?;
-        let (observed, version) = match observed {
+        let observed =
+            spawn_blocking(move || super::sources::observe_source_file(&root, &owned_path)).await?;
+        let (version, observed) = match observed {
             Ok(value) => value,
             Err(error) => return Ok(Err(verification_issue(error_message(&error)))),
         };
-        if self
-            .source_observation_matches(job, &path, &version)
+        let claimed = self
+            .verify_source_claim(job, &path, &version, &observed)
             .await?
-        {
-            let saved = self
-                .store
-                .bind_file_observation(&job.id, &path, &observed)
-                .await?;
-            return Ok(saved
-                .filter(|saved| {
-                    saved.identity.same_file(&observed.identity)
-                        && saved
-                            .birth
-                            .is_none_or(|birth| observed.birth == Some(birth))
-                })
-                .map(|_| ResolvedInput {
-                    path,
-                    identity: observed.identity,
-                })
-                .ok_or_else(|| {
-                    verification_issue("A different file now occupies this watched path")
-                }));
+            .unwrap_or(job.kind == JobKind::ArchiveAlbums);
+        if !claimed {
+            return Ok(Err(verification_issue(
+                "The file could not be verified against this folder automation's original input",
+            )));
         }
-        if let Some(Some(saved)) = self.store.bound_file_observation(&job.id, &path).await?
-            && saved.birth.is_some()
-        {
-            let identity = self
-                .retry_source_tag_observation(job, &path, &path, &saved)
-                .await?;
-            if let Some(identity) = identity {
-                return Ok(Ok(ResolvedInput { path, identity }));
-            }
-        }
-        Ok(Err(verification_issue(
-            "The file or its lyrics changed after the folder automation found it",
-        )))
+        Ok(Ok(ResolvedInput {
+            path,
+            identity: observed.identity,
+        }))
     }
 }
 

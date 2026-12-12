@@ -15,9 +15,11 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
 use super::audio::{is_music, open_regular_file};
+use super::discovery::ReadChanged;
 use super::filesystem::{
     DirectoryId, FileIdentity, LRC_EXTENSIONS, PinnedDirectory, open_directory, open_parent,
 };
+use crate::domain::media::PreferredLyrics;
 
 const MAX_PATHS: usize = 256;
 const COALESCE: Duration = Duration::from_millis(300);
@@ -581,6 +583,14 @@ fn collect_siblings(
 /// Return a path-independent file version and the same audio identity that
 /// contributed to it. Run on a blocking worker.
 pub fn fingerprint(root: &Path, path: &str) -> Result<(String, FileIdentity)> {
+    let (version, audio, _) = fingerprint_with_lyrics(root, path)?;
+    Ok((version, audio))
+}
+
+pub(super) fn fingerprint_with_lyrics(
+    root: &Path,
+    path: &str,
+) -> Result<(String, FileIdentity, Option<PreferredLyrics>)> {
     ensure!(is_music(Path::new(path)), "unsupported music extension");
     let (parent, name) = open_parent(root, path)?;
     let audio = audio_identity(&parent, name)?;
@@ -588,16 +598,10 @@ pub fn fingerprint(root: &Path, path: &str) -> Result<(String, FileIdentity)> {
     let mut sidecars = Vec::with_capacity(lyrics.len());
     for (name, identity) in &lyrics {
         let file = open_regular_file(&parent, name)?;
-        ensure!(
-            FileIdentity::from_file(&file)? == *identity,
-            "lyrics changed before fingerprinting"
-        );
+        ensure!(FileIdentity::from_file(&file)? == *identity, ReadChanged);
         let mut hash = blake3::Hasher::new();
         io::copy(&mut &file, &mut hash)?;
-        ensure!(
-            FileIdentity::from_file(&file)? == *identity,
-            "lyrics changed during fingerprinting"
-        );
+        ensure!(FileIdentity::from_file(&file)? == *identity, ReadChanged);
         sidecars.push((serde_json::to_vec(identity)?, hash.finalize()));
     }
     let (current_parent, _) = open_parent(root, path)?;
@@ -605,7 +609,7 @@ pub fn fingerprint(root: &Path, path: &str) -> Result<(String, FileIdentity)> {
         current_parent.ancestors == parent.ancestors
             && audio_identity(&parent, name)? == audio
             && lyric_identities(&parent, name)? == lyrics,
-        "music or lyrics changed during fingerprinting"
+        ReadChanged
     );
 
     // Keep multiplicity for distinct hard links; case aliases count as one entry.
@@ -622,7 +626,17 @@ pub fn fingerprint(root: &Path, path: &str) -> Result<(String, FileIdentity)> {
         hash.update(&identity);
         hash.update(contents.as_bytes());
     }
-    Ok((hash.finalize().to_hex().to_string(), audio))
+    // The case variant preferred for display can change even if the sorted
+    // set of sidecars (and hence the version used by automation) is identical.
+    let preferred = lyrics.first().map(|(_, file)| {
+        let (device, inode) = file.inode_key();
+        PreferredLyrics {
+            device,
+            inode,
+            size: file.size,
+        }
+    });
+    Ok((hash.finalize().to_hex().to_string(), audio, preferred))
 }
 
 pub fn version(root: &Path, path: &str) -> Result<String> {
@@ -633,7 +647,7 @@ fn audio_identity(parent: &PinnedDirectory, name: &str) -> Result<FileIdentity> 
     stat_entry(parent, name)?
         .as_ref()
         .and_then(FileIdentity::of)
-        .context("expected a regular music file")
+        .context(ReadChanged)
 }
 
 fn lyric_identities(parent: &PinnedDirectory, audio: &str) -> Result<Vec<(String, FileIdentity)>> {

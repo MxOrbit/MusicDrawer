@@ -163,6 +163,14 @@ pub struct FileVersion {
     pub version: String,
 }
 
+/// Only reusable after checking the observed audio and lyrics on disk.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedMedia {
+    pub identity: String,
+    pub version: String,
+    pub media: Media,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryInput {
     pub path: String,

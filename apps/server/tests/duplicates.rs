@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, FileTimes},
-    os::unix::fs::symlink,
+    os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -21,10 +21,14 @@ use musicdrawer::{
         diagnostics::{FileErrorStage, JobFileDetails},
         duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
         inventory::{FileRecord, JobFile},
-        jobs::{ItemStatus, Job, JobKind, JobStatus},
+        jobs::{ItemStatus, Job, JobKind, JobStatus, RenameOptions},
+        sources::{Source, SourceRunMode},
     },
     http::router,
-    infrastructure::{audio::duplicates::weak_available, providers::Providers, storage::Store},
+    infrastructure::{
+        audio::duplicates::weak_available, filesystem, monitor, providers::Providers,
+        storage::Store,
+    },
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -76,7 +80,11 @@ impl Fixture {
         let (status, body) = self.request("POST", "/api/jobs", Some(input)).await?;
         ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
         let queued: Job = serde_json::from_value(body)?;
-        let url = format!("/api/jobs/{}", queued.id);
+        self.finish(&queued.id).await
+    }
+
+    async fn finish(&self, id: &str) -> Result<Job> {
+        let url = format!("/api/jobs/{id}");
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let (status, body) = self.request("GET", &url, None).await?;
@@ -299,6 +307,125 @@ async fn compares_real_wav_files_and_pages_filtered_groups() -> Result<()> {
 }
 
 #[tokio::test]
+async fn selected_ids_compare_edited_audio_and_exclude_same_path_replacements() -> Result<()> {
+    const EDITED: &str = "Inbox/Edited.wav";
+    const COPY: &str = "Inbox/Copy.wav";
+    const REPLACED: &str = "Inbox/Replaced.wav";
+    let f = Fixture::new().await?;
+    f.wav(EDITED, 17)?;
+    f.wav(COPY, 29)?;
+    f.wav(REPLACED, 29)?;
+    let selection = f.select_files(&[EDITED, COPY, REPLACED]).await?;
+    let edited = f.root.join(EDITED);
+    let original = fs::metadata(&edited)?;
+    f.wav(EDITED, 29)?;
+    File::open(&edited)?.set_modified(original.modified()?)?;
+    assert_eq!(fs::metadata(&edited)?.ino(), original.ino());
+    f.copy(COPY, "Outside/new.wav")?;
+    fs::rename(f.root.join("Outside/new.wav"), f.root.join(REPLACED))?;
+
+    let job = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Inbox", "selection":selection}))
+        .await?;
+    assert_eq!((job.unchanged, job.skipped, job.failed), (2, 1, 0));
+    let group = f.only_group(&job).await?;
+    assert_eq!(group.files.len(), 2);
+    assert_eq!(
+        evidence(&group, EDITED, COPY),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    f.preview(&group_url(&job, &group), &[EDITED]).await?;
+    let (status, body) = f
+        .request("GET", &format!("/api/jobs/{}/items", job.id), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<JobFile> = serde_json::from_value(body)?;
+    assert!(rows.iter().any(|row| {
+        row.result.path == REPLACED && row.result.reason.as_deref() == Some("source_file_changed")
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sealed_source_claim_compares_an_in_place_edit_but_refuses_a_replacement() -> Result<()> {
+    const EDITED: &str = "Inbox/Edited.wav";
+    const COPY: &str = "Inbox/Copy.wav";
+    const REPLACED: &str = "Inbox/Replaced.wav";
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("Music");
+    fs::create_dir_all(root.join("Inbox"))?;
+    write_wav(&root.join(EDITED), 17)?;
+    for path in [COPY, REPLACED] {
+        write_wav(&root.join(path), 29)?;
+    }
+    let meta = fs::metadata(&root)?;
+    let source = Source {
+        id: uuid::Uuid::new_v4().to_string(),
+        config: serde_json::from_value(json!({
+            "directory":"Inbox",
+            "actions":[{"action":{"kind":"find_duplicates","duplicates":{}}}]
+        }))?,
+        root_key: format!("{}:{}:{}", meta.dev(), meta.ino(), root.display()),
+        revision: 1,
+    };
+    let queued: Job = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(),
+        "kind":"find_duplicates", "directory":"Inbox", "options":RenameOptions::default(),
+        "duplicates":{}, "origin":{"source_id":source.id,"trigger":"manual"},
+        "trigger":"manual", "can_resume":false, "revision":0, "created_at":0,
+        "status":"queued", "updated":0, "unchanged":0, "skipped":0, "failed":0, "missing_tags":0
+    }))?;
+    let store = Store::connect("sqlite::memory:").await?;
+    assert!(store.create_folder_automation(&source).await?);
+    assert!(
+        store
+            .start_automation(&source, &queued, SourceRunMode::WholeDirectory)
+            .await?
+    );
+    let mut versions = Vec::new();
+    for path in [EDITED, COPY, REPLACED] {
+        versions.push((path.to_owned(), monitor::fingerprint(&root, path)?.0));
+    }
+    assert_eq!(
+        store
+            .claim_source_page(&queued, &source.root_key, &versions)
+            .await?
+            .len(),
+        3
+    );
+    for (path, _) in &versions {
+        store
+            .bind_file_observation(
+                &queued.id,
+                path,
+                &filesystem::observe_identity(&root, path)?,
+            )
+            .await?;
+    }
+    store.seal_automation(&queued.id).await?;
+    write_wav(&root.join(EDITED), 29)?;
+    fs::copy(root.join(COPY), base.join("new.wav"))?;
+    fs::rename(base.join("new.wav"), root.join(REPLACED))?;
+
+    let application = Application::start(root.clone(), store, Providers::new()?);
+    let f = Fixture {
+        temp,
+        root,
+        app: router(application, base.join("web")),
+    };
+    let job = f.finish(&queued.id).await?;
+    assert_eq!((job.unchanged, job.skipped, job.failed), (2, 1, 0));
+    let group = f.only_group(&job).await?;
+    assert_eq!(group.files.len(), 2);
+    assert_eq!(
+        evidence(&group, EDITED, COPY),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn persists_read_and_decode_diagnostics_without_losing_identical_file_evidence() -> Result<()>
 {
     const A: &str = "Inbox/unrecognized-original.wav";
@@ -334,7 +461,7 @@ async fn persists_read_and_decode_diagnostics_without_losing_identical_file_evid
                     && error.message.contains(&row.result.path)
                     && error
                         .message
-                        .contains("unrecognized or mismatched audio container")
+                        .contains("unrecognized or unexpected audio container")
             }),
             "{details:?}"
         );

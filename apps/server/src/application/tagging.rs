@@ -2,7 +2,6 @@ use super::{
     Application, Operation,
     diagnostics::error_message,
     queue::{Deferred, check_cancelled, interruptible},
-    relocation::verified_read,
     root_key,
     telemetry::Stage,
 };
@@ -19,7 +18,6 @@ use crate::{
     },
     infrastructure::{
         audio::{
-            self,
             duplicates::lookup_fingerprint,
             tagging::{self, Inspection, Plan},
         },
@@ -29,7 +27,6 @@ use crate::{
     },
 };
 use anyhow::{Context, Result};
-use rustix::io::Errno;
 use tokio::task::spawn_blocking;
 
 pub(super) use tagging::TagBusy;
@@ -65,10 +62,10 @@ impl Application {
                 spawn_blocking(
                     move || match discovery::observe_file(&root, &source, &identity) {
                         Err(error)
-                            if error.downcast_ref::<Errno>().is_some_and(|code| {
-                                matches!(*code, Errno::NOENT | Errno::NOTDIR | Errno::LOOP)
-                            }) || filesystem::identity(&root, &source)
-                                .is_ok_and(|now| now != identity) =>
+                            if error.is::<discovery::ReadChanged>()
+                                || filesystem::denied_path(&error)
+                                || filesystem::identity(&root, &source)
+                                    .is_ok_and(|now| now != identity) =>
                         {
                             Err(TagBusy::Changed.into())
                         }
@@ -151,10 +148,10 @@ impl Application {
                                     );
                                 }
                                 let (media, observation) =
-                                    verified_read(&root, &item.actual_path, id, || {
-                                        audio::read(&root, &item.actual_path)
-                                    })
-                                    .context("read tagged audio before inventory publication")?;
+                                    discovery::read_cached(&root, &item.actual_path, id, None)
+                                        .context(
+                                            "read tagged audio before inventory publication",
+                                        )?;
                                 Some((replacement, observation, media))
                             }
                             _ => None,
@@ -295,14 +292,13 @@ impl Application {
         let root = self.root.clone();
         let source = path.clone();
         let options = job.tagging.clone();
-        let expected_version = self.store.inventory_path(&root_key(&root)?, &path).await?;
+        let (expected_version, cached) =
+            self.store.inventory_read(&root_key(&root)?, &path).await?;
         let identity = expected.clone();
         let inspected = track
             .stage(Stage::Read, async {
                 spawn_blocking(move || {
-                    verified_read(&root, &source, &identity, || {
-                        tagging::inspect_selected(&root, &source, &options)
-                    })
+                    tagging::inspect_selected(&root, &source, &identity, &options, cached.as_ref())
                 })
                 .await
                 .context("joining tag inspection")
@@ -324,9 +320,6 @@ impl Application {
                 return Ok(());
             }
         };
-        if *expected != inspected.identity {
-            return Err(TagBusy::Changed.into());
-        }
         let file_id = match self
             .register_file_read(
                 &job.id,
@@ -354,7 +347,11 @@ impl Application {
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                 .await;
         }
-        let hints = inspected.hints.clone().with_filename(&path);
+        let hints = inspected
+            .hints
+            .clone()
+            .context("missing search hints for incomplete tags")?
+            .with_filename(&path);
         let mut values = TagValues::default();
         let mut accepted = false;
         let mut error_reason = None;

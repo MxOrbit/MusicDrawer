@@ -4,7 +4,9 @@ use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
-    application::{Application, diagnostics::error_message, root_key},
+    application::{
+        Application, diagnostics::error_message, root_key, sources::observe_source_file,
+    },
     domain::{
         jobs::{Job, TagSelection},
         organization::album_root_for,
@@ -28,7 +30,8 @@ impl Application {
         let root = self.root.clone();
         let paths = paths.to_owned();
         let job_id = job.id.clone();
-        let mut inputs = spawn_blocking(move || -> Result<Vec<_>> {
+        let from_source = job.origin.is_some();
+        let captured = spawn_blocking(move || -> Result<Vec<_>> {
             let scan = discovery::ScanRoot::open(&root).context("open music root for album input capture")?;
             Ok(paths
                 .into_iter()
@@ -41,26 +44,49 @@ impl Application {
                             None
                         }
                     };
-                    (path, observation)
+                    let claim = if from_source && let Some(stamp) = &observation {
+                        observe_source_file(&root, &path)
+                            .ok()
+                            .filter(|(_, file)| &file.identity == stamp.file_identity())
+                    } else {
+                        None
+                    };
+                    (path, observation, claim)
                 })
                 .collect())
         })
         .await??;
-        if job.origin.is_some() {
-            for (path, observed) in &mut inputs {
-                if self.store.source_version(&job.id, path).await?.is_some()
-                    && observed.as_ref().map(discovery::AudioStamp::file_identity)
-                        != self.current_claim(job, path).await?.as_ref()
-                {
-                    *observed = None;
+        let mut inputs = Vec::with_capacity(captured.len());
+        let mut verified_claims = Vec::new();
+        for (path, stamp, observation) in captured {
+            let physical = stamp.map(|stamp| stamp.physical_identity());
+            let claim = match observation {
+                Some((version, observed)) => {
+                    let verified = self
+                        .verify_source_claim(job, &path, &version, &observed)
+                        .await?;
+                    if verified == Some(true)
+                        && let Some(physical) = &physical
+                    {
+                        verified_claims.push((path.clone(), physical.clone(), version));
+                    }
+                    verified.is_some()
                 }
-            }
+                None if from_source && physical.is_some() => {
+                    self.store.source_version(&job.id, &path).await?.is_some()
+                }
+                None => false,
+            };
+            // Peers use normal physical binding. Claimed paths can have a row
+            // already, and must bind the version verified during this capture.
+            inputs.push((path, if claim { None } else { physical }));
         }
-        let inputs = inputs
-            .into_iter()
-            .map(|(path, stamp)| (path, stamp.map(|stamp| stamp.physical_identity())))
-            .collect::<Vec<_>>();
-        self.store.freeze_file_inputs(&job.id, &key, &inputs).await
+        self.store
+            .freeze_file_inputs(&job.id, &key, &inputs)
+            .await?;
+        self.store
+            .bind_captured_archive_claims(&job.id, &key, &verified_claims)
+            .await
     }
 
     // Scheduled incremental runs select the album with a changed track. Freeze

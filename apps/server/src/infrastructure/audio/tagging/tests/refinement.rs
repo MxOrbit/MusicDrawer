@@ -405,6 +405,13 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
     tag.insert(Atom::new(custom.clone(), AtomData::UTF8("Keep".into())));
     tag.save_to_path(&disk_path, WriteOptions::default())?;
 
+    let automatic = inspect_current(&root, path, &TaggingOptions::default())?;
+    assert_eq!(automatic.hints, Some(inspect(&root, path)?.0));
+    assert_eq!(
+        automatic.media.cache.unwrap().albums.track_artists,
+        ["One", "Two"]
+    );
+
     let patch = TagPatch {
         set: EditableTags {
             album: Some("Edited".into()),

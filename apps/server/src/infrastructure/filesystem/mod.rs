@@ -130,7 +130,7 @@ struct FileMove {
 pub struct FileIdentity {
     device: u64,
     inode: u64,
-    size: u64,
+    pub(super) size: u64,
     modified_seconds: i64,
     modified_nanos: u32,
     #[cfg(target_vendor = "apple")]
@@ -359,9 +359,14 @@ fn prepare_rename(
             anyhow::anyhow!("Rename source {path:?} is not a regular file"),
         );
     };
-    if expected.is_some_and(|expected| *expected != identity) {
+    if let Some(expected) = expected
+        && *expected != identity
+    {
+        if expected.same_file(&identity) {
+            return Err(crate::infrastructure::discovery::ReadChanged.into());
+        }
         return failed(
-            "source_changed",
+            "rename_conflict",
             anyhow::anyhow!("Rename source {path:?} changed after inspection"),
         );
     }

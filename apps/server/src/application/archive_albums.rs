@@ -17,6 +17,7 @@ use crate::{
         media::Media,
     },
     infrastructure::{
+        discovery::{ScanPath, ScanRoot},
         filesystem::{
             self, FileIdentity,
             activity::MoveBusy,
@@ -27,11 +28,25 @@ use crate::{
 };
 use plan::{Preparation, skipped};
 
+const ARCHIVE_CONFLICT: &str = "album_archive_conflict";
+
+fn archive_reason(reason: &str) -> &str {
+    if reason == fs::CHANGED {
+        ARCHIVE_CONFLICT
+    } else {
+        reason
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct SavedAlbum {
     intent: fs::Intent,
     members: Vec<Member>,
     release_key: String,
+    #[serde(default)]
+    companions: Option<Vec<(String, FileIdentity)>>,
+    #[serde(default)]
+    replanned: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,9 +54,40 @@ struct Member {
     path: String,
     identity: FileIdentity,
     media: Media,
+    #[serde(default)]
+    version: Option<MemberVersion>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct MemberVersion {
+    physical_identity: String,
+    version: String,
+    changed: (i64, i64),
 }
 
 impl Member {
+    fn result_identity(
+        &self,
+        root: &Path,
+        path: &str,
+        allow_changed: bool,
+    ) -> Result<FileIdentity> {
+        if allow_changed
+            && let Some(version) = &self.version
+            && !version.physical_identity.ends_with(":-")
+        {
+            let ScanPath::Audio(stamp) = ScanRoot::open(root)?.exact(path)? else {
+                anyhow::bail!("The archived audio is missing or is not a regular file");
+            };
+            ensure!(
+                version.physical_identity == stamp.physical_identity(),
+                "A different file is present at the archive destination"
+            );
+            return Ok(stamp.file_identity().clone());
+        }
+        Ok(self.identity.clone())
+    }
+
     // Only attach a new path and retarget its aliases when the original audio
     // is still present there. A directory-level result alone cannot prove it.
     fn observe(
@@ -52,6 +98,11 @@ impl Member {
         reason: Option<&str>,
     ) -> (JobItem, FileIdentity, Option<String>) {
         let moved = actual_path != self.path;
+        let verified = self.result_identity(
+            root,
+            &actual_path,
+            moved && reason == Some(ARCHIVE_CONFLICT),
+        );
         let mut item = JobItem {
             path: self.path,
             actual_path,
@@ -63,10 +114,21 @@ impl Member {
             links: Vec::new(),
             missing: Vec::new(),
         };
+        let identity = match verified {
+            Ok(identity) => identity,
+            Err(error) => {
+                let error = error.context(format!("Verify album member {:?}", item.actual_path));
+                item = item.with_file_error(FileErrorStage::Verify, error_message(&error));
+                item.actual_path.clear();
+                item.status = ItemStatus::Failed;
+                item.reason = Some(ARCHIVE_CONFLICT.into());
+                return (item, self.identity, None);
+            }
+        };
         let fingerprint = moved.then(|| {
-            monitor::fingerprint(root, &item.actual_path).and_then(|(version, identity)| {
+            monitor::fingerprint(root, &item.actual_path).and_then(|(version, observed)| {
                 ensure!(
-                    identity == self.identity,
+                    observed == identity,
                     "Audio identity differs from the archive checkpoint"
                 );
                 Ok(version)
@@ -77,9 +139,9 @@ impl Member {
             fingerprint => {
                 // The audio's identity can establish its location even if a companion cannot be read.
                 if let Err(error) =
-                    filesystem::identity(root, &item.actual_path).and_then(|identity| {
+                    filesystem::identity(root, &item.actual_path).and_then(|current| {
                         ensure!(
-                            identity == self.identity,
+                            current == identity,
                             "Audio identity differs from the archive checkpoint"
                         );
                         Ok(())
@@ -96,12 +158,12 @@ impl Member {
                     }
                     item.actual_path.clear();
                     item.status = ItemStatus::Failed;
-                    item.reason = Some("album_archive_conflict".into());
+                    item.reason = Some(ARCHIVE_CONFLICT.into());
                 }
                 None
             }
         };
-        (item, self.identity, version)
+        (item, identity, version)
     }
 }
 
@@ -190,7 +252,7 @@ impl Application {
                 track
                     .stage(
                         super::telemetry::Stage::Read,
-                        self.plan_album_group(job, album),
+                        self.plan_album_group(job, album, None),
                     )
                     .await?;
                 payload = self.store.archive_group_intent(&job.id, album).await?;
@@ -258,7 +320,12 @@ impl Application {
         Ok(())
     }
 
-    async fn plan_album_group(&self, job: &Job, album: &str) -> Result<()> {
+    async fn plan_album_group(
+        &self,
+        job: &Job,
+        album: &str,
+        previous: Option<SavedAlbum>,
+    ) -> Result<bool> {
         let options = job
             .archive_albums
             .clone()
@@ -273,8 +340,9 @@ impl Application {
         for path in &paths {
             match self.resolve_job_path(job, path).await? {
                 Ok(input) if input.path == *path => {
-                    claims.insert(path.clone(), input.identity);
-                    before.insert(path.clone(), self.store.inventory_path(&key, path).await?);
+                    let (version, cached) = self.store.inventory_read(&key, path).await?;
+                    claims.insert(path.clone(), (input.identity, cached));
+                    before.insert(path.clone(), version);
                 }
                 Ok(input) => {
                     changed.insert(path.clone(), failure(FileErrorStage::Verify, anyhow!(
@@ -312,7 +380,7 @@ impl Application {
                 paths
                     .iter()
                     .map(|path| {
-                        let item = skipped(path, "source_changed");
+                        let item = skipped(path, ARCHIVE_CONFLICT);
                         match changed.remove(path) {
                             Some(detail) => item.with_file_error(detail.stage, detail.message),
                             None => item,
@@ -327,14 +395,22 @@ impl Application {
             let options = options.clone();
             let (planned, observed) = spawn_blocking(move || {
                 let mut observed = Vec::new();
-                let result =
-                    plan::plan(&root, &folder, &selected, &claims, &options, &mut observed);
+                let result = plan::plan(
+                    &root,
+                    &folder,
+                    &selected,
+                    &claims,
+                    &options,
+                    previous.as_ref(),
+                    &mut observed,
+                );
                 (result, observed)
             })
             .await?;
             reads = observed;
             match planned {
                 Ok(plan) => plan,
+                Err(error) if error.is::<queue::Deferred>() => return Err(error),
                 Err(error) => {
                     let detail = failure(FileErrorStage::Plan, error);
                     Preparation::Done(
@@ -387,10 +463,10 @@ impl Application {
                     )
                     .await?
                 {
-                    return self
-                        .store
+                    self.store
                         .save_archive_group_intent(&job.id, album, &serde_json::to_string(&saved)?)
-                        .await;
+                        .await?;
+                    return Ok(true);
                 }
                 saved
                     .members
@@ -414,7 +490,8 @@ impl Application {
             let id = file_ids.get(&item.path).and_then(Option::as_deref);
             self.store.put_file_item(&job.id, id, &item).await?;
         }
-        self.store.finish_archive_group(&job.id, album).await
+        self.store.finish_archive_group(&job.id, album).await?;
+        Ok(false)
     }
 
     async fn apply_album_group(
@@ -424,7 +501,7 @@ impl Application {
         payload: &str,
         replaying: bool,
     ) -> Result<()> {
-        let saved: SavedAlbum = serde_json::from_str(payload)?;
+        let mut saved: SavedAlbum = serde_json::from_str(payload)?;
         ensure!(
             album == saved.intent.source_path(),
             "archive source checkpoint mismatch"
@@ -432,7 +509,7 @@ impl Application {
         let _lease = self
             .queue
             .reserve(&job.id, album, &[album, saved.intent.target_path()])?;
-        let _guard = self.mutation.lock().await;
+        let guard = self.mutation.lock().await;
         let key = root_key(&self.root)?;
         ensure!(
             self.store.root_key(&job.id).await?.as_ref() == Some(&key),
@@ -452,7 +529,7 @@ impl Application {
             && evidence.is_some()
             && let Err(error) = self.check_commit_grace(job, album, true).await
         {
-            if error.is::<queue::Deferred>() {
+            if error.is::<queue::Deferred>() && !saved.replanned {
                 self.store
                     .clear_unpublished_album_intent(&job.id, album, payload)
                     .await?;
@@ -472,7 +549,7 @@ impl Application {
             {
                 activity.record_own(&root, evidence);
             }
-            Ok::<_, anyhow::Error>(outcome)
+            Ok::<_, anyhow::Error>((intent, outcome))
         })
         .await?;
         let archive_failure = |stage, error: anyhow::Error| {
@@ -481,8 +558,8 @@ impl Application {
                 error.context(format!("Archive album from {album:?} to {target:?}")),
             )
         };
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
+        let (intent, outcome) = match outcome {
+            Ok(result) => result,
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
                 return self
                     .store
@@ -516,11 +593,36 @@ impl Application {
                 return Ok(());
             }
         };
+        if !published_only
+            && confirmed_unpublished
+            && !saved.replanned
+            && saved.companions.is_some()
+            && outcome.result == Outcome::AtSource(fs::CHANGED)
+            && outcome.diagnostic.as_ref().is_some_and(|(_, error)| {
+                // An explicit observation of a disappearing entry is a conflict,
+                // even if a later inventory can open every path again.
+                fs::inventory_rejection(error) != fs::CHANGED
+                    && !error.is::<rustix::io::Errno>()
+                    && !error.is::<std::io::Error>()
+            })
+        {
+            saved.intent = intent;
+            // Keep the durable checkpoint while reading again. An interrupted
+            // read can retry it, and the inventory writes need the fence released.
+            self.store
+                .clear_archive_inventory_scope(&job.id, album)
+                .await?;
+            drop(guard);
+            if Box::pin(self.plan_album_group(job, album, Some(saved))).await? {
+                return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
+            }
+            return Ok(());
+        }
         let (moved, status, reason) = match outcome.result {
             Outcome::Moved => (true, ItemStatus::Updated, None),
-            Outcome::AtTarget(reason) => (true, ItemStatus::Failed, Some(reason)),
-            Outcome::AtSource(reason) => (false, ItemStatus::Skipped, Some(reason)),
-            Outcome::Conflict => (false, ItemStatus::Failed, Some("album_archive_conflict")),
+            Outcome::AtTarget(_) => (true, ItemStatus::Failed, Some(ARCHIVE_CONFLICT)),
+            Outcome::AtSource(reason) => (false, ItemStatus::Skipped, Some(archive_reason(reason))),
+            Outcome::Conflict => (false, ItemStatus::Failed, Some(ARCHIVE_CONFLICT)),
         };
         let mut details: Vec<_> = outcome
             .diagnostic
@@ -582,7 +684,7 @@ impl Application {
                 member.path.clone()
             };
             let (status, reason) = if registry_conflict {
-                (ItemStatus::Failed, Some("album_archive_conflict"))
+                (ItemStatus::Failed, Some(ARCHIVE_CONFLICT))
             } else {
                 (status, reason)
             };

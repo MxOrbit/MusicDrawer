@@ -43,6 +43,16 @@ fn ready(root: &Path, target: &str) -> Result<Intent> {
     }
 }
 
+fn short_album_intent(root: &Path, target: &str) -> Result<Intent> {
+    fs::create_dir_all(root.join("in/Album"))?;
+    fs::create_dir(root.join("out"))?;
+    fs::write(root.join("in/Album/01.wav"), b"track")?;
+    match prepare(root, &inspect(root)?, "", target)? {
+        Plan::Ready(intent) => Ok(intent),
+        skipped => panic!("expected intent, got {skipped:?}"),
+    }
+}
+
 #[test]
 fn inventories_multidisc_album_and_recovers_after_publication() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -137,6 +147,91 @@ fn publication_replay_reports_changed_tree_and_leaves_foreign_source() -> Result
         b"external"
     );
     assert_eq!(fs::read(root.join("in/Album/foreign.wav"))?, b"foreign");
+    Ok(())
+}
+
+#[test]
+fn publication_replay_accepts_root_size_change_only_across_parents() -> Result<()> {
+    for (target, remove_old_parent, across_parents) in [
+        ("out/Album", false, true),
+        ("out/Album", true, true),
+        ("in/Renamed", false, false),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut intent = short_album_intent(&root, target)?;
+        fs::rename(root.join("in/Album"), root.join(target))?;
+        if remove_old_parent {
+            fs::remove_dir(root.join("in"))?;
+        }
+        // Model the XFS shortform `..` size change on any test filesystem.
+        let published_size = Stamp::read(&open_directory(&root, target)?)?.size;
+        intent.snapshot.stamp.size = published_size + 4;
+        let saved = serde_json::to_vec(&intent)?;
+        let replay = apply_observed(&root, &serde_json::from_slice(&saved)?, true, None)?;
+        if across_parents {
+            assert_eq!(replay.result, Outcome::Moved);
+            assert!(replay.diagnostic.is_none());
+        } else {
+            assert_target_mismatch(&intent, replay, "st_size");
+        }
+        assert_eq!(fs::read(root.join(target).join("01.wav"))?, b"track");
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_replay_detects_member_and_root_mode_changes_with_size_drift() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let target = "out/Album";
+    let mut intent = short_album_intent(&root, target)?;
+    let album = root.join(target);
+    fs::rename(root.join("in/Album"), &album)?;
+    let directory = open_directory(&root, target)?;
+    let published_stamp = Stamp::read(&directory)?;
+    intent.snapshot.stamp.size = published_stamp.size + 4;
+
+    fs::write(album.join("01.wav"), b"edited track")?;
+    assert_eq!(Stamp::read(&directory)?, published_stamp);
+    let replay = apply_observed(&root, &intent, true, None)?;
+    assert_target_mismatch(&intent, replay, "member metadata hash");
+    assert_eq!(fs::read(album.join("01.wav"))?, b"edited track");
+
+    let mode = fs::metadata(&album)?.permissions().mode();
+    fs::set_permissions(&album, fs::Permissions::from_mode(mode ^ 0o020))?;
+    let replay = apply_observed(&root, &intent, true, None);
+    fs::set_permissions(&album, fs::Permissions::from_mode(mode))?;
+    assert_target_mismatch(&intent, replay?, "member metadata hash, st_mode");
+    Ok(())
+}
+
+fn assert_target_mismatch(intent: &Intent, report: Report<Outcome>, fields: &str) {
+    let expected = if intent.snapshot.album.birth.is_some() {
+        Outcome::AtTarget(CHANGED)
+    } else {
+        Outcome::Conflict
+    };
+    assert_eq!(report.result, expected);
+    let (stage, error) = report.diagnostic.expect("published mismatch diagnostic");
+    assert_eq!(stage, FileErrorStage::Verify);
+    assert_eq!(
+        error.to_string(),
+        format!("Published album contents differ from the archive checkpoint ({fields})")
+    );
+}
+
+#[test]
+fn root_size_mismatch_before_cross_parent_move_keeps_source() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let target = "out/Album";
+    let mut intent = short_album_intent(&root, target)?;
+    intent.snapshot.stamp.size += 4;
+
+    assert_eq!(apply(&root, &intent)?, Outcome::AtSource(CHANGED));
+    assert!(root.join("in/Album/01.wav").is_file());
+    assert!(!root.join(target).exists());
     Ok(())
 }
 

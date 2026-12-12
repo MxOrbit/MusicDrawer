@@ -22,7 +22,7 @@ export function errorLabel(t: TFunction, error: ApiError): string {
 
 const SCAN_REASONS = ['read_failed', 'discovery_failed', 'source_file_changed'];
 
-const DUPLICATE_REASONS = ['duplicate_deleted', 'fingerprint_unavailable_for_file', 'duplicate_link_skipped', ...SCAN_REASONS];
+const DUPLICATE_REASONS = ['duplicate_deleted', 'fingerprint_unavailable_for_file', 'duplicate_link_skipped', 'file_busy', ...SCAN_REASONS];
 
 const RENAME_REASONS = [
   'missing_tags',
@@ -33,7 +33,6 @@ const RENAME_REASONS = [
   'rename_conflict',
   'rename_incomplete',
   'lyrics_conflict',
-  'source_changed',
   'source_missing',
   'invalid_filename',
   'invalid_path',
@@ -51,7 +50,6 @@ const ARCHIVE_REASONS = [
   'archive_failed',
   'archive_unverified',
   'lyrics_conflict',
-  'source_changed',
   'source_missing',
   'invalid_filename',
   'invalid_path',
@@ -81,7 +79,6 @@ const ARCHIVE_ALBUMS_REASONS = [
   'album_archive_unsupported',
   'album_archive_pending',
   'album_archive_failed',
-  'source_changed',
   'invalid_filename',
   ...SCAN_REASONS,
 ];
@@ -99,7 +96,6 @@ const GROUP_ALBUMS_REASONS = [
   'archive_incomplete',
   'archive_failed',
   'lyrics_conflict',
-  'source_changed',
   'source_missing',
   'invalid_filename',
   'invalid_path',
@@ -138,7 +134,7 @@ const REFINE_REASONS = [
 ];
 
 const REASONS_BY_KIND: Record<JobKind, string[]> = {
-  scan: SCAN_REASONS,
+  scan: ['file_busy', ...SCAN_REASONS],
   find_duplicates: DUPLICATE_REASONS,
   rename: RENAME_REASONS,
   tag: TAG_REASONS,

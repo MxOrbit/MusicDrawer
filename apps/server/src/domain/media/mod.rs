@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::{
+    organization::AlbumTags,
+    tagging::{SearchHints, TagField},
+};
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Media {
     pub title: Option<String>,
@@ -13,4 +18,56 @@ pub struct Media {
     pub has_cover: bool,
     /// UTF-8 bytes of embedded lyrics plus the size of a paired LRC, when present.
     pub lyrics_bytes: Option<u64>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub cache: Option<Box<MediaCache>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaCache {
+    pub albums: AlbumTags,
+    pub changed: (i64, i64),
+    pub present: Vec<TagField>,
+    /// Only a full tagging inspection reads duration and strict provider identifiers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hints: Option<SearchHints>,
+    extension: String,
+    lyrics: Option<PreferredLyrics>,
+}
+
+impl MediaCache {
+    pub(crate) fn new(
+        albums: AlbumTags,
+        changed: (i64, i64),
+        present: Vec<TagField>,
+        extension: &str,
+        lyrics: Option<PreferredLyrics>,
+    ) -> Self {
+        Self {
+            albums,
+            changed,
+            present,
+            hints: None,
+            extension: extension.into(),
+            lyrics,
+        }
+    }
+
+    pub(crate) fn matches(
+        &self,
+        changed: (i64, i64),
+        extension: &str,
+        lyrics: Option<&PreferredLyrics>,
+    ) -> bool {
+        self.changed == changed && self.extension == extension && self.lyrics.as_ref() == lyrics
+    }
+}
+
+/// The sidecar selected for the displayed lyric size. The version includes all
+/// matching sidecars but does not encode which one wins by extension spelling.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PreferredLyrics {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    pub(crate) size: u64,
 }

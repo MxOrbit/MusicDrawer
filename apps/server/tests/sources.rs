@@ -1358,6 +1358,86 @@ async fn source_tag_retry_reinspects_in_place_edits_and_leaves_replacements_alon
 }
 
 #[tokio::test]
+async fn source_rename_refreshes_unbound_audio_and_lyrics_but_rejects_replacement() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let edited = "Inbox/Edited.wav";
+    let lyrics = "Inbox/Lyrics.wav";
+    let replaced = "Inbox/Replaced.wav";
+    let paths = [edited, lyrics, replaced];
+    for (path, title) in paths
+        .into_iter()
+        .zip(["Before", "Lyrics Title", "Old File"])
+    {
+        write_wav(&root.join(path), Some(title))?;
+    }
+    fs::write(root.join("Inbox/Lyrics.lrc"), "[00:00.00]old\n")?;
+    let locked = paths
+        .map(|path| fs::File::open(root.join(path)))
+        .into_iter()
+        .collect::<std::io::Result<Vec<_>>>()?;
+    for file in &locked {
+        flock(file, FlockOperation::LockExclusive)?;
+    }
+
+    let store = Store::connect("sqlite::memory:").await?;
+    let app = app(&root, store.clone())?;
+    let source = create_source(&app, json!({"directory":"Inbox","grace_seconds":0,"actions":[
+        {"action":{"kind":"rename","options":{"album_template":"{title}","loose_template":"{title}"}}}
+    ]})).await?;
+    let (status, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{}/run/rename", source["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let id = queued["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for path in paths {
+            while !store.deferred_file(id, path).await? {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert!(store.job_inventory_inputs(id, None, 10).await?.is_empty());
+    let old_lyrics_version = store.source_version(id, lyrics).await?;
+
+    let scratch = root.join("scratch.wav");
+    write_wav(&scratch, Some("After Edit"))?;
+    fs::write(root.join(edited), fs::read(&scratch)?)?;
+    let latest_lyrics = "[00:01.25]now with new lyrics\n";
+    fs::write(root.join("Inbox/Lyrics.lrc"), latest_lyrics)?;
+    write_wav(&scratch, Some("Foreign Replacement"))?;
+    let foreign = fs::read(&scratch)?;
+    fs::rename(&scratch, root.join(replaced))?;
+    for file in &locked {
+        flock(file, FlockOperation::Unlock)?;
+    }
+
+    let done = finish(&app, id).await?;
+    assert_eq!((done.updated, done.skipped), (2, 1), "{done:?}");
+    assert!(root.join("Inbox/After Edit.wav").is_file());
+    assert!(root.join("Inbox/Lyrics Title.wav").is_file());
+    assert_eq!(
+        fs::read_to_string(root.join("Inbox/Lyrics Title.lrc"))?,
+        latest_lyrics
+    );
+    assert_ne!(store.source_version(id, lyrics).await?, old_lyrics_version);
+    assert_eq!(fs::read(root.join(replaced))?, foreign);
+    assert!(items(&app, &done).await?.iter().any(|row| {
+        row.result.path == replaced && row.result.reason.as_deref() == Some("source_file_changed")
+    }));
+    Ok(())
+}
+
+#[tokio::test]
 async fn source_and_album_capture_report_discovery_errors_with_their_operations() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

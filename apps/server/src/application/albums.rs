@@ -2,26 +2,26 @@ mod links;
 
 use std::{path::Path, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    Application, Operation, changed_input_with, diagnostics::error_message, output_version,
-    queue::Deferred, relocation::verified_read, root_key,
+    Application, Operation, diagnostics::error_message, output_version, queue::Deferred, root_key,
 };
 use crate::{
     domain::{
-        diagnostics::{FileError, FileErrorStage},
-        inventory::Publish,
+        diagnostics::FileErrorStage,
+        inventory::{CachedMedia, Publish},
         jobs::{ItemStatus, Job, JobItem, JobKind},
+        media::Media,
         organization::{
             AlbumPlacement, GroupAlbumsTarget, MAX_COMPONENT_BYTES, group_album_targets,
         },
     },
     infrastructure::{
-        audio,
+        discovery,
         filesystem::{self, Decision, FileIdentity, activity::MoveBusy, archive},
     },
 };
@@ -65,6 +65,20 @@ enum AlbumPath {
     Unavailable(anyhow::Error),
 }
 
+pub(super) fn read_album_media(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    cached: Option<&CachedMedia>,
+) -> Result<(Media, discovery::FileObservation)> {
+    let (media, observed) = discovery::read_cached(root, path, expected, cached)?;
+    ensure!(
+        media.cache.is_some(),
+        "Album metadata is unavailable for {path:?}"
+    );
+    Ok((media, observed))
+}
+
 impl Application {
     pub(super) async fn group_albums(
         &self,
@@ -80,22 +94,24 @@ impl Application {
         let root = self.root.clone();
         let source = path.clone();
         let key = root_key(&root)?;
-        let before = self.store.inventory_path(&key, &path).await?;
+        let (before, cached) = self.store.inventory_read(&key, &path).await?;
         let input = expected.clone();
         let inspected = self
             .telemetry
             .track(&job.id, &original)
             .stage(
                 super::telemetry::Stage::Read,
-                spawn_blocking(move || {
-                    verified_read(&root, &source, &input, || {
-                        audio::read_albums(&root, &source)
-                    })
-                }),
+                spawn_blocking(move || read_album_media(&root, &source, &input, cached.as_ref())),
             )
             .await?;
-        let ((media, identity, tags), observed) = match inspected {
+        let (media, observed) = match inspected {
             Ok(snapshot) => snapshot,
+            Err(error)
+                if error.is::<discovery::ReadChanged>()
+                    || error.is::<discovery::ScanReadBusy>() =>
+            {
+                return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+            }
             Err(error) => {
                 let error = error.context(format!("Read album tags from {path:?}"));
                 let detail = error_message(&error);
@@ -111,16 +127,7 @@ impl Application {
                     .await;
             }
         };
-        if expected != identity {
-            let issue = FileError {
-                stage: FileErrorStage::Verify,
-                message: "The audio file changed while its album tags were being read".into(),
-            };
-            return self
-                .store
-                .put_item(&job.id, &changed_input_with(original, issue))
-                .await;
-        }
+        let identity = expected;
         let file_id = match self
             .register_file_read(&job.id, &original, &path, before, observed, media.clone())
             .await?
@@ -139,7 +146,12 @@ impl Application {
             links: Vec::new(),
             details: None,
         };
-        let (primary, placements) = match group_album_targets(&path, &media, &tags, options) {
+        let tags = &media
+            .cache
+            .as_ref()
+            .expect("verified album metadata")
+            .albums;
+        let (primary, placements) = match group_album_targets(&path, &media, tags, options) {
             GroupAlbumsTarget::Targets { primary, links } => (primary, links),
             GroupAlbumsTarget::Missing(fields) => {
                 return self
@@ -233,6 +245,9 @@ impl Application {
                 return self
                     .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                     .await;
+            }
+            Err(error) if error.is::<discovery::ReadChanged>() => {
+                return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             Err(error) => {
                 let error = error.context(format!(

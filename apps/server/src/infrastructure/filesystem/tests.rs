@@ -274,7 +274,7 @@ fn replay_preserves_same_inode_collision_and_rejects_replacement() -> Result<()>
         &RenameOptions::default(),
         &observed,
     )?);
-    assert_eq!(checked.reason.as_deref(), Some("source_changed"));
+    assert_eq!(checked.reason.as_deref(), Some("rename_conflict"));
     let replay = apply(&root, &plan)?;
     assert_eq!(replay.reason.as_deref(), Some("rename_conflict"));
     assert_eq!(fs::read(root.join("old.mp3"))?, b"new audio");

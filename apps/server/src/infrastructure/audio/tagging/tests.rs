@@ -1,6 +1,7 @@
 use super::super::tests::write_wav;
 use super::*;
-use crate::domain::tagging::Artwork;
+use crate::domain::{inventory::CachedMedia, tagging::Artwork};
+use crate::infrastructure::discovery;
 use std::fs as disk;
 use std::os::unix::fs::PermissionsExt;
 
@@ -180,6 +181,10 @@ fn encoded_frames_survive_tagging_and_all_fields_roundtrip() -> Result<()> {
         assert_eq!(hints.recording_id, values.recording_id);
         assert_eq!(hints.release_id, values.release_id);
         assert!(media.has_cover && media.lyrics_bytes.is_some_and(|n| n > 0));
+        let options = TaggingOptions::default();
+        let automatic = inspect_current(&root, name, &options)?;
+        assert!(automatic.pending(&options).is_empty());
+        assert_eq!(automatic.hints, Some(hints));
         let Plan::Done(item) = plan(&root, name, &id, &values, true)? else {
             panic!("non-idempotent {name}")
         };
@@ -209,6 +214,12 @@ fn sync_only_media_counts_utf8_without_counting_a_plain_copy_twice() -> Result<(
     )));
     id3.save_to_path(&path, WriteOptions::default())?;
     assert_eq!(inspect(&root, "timed.wav")?.2.lyrics_bytes, Some(11));
+    let id = FileIdentity::from_file(&File::open(&path)?)?;
+    let cached = cached_media(&root, "timed.wav", &id)?;
+    assert_eq!(
+        cached.media.cache.as_ref().unwrap().present,
+        [TagField::Lyrics]
+    );
     let intent = ready(
         &root,
         "timed.wav",
@@ -343,7 +354,15 @@ fn unsupported_exchange_and_stage_errors_return_original_and_release_intent() ->
     };
     assert_eq!(item.reason.as_deref(), Some("tag_fs_unsupported"));
     assert_eq!(item.actual_path, "song.wav");
-    assert_eq!(item.media, Some(Media::default()));
+    let media = item.media.context("missing original metadata")?;
+    assert_eq!(media.cache.as_ref().unwrap().present, []);
+    assert_eq!(
+        Media {
+            cache: None,
+            ..media
+        },
+        Media::default()
+    );
     assert_eq!(disk::read_dir(&root)?.count(), 1);
     let fail = TagValues {
         date: Some("bad date!".into()),
@@ -357,6 +376,20 @@ fn unsupported_exchange_and_stage_errors_return_original_and_release_intent() ->
     Ok(())
 }
 
+fn inspect_current(root: &Path, path: &str, options: &TaggingOptions) -> Result<Inspection> {
+    let identity = crate::infrastructure::filesystem::identity(root, path)?;
+    Ok(inspect_selected(root, path, &identity, options, None)?.0)
+}
+
+fn cached_media(root: &Path, path: &str, identity: &FileIdentity) -> Result<CachedMedia> {
+    let (media, observed) = discovery::read_cached(root, path, identity, None)?;
+    Ok(CachedMedia {
+        identity: observed.identity,
+        version: observed.version,
+        media,
+    })
+}
+
 #[test]
 fn selected_lyrics_require_body_in_the_audio_or_adjacent_lrc() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -368,18 +401,153 @@ fn selected_lyrics_require_body_in_the_audio_or_adjacent_lrc() -> Result<()> {
     };
     for lyrics in ["", "[ar:Artist]\n[00:00.00]\n[00:01.23][00:05.67]  "] {
         disk::write(root.join("song.lRc"), lyrics)?;
-        let song = inspect_selected(&root, "song.wav", &options)?;
+        let song = inspect_current(&root, "song.wav", &options)?;
         assert_eq!(song.pending(&options), options.fields);
     }
     disk::write(root.join("song.lRc"), "[00:02.34] Local words\n")?;
-    let song = inspect_selected(&root, "song.wav", &options)?;
+    let song = inspect_current(&root, "song.wav", &options)?;
     assert_eq!(song.pending(&options), [TagField::Artwork]);
     let options = TaggingOptions {
         overwrite: true,
         ..options
     };
-    let song = inspect_selected(&root, "song.wav", &options)?;
+    let song = inspect_current(&root, "song.wav", &options)?;
     assert_eq!(song.pending(&options), options.fields);
+    Ok(())
+}
+
+#[test]
+fn complete_cached_selection_still_checks_lyrics_and_overwrite() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let mut tag = Id3v2Tag::default();
+    tag.set_title("Local title".into());
+    tag.save_to_path(&path, WriteOptions::default())?;
+    let lrc = root.join("song.lrc");
+    disk::write(&lrc, "[00:02.34] Local words\n")?;
+    let id = FileIdentity::from_file(&File::open(&path)?)?;
+    let cached = cached_media(&root, "song.wav", &id)?;
+    assert_eq!(
+        cached.media.cache.as_ref().unwrap().present,
+        [TagField::Title]
+    );
+
+    let mut options = TaggingOptions {
+        fields: vec![TagField::Title, TagField::Lyrics],
+        ..Default::default()
+    };
+    let read = |options: &_| inspect_selected(&root, "song.wav", &id, options, Some(&cached));
+    let (complete, _) = read(&options)?;
+    assert!(complete.hints.is_none());
+    assert!(complete.pending(&options).is_empty());
+
+    options.overwrite = true;
+    let (overwrite, _) = read(&options)?;
+    assert_eq!(
+        overwrite.hints.unwrap().title.as_deref(),
+        Some("Local title")
+    );
+    options.overwrite = false;
+
+    disk::write(&lrc, "[ar:Artist]\n[00:02.34]  \n")?;
+    let (incomplete, _) = read(&options)?;
+    assert_eq!(incomplete.pending(&options), [TagField::Lyrics]);
+    assert_eq!(
+        incomplete.hints.unwrap().title.as_deref(),
+        Some("Local title")
+    );
+    let blank = cached_media(&root, "song.wav", &id)?;
+    assert!(blank.media.lyrics_bytes.is_some());
+    let (incomplete, _) = inspect_selected(&root, "song.wav", &id, &options, Some(&blank))?;
+    assert_eq!(incomplete.pending(&options), [TagField::Lyrics]);
+    assert!(incomplete.hints.is_some());
+    // A later request for the same missing fields can reuse the full inspection,
+    // including properties that the lightweight library scan did not read.
+    let mut inspected = CachedMedia {
+        media: incomplete.media,
+        ..blank
+    };
+    let hints = inspected
+        .media
+        .cache
+        .as_mut()
+        .unwrap()
+        .hints
+        .as_mut()
+        .unwrap();
+    hints.duration_ms = Some(12_345);
+    let (reused, _) = inspect_selected(&root, "song.wav", &id, &options, Some(&inspected))?;
+    assert_eq!(reused.pending(&options), [TagField::Lyrics]);
+    assert_eq!(reused.hints.unwrap().duration_ms, Some(12_345));
+    Ok(())
+}
+
+#[test]
+fn cached_selection_rechecks_locks_identity_and_ctime() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let mut tag = Id3v2Tag::default();
+    tag.set_title("Original".into());
+    tag.save_to_path(&path, WriteOptions::default())?;
+    let file = File::open(&path)?;
+    let id = FileIdentity::from_file(&file)?;
+    let cached = cached_media(&root, "song.wav", &id)?;
+    let options = TaggingOptions {
+        fields: vec![TagField::Title],
+        ..Default::default()
+    };
+    let read = || inspect_selected(&root, "song.wav", &id, &options, Some(&cached));
+
+    fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+    assert!(
+        matches!(read(), Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Locked))
+    );
+    fs::flock(&file, FlockOperation::Unlock)?;
+
+    let old_modified = file.metadata()?.modified()?;
+    let old_time = change_time(&file)?;
+    tag.set_title("External".into());
+    tag.save_to_path(&path, WriteOptions::default())?;
+    file.set_modified(old_modified)?;
+    assert_eq!(FileIdentity::from_file(&file)?, id);
+    assert_ne!(change_time(&file)?, old_time);
+    let (fresh, observed) = read()?;
+    assert_eq!(observed.version, cached.version);
+    assert_eq!(fresh.hints.unwrap().title.as_deref(), Some("External"));
+
+    disk::rename(&path, root.join("moved.wav"))?;
+    write_wav(&path)?;
+    assert!(
+        matches!(read(), Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed))
+    );
+    Ok(())
+}
+
+#[test]
+fn unreadable_audio_with_cached_tags_reports_permission_error() -> Result<()> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let mut tag = Id3v2Tag::default();
+    tag.set_title("Local title".into());
+    tag.save_to_path(&path, WriteOptions::default())?;
+    let id = FileIdentity::from_file(&File::open(&path)?)?;
+    let cached = cached_media(&root, "song.wav", &id)?;
+    let options = TaggingOptions {
+        fields: vec![TagField::Title],
+        ..Default::default()
+    };
+    disk::set_permissions(&path, disk::Permissions::from_mode(0o000))?;
+    let result = inspect_selected(&root, "song.wav", &id, &options, Some(&cached));
+    assert!(matches!(result, Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::ACCESS)));
     Ok(())
 }
 
@@ -397,7 +565,7 @@ fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage()
         artist: Some("From provider".into()),
         ..Default::default()
     };
-    let song = inspect_selected(&root, "song.wav", &options)?;
+    let song = inspect_current(&root, "song.wav", &options)?;
     let Plan::Write(intent) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
         panic!("expected write intent");
     };
@@ -417,7 +585,7 @@ fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage()
     }
     assert_eq!(disk::read_dir(&root)?.count(), 2);
     assert!(inspect(&root, "song.wav")?.0.artist.is_none());
-    let song = inspect_selected(&root, "song.wav", &options)?;
+    let song = inspect_current(&root, "song.wav", &options)?;
     let Plan::Write(fresh) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
         panic!("expected write intent");
     };

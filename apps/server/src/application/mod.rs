@@ -18,7 +18,7 @@ pub(crate) mod viewer;
 use crate::{
     domain::{
         diagnostics::{FileError, FileErrorStage},
-        inventory::{InventoryObservation, ObservationChange, Publish},
+        inventory::{CachedMedia, InventoryObservation, ObservationChange, Publish},
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate,
             RenameOptions, TagSelection,
@@ -362,18 +362,26 @@ impl Application {
         let root = self.root.clone();
         let source = path.clone();
         let key = root_key(&root)?;
-        let expected = self.store.inventory_path(&key, &path).await?;
+        let (expected, cached) = self.store.inventory_read(&key, &path).await?;
         let track = self.telemetry.track(&job.id, &original);
         let result = track
             .stage(
                 telemetry::Stage::Read,
-                spawn_blocking(move || inspect(&root, &source, task, &identity)),
+                spawn_blocking(move || inspect(&root, &source, task, &identity, cached.as_ref())),
             )
             .await
             .context("joining file inspection")?;
         queue::check_cancelled()?;
         let (media, observed, result) = match result {
             Ok(result) => result,
+            Err(error)
+                if error.is::<discovery::ReadChanged>()
+                    || error.is::<discovery::ScanReadBusy>() =>
+            {
+                return Err(
+                    queue::Deferred::new("file_busy", std::time::Duration::from_secs(1)).into(),
+                );
+            }
             Err(error) => {
                 let detail = diagnostics::error_message(&error);
                 tracing::warn!(job = %job.id, %path, stage = "read", %detail, "could not verify audio tags");
@@ -645,12 +653,9 @@ fn inspect(
     path: &str,
     task: Inspect,
     identity: &filesystem::FileIdentity,
+    cached: Option<&CachedMedia>,
 ) -> Result<(Media, discovery::FileObservation, Decision<Operation>)> {
-    let (media, observation) = relocation::verified_read(root, path, identity, || {
-        let (media, opened) = audio::read_with_identity(root, path)?;
-        anyhow::ensure!(opened == *identity, "audio identity changed");
-        Ok(media)
-    })?;
+    let (media, observation) = discovery::read_cached(root, path, identity, cached)?;
     let (planned, failure) = match task {
         Inspect::Rename(options) => (
             filesystem::prepare_checked(root, path, &media, &options, identity)
@@ -663,12 +668,14 @@ fn inspect(
             "archive_failed",
         ),
     };
-    let plan = planned.unwrap_or_else(|error| {
-        Decision::Done(
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(error) if error.is::<discovery::ReadChanged>() => return Err(error),
+        Err(error) => Decision::Done(
             JobItem::failed(path.to_owned(), failure)
                 .with_file_error(FileErrorStage::Plan, diagnostics::error_message(&error)),
-        )
-    });
+        ),
+    };
     Ok((media, observation, plan))
 }
 

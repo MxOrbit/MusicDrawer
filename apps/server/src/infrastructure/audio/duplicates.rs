@@ -34,11 +34,20 @@ use symphonia::{
 };
 
 use crate::{
-    domain::{diagnostics::FileErrorStage, duplicates::DuplicateFile, media::Media},
-    infrastructure::filesystem::{self, FileIdentity, open_parent},
+    domain::{
+        diagnostics::FileErrorStage, duplicates::DuplicateFile, inventory::CachedMedia,
+        media::Media,
+    },
+    infrastructure::{
+        discovery::{FileObservation, ReadChanged, physical_identity},
+        filesystem::{self, FileIdentity, open_parent},
+    },
 };
 
-use super::{lrc_bytes, media_snapshot, open_regular_file, supported_types};
+use super::{
+    media_snapshot, media_with_cache, open_regular_file, parse_snapshot, preferred_lyrics,
+    supported_types,
+};
 
 pub struct Inspected {
     pub file: DuplicateFile,
@@ -51,8 +60,17 @@ pub struct Inspected {
     pub diagnostics: Vec<(FileErrorStage, anyhow::Error)>,
 }
 
-/// Called from a blocking worker. All evidence is derived from the same open regular file.
 pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected> {
+    inspect_cached(root, path, include_weak, None)
+}
+
+/// Read audio properties and comparison evidence from the same open regular file.
+pub(crate) fn inspect_cached(
+    root: &Path,
+    path: &str,
+    include_weak: bool,
+    cache: Option<(&FileObservation, &CachedMedia)>,
+) -> Result<Inspected> {
     let supported = supported_types(Path::new(path));
     ensure!(
         !supported.is_empty(),
@@ -62,6 +80,7 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     let mut file = open_regular_file(&parent, name).context("open duplicate candidate")?;
     let identity = FileIdentity::from_file(&file)?;
     let meta = file.metadata()?;
+    let changed = (meta.ctime(), meta.ctime_nsec());
     let size = meta.len();
     let modified_nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
     let modified_ms = i64::try_from(modified_nanos.div_euclid(1_000_000))?;
@@ -69,37 +88,68 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     let mut hash = blake3::Hasher::new();
     let count = io::copy(&mut (&file).take(size.saturating_add(1)), &mut hash)
         .context("hash duplicate candidate bytes")?;
-    ensure!(count == size, "music file changed while hashing {path:?}");
+    if count != size {
+        return Err(ReadChanged).context("file changed while hashing duplicate candidate");
+    }
     let bytes = hash.finalize().to_hex().to_string();
 
     let mut diagnostics = Vec::new();
-    let tagged = match file
-        .rewind()
-        .context("seek to read tags and audio properties")
-        .and_then(|()| read_tags(&file, supported, ParseOptions::new()))
-        .and_then(|tags| tags.context("unrecognized or mismatched audio container"))
-        .context("read tags and audio properties")
-    {
-        Ok(tags) => Some(tags),
-        Err(error) => {
-            diagnostics.push((FileErrorStage::Read, error));
-            None
-        }
-    };
-    let lyrics_bytes = match lrc_bytes(&parent, name).context("inspect paired lyrics") {
-        Ok(size) => size,
-        Err(error) => {
-            diagnostics.push((FileErrorStage::Read, error));
-            None
-        }
-    };
-    let media = tagged.as_ref().map_or_else(
-        || Media {
-            lyrics_bytes,
-            ..Media::default()
-        },
-        |tags| media_snapshot(tags, lyrics_bytes),
+    let (lyrics, cacheable_lyrics) =
+        match preferred_lyrics(&parent, name).context("inspect paired lyrics") {
+            Ok(lyrics) => (lyrics, true),
+            Err(error) => {
+                diagnostics.push((FileErrorStage::Read, error));
+                (None, false)
+            }
+        };
+    // Ogg still loads the entire comment packet with tags disabled.
+    let skip_tags = matches!(
+        supported,
+        [FileType::Wav | FileType::Flac | FileType::Mpeg | FileType::Mp4]
     );
+    let cached = match cache {
+        Some((observed, cached))
+            if skip_tags
+                && cacheable_lyrics
+                && changed == observed.changed
+                && lyrics == observed.lyrics
+                && cached.matches(observed, path) =>
+        {
+            ensure!(
+                physical_identity(&file, &identity)? == observed.identity,
+                ReadChanged
+            );
+            read_properties(&mut file, supported).map(|tagged| (tagged, &cached.media))
+        }
+        _ => None,
+    };
+    let (tagged, media) = if let Some((tagged, media)) = cached {
+        (Some(tagged), media.clone())
+    } else {
+        let lyrics_bytes = lyrics.as_ref().map(|entry| entry.size);
+        match parse_snapshot(&file, path, ParseOptions::new())
+            .context("read tags and audio properties")
+        {
+            Ok((tagged, albums)) => {
+                let media = if cacheable_lyrics {
+                    media_with_cache(&tagged, albums, changed, path, lyrics)
+                } else {
+                    media_snapshot(&tagged, lyrics_bytes)
+                };
+                (Some(tagged), media)
+            }
+            Err(error) => {
+                diagnostics.push((FileErrorStage::Read, error));
+                (
+                    None,
+                    Media {
+                        lyrics_bytes,
+                        ..Media::default()
+                    },
+                )
+            }
+        }
+    };
     let mut display = display_file(path, media, tagged.as_ref(), size, modified_ms);
 
     let pcm = match decode_pcm(&mut file, &mut display) {
@@ -130,12 +180,12 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     };
 
     let after = file.metadata()?;
-    ensure!(
-        (meta.ctime(), meta.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
-            && identity == FileIdentity::from_file(&file)?
-            && identity == filesystem::identity(root, path)?,
-        "music file changed while inspecting {path:?}"
-    );
+    if changed != (after.ctime(), after.ctime_nsec())
+        || identity != FileIdentity::from_file(&file)?
+        || identity != filesystem::identity(root, path)?
+    {
+        return Err(ReadChanged).context("file changed while inspecting duplicate candidate");
+    }
 
     Ok(Inspected {
         metadata_read: tagged.is_some(),
@@ -177,6 +227,20 @@ fn read_tags(
         Some(kind) if supported.contains(&kind) => Ok(Some(probe.read()?)),
         _ => Ok(None),
     }
+}
+
+fn read_properties(file: &mut File, supported: &[FileType]) -> Option<TaggedFile> {
+    file.rewind().ok()?;
+    let options = ParseOptions::new().read_tags(false).read_cover_art(false);
+    let tagged = read_tags(file, supported, options).ok()??;
+    let properties = tagged.properties();
+    (!properties.duration().is_zero()
+        && properties.audio_bitrate().is_some_and(|value| value > 0)
+        && properties.sample_rate().is_some_and(|value| value > 0)
+        && properties.channels().is_some_and(|value| value > 0)
+        && (!matches!(tagged.file_type(), FileType::Wav | FileType::Flac)
+            || properties.bit_depth().is_some_and(|value| value > 0)))
+    .then_some(tagged)
 }
 
 fn display_file(

@@ -27,7 +27,15 @@ struct InventoryResult<'a> {
 
 struct ClaimCandidate<'a> {
     version: &'a str,
+    observation: Option<&'a FileObservation>,
     imported: Option<(&'a InventoryInput, &'a discovery::FileObservation)>,
+}
+
+pub(crate) struct SourceClaim {
+    pub(crate) root_key: String,
+    pub(crate) version: String,
+    pub(crate) observation: Option<FileObservation>,
+    pub(crate) imported: bool,
 }
 
 macro_rules! with_source_write {
@@ -53,6 +61,30 @@ macro_rules! lock_root {
                 .execute(&mut *$tx)
                 .await?;
         }
+    };
+}
+
+// Walk back only exact, verified transitions at this path. Cross-path moves
+// are resolved by a bound inventory ID.
+macro_rules! source_version_ancestors {
+    ($root:literal, $path:literal, $version:literal) => {
+        concat!(
+            "WITH RECURSIVE prior_versions(version) AS (
+                 SELECT CAST(",
+            $version,
+            " AS TEXT)
+                 UNION
+                 SELECT t.input_version FROM source_output_transitions t
+                 JOIN prior_versions v ON v.version = t.output_version
+                 WHERE t.root_key = ",
+            $root,
+            " AND t.input_path = ",
+            $path,
+            " AND t.output_path = ",
+            $path,
+            "
+             ) "
+        )
     };
 }
 
@@ -661,14 +693,16 @@ impl Store {
     ) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let pending: Option<i32> = sqlx::query_scalar(
+            let pending: Option<i32> = sqlx::query_scalar(concat!(
+                source_version_ancestors!("$2", "$3", "$4"),
                 "SELECT 1 FROM source_runs r JOIN jobs j ON j.id = r.job_id
                  JOIN source_claims c ON c.job_id = j.id
                  WHERE r.source_id = $1 AND r.action = 'tag' AND j.root_key = $2
-                   AND c.path = $3 AND c.version = $4 AND j.status IN ('queued','running')
+                   AND c.path = $3 AND c.version IN (SELECT version FROM prior_versions)
+                   AND j.status IN ('queued','running')
                    AND NOT EXISTS (SELECT 1 FROM job_items i WHERE i.job_id = j.id AND i.path = c.path)
                  LIMIT 1",
-            )
+            ))
             .bind(source)
             .bind(root)
             .bind(path)
@@ -831,29 +865,31 @@ impl Store {
         })
     }
 
-    /// Refresh a Tag claim after the caller reopens the same physical file.
+    /// Refresh a claim after the caller reopens the same physical file.
     /// A later claim from another run must keep its own progress.
-    pub(crate) async fn refresh_source_tag_version(
+    pub(crate) async fn refresh_source_version(
         &self,
         job: &Job,
-        original: &str,
-        observed_path: &str,
+        root: &str,
+        path: &str,
         previous: &str,
         version: &str,
     ) -> Result<bool> {
         let Some(origin) = &job.origin else {
             return Ok(false);
         };
-        ensure!(
-            job.kind == JobKind::Tag,
-            "only tagging can refresh a source claim"
-        );
-        with_source_write!(&self.pool, tx, _pg, {
+        with_source_write!(&self.pool, tx, pg, {
+            lock_root!(tx, pg, root);
             let running = sqlx::query(
                 "UPDATE jobs SET revision = revision
-                 WHERE id = $1 AND status = 'running' AND cancel_requested = 0",
+                 WHERE id = $1 AND root_key = $2 AND status = 'running' AND cancel_requested = 0
+                   AND EXISTS (SELECT 1 FROM source_runs WHERE job_id = $1
+                       AND mode <> 'imported' AND source_id = $3 AND action = $4)",
             )
             .bind(&job.id)
+            .bind(root)
+            .bind(&origin.source_id)
+            .bind(kind_name(job.kind))
             .execute(&mut *tx)
             .await?;
             if running.rows_affected() == 0 {
@@ -863,10 +899,11 @@ impl Store {
             let updated = sqlx::query(
                 "UPDATE source_claims SET version = $4
                  WHERE job_id = $1 AND path = $2 AND version = $3
-                   AND NOT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)",
+                   AND NOT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)
+                   AND NOT EXISTS (SELECT 1 FROM job_inventory_inputs WHERE job_id = $1 AND path = $2)",
             )
             .bind(&job.id)
-            .bind(original)
+            .bind(path)
             .bind(previous)
             .bind(version)
             .execute(&mut *tx)
@@ -874,20 +911,114 @@ impl Store {
             if updated.rows_affected() == 1 {
                 sqlx::query(
                     "UPDATE source_action_seen SET version = $5
-                     WHERE source_id = $1 AND job_id = $2 AND action = 'tag' AND version = $3
-                       AND (path = $4 OR path = $6)",
+                     WHERE source_id = $1 AND job_id = $2 AND version = $3 AND path = $4 AND action = $6",
                 )
                 .bind(&origin.source_id)
                 .bind(&job.id)
                 .bind(previous)
-                .bind(original)
+                .bind(path)
                 .bind(version)
-                .bind(observed_path)
+                .bind(kind_name(job.kind))
+                .execute(&mut *tx)
+                .await?;
+                // A sibling may still have the discovery version when this job
+                // publishes a replacement. Keep its path to that receipt.
+                sqlx::query(
+                    "INSERT INTO source_output_transitions (
+                         root_key, input_path, input_version, output_path, output_version
+                     ) VALUES ($1, $2, $3, $2, $4) ON CONFLICT DO NOTHING",
+                )
+                .bind(root)
+                .bind(path)
+                .bind(previous)
+                .bind(version)
                 .execute(&mut *tx)
                 .await?;
             }
             tx.commit().await?;
             Ok(updated.rows_affected() == 1)
+        })
+    }
+
+    pub(crate) async fn source_claim(&self, job: &str, path: &str) -> Result<Option<SourceClaim>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let row: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+                "SELECT j.root_key, c.version, p.identity, r.mode = 'imported'
+                 FROM source_claims c JOIN jobs j ON j.id = c.job_id
+                 JOIN source_runs r ON r.job_id = c.job_id
+                 LEFT JOIN job_path_identities p ON p.job_id = c.job_id AND p.path = c.path
+                 WHERE c.job_id = $1 AND c.path = $2",
+            )
+            .bind(job)
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            let Some((root_key, version, observation, imported)) = row else {
+                return Ok(None);
+            };
+            Ok(Some(SourceClaim {
+                root_key,
+                version,
+                observation: observation
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?,
+                imported,
+            }))
+        })
+    }
+
+    /// An ordinary claim may have pinned the path before album capture. Keep its
+    /// first physical observation and bind the exact inventory version seen during capture.
+    pub(crate) async fn bind_captured_archive_claims(
+        &self,
+        job: &str,
+        root: &str,
+        inputs: &[(String, String, String)],
+    ) -> Result<()> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::to_string(inputs)?;
+        let rows = match &self.pool {
+            Pool::Sqlite(_) => "SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each($3)",
+            Pool::Postgres(_) => {
+                "SELECT value ->> 0, value ->> 1, value ->> 2 FROM jsonb_array_elements(CAST($3 AS jsonb))"
+            }
+        };
+        let sql = format!(
+            "WITH captured(path, identity, version) AS ({rows})
+             INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
+             SELECT $1, f.id, f.path, 0, '', '' FROM captured c
+             JOIN inventory_files f ON f.path = c.path AND f.identity = c.identity AND f.version = c.version
+             JOIN source_claims s ON s.job_id = $1 AND s.path = c.path
+             JOIN job_path_identities p ON p.job_id = $1 AND p.path = c.path
+             WHERE f.root_key = $2 AND f.availability IN ('available', 'unreadable')
+             ON CONFLICT (job_id, path) DO NOTHING"
+        );
+        with_source_write!(&self.pool, tx, pg, {
+            lock_root!(tx, pg, root);
+            let active = sqlx::query(
+                "UPDATE jobs SET revision = revision WHERE id = $1 AND root_key = $2
+                 AND kind = 'archive_albums' AND archive_inputs_sealed = 0
+                 AND status = 'running' AND cancel_requested = 0",
+            )
+            .bind(job)
+            .bind(root)
+            .execute(&mut *tx)
+            .await?;
+            if active.rows_affected() == 1 {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(job)
+                    .bind(root)
+                    .bind(&payload)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(())
         })
     }
 
@@ -935,6 +1066,7 @@ impl Store {
                     path.as_str(),
                     ClaimCandidate {
                         version,
+                        observation: None,
                         imported: None,
                     },
                 )
@@ -942,6 +1074,29 @@ impl Store {
             .collect();
         self.claim_source_candidates(job, root_key, candidates)
             .await
+    }
+
+    pub(crate) async fn claim_observed_source_page(
+        &self,
+        job: &Job,
+        root: &str,
+        candidates: &[(String, String, FileObservation)],
+    ) -> Result<()> {
+        let candidates = candidates
+            .iter()
+            .map(|(path, version, observation)| {
+                (
+                    path.as_str(),
+                    ClaimCandidate {
+                        version,
+                        observation: Some(observation),
+                        imported: None,
+                    },
+                )
+            })
+            .collect();
+        self.claim_source_candidates(job, root, candidates).await?;
+        Ok(())
     }
 
     pub(crate) async fn claim_imported_source_page(
@@ -957,6 +1112,7 @@ impl Store {
                     input.path.as_str(),
                     ClaimCandidate {
                         version: &observed.version,
+                        observation: None,
                         imported: Some((input, observed)),
                     },
                 )
@@ -1012,6 +1168,7 @@ impl Store {
                 path,
                 ClaimCandidate {
                     version,
+                    observation,
                     imported: evidence,
                 },
             ) in candidates
@@ -1086,7 +1243,7 @@ impl Store {
                 if !incremental || changed {
                     record_claim!(tx, &job.id, path, version);
                     if !imported {
-                        sqlx::query(
+                        let bound = sqlx::query(
                             "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
                              SELECT $1, f.id, f.path, 0, '', ''
                              FROM inventory_files f
@@ -1100,6 +1257,20 @@ impl Store {
                         .bind(version)
                         .execute(&mut *tx)
                         .await?;
+                        if bound.rows_affected() == 0
+                            && let Some(observation) = observation
+                        {
+                            sqlx::query(
+                                "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
+                                 ON CONFLICT (job_id, path) DO UPDATE SET identity = excluded.identity
+                                 WHERE job_path_identities.identity IS NULL",
+                            )
+                            .bind(&job.id)
+                            .bind(path)
+                            .bind(serde_json::to_string(observation)?)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
                     }
                     paths.push(path.to_owned());
                 }
@@ -1553,6 +1724,7 @@ where
     macro_rules! bind_waiting {
         ($lock:literal) => {
             concat!(
+                source_version_ancestors!("$1", "$3", "$4"),
                 "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
                  SELECT j.id, $5, $3, 0, '', '' FROM jobs j
                  WHERE j.root_key = $1 AND j.id <> $2
@@ -1563,7 +1735,8 @@ where
                            SELECT 1 FROM job_path_identities p WHERE p.job_id = j.id AND p.path = $3
                        ))
                        OR (j.origin IS NOT NULL AND EXISTS (
-                           SELECT 1 FROM source_claims c WHERE c.job_id = j.id AND c.path = $3 AND c.version = $4
+                           SELECT 1 FROM source_claims c WHERE c.job_id = j.id AND c.path = $3
+                             AND c.version IN (SELECT version FROM prior_versions)
                        ) AND NOT EXISTS (
                            SELECT 1 FROM source_runs r WHERE r.job_id = j.id AND r.mode = 'imported'
                        ))
@@ -1888,6 +2061,184 @@ mod tests {
         assert!(store.job_inventory_input(&stale.id, PATH).await?.is_none());
         assert!(store.unbound_imported_claim(&imported.id, PATH).await?);
         assert!(store.is_own_output(ROOT, PATH, "after").await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refreshing_a_claim_keeps_newer_seen_ownership_and_receipt_ancestry() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = Source {
+            id: "source".into(),
+            root_key: ROOT.into(),
+            revision: 1,
+            config: Default::default(),
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let audio = tempfile::tempdir()?;
+        let root = audio.path().canonicalize()?;
+        std::fs::write(root.join(PATH), b"audio")?;
+        let observation = observe_identity(&root, PATH)?;
+        let mut jobs = Vec::new();
+        for (kind, version) in [
+            (JobKind::Rename, "original"),
+            (JobKind::Rename, "newer"),
+            (JobKind::Tag, "original"),
+        ] {
+            let mut job = queued(kind, String::new())?;
+            job.origin = Some(JobOrigin {
+                source_id: source.id.clone(),
+                trigger: Trigger::Manual,
+                batch_id: None,
+            });
+            assert!(
+                store
+                    .start_automation(&source, &job, SourceRunMode::WholeDirectory)
+                    .await?
+            );
+            store
+                .claim_observed_source_page(
+                    &job,
+                    ROOT,
+                    &[(PATH.into(), version.into(), observation.clone())],
+                )
+                .await?;
+            jobs.push(job);
+        }
+        let [old, newer, tag] = jobs.as_slice() else {
+            unreachable!();
+        };
+        let claim = store
+            .source_claim(&old.id, PATH)
+            .await?
+            .context("source claim")?;
+        assert_eq!(claim.observation.unwrap().identity, observation.identity);
+        assert!(store.job_inventory_input(&old.id, PATH).await?.is_none());
+        store.set_status(&old.id, JobStatus::Running, None).await?;
+        assert!(
+            store
+                .refresh_source_version(old, ROOT, PATH, "original", "edited")
+                .await?
+        );
+        assert!(
+            !store
+                .refresh_source_version(old, ROOT, PATH, "original", "stale")
+                .await?
+        );
+        assert_eq!(
+            store.source_version(&old.id, PATH).await?.as_deref(),
+            Some("edited")
+        );
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!()
+        };
+        let seen: (String, String) = sqlx::query_as(
+            "SELECT job_id, version FROM source_action_seen WHERE source_id = $1 AND path = $2 AND action = 'rename'",
+        ).bind(&source.id).bind(PATH).fetch_one(pool).await?;
+        assert_eq!(seen, (newer.id.clone(), "newer".into()));
+        assert!(
+            store
+                .source_tag_pending(ROOT, &source.id, PATH, "edited")
+                .await?
+        );
+
+        let prior = register_file(&store, "pre-write-inode", "edited").await?;
+        let publication = InventoryObservation {
+            path: PATH.into(),
+            expected: Some(prior.clone()),
+            change: ObservationChange::Write {
+                identity: "post-write-inode".into(),
+                version: "output".into(),
+                media: Default::default(),
+            },
+        };
+        store
+            .complete_inventory_replacement(
+                &old.id,
+                &updated_item(PATH),
+                PATH,
+                &observation.identity,
+                &observation,
+                &publication,
+            )
+            .await?;
+        assert!(
+            store
+                .source_transition_matches(ROOT, PATH, "original", "output")
+                .await?
+        );
+        let bound = store
+            .job_inventory_input(&tag.id, PATH)
+            .await?
+            .context("pending tag binding")?;
+        assert_stable_input(&bound, &prior.id);
+        assert!(store.job_inventory_input(&newer.id, PATH).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn album_capture_binds_preobserved_claim_only_at_exact_version() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = Source {
+            id: "source".into(),
+            root_key: ROOT.into(),
+            revision: 1,
+            config: Default::default(),
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let mut album = queued(JobKind::ArchiveAlbums, String::new())?;
+        album.origin = Some(JobOrigin {
+            source_id: source.id.clone(),
+            trigger: Trigger::Manual,
+            batch_id: None,
+        });
+        assert!(
+            store
+                .start_automation(&source, &album, SourceRunMode::WholeDirectory)
+                .await?
+        );
+        store
+            .set_status(&album.id, JobStatus::Running, None)
+            .await?;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        std::fs::write(root.join(PATH), b"audio")?;
+        let observation = observe_identity(&root, PATH)?;
+        store
+            .claim_observed_source_page(
+                &album,
+                ROOT,
+                &[(PATH.into(), "discovered".into(), observation)],
+            )
+            .await?;
+        let current = register_file(&store, "same-album-inode", "captured").await?;
+        store
+            .freeze_file_inputs(&album.id, ROOT, &[(PATH.into(), None)])
+            .await?;
+        for (identity, version) in [
+            ("same-album-inode", "discovered"),
+            ("other-inode", "captured"),
+        ] {
+            store
+                .bind_captured_archive_claims(
+                    &album.id,
+                    ROOT,
+                    &[(PATH.into(), identity.into(), version.into())],
+                )
+                .await?;
+            assert!(store.job_inventory_input(&album.id, PATH).await?.is_none());
+        }
+        store
+            .bind_captured_archive_claims(
+                &album.id,
+                ROOT,
+                &[(PATH.into(), "same-album-inode".into(), "captured".into())],
+            )
+            .await?;
+        let bound = store
+            .job_inventory_input(&album.id, PATH)
+            .await?
+            .context("captured archive binding")?;
+        assert_stable_input(&bound, &current.id);
         Ok(())
     }
 }

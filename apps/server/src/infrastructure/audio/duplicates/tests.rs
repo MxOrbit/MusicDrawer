@@ -1,6 +1,8 @@
 use super::*;
+use crate::infrastructure::discovery;
 use lofty::{
     config::WriteOptions,
+    picture::{MimeType, Picture, PictureType},
     tag::{Accessor, ItemKey, Tag, TagExt, TagType},
 };
 use std::{fs, os::unix::fs::symlink, time::UNIX_EPOCH};
@@ -121,6 +123,141 @@ fn canonical_integer_pcm_hash_keeps_low_bits_and_ignores_tags() -> Result<()> {
     assert_eq!(same.file.channels, Some(2));
     assert_eq!(same.file.bit_depth, Some(16));
     assert_eq!(same.file.bitrate_kbps, Some(512));
+    Ok(())
+}
+
+fn verify_cache_inspection(
+    root: &Path,
+    path: &str,
+    uses_cache: bool,
+) -> Result<(FileObservation, CachedMedia)> {
+    let fresh = inspect(root, path, false)?;
+    let before = discovery::observe_file(root, path, &fresh.identity)?;
+    let mut cached = CachedMedia {
+        identity: before.identity.clone(),
+        version: before.version.clone(),
+        media: fresh.file.media.clone(),
+    };
+    assert!(cached.media.cache.is_some());
+    // A marker makes it observable whether the comparison reused inventory metadata.
+    cached.media.title = Some("Cache marker".into());
+    let actual = inspect_cached(root, path, false, Some((&before, &cached)))?;
+    let mut expected_file = fresh.file;
+    if uses_cache {
+        expected_file.media = cached.media.clone();
+        let mut file = File::open(root.join(path))?;
+        let (full, _) = parse_snapshot(&file, path, ParseOptions::new())?;
+        let properties = read_properties(&mut file, supported_types(Path::new(path)))
+            .context("expected usable properties")?;
+        assert_eq!(properties.properties(), full.properties(), "{path}");
+    }
+    assert_eq!(actual.file, expected_file, "{path}");
+    assert_eq!(actual.bytes, fresh.bytes, "{path}");
+    assert_eq!(actual.pcm, fresh.pcm, "{path}");
+    assert_eq!(actual.identity, fresh.identity, "{path}");
+    assert_eq!(actual.modified_nanos, fresh.modified_nanos, "{path}");
+    assert!(actual.metadata_read, "{path}");
+    Ok((before, cached))
+}
+
+#[test]
+fn cached_tagged_wav_retains_live_properties_and_evidence_and_rechecks_lyrics() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "covered.wav";
+    let wav = root.join(path);
+    write_wave(&wav, 8_000, 1, 16, 1, &vec![0; 16_000])?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title("Live title".into());
+    let mut image = b"P6\n768 512\n255\n".to_vec();
+    image.resize(image.len() + 768 * 512 * 3, 127);
+    tag.push_picture(
+        Picture::unchecked(image)
+            .mime_type(MimeType::from_str("image/x-portable-pixmap"))
+            .pic_type(PictureType::CoverFront)
+            .build(),
+    );
+    tag.save_to_path(&wav, WriteOptions::default())?;
+    let lrc = root.join("covered.lrc");
+    fs::write(&lrc, b"[00:00.00]First")?;
+    let (before, cached) = verify_cache_inspection(&root, path, true)?;
+    assert!(cached.media.has_cover);
+
+    fs::write(&lrc, b"[00:00.00]Other")?;
+    let current = discovery::observe_file(&root, path, &filesystem::identity(&root, path)?)?;
+    assert_eq!(current.identity, before.identity);
+    assert_ne!(current.version, before.version);
+    let read = inspect_cached(&root, path, false, Some((&current, &cached)))?;
+    assert_eq!(read.file.media.title.as_deref(), Some("Live title"));
+    assert_eq!(read.file.sample_rate, Some(8_000));
+    assert_eq!(read.file.bitrate_kbps, Some(128));
+    assert_eq!(read.file.duration_ms, Some(1_000));
+    assert!(read.pcm.is_some());
+    Ok(())
+}
+
+#[test]
+fn failed_properties_parse_still_keeps_fresh_byte_evidence() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "empty.wav";
+    write_wave(&root.join(path), 8_000, 1, 16, 1, &[])?;
+    let mut media = super::super::read(&root, path)?;
+    media.title = Some("Cache marker".into());
+    let before = discovery::observe_file(&root, path, &filesystem::identity(&root, path)?)?;
+    let cached = CachedMedia {
+        identity: before.identity.clone(),
+        version: before.version.clone(),
+        media,
+    };
+    let read = inspect_cached(&root, path, false, Some((&before, &cached)))?;
+    assert!(!read.metadata_read);
+    assert!(read.file.media.title.is_none());
+    assert!(
+        read.diagnostics
+            .iter()
+            .any(|(stage, _)| *stage == FileErrorStage::Read)
+    );
+    assert_eq!(
+        read.bytes,
+        blake3::hash(&fs::read(root.join(path))?).to_hex().as_str()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires ffmpeg with FLAC, MP3, AAC and Opus encoding"]
+fn cache_preserves_properties_for_real_containers() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let samples = (0..64_000)
+        .flat_map(|i| ((i % 12_947) as i16 - 783).to_le_bytes())
+        .collect::<Vec<_>>();
+    write_wave(&root.join("source.wav"), 32_000, 2, 16, 1, &samples)?;
+    for (path, codec, uses_cache) in [
+        ("track.flac", "flac", true),
+        ("track.mp3", "libmp3lame", true),
+        ("track.m4a", "aac", true),
+        ("track.opus", "libopus", false),
+    ] {
+        let status = Command::new("ffmpeg")
+            .current_dir(&root)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                "source.wav",
+                "-c:a",
+                codec,
+                "-metadata",
+                "title=Recorded track",
+                path,
+            ])
+            .status()?;
+        assert!(status.success(), "{path}");
+        verify_cache_inspection(&root, path, uses_cache)?;
+    }
     Ok(())
 }
 

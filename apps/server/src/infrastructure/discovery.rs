@@ -11,7 +11,13 @@ use super::filesystem::{
     DirectoryId, FileIdentity, PinnedDirectory, activity, open_directory, open_parent,
 };
 use super::{audio, monitor};
-use crate::{application::diagnostics::error_message, domain::media::Media};
+use crate::{
+    application::diagnostics::error_message,
+    domain::{
+        inventory::CachedMedia,
+        media::{Media, PreferredLyrics},
+    },
+};
 
 const MAX_OPEN_DIRECTORIES: usize = 16;
 
@@ -163,6 +169,20 @@ fn join_entry(directory: &str, name: &str) -> String {
 pub(crate) struct FileObservation {
     pub identity: String,
     pub version: String,
+    pub changed: (i64, i64),
+    pub lyrics: Option<PreferredLyrics>,
+}
+
+impl CachedMedia {
+    pub(crate) fn matches(&self, observed: &FileObservation, path: &str) -> bool {
+        self.identity == observed.identity
+            && self.version == observed.version
+            && self.media.cache.as_ref().is_some_and(|cache| {
+                audio::music_extension(Path::new(path)).is_some_and(|extension| {
+                    cache.matches(observed.changed, extension, observed.lyrics.as_ref())
+                })
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,11 +272,20 @@ pub(crate) fn observe_file(
 ) -> Result<FileObservation> {
     let scan = ScanRoot::open(root)?;
     let initial = scan.audio(path)?;
-    ensure!(
-        initial.file == *expected,
-        "audio changed before verification"
-    );
+    ensure!(initial.file == *expected, ReadChanged);
     scan.observe(path, &initial)
+}
+
+pub(crate) fn read_cached(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    cached: Option<&CachedMedia>,
+) -> Result<(Media, FileObservation)> {
+    let scan = ScanRoot::open(root)?;
+    let initial = scan.audio(path)?;
+    ensure!(initial.file == *expected, ReadChanged);
+    scan.read_cached(path, &initial, cached)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +354,25 @@ impl std::fmt::Display for ScanReadBusy {
 }
 
 impl std::error::Error for ScanReadBusy {}
+
+#[derive(Debug)]
+pub(crate) struct ReadChanged;
+
+impl std::fmt::Display for ReadChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("audio or lyrics changed during observation")
+    }
+}
+
+impl std::error::Error for ReadChanged {}
+
+fn read_path_error(error: anyhow::Error) -> anyhow::Error {
+    if super::filesystem::denied_path(&error) {
+        error.context(ReadChanged)
+    } else {
+        error
+    }
+}
 
 impl ScanRoot {
     pub(crate) fn open(root: &Path) -> Result<Self> {
@@ -427,22 +475,25 @@ impl ScanRoot {
     }
 
     fn audio(&self, path: &str) -> Result<AudioStamp> {
-        match self.probe(path)? {
+        match self.probe(path).map_err(read_path_error)? {
             ScanPath::Audio(stamp) => Ok(stamp),
-            _ => anyhow::bail!("music file is absent or unsafe"),
+            _ => Err(ReadChanged.into()),
         }
     }
 
     pub(crate) fn observe(&self, path: &str, initial: &AudioStamp) -> Result<FileObservation> {
-        let (version, file) =
-            monitor::fingerprint(&self.root, path).context("read audio and lyrics version")?;
+        let (version, file, lyrics) = monitor::fingerprint_with_lyrics(&self.root, path)
+            .map_err(read_path_error)
+            .context("read audio and lyrics version")?;
         ensure!(
             initial.file == file && *initial == self.audio(path)?,
-            "audio changed while verifying it"
+            ReadChanged
         );
         Ok(FileObservation {
             identity: initial.physical_identity(),
             version,
+            changed: initial.changed,
+            lyrics,
         })
     }
 
@@ -451,22 +502,39 @@ impl ScanRoot {
         path: &str,
         initial: &AudioStamp,
     ) -> Result<(Media, FileObservation)> {
+        self.read_cached(path, initial, None)
+    }
+
+    pub(crate) fn read_cached(
+        &self,
+        path: &str,
+        initial: &AudioStamp,
+        cached: Option<&CachedMedia>,
+    ) -> Result<(Media, FileObservation)> {
         use activity::GuardResult;
         let guard = match activity::try_guard(&self.root, path, Some(&initial.file))
             .context("open audio for a guarded scan read")?
         {
             GuardResult::Ready(guard) => guard,
             GuardResult::Busy => return Err(ScanReadBusy.into()),
-            GuardResult::Changed => anyhow::bail!("audio changed before reading"),
+            GuardResult::Changed => return Err(ReadChanged.into()),
         };
         let before = self.observe(path, initial)?;
-        let (media, actual) =
-            audio::read_with_identity(&self.root, path).context("read audio tags")?;
+        let cached = cached.filter(|cached| cached.matches(&before, path));
+        let read = match cached {
+            Some(cached) => Ok(cached.media.clone()),
+            None => audio::read_opened(guard.file(), path, before.lyrics.clone())
+                .context("read audio tags")
+                .and_then(|(media, actual)| {
+                    ensure!(actual == initial.file, ReadChanged);
+                    Ok(media)
+                }),
+        };
         ensure!(
-            actual == initial.file && guard.recheck()? && before == self.observe(path, initial)?,
-            "audio or lyrics changed while reading tags"
+            guard.recheck()? && before == self.observe(path, initial)? && guard.recheck()?,
+            ReadChanged
         );
-        Ok((media, before))
+        Ok((read?, before))
     }
 
     pub(crate) fn walk(
@@ -689,12 +757,203 @@ fn excluded(exclusions: &[String], path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::tagging::TagField;
+    use crate::infrastructure::audio::tests::write_wav;
+    use lofty::{
+        config::WriteOptions,
+        tag::{Accessor, Tag, TagExt, TagType},
+    };
     #[cfg(target_os = "linux")]
     use std::ffi::OsStr;
     use std::fs;
+    use std::io::{Seek, SeekFrom, Write};
     #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn cached_reads_reuse_media_under_the_file_guard() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        write_wav(&root.join(path))?;
+        let identity = super::super::filesystem::identity(&root, path)?;
+        let (mut media, observed) = read_cached(&root, path, &identity, None)?;
+        media.title = Some("cached display title".into());
+        let cache = CachedMedia {
+            identity: observed.identity.clone(),
+            version: observed.version.clone(),
+            media,
+        };
+        let (reused, latest) = read_cached(&root, path, &identity, Some(&cache))?;
+        assert_eq!(reused, cache.media);
+        assert_eq!(latest, observed);
+
+        let writer = fs::OpenOptions::new().write(true).open(root.join(path))?;
+        rustix::fs::flock(&writer, rustix::fs::FlockOperation::LockExclusive)?;
+        let locked = read_cached(&root, path, &identity, Some(&cache)).unwrap_err();
+        rustix::fs::flock(&writer, rustix::fs::FlockOperation::Unlock)?;
+        assert!(locked.is::<ScanReadBusy>(), "{locked:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn inaccessible_audio_is_not_reported_as_busy_or_changed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        let file = root.join(path);
+        write_wav(&file)?;
+        let identity = super::super::filesystem::identity(&root, path)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
+        if rustix::process::geteuid().is_root() {
+            return Ok(());
+        }
+        let denied = read_cached(&root, path, &identity, None).unwrap_err();
+        assert_eq!(denied.downcast_ref::<Errno>(), Some(&Errno::ACCESS));
+        assert!(!denied.is::<ScanReadBusy>() && !denied.is::<ReadChanged>());
+        Ok(())
+    }
+
+    #[test]
+    fn audio_ctime_invalidates_cache_with_unchanged_size_and_mtime() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        let filename = root.join(path);
+        write_wav(&filename)?;
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Before".into());
+        tag.save_to_path(&filename, WriteOptions::default())?;
+        let scan = ScanRoot::open(&root)?;
+        let initial = scan.audio(path)?;
+        let (media, observed) = scan.read(path, &initial)?;
+        assert_eq!(media.title.as_deref(), Some("Before"));
+        let cache = CachedMedia {
+            identity: observed.identity.clone(),
+            version: observed.version.clone(),
+            media,
+        };
+
+        let mut file = fs::OpenOptions::new().write(true).open(&filename)?;
+        let modified = file.metadata()?.modified()?;
+        let contents = fs::read(&filename)?;
+        let offset = contents
+            .windows(6)
+            .position(|text| text == b"Before")
+            .unwrap();
+        file.seek(SeekFrom::Start(offset.try_into()?))?;
+        file.write_all(b"After!")?;
+        file.set_times(fs::FileTimes::new().set_modified(modified))?;
+        let stale = scan.read_cached(path, &initial, Some(&cache)).unwrap_err();
+        assert!(stale.is::<ReadChanged>(), "{stale:#}");
+
+        let (actual, after) = read_cached(&root, path, initial.file_identity(), Some(&cache))?;
+        assert_eq!(after.identity, observed.identity);
+        assert_eq!(after.version, observed.version);
+        assert_ne!(after.changed, observed.changed);
+        assert_eq!(actual.title.as_deref(), Some("After!"));
+        assert_ne!(
+            actual.cache.unwrap().changed,
+            cache.media.cache.unwrap().changed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cached_read_observes_external_lyrics_without_marking_them_embedded() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        write_wav(&root.join(path))?;
+        let identity = super::super::filesystem::identity(&root, path)?;
+        let lrc = root.join("song.lrc");
+        fs::write(&lrc, "old")?;
+        let (mut media, before) = read_cached(&root, path, &identity, None)?;
+        assert_eq!(media.lyrics_bytes, Some(3));
+        assert!(
+            !media
+                .cache
+                .as_ref()
+                .unwrap()
+                .present
+                .contains(&TagField::Lyrics)
+        );
+        media.title = Some("cached display title".into());
+        let cache = CachedMedia {
+            identity: before.identity.clone(),
+            version: before.version.clone(),
+            media,
+        };
+
+        let mut file = fs::OpenOptions::new().write(true).open(&lrc)?;
+        let modified = file.metadata()?.modified()?;
+        file.write_all(b"new")?;
+        file.set_times(fs::FileTimes::new().set_modified(modified))?;
+        let (actual, after) = read_cached(&root, path, &identity, Some(&cache))?;
+        assert_eq!(after.identity, before.identity);
+        assert_ne!(after.version, before.version);
+        assert_eq!(actual.lyrics_bytes, Some(3));
+        assert!(actual.title.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_read_checks_the_preferred_lyrics_beyond_the_version() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        write_wav(&root.join(path))?;
+        let lower = root.join("song.lrc");
+        let upper = root.join("song.LRC");
+        fs::write(&lower, "old")?;
+        let identity = super::super::filesystem::identity(&root, path)?;
+        if upper.exists() {
+            // A case-insensitive volume cannot host both spellings. Supply a
+            // different recorded choice against the same valid version instead.
+            let (mut media, seen) = read_cached(&root, path, &identity, None)?;
+            let cache = *media.cache.take().unwrap();
+            media.lyrics_bytes = Some(8);
+            media.cache = Some(Box::new(crate::domain::media::MediaCache::new(
+                cache.albums,
+                cache.changed,
+                cache.present,
+                "wav",
+                None,
+            )));
+            let cached = CachedMedia {
+                identity: seen.identity,
+                version: seen.version,
+                media,
+            };
+            assert_eq!(
+                read_cached(&root, path, &identity, Some(&cached))?
+                    .0
+                    .lyrics_bytes,
+                Some(3)
+            );
+            return Ok(());
+        }
+
+        fs::write(&upper, "new text")?;
+        let (media, before) = read_cached(&root, path, &identity, None)?;
+        assert_eq!(media.lyrics_bytes, Some(3));
+        let cache = CachedMedia {
+            identity: before.identity.clone(),
+            version: before.version.clone(),
+            media,
+        };
+        let temporary = root.join("swap");
+        fs::rename(&lower, &temporary)?;
+        fs::rename(&upper, &lower)?;
+        fs::rename(temporary, upper)?;
+        let (actual, after) = read_cached(&root, path, &identity, Some(&cache))?;
+        assert_eq!(after.identity, before.identity);
+        assert_eq!(after.version, before.version);
+        assert_ne!(after.lyrics, before.lyrics);
+        assert_eq!(actual.lyrics_bytes, Some(8));
+        Ok(())
+    }
 
     #[test]
     fn discovers_music_in_order_and_can_stop_early() -> Result<()> {

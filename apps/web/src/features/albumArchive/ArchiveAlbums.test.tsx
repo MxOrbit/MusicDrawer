@@ -238,7 +238,7 @@ describe('archive albums', () => {
     expect(within(inspector).getByText('/Shelf', { selector: 'dd' })).toBeInTheDocument();
     expect(within(inspector).getByText('{album_artist}/{album}', { selector: 'dd' })).toBeInTheDocument();
 
-        for (const name of [
+    for (const name of [
       'Not every file of the album was selected',
       'Album tags are incomplete',
       'Folder holds more than one release',
@@ -250,7 +250,7 @@ describe('archive albums', () => {
       'Filesystem cannot safely move album folders',
       'Archiving could not be verified; will retry after a restart',
       'Album archiving failed',
-      'File changed during the job',
+      'Could not confirm the original file',
       'Template produced an invalid file name',
     ]) {
       expect(await within(screen.getByRole('combobox', { name: 'Filter by reason' })).findByRole('option', { name })).toBeInTheDocument();

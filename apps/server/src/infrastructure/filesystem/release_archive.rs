@@ -23,7 +23,7 @@ const UNSAFE: &str = "album_archive_unsafe";
 const CONFLICT: &str = "album_archive_conflict";
 const UNSUPPORTED: &str = "album_archive_unsupported";
 const CROSS_DEVICE: &str = "cross_device";
-const CHANGED: &str = "source_changed";
+pub(crate) const CHANGED: &str = "album_tree_changed";
 const OCCUPIED: &str = "destination_exists";
 const INVALID: &str = "invalid_filename";
 
@@ -336,6 +336,20 @@ impl Stamp {
             hash.update(&nanos.to_le_bytes());
         }
     }
+
+    fn differing_fields(self, observed: Self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.device != observed.device, "st_dev"),
+            (self.inode != observed.inode, "st_ino"),
+            (self.mode != observed.mode, "st_mode"),
+            (self.links != observed.links, "st_nlink"),
+            (self.size != observed.size, "st_size"),
+            (self.modified != observed.modified, "st_mtime"),
+            (self.changed != observed.changed, "st_ctime"),
+        ]
+        .into_iter()
+        .filter_map(|(differs, field)| differs.then_some(field))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -376,15 +390,29 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn matches_after_move(&self, observed: &Self) -> bool {
-        // The rename changes ctime on the album directory itself.
-        self.album == observed.album
-            && self.contents == observed.contents
-            && self.stamp
-                == Stamp {
-                    changed: self.stamp.changed,
-                    ..observed.stamp
-                }
+    fn verify_after_move(&self, observed: &Self, parent_changed: bool) -> Result<()> {
+        let mut stamp = observed.stamp;
+        // Rename can update the album root's ctime. On XFS, rewriting `..`
+        // across parents can also change the size of the shortform directory.
+        stamp.changed = self.stamp.changed;
+        if parent_changed {
+            stamp.size = self.stamp.size;
+        }
+        let fields = [
+            (self.album.directory != observed.album.directory).then_some("directory identity"),
+            (self.album.birth != observed.album.birth).then_some("directory birth time"),
+            (self.contents != observed.contents).then_some("member metadata hash"),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.stamp.differing_fields(stamp))
+        .collect::<Vec<_>>();
+        ensure!(
+            fields.is_empty(),
+            "Published album contents differ from the archive checkpoint ({})",
+            fields.join(", ")
+        );
+        Ok(())
     }
 }
 
@@ -961,14 +989,24 @@ fn published(
     };
     let current_stamp = Stamp::read(&current)
         .with_context(|| format!("Inspect published album {:?}", target.path))?;
+    // The recorded source parent is available even if it is gone on replay.
+    let parent_changed = intent
+        .source_ancestors
+        .last()
+        .is_some_and(|parent| *parent != target.directory.id());
     let verified = observed.and_then(|observed| {
+        intent
+            .snapshot
+            .verify_after_move(&observed.snapshot, parent_changed)?;
+        let fields = observed
+            .snapshot
+            .stamp
+            .differing_fields(current_stamp)
+            .collect::<Vec<_>>();
         ensure!(
-            intent.snapshot.matches_after_move(&observed.snapshot),
-            "Published album contents differ from the archive checkpoint"
-        );
-        ensure!(
-            observed.snapshot.stamp == current_stamp,
-            "Published album directory changed during verification"
+            fields.is_empty(),
+            "Published album directory changed during verification ({})",
+            fields.join(", ")
         );
         Ok(())
     });

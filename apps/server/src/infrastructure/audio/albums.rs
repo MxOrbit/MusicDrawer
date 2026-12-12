@@ -104,7 +104,7 @@ pub(super) fn mp4_tags(ilst: &Ilst) -> AlbumTags {
 mod tests {
     use super::*;
     use crate::domain::organization::{GroupAlbumsOptions, GroupAlbumsTarget, group_album_targets};
-    use crate::infrastructure::audio::{read_albums, tests::write_wav};
+    use crate::infrastructure::audio::{read_albums, read_with_identity, tests::write_wav};
     use crate::infrastructure::filesystem::identity;
     use anyhow::{Result, ensure};
     use lofty::config::WriteOptions;
@@ -241,6 +241,10 @@ mod tests {
             assert_eq!(media.album.as_deref(), Some("Original/Release"), "{path}");
             assert_eq!(tags.albums, ["Original/Release", "Collection"], "{path}");
             assert_eq!(tags.release_ids, [FIRST, SECOND], "{path}");
+            let (cached, identity) = read_with_identity(&root, path)?;
+            assert_eq!(identity, observed);
+            assert_eq!(cached, media);
+            assert_eq!(cached.cache.unwrap().albums, tags);
             let GroupAlbumsTarget::Targets { primary, links } =
                 group_album_targets(path, &media, &tags, &options())
             else {

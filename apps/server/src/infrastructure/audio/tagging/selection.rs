@@ -11,18 +11,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
+        inventory::CachedMedia,
         jobs::{ItemStatus, JobItem},
         media::Media,
         tagging::{SearchHints, TagField, TaggingOptions, lyrics_have_body},
     },
-    infrastructure::filesystem::{
-        DirectoryId, FileIdentity, PinnedDirectory,
-        activity::{self, GuardResult},
-        open_parent,
+    infrastructure::{
+        discovery::{self, FileObservation, ReadChanged, ScanReadBusy},
+        filesystem::{
+            DirectoryId, FileIdentity, PinnedDirectory,
+            activity::{self, GuardResult},
+            denied_path, open_parent,
+        },
     },
 };
 
-use super::{change_time, local, lrc_bytes, open_regular_file, parse, sync_lyrics, tags};
+use super::{
+    super::media_with_cache, change_time, local, open_regular_file, parse_tagged, sync_lyrics, tags,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TagBusy {
@@ -42,7 +48,7 @@ impl std::fmt::Display for TagBusy {
 impl std::error::Error for TagBusy {}
 
 pub(crate) struct Inspection {
-    pub hints: SearchHints,
+    pub hints: Option<SearchHints>,
     pub identity: FileIdentity,
     pub media: Media,
     pub(super) time: (i64, i64),
@@ -51,50 +57,97 @@ pub(crate) struct Inspection {
     pub(super) sidecar: Option<bool>,
 }
 
-pub(crate) fn inspect(root: &Path, path: &str, options: &TaggingOptions) -> Result<Inspection> {
-    let (directory, name) =
-        open_parent(root, path).context("open parent directory for tag inspection")?;
-    let observed = open_regular_file(&directory, name).context("open audio for tag inspection")?;
-    let observed_id = FileIdentity::from_file(&observed)?;
-    let observed_time = change_time(&observed)?;
-    let guard = match activity::try_guard(root, path, Some(&observed_id))? {
+pub(crate) fn inspect(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+    options: &TaggingOptions,
+    cached: Option<&CachedMedia>,
+) -> Result<(Inspection, FileObservation)> {
+    let guard = match activity::try_guard(root, path, Some(expected))? {
         GuardResult::Ready(guard) => guard,
         GuardResult::Busy => return Err(TagBusy::Locked.into()),
         GuardResult::Changed => return Err(TagBusy::Changed.into()),
     };
+    let (directory, name) = open_parent(root, path)
+        .map_err(tag_read_error)
+        .context("open parent directory for tag inspection")?;
     let file = guard.file();
-    let identity = FileIdentity::from_file(file)?;
     let time = change_time(file)?;
-    if time != observed_time {
+    let before = discovery::observe_file(root, path, expected).map_err(tag_read_error)?;
+    if before.changed != time {
         return Err(TagBusy::Changed.into());
     }
     let inspected = (|| -> Result<_> {
-        let tagged = parse(file, path).context("parse embedded audio tags")?;
         let sidecar = options
             .fields
             .contains(&TagField::Lyrics)
             .then(|| has_sidecar(&directory, name))
             .transpose()?;
-        Ok((
-            super::search_hints(&tagged),
-            super::super::media_snapshot(&tagged, lrc_bytes(&directory, name)?),
-            present_fields(&tagged, sidecar.unwrap_or(false), &options.fields),
-            sidecar,
-        ))
+        if let Some(cached) = cached
+            && cached.matches(&before, path)
+            && let Some(cache) = &cached.media.cache
+        {
+            let complete = !options.overwrite
+                && options.fields.iter().all(|field| {
+                    cache.present.contains(field)
+                        || *field == TagField::Lyrics && sidecar == Some(true)
+                });
+            if complete || cache.hints.is_some() {
+                return Ok((
+                    cache.hints.clone(),
+                    cached.media.clone(),
+                    cache.present.clone(),
+                    sidecar,
+                ));
+            }
+        }
+
+        let (tagged, album_tags) = parse_tagged(file, path, true)?;
+        let mut media = media_with_cache(&tagged, album_tags, time, path, before.lyrics.clone());
+        let hints = super::search_hints(&tagged);
+        if let Some(cache) = &mut media.cache {
+            cache.hints = Some(hints.clone());
+        }
+        let present = media.cache.as_ref().map_or_else(
+            || super::embedded_fields(&tagged),
+            |cache| cache.present.clone(),
+        );
+        Ok((Some(hints), media, present, sidecar))
     })();
-    if !guard.recheck()? || directory.ancestors != open_parent(root, path)?.0.ancestors {
+    let after = discovery::observe_file(root, path, expected).map_err(tag_read_error)?;
+    if before != after
+        || !guard.recheck()?
+        || directory.ancestors != open_parent(root, path).map_err(tag_read_error)?.0.ancestors
+    {
         return Err(TagBusy::Changed.into());
     }
-    let (hints, media, present, sidecar) = inspected?;
-    Ok(Inspection {
-        hints,
-        identity,
-        media,
-        present,
-        sidecar,
-        time,
-        ancestors: directory.ancestors,
-    })
+    let (hints, media, mut present, sidecar) = inspected.context("inspect embedded audio tags")?;
+    if sidecar == Some(true) && !present.contains(&TagField::Lyrics) {
+        present.push(TagField::Lyrics);
+    }
+    Ok((
+        Inspection {
+            hints,
+            identity: expected.clone(),
+            media,
+            present,
+            sidecar,
+            time,
+            ancestors: directory.ancestors,
+        },
+        after,
+    ))
+}
+
+fn tag_read_error(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<ReadChanged>() || denied_path(&error) {
+        TagBusy::Changed.into()
+    } else if error.is::<ScanReadBusy>() {
+        TagBusy::Locked.into()
+    } else {
+        error
+    }
 }
 
 impl Inspection {

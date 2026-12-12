@@ -4,7 +4,7 @@ pub mod tagging;
 pub(crate) mod viewer;
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Seek};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -17,20 +17,16 @@ use rustix::fd::AsFd;
 use rustix::fs::{AtFlags, FileType as EntryType, Mode, OFlags, openat, statat};
 use rustix::io::Errno;
 
-use crate::domain::media::Media;
+use crate::domain::media::{Media, MediaCache, PreferredLyrics};
 use crate::domain::organization::AlbumTags;
 
+use super::discovery::ReadChanged;
 use super::filesystem::{FileIdentity, LRC_EXTENSIONS, open_parent};
 
 pub(crate) const MUSIC_EXTENSIONS: [&str; 7] = ["mp3", "flac", "m4a", "ogg", "oga", "opus", "wav"];
 
 fn supported_types(path: &Path) -> &'static [FileType] {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
+    match music_extension(path) {
         Some("mp3") => &[FileType::Mpeg],
         Some("flac") => &[FileType::Flac],
         Some("m4a") => &[FileType::Mp4],
@@ -42,13 +38,14 @@ fn supported_types(path: &Path) -> &'static [FileType] {
 }
 
 pub(crate) fn is_music(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            MUSIC_EXTENSIONS
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
+    music_extension(path).is_some()
+}
+
+pub(super) fn music_extension(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?;
+    MUSIC_EXTENSIONS
+        .into_iter()
+        .find(|supported| extension.eq_ignore_ascii_case(supported))
 }
 
 pub(super) fn open_regular_file(directory: impl AsFd, name: &str) -> Result<File> {
@@ -64,30 +61,56 @@ pub fn read(root: &Path, path: &str) -> Result<Media> {
 }
 
 pub fn read_with_identity(root: &Path, path: &str) -> Result<(Media, FileIdentity)> {
-    read_snapshot(root, path, false).map(|(media, identity, _)| (media, identity))
+    let (parent, name) = open_parent(root, path)?;
+    let file =
+        open_regular_file(&parent, name).with_context(|| format!("open music file {path:?}"))?;
+    let lyrics = preferred_lyrics(&parent, name)?;
+    let result = read_opened(&file, path, lyrics.clone());
+    ensure!(lyrics == preferred_lyrics(&parent, name)?, ReadChanged);
+    result
 }
 
 /// Read the display metadata and release evidence from the same open audio file.
 pub fn read_albums(root: &Path, path: &str) -> Result<(Media, FileIdentity, AlbumTags)> {
-    read_snapshot(root, path, true)
+    let (media, identity) = read_with_identity(root, path)?;
+    let albums = media
+        .cache
+        .as_ref()
+        .context("missing album metadata")?
+        .albums
+        .clone();
+    Ok((media, identity, albums))
 }
 
-fn read_snapshot(
-    root: &Path,
+pub(super) fn read_opened(
+    file: &File,
     path: &str,
-    include_albums: bool,
-) -> Result<(Media, FileIdentity, AlbumTags)> {
+    lyrics: Option<PreferredLyrics>,
+) -> Result<(Media, FileIdentity)> {
+    let identity = FileIdentity::from_file(file)?;
+    let changed = tagging::change_time(file)?;
+    let read = parse_snapshot(file, path, ParseOptions::new().read_properties(false))
+        .map(|(tagged, albums)| media_with_cache(&tagged, albums, changed, path, lyrics));
+    ensure!(
+        identity == FileIdentity::from_file(file)? && changed == tagging::change_time(file)?,
+        ReadChanged
+    );
+    Ok((read?, identity))
+}
+
+pub(super) fn parse_snapshot(
+    file: &File,
+    path: &str,
+    options: ParseOptions,
+) -> Result<(TaggedFile, AlbumTags)> {
     let supported = supported_types(Path::new(path));
     ensure!(
         !supported.is_empty(),
         "unsupported music extension in {path:?}"
     );
-    let (parent, name) = open_parent(root, path)?;
-    let file =
-        open_regular_file(&parent, name).with_context(|| format!("open music file {path:?}"))?;
-    let identity = FileIdentity::from_file(&file)?;
-    let options = ParseOptions::new().read_properties(false);
-    let probe = Probe::new(BufReader::new(&file))
+    let mut reader = BufReader::new(file);
+    reader.rewind()?;
+    let probe = Probe::new(reader)
         .options(options)
         .guess_file_type()
         .with_context(|| format!("identify music file {path:?}"))?;
@@ -97,31 +120,39 @@ fn read_snapshot(
             .is_some_and(|kind| supported.contains(&kind)),
         "unrecognized or unexpected audio container in {path:?}"
     );
-    let (tagged, albums) = if include_albums && probe.file_type() == Some(FileType::Mp4) {
+    if probe.file_type() == Some(FileType::Mp4) {
         // The generic MP4 conversion drops all but the first data atom per key.
         let mp4 = Mp4File::read_from(&mut probe.into_inner(), options)
             .with_context(|| format!("read tags in {path:?}"))?;
         let albums = mp4.ilst().map(albums::mp4_tags).unwrap_or_default();
-        (mp4.into(), albums)
+        Ok((mp4.into(), albums))
     } else {
         let tagged = probe
             .read()
             .with_context(|| format!("read tags in {path:?}"))?;
-        let albums = if include_albums {
-            albums::generic_tags(&tagged)
-        } else {
-            AlbumTags::default()
-        };
-        (tagged, albums)
-    };
+        let albums = albums::generic_tags(&tagged);
+        Ok((tagged, albums))
+    }
+}
 
-    ensure!(
-        identity == FileIdentity::from_file(&file)?,
-        "music file changed while reading tags in {path:?}"
-    );
-
-    let media = media_snapshot(&tagged, lrc_bytes(&parent, name)?);
-    Ok((media, identity, albums))
+pub(super) fn media_with_cache(
+    tagged: &TaggedFile,
+    albums: AlbumTags,
+    changed: (i64, i64),
+    path: &str,
+    lyrics: Option<PreferredLyrics>,
+) -> Media {
+    let mut media = media_snapshot(tagged, lyrics.as_ref().map(|entry| entry.size));
+    if let Some(extension) = music_extension(Path::new(path)) {
+        media.cache = Some(Box::new(MediaCache::new(
+            albums,
+            changed,
+            tagging::embedded_fields(tagged),
+            extension,
+            lyrics,
+        )));
+    }
+    media
 }
 
 fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
@@ -175,16 +206,29 @@ fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
         track: tags.clone().find_map(Accessor::track),
         has_cover: tags.clone().any(|tag| !tag.pictures().is_empty()),
         lyrics_bytes,
+        cache: None,
     }
 }
 
 fn lrc_bytes(directory: impl AsFd, name: &str) -> Result<Option<u64>> {
+    Ok(preferred_lyrics(directory, name)?.map(|entry| entry.size))
+}
+
+#[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
+pub(super) fn preferred_lyrics(
+    directory: impl AsFd,
+    name: &str,
+) -> Result<Option<PreferredLyrics>> {
     // Prefer the conventional lowercase extension if multiple variants coexist.
     for extension in LRC_EXTENSIONS {
         let sidecar = Path::new(name).with_extension(extension);
         match statat(&directory, sidecar, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if EntryType::from_raw_mode(stat.st_mode) == EntryType::RegularFile => {
-                return Ok(Some(u64::try_from(stat.st_size)?));
+                return Ok(Some(PreferredLyrics {
+                    device: stat.st_dev as u64,
+                    inode: stat.st_ino as u64,
+                    size: u64::try_from(stat.st_size)?,
+                }));
             }
             Ok(_) | Err(Errno::NOENT) => {}
             Err(error) => return Err(error).context("inspect paired LRC"),
@@ -194,7 +238,7 @@ fn lrc_bytes(directory: impl AsFd, name: &str) -> Result<Option<u64>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use lofty::config::WriteOptions;
     use lofty::picture::{MimeType, Picture, PictureType};
@@ -203,7 +247,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::process::Command;
 
-    pub(super) fn write_wav(path: &Path) -> Result<()> {
+    pub(in crate::infrastructure) fn write_wav(path: &Path) -> Result<()> {
         let audio = [0; 160];
         let mut wave = b"RIFF".to_vec();
         wave.extend((36_u32 + audio.len() as u32).to_le_bytes());
@@ -224,11 +268,16 @@ mod tests {
 
     #[test]
     fn reads_tags_cover_and_lyric_sizes() -> Result<()> {
+        use crate::domain::tagging::TagField;
+        use utoipa::PartialSchema;
+
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let sound = root.join("song.WAV");
         write_wav(&sound)?;
-        assert_eq!(read(&root, "song.WAV")?, Media::default());
+        let mut untagged = read(&root, "song.WAV")?;
+        assert!(untagged.cache.take().unwrap().present.is_empty());
+        assert_eq!(untagged, Media::default());
 
         let mut tag = Tag::new(TagType::Id3v2);
         tag.set_title("Title".into());
@@ -247,8 +296,33 @@ mod tests {
         tag.save_to_path(&sound, WriteOptions::default())?;
         let lrc = b"[00:00.00]Line";
         fs::write(root.join("song.LRC"), lrc)?;
+        let mut media = read(&root, "song.WAV")?;
+        let json = serde_json::to_value(&media)?;
+        assert!(json.get("cache").is_none());
+        let schema = serde_json::to_value(Media::schema())?;
+        assert!(schema["properties"].get("cache").is_none());
+        let cache = media.cache.take().unwrap();
+        let encoded = serde_json::to_value(cache.as_ref())?;
         assert_eq!(
-            read(&root, "song.WAV")?,
+            serde_json::from_value::<MediaCache>(encoded.clone())?,
+            *cache
+        );
+        let mut with_cache = json;
+        with_cache["cache"] = encoded;
+        assert_eq!(serde_json::from_value::<Media>(with_cache)?, media);
+        assert_eq!(
+            cache.present,
+            [
+                TagField::Title,
+                TagField::Artist,
+                TagField::Album,
+                TagField::Track,
+                TagField::Lyrics,
+                TagField::Artwork
+            ]
+        );
+        assert_eq!(
+            media,
             Media {
                 title: Some("Title".into()),
                 artist: Some("Artist".into()),

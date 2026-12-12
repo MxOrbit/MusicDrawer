@@ -800,7 +800,7 @@ fn restart_reports_changed_attachment_at_the_verified_archive_target() -> Result
                 .iter()
                 .find(|row| row.path == path)
                 .context("archived member row")?;
-            assert_eq!(row.reason.as_deref(), Some("source_changed"));
+            assert_eq!(row.reason.as_deref(), Some("album_archive_conflict"));
             assert_eq!(row.actual_path, target_path);
             let (_, details) = job_item_details(&app, &id, path).await?;
             let [error] = details.file_errors.as_slice() else {

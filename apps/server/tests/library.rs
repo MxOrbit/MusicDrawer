@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{FileExt, MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,11 +21,14 @@ use musicdrawer::{
     application::Application,
     domain::{
         diagnostics::{FileErrorStage, JobFileDetails},
-        inventory::{FileAvailability, FileRecord, FileScanResult, InventoryChange, JobFile},
+        inventory::{
+            FileAvailability, FileRecord, FileScanResult, InventoryChange, InventoryObservation,
+            JobFile, ObservationChange, Publish,
+        },
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
-    infrastructure::{providers::Providers, storage::Store},
+    infrastructure::{audio, filesystem::FileIdentity, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -246,6 +249,136 @@ async fn scans_one_file_synchronously_without_creating_a_job() -> Result<()> {
 }
 
 #[tokio::test]
+async fn batch_scan_reuses_verified_media_and_single_file_scan_forces_a_read() -> Result<()> {
+    let library = Library::new().await?;
+    let path = "Song.wav";
+    library.wav(path, Some("Title on disk"))?;
+    let initial = library.scan("").await?;
+    let root = library
+        .store
+        .root_key(&initial)
+        .await?
+        .context("missing scan root")?;
+    let file = library
+        .store
+        .inventory_path(&root, path)
+        .await?
+        .context("missing scanned file")?;
+
+    // A recognizable cached title with genuine disk evidence makes re-parsing
+    // observable without a test hook in the audio reader.
+    let mut media = audio::read(&library.root, path)?;
+    assert!(media.cache.is_some());
+    media.title = Some("Title from cache".into());
+    let receipt = library
+        .store
+        .observe_file(
+            &root,
+            &InventoryObservation {
+                path: path.into(),
+                expected: Some(file.clone()),
+                change: ObservationChange::Read {
+                    identity: file.identity,
+                    version: file.version,
+                    media,
+                },
+            },
+        )
+        .await?;
+    assert!(matches!(
+        receipt,
+        Publish::Applied {
+            change: InventoryChange::Updated,
+            ..
+        }
+    ));
+    let cached = library
+        .records("")
+        .await?
+        .pop()
+        .context("missing cached row")?;
+
+    let batch = library.scan("").await?;
+    assert_eq!(
+        library.records("").await?.as_slice(),
+        std::slice::from_ref(&cached)
+    );
+    let rows = library.items(&batch, "include_unchanged=true").await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].result.observation, Some(InventoryChange::Unchanged));
+
+    let refreshed = library.scan_file(path).await?;
+    assert_eq!(refreshed.change, InventoryChange::Updated);
+    let refreshed = refreshed.file.context("missing refreshed row")?;
+    assert_eq!(refreshed.id, cached.id);
+    assert_eq!(
+        refreshed.media.unwrap().title.as_deref(),
+        Some("Title on disk")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch_scan_rereads_external_audio_and_lyrics_changes() -> Result<()> {
+    let library = Library::new().await?;
+    let path = "Song.wav";
+    library.wav(path, Some("Disk A"))?;
+    library.scan("").await?;
+    let original = library
+        .records("")
+        .await?
+        .pop()
+        .context("missing original row")?;
+
+    // Modify ID3 in place without changing the fields in FileIdentity.
+    let disk = library.root.join(path);
+    let bytes = fs::read(&disk)?;
+    let title_offset = bytes
+        .windows(b"Disk A".len())
+        .position(|bytes| bytes == b"Disk A")
+        .context("missing fixture title bytes")?;
+    let file = fs::OpenOptions::new().write(true).open(&disk)?;
+    let identity = FileIdentity::from_file(&file)?;
+    let before = file.metadata()?;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    file.write_all_at(b"Disk B", title_offset as u64)?;
+    file.set_times(fs::FileTimes::new().set_modified(before.modified()?))?;
+    let after = file.metadata()?;
+    assert_eq!(FileIdentity::from_file(&file)?, identity);
+    assert_ne!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec())
+    );
+    drop(file);
+
+    let edited = library.scan("").await?;
+    let rows = library.items(&edited, "observation=updated").await?;
+    assert_eq!(rows.len(), 1);
+    let current = rows[0].current.as_ref().context("missing edited row")?;
+    assert_eq!(current.id, original.id);
+    assert_eq!(
+        current.media.as_ref().unwrap().title.as_deref(),
+        Some("Disk B")
+    );
+
+    let lyrics = b"[00:00.10]External lyrics\n";
+    fs::write(library.root.join("Song.lrc"), lyrics)?;
+    let edited = library.scan("").await?;
+    let rows = library.items(&edited, "observation=updated").await?;
+    assert_eq!(rows.len(), 1);
+    let current = rows[0]
+        .current
+        .as_ref()
+        .context("missing row after lyric edit")?;
+    assert_eq!(current.id, original.id);
+    assert_eq!(
+        current.media.as_ref().unwrap().lyrics_bytes,
+        Some(lyrics.len() as u64)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
 
@@ -286,8 +419,13 @@ async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records
             Some(json!({"path": path})),
         )
         .await;
+    let batch = library.scan("").await;
     flock(&lock, FlockOperation::Unlock)?;
     assert_eq!(busy?, (StatusCode::CONFLICT, json!({"code": "file_busy"})));
+    let batch = batch?;
+    let rows = library.items(&batch, "reason=file_busy").await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].result.status, ItemStatus::Skipped);
     assert_eq!(
         library.records("").await?.as_slice(),
         std::slice::from_ref(&original)
@@ -300,7 +438,11 @@ async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records
     assert_eq!(unreadable.id, original.id);
     assert_eq!(unreadable.availability, FileAvailability::Unreadable);
     assert_eq!(unreadable.media, original.media);
-    assert_eq!(library.get("/api/jobs").await?, (StatusCode::OK, json!([])));
+    let (status, jobs) = library.get("/api/jobs").await?;
+    assert_eq!(status, StatusCode::OK);
+    let jobs: Vec<Job> = serde_json::from_value(jobs)?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, batch);
     Ok(())
 }
 

@@ -150,10 +150,17 @@ fn prepare_move(
             };
         }
     };
-    if !expected
-        .matches(&directory, source)
+    let current = stat(&directory, source)
         .with_context(|| format!("Verify archive source {path:?}"))?
-    {
+        .as_ref()
+        .and_then(FileIdentity::of);
+    if current.as_ref() != Some(expected) {
+        if current
+            .as_ref()
+            .is_some_and(|identity| expected.same_file(identity))
+        {
+            return Err(crate::infrastructure::discovery::ReadChanged.into());
+        }
         return conflict(
             "",
             anyhow::anyhow!("Archive source {path:?} is missing or changed after inspection"),

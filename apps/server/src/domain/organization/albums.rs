@@ -25,7 +25,7 @@ pub struct GroupAlbumsOptions {
 }
 
 /// Ordered embedded values from a single tag format, before correlating releases.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumTags {
     pub(crate) albums: Vec<String>,
     pub(crate) release_ids: Vec<String>,

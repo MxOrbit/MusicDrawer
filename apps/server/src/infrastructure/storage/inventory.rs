@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use sqlx::{
     ColumnIndex, Database, Decode, Encode, Executor, IntoArguments, QueryBuilder, Row, Transaction,
     Type,
@@ -7,17 +8,51 @@ use sqlx::{
 use super::{Pool, Store, enum_value, item_status_name};
 use crate::domain::{
     inventory::{
-        FileAvailability, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
+        CachedMedia, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
         JobOutcomeCount, ObservationChange, Publish, SelectionReview,
     },
     jobs::{ItemStatus, Job, JobItem, PreferenceUpdate, TagSelection},
+    media::{Media, MediaCache},
 };
 
 const ACTIVE: &str = "availability IN ('available', 'unreadable')";
 const ACTIVE_PATH: &str =
     "SELECT id, path, revision, identity, version, availability, media FROM inventory_files
      WHERE root_key = $1 AND path = $2 AND availability IN ('available', 'unreadable')";
+
+// Keep additional tag evidence in the same inventory row. Serializing Media
+// elsewhere (including API responses and job checkpoints) omits this field.
+#[derive(Serialize)]
+struct StoredMedia<'a> {
+    #[serde(flatten)]
+    media: &'a Media,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache: Option<&'a MediaCache>,
+}
+
+fn encode_media(media: &Media) -> serde_json::Result<String> {
+    serde_json::to_string(&StoredMedia {
+        media,
+        cache: media.cache.as_deref(),
+    })
+}
+
+fn cached_media(json: &str, file: &FileVersion) -> Option<CachedMedia> {
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(flatten)]
+        media: Media,
+        cache: Box<MediaCache>,
+    }
+    let mut entry: Entry = serde_json::from_str(json).ok()?;
+    entry.media.cache = Some(entry.cache);
+    Some(CachedMedia {
+        identity: file.identity.clone(),
+        version: file.version.clone(),
+        media: entry.media,
+    })
+}
 
 #[derive(Debug)]
 pub struct InventorySelectionChanged;
@@ -205,12 +240,28 @@ where
             media,
         } => match current {
             Some(file) if file.identity == *identity => {
-                let old = decode_record(before.as_ref().unwrap())?;
+                let row = before.as_ref().unwrap();
                 if file.version == *version
-                    && old.availability == FileAvailability::Available
-                    && old.media.as_ref() == Some(media)
+                    && row.try_get::<&str, _>("availability")? == "available"
                 {
-                    return Ok(applied(Some(file.id.clone()), Changed::Unchanged, None));
+                    let old: &str = row.try_get("media")?;
+                    let encoded = encode_media(media)?;
+                    if old == encoded {
+                        return Ok(applied(Some(file.id.clone()), Changed::Unchanged, None));
+                    }
+                    let mut previous: Media = serde_json::from_str(old)?;
+                    previous.cache.clone_from(&media.cache);
+                    if &previous == media {
+                        // Filling or refreshing private evidence isn't a user-visible update.
+                        if media.cache.is_some() {
+                            sqlx::query("UPDATE inventory_files SET media = $1 WHERE id = $2")
+                                .bind(encoded)
+                                .bind(&file.id)
+                                .execute(&mut **tx)
+                                .await?;
+                        }
+                        return Ok(applied(Some(file.id.clone()), Changed::Unchanged, None));
+                    }
                 }
                 (
                     identity,
@@ -321,7 +372,7 @@ where
     .bind(revision)
     .bind(identity)
     .bind(version)
-    .bind(serde_json::to_string(media)?)
+    .bind(encode_media(media)?)
     .bind(media.title.as_deref().map(normalized))
     .bind(media.artist.as_deref().map(normalized))
     .bind(media.album.as_deref().map(normalized))
@@ -565,7 +616,11 @@ macro_rules! list_scope {
 }
 
 impl Store {
-    pub async fn inventory_path(&self, root: &str, path: &str) -> Result<Option<FileVersion>> {
+    pub(crate) async fn inventory_read(
+        &self,
+        root: &str,
+        path: &str,
+    ) -> Result<(Option<FileVersion>, Option<CachedMedia>)> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let row = sqlx::query(ACTIVE_PATH)
@@ -573,6 +628,31 @@ impl Store {
                 .bind(path)
                 .fetch_optional(&mut *tx)
                 .await?;
+            tx.commit().await?;
+            let Some(row) = row else {
+                return Ok((None, None));
+            };
+            let file = decode_input(&row)?.file;
+            let cached = if row.try_get::<&str, _>("availability")? == "available" {
+                cached_media(row.try_get("media")?, &file)
+            } else {
+                None
+            };
+            Ok((Some(file), cached))
+        })
+    }
+
+    pub async fn inventory_path(&self, root: &str, path: &str) -> Result<Option<FileVersion>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let row = sqlx::query(
+                "SELECT id, path, revision, identity, version FROM inventory_files
+                 WHERE root_key = $1 AND path = $2 AND availability IN ('available', 'unreadable')",
+            )
+            .bind(root)
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?;
             tx.commit().await?;
             Ok(row
                 .as_ref()
