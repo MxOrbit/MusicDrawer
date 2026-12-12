@@ -311,6 +311,7 @@ function FieldRow({ file, draft, field, disabled, error, lyricsSize, onChange }:
     disabled,
     error: error === undefined ? undefined : t(`editorCommon.fieldError.${error}`),
     description: state,
+    classNames: { description: classes.changeNote },
   };
   return (
     <li className={classes.field} data-changed={edit === undefined ? undefined : true}>

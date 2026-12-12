@@ -26,15 +26,27 @@
 }
 
 .field {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 2px var(--mantine-spacing-xs);
 }
 
-/* The marker sits in the margin of the panel, so a changed field does not shift or narrow. */
-.field[data-changed] {
-  box-shadow: -4px 0 0 var(--md-accent);
+.field[data-changed]::before {
+  content: '';
+  position: absolute;
+  inset-block: 3px 0;
+  inset-inline-start: -11px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--md-accent);
+  pointer-events: none;
+}
+
+.changeNote {
+  margin-block: 3px 6px;
+  overflow-wrap: anywhere;
 }
 
 .actions {
