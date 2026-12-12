@@ -733,6 +733,7 @@ export interface components {
         DuplicateGroup: {
             /** @description Original paths of audio copies confirmed removed by this action. */
             deleted: string[];
+            diagnostic?: null | components["schemas"]["FileError"];
             files: components["schemas"]["DuplicateFile"][];
             id: string;
             /** @description Only pairs with direct audio evidence are listed. */
@@ -785,7 +786,7 @@ export interface components {
             stage: components["schemas"]["FileErrorStage"];
         };
         /** @enum {string} */
-        FileErrorStage: "read" | "write";
+        FileErrorStage: "discover" | "read" | "plan" | "move" | "link" | "write" | "verify" | "fingerprint" | "delete" | "run";
         FileRecord: {
             availability: components["schemas"]["FileAvailability"];
             id: string;
@@ -841,6 +842,7 @@ export interface components {
             duplicates?: null | components["schemas"]["DuplicateOptions"];
             /** Format: int64 */
             failed: number;
+            failure?: null | components["schemas"]["FileError"];
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             id: string;
             kind: components["schemas"]["JobKind"];
@@ -1301,7 +1303,7 @@ export interface components {
             last_event_at: number;
         };
         /** @enum {string} */
-        WorkWaitReason: "waiting_for_tags" | "write_grace" | "waiting_for_task";
+        WorkWaitReason: "waiting_for_tags" | "write_grace" | "waiting_for_task" | "reconciling";
         WorkWaiting: {
             /**
              * Format: int64
@@ -1313,6 +1315,7 @@ export interface components {
             reason: components["schemas"]["WorkWaitReason"];
         };
         WorkWaitingPath: {
+            diagnostic?: null | components["schemas"]["FileError"];
             /** @description Required tag fields at the most recent check, if waiting for tags. */
             missing_fields: string[];
             path: string;

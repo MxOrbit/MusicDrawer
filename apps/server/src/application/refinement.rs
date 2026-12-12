@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-use super::{Application, root_key};
+use super::{Application, diagnostics::error_message, root_key};
 use crate::{
     domain::{
         refinement::{
@@ -59,8 +59,9 @@ fn valid_revision(revision: &str) -> bool {
     blake3::Hash::from_hex(revision).is_ok()
 }
 
-fn catalog_failure(err: anyhow::Error) -> RefinementError {
-    tracing::warn!(%err, "could not read release catalog");
+fn catalog_failure(source: Catalog, operation: &str, err: anyhow::Error) -> RefinementError {
+    let detail = error_message(&err);
+    tracing::warn!(?source, %operation, error=%detail, "could not read release catalog");
     err.downcast_ref::<CatalogAccessError>().copied().map_or(
         RefinementError::CatalogFailed,
         RefinementError::CatalogAccess,
@@ -71,20 +72,24 @@ impl Application {
     /// Hold the permit on the blocking thread even if the browser closes the editor.
     async fn read_refinement<T: Send + 'static>(
         &self,
-        read: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+        path: String,
+        operation: &'static str,
+        read: impl FnOnce(&Path, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let permit = self.refinement_reads.clone().acquire_owned().await?;
         let root = self.root.clone();
+        let source = path.clone();
         spawn_blocking(move || {
             let _permit = permit;
-            read(&root)
+            read(&root, &source)
         })
         .await?
         .map_err(|error| {
             if error.is::<RevisionChanged>() {
                 RefinementError::Changed.into()
             } else {
-                tracing::debug!(%error, "could not inspect local music for editing");
+                let detail = error_message(&error);
+                tracing::warn!(%path, %operation, error=%detail, "could not read local music for editing");
                 RefinementError::FileUnavailable.into()
             }
         })
@@ -98,8 +103,8 @@ impl Application {
             .await?
             .ok_or(RefinementError::FileUnavailable)?;
         let file = self
-            .read_refinement(move |root| {
-                tagging::inspect_inventory_edit(root, &input.path, &input.file.identity)
+            .read_refinement(input.path, "inspect tags", move |root, path| {
+                tagging::inspect_inventory_edit(root, path, &input.file.identity)
             })
             .await?;
         Ok(RefinementFileView {
@@ -119,8 +124,8 @@ impl Application {
             .await?
             .ok_or(RefinementError::FileUnavailable)?;
         let revision = revision.to_owned();
-        self.read_refinement(move |root| {
-            tagging::read_inventory_cover(root, &input.path, &input.file.identity, &revision)
+        self.read_refinement(input.path, "read embedded cover", move |root, path| {
+            tagging::read_inventory_cover(root, path, &input.file.identity, &revision)
         })
         .await?
         .ok_or_else(|| RefinementError::CoverNotFound.into())
@@ -151,7 +156,7 @@ impl Application {
             .providers
             .search_releases(source, kind, query)
             .await
-            .map_err(catalog_failure)?)
+            .map_err(|error| catalog_failure(source, "search releases", error))?)
     }
 
     pub(crate) async fn release_detail(
@@ -181,7 +186,7 @@ impl Application {
         self.providers
             .release_detail(source, id)
             .await
-            .map_err(catalog_failure)?
+            .map_err(|error| catalog_failure(source, "read release details", error))?
             .ok_or(RefinementError::ReleaseNotFound)?
             .versioned()
     }

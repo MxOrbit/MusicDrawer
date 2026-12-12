@@ -7,9 +7,12 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path, item,
-    open_directory, open_parent, plan_move, relative_path, reopen, split_path, stat, validate_move,
+    DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path,
+    directory_path, item, lock_move_path, open_directory, open_parent, plan_move, relative_path,
+    reopen_observed, split_path, stat, sync_move_directory, validate_move,
 };
+use crate::application::diagnostics::error_message;
+use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
 use crate::domain::organization::{ArchiveOptions, ArchiveTarget, MAX_PATH_BYTES, archive_target};
@@ -117,18 +120,44 @@ fn prepare_move(
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
     };
+    let conflict = |actual, error: anyhow::Error| {
+        Ok(Decision::Done(
+            item(
+                path,
+                actual,
+                ItemStatus::Failed,
+                Some(ARCHIVE.conflict),
+                media,
+            )
+            .with_file_error(FileErrorStage::Plan, error_message(&error)),
+        ))
+    };
     if split_path(path).is_none() {
-        return done("", ItemStatus::Failed, Some(ARCHIVE.conflict));
+        return conflict(
+            "",
+            anyhow::anyhow!("Invalid relative archive source {path:?}"),
+        );
     }
     let (directory, source) = match open_parent(root, path) {
         Ok(parent) => parent,
-        Err(error) if denied_path(&error) => {
-            return done("", ItemStatus::Failed, Some(ARCHIVE.conflict));
+        Err(error) => {
+            let denied = denied_path(&error);
+            let error = error.context(format!("Open parent of archive source {path:?}"));
+            return if denied {
+                conflict("", error)
+            } else {
+                Err(error)
+            };
         }
-        Err(error) => return Err(error),
     };
-    if !expected.matches(&directory, source)? {
-        return done("", ItemStatus::Failed, Some(ARCHIVE.conflict));
+    if !expected
+        .matches(&directory, source)
+        .with_context(|| format!("Verify archive source {path:?}"))?
+    {
+        return conflict(
+            "",
+            anyhow::anyhow!("Archive source {path:?} is missing or changed after inspection"),
+        );
     }
     if !is_music(Path::new(source)) {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
@@ -152,25 +181,48 @@ fn prepare_move(
     {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
     }
-    let Ok(parts) = suffix(destination_anchor, parent) else {
-        return done(path, ItemStatus::Failed, Some(ARCHIVE.conflict));
+    let parts = match suffix(destination_anchor, parent) {
+        Ok(parts) => parts,
+        Err(error) => {
+            return conflict(
+                path,
+                error.context(format!(
+                    "Resolve archive destination {target_path:?} under {:?}",
+                    directory_path(destination_anchor)
+                )),
+            );
+        }
     };
     let mut anchor = destination_anchor.to_owned();
     let mut dest = match open_directory(root, &anchor) {
         Ok(dir) => dir,
-        Err(error) if denied_path(&error) => {
-            return done(path, ItemStatus::Failed, Some(ARCHIVE.conflict));
+        Err(error) => {
+            let denied = denied_path(&error);
+            let error = error.context(format!(
+                "Open archive destination directory {:?}",
+                directory_path(&anchor)
+            ));
+            return if denied {
+                conflict(path, error)
+            } else {
+                Err(error)
+            };
         }
-        Err(error) => return Err(error),
     };
     for component in parts {
+        let next = relative_path(&anchor, component);
         match dest.descend(OsStr::new(component)) {
-            Ok(()) => anchor = relative_path(&anchor, component),
+            Ok(()) => anchor = next,
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => break,
-            Err(error) if denied_path(&error) => {
-                return done(path, ItemStatus::Failed, Some(ARCHIVE.conflict));
+            Err(error) => {
+                let denied = denied_path(&error);
+                let error = error.context(format!("Open archive destination directory {next:?}"));
+                return if denied {
+                    conflict(path, error)
+                } else {
+                    Err(error)
+                };
             }
-            Err(error) => return Err(error),
         }
     }
     let target = (anchor == parent).then_some(&dest);
@@ -185,7 +237,7 @@ fn prepare_move(
         destination: name.into(),
         identity: expected.clone(),
     };
-    let decision = plan_move(path, media, &directory, target, audio)?;
+    let decision = plan_move(path, media, &directory, target, parent, audio)?;
     if let super::Decision::Move(plan) = &decision
         && plan
             .lyrics
@@ -221,37 +273,50 @@ pub(crate) fn apply_observed(
     let plan = &intent.movement;
     let (source_parent, _) = split_path(&plan.path).context("invalid archive source")?;
     validate_move(plan, source_parent == intent.parent)?;
-    let source = reopen(root, source_parent, &plan.ancestors)?;
+    let source = reopen_observed(root, source_parent, &plan.ancestors)?;
     let at_source = match &source {
-        Some(dir) => plan.audio.identity.matches(dir, &plan.audio.source)?,
-        None => false,
+        Ok(dir) => plan
+            .audio
+            .identity
+            .matches(dir, &plan.audio.source)
+            .with_context(|| format!("Verify archive source {:?}", plan.path))?,
+        Err(_) => false,
     };
     let actual = if at_source { &plan.path } else { "" };
     let done = |status, reason| item(&plan.path, actual, status, Some(reason), &plan.media);
+    let conflict = |error: anyhow::Error| {
+        done(ItemStatus::Failed, ARCHIVE.conflict)
+            .with_file_error(FileErrorStage::Verify, error_message(&error))
+    };
     if !paths_fit(root, &intent.parent, plan) {
         return Ok(done(ItemStatus::Skipped, "invalid_filename"));
     }
     let mut anchor = intent.anchor.clone();
-    let Some(mut target) = reopen(root, &anchor, &intent.ancestors)? else {
-        return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
+    let mut target = match reopen_observed(root, &anchor, &intent.ancestors)? {
+        Ok(target) => target,
+        Err(error) => return Ok(conflict(error)),
     };
-    let source_for_mkdir = source.as_ref().filter(|_| at_source && !published_only);
+    let source_for_mkdir = source
+        .as_ref()
+        .ok()
+        .filter(|_| at_source && !published_only);
     if anchor != intent.parent
         && let Some(source) = source_for_mkdir
     {
-        activity::lock_move_directory(source)?;
+        lock_move_path(source, source_parent)?;
     }
     for part in suffix(&intent.anchor, &intent.parent)? {
         if target.id().device != plan.audio.identity.device {
             return Ok(done(ItemStatus::Skipped, "cross_device"));
         }
-        if reopen(root, &anchor, &target.ancestors)?.is_none() {
-            return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
+        if let Err(error) = reopen_observed(root, &anchor, &target.ancestors)? {
+            return Ok(conflict(error));
         }
+        let next = relative_path(&anchor, part);
         // Also sync a recovered mkdir whose parent may not have reached disk.
         let created = if let Some(source) = source_for_mkdir {
             if target.id() != source.id() {
-                activity::lock_move_directory(&target)?;
+                lock_move_path(&target, &anchor)?;
             }
             let before = evidence.as_ref().and_then(|_| fs::fstat(&target).ok());
             match fs::mkdirat(&target, part, Mode::from_raw_mode(0o777)) {
@@ -262,15 +327,19 @@ pub(crate) fn apply_observed(
                         .map(|entry| (before, entry))
                 }),
                 Err(Errno::EXIST) => None,
-                Err(_) => return Ok(done(ItemStatus::Failed, ARCHIVE.failed)),
+                Err(errno) => {
+                    let error = anyhow::Error::from(errno)
+                        .context(format!("Create archive destination directory {next:?}"));
+                    return Ok(done(ItemStatus::Failed, ARCHIVE.failed)
+                        .with_file_error(FileErrorStage::Move, error_message(&error)));
+                }
             }
         } else {
             None
         };
-        fs::fsync(&target)?;
+        sync_move_directory(&target, &anchor)?;
         match target.descend(OsStr::new(part)) {
             Ok(()) => {
-                let next = relative_path(&anchor, part);
                 if let Some((before, entry)) = created
                     && let Some(evidence) = &mut evidence
                     && fs::FileType::from_raw_mode(entry.st_mode) == fs::FileType::Directory
@@ -286,27 +355,39 @@ pub(crate) fn apply_observed(
                 return Err(super::UnpublishedMove.into());
             }
             Err(error) if denied_path(&error) => {
-                return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
+                return Ok(conflict(
+                    error.context(format!("Open archive destination directory {next:?}")),
+                ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(error.context(format!("Open archive destination directory {next:?}")));
+            }
         }
     }
-    let Some(source) = source else {
-        let dest_path = relative_path(&intent.parent, &plan.audio.destination);
-        if plan
-            .audio
-            .identity
-            .matches(&target, &plan.audio.destination)?
-        {
-            return Ok(item(
-                &plan.path,
-                &dest_path,
-                ItemStatus::Failed,
-                Some(ARCHIVE.incomplete),
-                &plan.media,
-            ));
+    let source = match source {
+        Ok(source) => source,
+        Err(error) => {
+            let dest_path = relative_path(&intent.parent, &plan.audio.destination);
+            if plan
+                .audio
+                .identity
+                .matches(&target, &plan.audio.destination)
+                .with_context(|| format!("Verify audio at archive destination {dest_path:?}"))?
+            {
+                let error = error.context(format!(
+                    "Audio is at {dest_path:?}; archive source directory could not be reopened"
+                ));
+                return Ok(item(
+                    &plan.path,
+                    &dest_path,
+                    ItemStatus::Failed,
+                    Some(ARCHIVE.incomplete),
+                    &plan.media,
+                )
+                .with_file_error(FileErrorStage::Verify, error_message(&error)));
+            }
+            return Ok(conflict(error));
         }
-        return Ok(done(ItemStatus::Failed, ARCHIVE.conflict));
     };
     if target.id().device != plan.audio.identity.device {
         return Ok(done(ItemStatus::Skipped, "cross_device"));

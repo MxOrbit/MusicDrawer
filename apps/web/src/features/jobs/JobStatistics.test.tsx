@@ -76,3 +76,23 @@ it('labels a single measured file without plural wording tied to the count', asy
 
   expect(await screen.findByText('Files measured: 1')).toBeVisible();
 });
+
+it('shows the recorded cause of a file stuck checking an earlier operation, inside the affected paths, once', async () => {
+  const job = makeJob({ kind: 'archive_albums', status: 'running' });
+  const { api } = createFakeApi({ jobs: [job], items: {} });
+  const stats = await api.getJobStats(job.id);
+  vi.spyOn(api, 'getJobStats').mockResolvedValue({
+    ...stats,
+    work_waiting: [{
+      reason: 'reconciling',
+      count: 1,
+      paths: [{ path: 'Inbox/a.flac', missing_fields: [], diagnostic: { stage: 'verify', message: 'stat Library/a.flac: Input/output error (os error 5)' } }],
+    }],
+  });
+  const { unmount } = render(<Providers api={api}><JobStatisticsPanel job={job} /></Providers>);
+  expect(await screen.findByText('Checking the result of an earlier operation (1)')).toBeInTheDocument();
+  expect(screen.queryByText('Waiting for files held by another operation (1)')).not.toBeInTheDocument();
+  expect(screen.getByText(/Verifying/)).toBeInTheDocument();
+  expect(screen.getAllByText('stat Library/a.flac: Input/output error (os error 5)')).toHaveLength(1);
+  unmount();
+});

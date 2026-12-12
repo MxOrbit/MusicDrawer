@@ -119,7 +119,8 @@
     "unknown": "Другая причина ({{code}})",
     "tags_already_complete": "Выбранные теги уже заполнены",
     "fields_filled_by_previous_sources": "Предыдущие источники заполнили выбранные поля",
-    "musicbrainz_fields_only": "Остальные поля можно получить только из MusicBrainz"
+    "musicbrainz_fields_only": "Остальные поля можно получить только из MusicBrainz",
+    "directory_unavailable": "Папка недоступна."
   },
   "errors": {
     "directory_unavailable": "Папка недоступна.",
@@ -299,7 +300,10 @@
     "processedSoFar_one": "Обработан {{count, number}} файл",
     "processedSoFar_few": "Обработано {{count, number}} файла",
     "processedSoFar_many": "Обработано {{count, number}} файлов",
-    "processedSoFar_other": "Обработано {{count, number}} файла"
+    "processedSoFar_other": "Обработано {{count, number}} файла",
+    "noCause": "Для этой задачи причина не записана.",
+    "retrying": "Последняя ошибка",
+    "retryingNote": "Задача автоматически повторяет незавершённую работу."
   },
   "files": {
     "loadMore": "Загрузить ещё",
@@ -747,7 +751,8 @@
     "waitingForFields": "Ожидание значений полей «{{fields}}» ({{count, number}})",
     "waitingForTags": "Ожидание обязательных тегов ({{count, number}})",
     "waitingForGrace": "Ожидание окончания паузы перед записью ({{count, number}})",
-    "waitingForTask": "Ожидание освобождения файлов другой операцией ({{count, number}})"
+    "waitingForTask": "Ожидание освобождения файлов другой операцией ({{count, number}})",
+    "reconciling": "Проверка предыдущей операции ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Поиск по имени или пути файла"
@@ -901,12 +906,19 @@
     "title": "Почему такой результат",
     "loading": "Загрузка подробностей",
     "loadFailed": "Не удалось загрузить подробности этого результата.",
-    "empty": "Других подробностей об этом результате не записано.",
     "fileErrors": "Ошибки файла",
     "sources": "Источники",
     "stage": {
-      "read": "Не удалось прочитать файл",
-      "write": "Не удалось записать файл"
+      "discover": "Поиск файла",
+      "read": "Чтение",
+      "plan": "Планирование",
+      "move": "Перемещение",
+      "link": "Создание ссылки",
+      "write": "Запись",
+      "verify": "Проверка",
+      "fingerprint": "Вычисление отпечатка",
+      "delete": "Удаление",
+      "run": "Выполнение"
     },
     "outcome": {
       "found": "Данные найдены",
@@ -915,7 +927,8 @@
       "failed": "Ошибка",
       "not_queried": "Не опрашивался"
     },
-    "fields": "Поля: {{fields}}"
+    "fields": "Поля: {{fields}}",
+    "noCause": "Для этого неудачного результата причина не записана."
   },
   "history": {
     "heading": "История заданий",

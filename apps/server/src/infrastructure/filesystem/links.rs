@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    DirectoryId, FileIdentity, PinnedDirectory, archive::suffix, denied_path, open_directory,
-    open_parent, relative_path, reopen, split_path, stat,
+    DirectoryId, FileIdentity, PinnedDirectory, archive::suffix, denied_path, directory_path,
+    open_directory, open_parent, relative_path, reopen, reopen_observed, split_path, stat,
+    sync_move_directory,
 };
 use crate::domain::organization::MAX_PATH_BYTES;
 use crate::infrastructure::audio::is_music;
@@ -21,17 +22,17 @@ const SLOT: &str = "link";
 pub enum Preparation {
     Ready(Intent),
     Unchanged(Receipt),
-    Conflict,
+    Conflict(anyhow::Error),
 }
 
 #[derive(Debug)]
 pub enum Step {
     Checkpoint(Intent),
     Done(Receipt),
-    Conflict,
+    Conflict(anyhow::Error),
     /// Keep the persisted checkpoint until the remaining entries can be reconciled.
-    Pending,
-    Unsupported,
+    Pending(anyhow::Error),
+    Unsupported(anyhow::Error),
 }
 
 /// Persist before calling advance and replace it durably after each checkpoint.
@@ -136,6 +137,7 @@ enum Entry {
     Absent,
     Link(LinkEvidence),
     Other,
+    Unverified(Errno),
 }
 
 impl Entry {
@@ -151,6 +153,13 @@ impl Entry {
 
     fn may_be_displaced(&self, replacement: &LinkEvidence) -> bool {
         *self != Self::Absent && !self.moved(replacement)
+    }
+
+    fn conflict(&self, message: String) -> anyhow::Error {
+        match self {
+            Self::Unverified(errno) => anyhow::Error::from(*errno).context(message),
+            _ => anyhow::anyhow!(message),
+        }
     }
 }
 
@@ -175,16 +184,26 @@ fn relative_target(parent: &str, target: &str) -> String {
         .join("/")
 }
 
-fn open_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Option<Target>> {
+fn open_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Result<Target>> {
     if !valid_path(root, path) {
-        return Ok(None);
+        return Ok(Err(anyhow::anyhow!("Invalid link target {path:?}")));
     }
-    let (dir, name) = match open_parent(root, path) {
+    let (dir, name) = match open_parent(root, path)
+        .with_context(|| format!("Open parent of link target {path:?}"))
+    {
         Ok(opened) => opened,
-        Err(error) if denied_path(&error) => return Ok(None),
+        Err(error) if denied_path(&error) => return Ok(Err(error)),
         Err(error) => return Err(error),
     };
-    Ok(expected.matches(&dir, name)?.then(|| Target {
+    if !expected
+        .matches(&dir, name)
+        .with_context(|| format!("Verify link target {path:?}"))?
+    {
+        return Ok(Err(anyhow::anyhow!(
+            "Link target {path:?} is missing or changed"
+        )));
+    }
+    Ok(Ok(Target {
         path: path.to_owned(),
         ancestors: dir.ancestors,
         identity: expected.clone(),
@@ -233,7 +252,7 @@ fn observe(dir: &PinnedDirectory, name: &str) -> Result<Entry> {
             Ok(value) => value,
             Err(_) => return Ok(Entry::Other),
         },
-        Err(Errno::NOENT | Errno::INVAL) => return Ok(Entry::Other),
+        Err(errno @ (Errno::NOENT | Errno::INVAL)) => return Ok(Entry::Unverified(errno)),
         Err(error) => return Err(error.into()),
     };
     let evidence = LinkEvidence {
@@ -256,49 +275,71 @@ fn observe(dir: &PinnedDirectory, name: &str) -> Result<Entry> {
 }
 
 #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-fn pin_link(dir: &PinnedDirectory, name: &str, expected: &LinkEvidence) -> Result<Option<OwnedFd>> {
+fn pin_link(dir: &PinnedDirectory, name: &str, expected: &LinkEvidence) -> Result<Result<OwnedFd>> {
     #[cfg(target_vendor = "apple")]
     let flags = OFlags::SYMLINK | OFlags::NONBLOCK;
     #[cfg(target_os = "linux")]
     let flags = OFlags::PATH | OFlags::NOFOLLOW;
     let fd = match fs::openat(dir, name, flags | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
-        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => return Ok(None),
+        Err(errno @ (Errno::NOENT | Errno::LOOP | Errno::NOTDIR)) => return Ok(Err(errno.into())),
         Err(error) => return Err(error.into()),
     };
     let stat = fs::fstat(&fd)?;
-    Ok((FileType::from_raw_mode(stat.st_mode) == FileType::Symlink
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink
         && stat.st_nlink == 1
         && stat.st_dev as u64 == expected.inode.device
         && stat.st_ino as u64 == expected.inode.inode
         && change_time(&stat) == expected.changed
-        && observe(dir, name)?.exact(expected))
-    .then_some(fd))
+    {
+        let observed = observe(dir, name)?;
+        if observed.exact(expected) {
+            return Ok(Ok(fd));
+        }
+        return Ok(Err(observed.conflict(
+            "Symlink no longer matches its recorded identity".into(),
+        )));
+    }
+    Ok(Err(anyhow::anyhow!(
+        "Open symlink does not match its recorded identity"
+    )))
 }
 
 fn pinned_prefix(
     root: &Path,
     anchor: &str,
     parent: &str,
-) -> Result<Option<(String, PinnedDirectory)>> {
-    let Ok(parts) = suffix(anchor, parent) else {
-        return Ok(None);
+) -> Result<Result<(String, PinnedDirectory)>> {
+    let parts = match suffix(anchor, parent).with_context(|| {
+        format!(
+            "Resolve link directory {parent:?} below {:?}",
+            directory_path(anchor)
+        )
+    }) {
+        Ok(parts) => parts,
+        Err(error) => return Ok(Err(error)),
     };
     let mut prefix = anchor.to_owned();
-    let mut dir = match open_directory(root, anchor) {
+    let mut dir = match open_directory(root, anchor)
+        .with_context(|| format!("Open link anchor {:?}", directory_path(anchor)))
+    {
         Ok(dir) => dir,
-        Err(error) if denied_path(&error) => return Ok(None),
+        Err(error) if denied_path(&error) => return Ok(Err(error)),
         Err(error) => return Err(error),
     };
     for part in parts {
-        match dir.descend(OsStr::new(part)) {
-            Ok(()) => prefix = relative_path(&prefix, part),
+        let next = relative_path(&prefix, part);
+        match dir
+            .descend(OsStr::new(part))
+            .with_context(|| format!("Open link destination directory {next:?}"))
+        {
+            Ok(()) => prefix = next,
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => break,
-            Err(error) if denied_path(&error) => return Ok(None),
+            Err(error) if denied_path(&error) => return Ok(Err(error)),
             Err(error) => return Err(error),
         }
     }
-    Ok(Some((prefix, dir)))
+    Ok(Ok((prefix, dir)))
 }
 
 pub fn prepare_create(
@@ -309,19 +350,32 @@ pub fn prepare_create(
     expected: &FileIdentity,
 ) -> Result<Preparation> {
     if !valid_path(root, link_path) || link_path == target_path {
-        return Ok(Preparation::Conflict);
+        return Ok(Preparation::Conflict(anyhow::anyhow!(
+            "Invalid link path {link_path:?} for target {target_path:?}"
+        )));
     }
     let (parent, name) = split_path(link_path).expect("validated link path");
-    let Some(target) = open_target(root, target_path, expected)? else {
-        return Ok(Preparation::Conflict);
+    let target = match open_target(root, target_path, expected)? {
+        Ok(target) => target,
+        Err(error) => return Ok(Preparation::Conflict(error)),
     };
-    let Some((prefix, dir)) = pinned_prefix(root, destination_anchor, parent)? else {
-        return Ok(Preparation::Conflict);
+    let (prefix, dir) = match pinned_prefix(root, destination_anchor, parent)? {
+        Ok(prefix) => prefix,
+        Err(error) => return Ok(Preparation::Conflict(error)),
     };
-    if relative_target(parent, target_path).len() > MAX_PATH_BYTES
-        || (prefix == parent && observe(&dir, name)? != Entry::Absent)
-    {
-        return Ok(Preparation::Conflict);
+    if relative_target(parent, target_path).len() > MAX_PATH_BYTES {
+        return Ok(Preparation::Conflict(anyhow::anyhow!(
+            "Relative target of link {link_path:?} exceeds the path length limit"
+        )));
+    }
+    if prefix == parent {
+        let entry = observe(&dir, name)
+            .with_context(|| format!("Inspect link destination {link_path:?}"))?;
+        if entry != Entry::Absent {
+            return Ok(Preparation::Conflict(entry.conflict(format!(
+                "Link destination {link_path:?} already exists"
+            ))));
+        }
     }
     Ok(Preparation::Ready(Intent {
         link_path: link_path.into(),
@@ -334,18 +388,31 @@ pub fn prepare_create(
     }))
 }
 
-fn owned_link(root: &Path, receipt: &Receipt) -> Result<Option<PinnedDirectory>> {
-    if !valid_path(root, &receipt.link_path) || !valid_path(root, receipt.target_path()) {
-        return Ok(None);
+fn owned_link(root: &Path, receipt: &Receipt) -> Result<Result<PinnedDirectory>> {
+    let path = &receipt.link_path;
+    if !valid_path(root, path) || !valid_path(root, receipt.target_path()) {
+        return Ok(Err(anyhow::anyhow!(
+            "Invalid stored paths for link {path:?}"
+        )));
     }
-    let (parent, name) = split_path(&receipt.link_path).expect("validated receipt path");
+    let (parent, name) = split_path(path).expect("validated receipt path");
     if relative_target(parent, receipt.target_path()) != receipt.link.relative {
-        return Ok(None);
+        return Ok(Err(anyhow::anyhow!(
+            "Stored target of link {path:?} does not match its receipt"
+        )));
     }
-    let Some(dir) = reopen(root, parent, &receipt.ancestors)? else {
-        return Ok(None);
+    let dir = match reopen_observed(root, parent, &receipt.ancestors)? {
+        Ok(dir) => dir,
+        Err(error) => return Ok(Err(error)),
     };
-    Ok(observe(&dir, name)?.exact(&receipt.link).then_some(dir))
+    let entry =
+        observe(&dir, name).with_context(|| format!("Verify existing managed link {path:?}"))?;
+    if !entry.exact(&receipt.link) {
+        return Ok(Err(entry.conflict(format!(
+            "Managed link {path:?} is missing or no longer matches its receipt"
+        ))));
+    }
+    Ok(Ok(dir))
 }
 
 pub fn prepare_retarget(
@@ -354,18 +421,25 @@ pub fn prepare_retarget(
     target_path: &str,
     expected: &FileIdentity,
 ) -> Result<Preparation> {
-    if receipt.link_path == target_path {
-        return Ok(Preparation::Conflict);
+    let path = &receipt.link_path;
+    if path == target_path {
+        return Ok(Preparation::Conflict(anyhow::anyhow!(
+            "Link {path:?} would point to itself"
+        )));
     }
-    let Some(dir) = owned_link(root, receipt)? else {
-        return Ok(Preparation::Conflict);
+    let dir = match owned_link(root, receipt)? {
+        Ok(dir) => dir,
+        Err(error) => return Ok(Preparation::Conflict(error)),
     };
-    let Some(target) = open_target(root, target_path, expected)? else {
-        return Ok(Preparation::Conflict);
+    let target = match open_target(root, target_path, expected)? {
+        Ok(target) => target,
+        Err(error) => return Ok(Preparation::Conflict(error)),
     };
-    let (parent, _) = split_path(&receipt.link_path).expect("validated receipt path");
+    let (parent, _) = split_path(path).expect("validated receipt path");
     if relative_target(parent, target_path).len() > MAX_PATH_BYTES {
-        return Ok(Preparation::Conflict);
+        return Ok(Preparation::Conflict(anyhow::anyhow!(
+            "Relative target of link {path:?} exceeds the path length limit"
+        )));
     }
     if receipt.target_path() == target_path {
         return Ok(Preparation::Unchanged(Receipt {
@@ -391,7 +465,7 @@ pub fn verify(
     target_path: &str,
     expected: &FileIdentity,
 ) -> Result<bool> {
-    if receipt.target_path() != target_path || owned_link(root, receipt)?.is_none() {
+    if receipt.target_path() != target_path || owned_link(root, receipt)?.is_err() {
         return Ok(false);
     }
     let Some(target) = receipt.target.open(root)? else {
@@ -404,7 +478,7 @@ pub fn verify(
 /// The directory (and its contents) is only adopted from a persisted identity.
 enum Workspace {
     Missing,
-    Changed,
+    Changed(anyhow::Error),
     Owned(PinnedDirectory),
 }
 
@@ -415,13 +489,17 @@ fn workspace(dir: &PinnedDirectory, name: &str, expected: DirectoryId) -> Result
         Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
             Ok(Workspace::Missing)
         }
-        Ok(()) => Ok(Workspace::Changed),
-        Err(error) if denied_path(&error) => Ok(Workspace::Changed),
+        Ok(()) => Ok(Workspace::Changed(anyhow::anyhow!(
+            "Staging directory identity changed"
+        ))),
+        Err(error) if denied_path(&error) => Ok(Workspace::Changed(error)),
         Err(error) => Err(error),
     }
 }
 
 fn stage_link(dir: &PinnedDirectory, intent: &Intent, relative: &str, temp: &str) -> Result<Step> {
+    let path = &intent.link_path;
+    let staged = intent.staging_path();
     let mut next = intent.clone();
     match fs::mkdirat(dir, temp, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
         Ok(()) => {}
@@ -431,19 +509,33 @@ fn stage_link(dir: &PinnedDirectory, intent: &Intent, relative: &str, temp: &str
             next.token = Uuid::new_v4().to_string();
             return Ok(Step::Checkpoint(next));
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            return Err(anyhow::Error::from(error).context(format!(
+                "Create staging directory for link {path:?} at {staged:?}"
+            )));
+        }
     }
-    let mut stage = dir.duplicate()?;
-    stage.descend(OsStr::new(temp))?;
-    fs::symlinkat(relative, &stage, SLOT)?;
-    let Entry::Link(replacement) = observe(&stage, SLOT)? else {
-        return Ok(Step::Conflict);
+    let mut stage = dir
+        .duplicate()
+        .with_context(|| format!("Pin staging parent for link {path:?}"))?;
+    stage
+        .descend(OsStr::new(temp))
+        .with_context(|| format!("Open staging directory for link {path:?} at {staged:?}"))?;
+    fs::symlinkat(relative, &stage, SLOT)
+        .with_context(|| format!("Create staged symlink {staged:?} for {path:?}"))?;
+    let observed =
+        observe(&stage, SLOT).with_context(|| format!("Verify staged symlink {staged:?}"))?;
+    let Entry::Link(replacement) = observed else {
+        return Ok(Step::Conflict(observed.conflict(format!(
+            "Staged entry {staged:?} is missing or is not a verified symlink"
+        ))));
     };
     if replacement.relative != relative {
-        return Ok(Step::Conflict);
+        return Ok(Step::Conflict(anyhow::anyhow!(
+            "Staged symlink {staged:?} has an unexpected target"
+        )));
     }
-    fs::fsync(&stage)?;
-    fs::fsync(dir)?;
+    sync_staging(&stage, dir, &staged, &intent.prefix)?;
     next.phase = Phase::Ready {
         staging: stage.id(),
         replacement,
@@ -451,8 +543,22 @@ fn stage_link(dir: &PinnedDirectory, intent: &Intent, relative: &str, temp: &str
     Ok(Step::Checkpoint(next))
 }
 
-fn current_parent(root: &Path, path: &str, dir: &PinnedDirectory) -> Result<bool> {
-    Ok(reopen(root, path, &dir.ancestors)?.is_some())
+fn current_parent(
+    root: &Path,
+    path: &str,
+    dir: &PinnedDirectory,
+) -> Result<Result<PinnedDirectory>> {
+    reopen_observed(root, path, &dir.ancestors)
+}
+
+fn sync_staging(
+    stage: &PinnedDirectory,
+    parent: &PinnedDirectory,
+    staging_path: &str,
+    parent_path: &str,
+) -> Result<()> {
+    fs::fsync(stage).with_context(|| format!("Sync the staging directory for {staging_path:?}"))?;
+    sync_move_directory(parent, parent_path)
 }
 
 /// Advance one durable step. Replay the last stored checkpoint after a crash.
@@ -477,127 +583,260 @@ fn advance_with(
         RenameFlags,
     ) -> rustix::io::Result<()>,
 ) -> Result<Step> {
-    let (parent, name) = split_path(&intent.link_path).context("invalid link intent path")?;
-    let relative = relative_target(parent, &intent.target.path);
-    if !valid_path(root, &intent.link_path)
-        || !valid_path(root, &intent.target.path)
-        || intent.link_path == intent.target.path
+    let path = &intent.link_path;
+    let target_path = &intent.target.path;
+    let (parent, name) =
+        split_path(path).with_context(|| format!("Invalid link intent path {path:?}"))?;
+    let relative = relative_target(parent, target_path);
+    if !valid_path(root, path)
+        || !valid_path(root, target_path)
+        || path == target_path
         || relative.len() > MAX_PATH_BYTES
     {
-        return Ok(Step::Conflict);
+        return Ok(Step::Conflict(anyhow::anyhow!(
+            "Invalid link intent from {path:?} to {target_path:?}"
+        )));
     }
-    let unresolved_parent = || {
+    let unresolved_parent = |error| {
         if intent.may_have_published() {
-            Step::Pending
+            Step::Pending(error)
         } else {
-            Step::Conflict
+            Step::Conflict(error)
         }
     };
-    let Some(dir) = reopen(root, &intent.prefix, &intent.ancestors)? else {
-        return Ok(unresolved_parent());
+    let dir = match reopen_observed(root, &intent.prefix, &intent.ancestors)? {
+        Ok(dir) => dir,
+        Err(error) => return Ok(unresolved_parent(error)),
     };
-    let target = intent.target.open(root)?;
+    let (target_parent, _) = split_path(target_path).expect("validated target");
+    let (target, mut target_error) =
+        match reopen_observed(root, target_parent, &intent.target.ancestors)? {
+            Ok(target) => (Some(target), None),
+            Err(error) => (None, Some(error)),
+        };
     // Repository file moves and tag writes also lock the affected directories.
+    let lock = |dir: &PinnedDirectory, parent: &str| {
+        fs::flock(dir, FlockOperation::LockExclusive).with_context(|| {
+            format!(
+                "Lock directory {:?} for link {path:?}",
+                directory_path(parent)
+            )
+        })
+    };
     if let Some(target) = target.as_ref().filter(|target| dir.id() != target.id()) {
         let (first, second) = if dir.id() <= target.id() {
-            (&dir, target)
+            ((&dir, &*intent.prefix), (target, target_parent))
         } else {
-            (target, &dir)
+            ((target, target_parent), (&dir, &*intent.prefix))
         };
-        fs::flock(first, FlockOperation::LockExclusive)?;
-        fs::flock(second, FlockOperation::LockExclusive)?;
+        lock(first.0, first.1)?;
+        lock(second.0, second.1)?;
     } else {
-        fs::flock(&dir, FlockOperation::LockExclusive)?;
+        lock(&dir, &intent.prefix)?;
     }
-    if !current_parent(root, &intent.prefix, &dir)? {
-        return Ok(unresolved_parent());
+    if let Err(error) = current_parent(root, &intent.prefix, &dir)? {
+        return Ok(unresolved_parent(error));
     }
-    let target_matches = || -> Result<bool> {
+    let mut check_target = || -> Result<Result<()>> {
         let Some(target) = &target else {
-            return Ok(false);
+            let error = target_error
+                .take()
+                .expect("failed target check returns immediately");
+            return Ok(Err(
+                error.context(format!("Verify link target {target_path:?}"))
+            ));
         };
-        Ok(intent.target.open(root)?.is_some() && intent.target.matches(target)?)
+        if let Err(error) = reopen_observed(root, target_parent, &intent.target.ancestors)? {
+            return Ok(Err(
+                error.context(format!("Verify link target {target_path:?}"))
+            ));
+        }
+        if intent
+            .target
+            .matches(target)
+            .with_context(|| format!("Verify link target {target_path:?}"))?
+        {
+            return Ok(Ok(()));
+        }
+        Ok(Err(anyhow::anyhow!(
+            "Link target {target_path:?} is missing or changed"
+        )))
     };
     Uuid::parse_str(&intent.token).context("invalid link staging token")?;
     let temp = intent.staging_name();
+    let staging_path = intent.staging_path();
     if let Some(part) = suffix(&intent.prefix, parent)?.next() {
-        if !matches!(intent.phase, Phase::Planned) || !target_matches()? {
-            return Ok(Step::Conflict);
+        if !matches!(intent.phase, Phase::Planned) {
+            return Ok(Step::Conflict(anyhow::anyhow!(
+                "Ready checkpoint for link {path:?} is missing a destination directory"
+            )));
         }
+        if let Err(error) = check_target()? {
+            return Ok(Step::Conflict(error));
+        }
+        let next_path = relative_path(&intent.prefix, part);
         match fs::mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
             Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(anyhow::Error::from(error)
+                    .context(format!("Create link destination directory {next_path:?}")));
+            }
         }
-        fs::fsync(&dir)?;
+        sync_move_directory(&dir, &intent.prefix)?;
         let mut next = intent.clone();
-        next.prefix = relative_path(&intent.prefix, part);
+        next.prefix = next_path.clone();
         let mut dir = dir;
-        match dir.descend(OsStr::new(part)) {
+        match dir
+            .descend(OsStr::new(part))
+            .with_context(|| format!("Open link destination directory {next_path:?}"))
+        {
             Ok(()) => next.ancestors = dir.ancestors,
-            Err(error) if denied_path(&error) => return Ok(Step::Conflict),
+            Err(error) if denied_path(&error) => return Ok(Step::Conflict(error)),
             Err(error) => return Err(error),
         }
         return Ok(Step::Checkpoint(next));
     }
 
-    let visible = observe(&dir, name)?;
-    let original = |entry: &Entry| match &intent.old {
-        Some(old) => entry.exact(old),
-        None => *entry == Entry::Absent,
+    let observe_visible =
+        || observe(&dir, name).with_context(|| format!("Observe link entry {path:?}"));
+    let staging_workspace = |staging| {
+        workspace(&dir, &temp, staging)
+            .with_context(|| format!("Reopen staging directory for {staging_path:?}"))
+    };
+    let visible = observe_visible()?;
+    let check_original = |entry: &Entry| {
+        let error = match &intent.old {
+            Some(old) if !entry.exact(old) => {
+                Some(format!("Managed link {path:?} changed before retargeting"))
+            }
+            None if *entry != Entry::Absent => {
+                Some(format!("Link destination {path:?} already exists"))
+            }
+            _ => None,
+        };
+        error.map_or(Ok(()), |message| Err(entry.conflict(message)))
     };
     let Phase::Ready {
         staging,
         replacement,
     } = &intent.phase
     else {
-        if !original(&visible) || !target_matches()? {
-            return Ok(Step::Conflict);
+        if let Err(error) = check_original(&visible) {
+            return Ok(Step::Conflict(error));
+        }
+        if let Err(error) = check_target()? {
+            return Ok(Step::Conflict(error));
         }
         return stage_link(&dir, intent, &relative, &temp);
     };
     if replacement.relative != relative {
-        return Ok(Step::Conflict);
+        return Ok(Step::Conflict(anyhow::anyhow!(
+            "Staged symlink {staging_path:?} has an unexpected target"
+        )));
     }
-    let stage = match workspace(&dir, &temp, *staging)? {
+    let stage = match staging_workspace(*staging)? {
         Workspace::Missing => None,
-        Workspace::Changed => return Ok(Step::Pending),
+        Workspace::Changed(error) => {
+            return Ok(Step::Pending(error.context(format!(
+                "Verify staging directory for {staging_path:?}"
+            ))));
+        }
         Workspace::Owned(dir) => Some(dir),
     };
     let staged = || match &stage {
-        Some(stage) => observe(stage, SLOT),
+        Some(stage) => {
+            observe(stage, SLOT).with_context(|| format!("Observe staged link {staging_path:?}"))
+        }
         None => Ok(Entry::Absent),
     };
-    let discard_replacement = |outcome| -> Result<Step> {
+    let check_workspace = || -> Result<Result<()>> {
+        Ok(match staging_workspace(*staging)? {
+            Workspace::Owned(_) => Ok(()),
+            Workspace::Missing => Err(anyhow::anyhow!(
+                "Staging directory for {staging_path:?} is missing"
+            )),
+            Workspace::Changed(error) => {
+                Err(error.context(format!("Verify staging directory for {staging_path:?}")))
+            }
+        })
+    };
+    let discard_replacement = |error: anyhow::Error, unsupported| -> Result<Step> {
+        let mut error = error;
         if staged()?.moved(replacement) {
-            cleanup(&dir, &temp, stage.as_ref(), Some(replacement))?;
+            // Preserve the existing classification when cleanup leaves only the
+            // unpublished replacement. An unrelated staged entry stays pending.
+            if let Err(cleanup_error) = cleanup(
+                &dir,
+                &temp,
+                stage.as_ref(),
+                Some(replacement),
+                &staging_path,
+            )
+            .with_context(|| format!("Reconcile link {path:?} after {error:#}"))?
+            {
+                error = error.context(format!("Staging cleanup stopped: {cleanup_error:#}"));
+            }
         }
         if staged()?.may_be_displaced(replacement) {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                error.context(format!("Retain displaced entry at {staging_path:?}")),
+            ));
         }
-        Ok(outcome)
+        Ok(if unsupported {
+            Step::Unsupported(error)
+        } else {
+            Step::Conflict(error)
+        })
     };
     let mut visible = visible;
     // Keep both verified inodes live until reconciliation. If some writer
     // removes one of the names, its inode cannot be reused during exchange.
     let _pins = if !visible.moved(replacement) {
         let staged_link = staged()?;
-        if !original(&visible) || !staged_link.exact(replacement) || !target_matches()? {
-            return discard_replacement(Step::Conflict);
+        if let Err(error) = check_original(&visible) {
+            return discard_replacement(error, false);
+        }
+        if !staged_link.exact(replacement) {
+            return discard_replacement(
+                staged_link.conflict(format!(
+                    "Replacement symlink {staging_path:?} is missing or changed"
+                )),
+                false,
+            );
+        }
+        if let Err(error) = check_target()? {
+            return discard_replacement(error, false);
         }
         let staged_dir = stage.as_ref().expect("observed staged symlink");
-        if !current_parent(root, parent, &dir)?
-            || !matches!(workspace(&dir, &temp, *staging)?, Workspace::Owned(_))
-        {
-            return Ok(Step::Pending);
+        if let Err(error) = current_parent(root, parent, &dir)? {
+            return Ok(Step::Pending(error));
         }
-        let Some(replacement_fd) = pin_link(staged_dir, SLOT, replacement)? else {
-            return discard_replacement(Step::Conflict);
+        if let Err(error) = check_workspace()? {
+            return Ok(Step::Pending(error));
+        }
+        let replacement_fd = match pin_link(staged_dir, SLOT, replacement)
+            .with_context(|| format!("Pin replacement symlink {staging_path:?}"))?
+        {
+            Ok(fd) => fd,
+            Err(error) => {
+                return discard_replacement(
+                    error.context(format!(
+                        "Replacement symlink {staging_path:?} changed before publication"
+                    )),
+                    false,
+                );
+            }
         };
         let old_fd = if let Some(old) = &intent.old {
-            let Some(fd) = pin_link(&dir, name, old)? else {
-                return discard_replacement(Step::Conflict);
-            };
-            Some(fd)
+            match pin_link(&dir, name, old).with_context(|| format!("Pin managed link {path:?}"))? {
+                Ok(fd) => Some(fd),
+                Err(error) => {
+                    return discard_replacement(
+                        error.context(format!("Managed link {path:?} changed before exchange")),
+                        false,
+                    );
+                }
+            }
         } else {
             None
         };
@@ -607,72 +846,118 @@ fn advance_with(
             RenameFlags::NOREPLACE
         };
         match rename(staged_dir, SLOT, &dir, name, flags) {
-            Ok(()) => {
-                fs::fsync(staged_dir)?;
-                fs::fsync(&dir)?;
+            Ok(()) => sync_staging(staged_dir, &dir, &staging_path, parent)?,
+            Err(errno) => {
+                let operation = if intent.old.is_some() {
+                    "Exchange"
+                } else {
+                    "Publish"
+                };
+                let error = anyhow::Error::from(errno).context(format!(
+                    "{operation} link {path:?} using staged symlink {staging_path:?}"
+                ));
+                if matches!(errno, Errno::EXIST | Errno::NOENT) || unsupported(errno) {
+                    return discard_replacement(error, unsupported(errno));
+                }
+                return Err(error);
             }
-            Err(Errno::EXIST | Errno::NOENT) => return discard_replacement(Step::Conflict),
-            Err(error) if unsupported(error) => return discard_replacement(Step::Unsupported),
-            Err(error) => return Err(error.into()),
         }
-        visible = observe(&dir, name)?;
+        visible = observe_visible()?;
         Some((replacement_fd, old_fd))
     } else {
         None
     };
     if !visible.moved(replacement) {
-        return discard_replacement(Step::Conflict);
+        return discard_replacement(
+            anyhow::anyhow!("Published link {path:?} was replaced during reconciliation"),
+            false,
+        );
     }
     let displaced = staged()?;
+    let check_visible = || -> Result<Result<()>> {
+        Ok(if observe_visible()?.moved(replacement) {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "Published link {path:?} changed during reconciliation"
+            ))
+        })
+    };
     let cleaned = match (&intent.old, &displaced) {
-        (_, Entry::Absent) => cleanup(&dir, &temp, stage.as_ref(), None)?,
+        (_, Entry::Absent) => cleanup(&dir, &temp, stage.as_ref(), None, &staging_path)?,
         (Some(old), displaced) if displaced.moved(old) => {
-            if !target_matches()?
-                || !current_parent(root, parent, &dir)?
-                || !observe(&dir, name)?.moved(replacement)
-            {
-                return Ok(Step::Pending);
+            if let Err(error) = check_target()? {
+                return Ok(Step::Pending(error));
             }
-            cleanup(&dir, &temp, stage.as_ref(), Some(old))?
+            if let Err(error) = current_parent(root, parent, &dir)? {
+                return Ok(Step::Pending(error));
+            }
+            if let Err(error) = check_visible()? {
+                return Ok(Step::Pending(error));
+            }
+            cleanup(&dir, &temp, stage.as_ref(), Some(old), &staging_path)?
         }
         (Some(_), _) => {
             // Exchange preserves an occupant that arrived after the ownership
             // check. Restore it even on replay, and never unlink that occupant.
             let stage = stage.as_ref().expect("observed displaced entry");
-            if !current_parent(root, parent, &dir)?
-                || !matches!(workspace(&dir, &temp, *staging)?, Workspace::Owned(_))
-                || !observe(&dir, name)?.moved(replacement)
-            {
-                return Ok(Step::Pending);
+            if let Err(error) = current_parent(root, parent, &dir)? {
+                return Ok(Step::Pending(error));
+            }
+            if let Err(error) = check_workspace()? {
+                return Ok(Step::Pending(error));
+            }
+            if let Err(error) = check_visible()? {
+                return Ok(Step::Pending(error));
             }
             match rename(stage, SLOT, &dir, name, RenameFlags::EXCHANGE) {
-                Ok(()) => {
-                    fs::fsync(stage)?;
-                    fs::fsync(&dir)?;
+                Ok(()) => sync_staging(stage, &dir, &staging_path, parent)?,
+                Err(errno) => {
+                    let error = anyhow::Error::from(errno).context(format!(
+                        "Restore displaced entry at {path:?} from {staging_path:?}"
+                    ));
+                    if matches!(errno, Errno::EXIST | Errno::NOENT) || unsupported(errno) {
+                        return Ok(Step::Pending(error));
+                    }
+                    return Err(error);
                 }
-                Err(Errno::EXIST | Errno::NOENT) => return Ok(Step::Pending),
-                Err(error) if unsupported(error) => return Ok(Step::Pending),
-                Err(error) => return Err(error.into()),
             }
-            return discard_replacement(Step::Conflict);
+            return discard_replacement(
+                anyhow::anyhow!(
+                    "Restored an unrelated entry that occupied managed link path {path:?} during exchange"
+                ),
+                false,
+            );
         }
-        (None, _) => return Ok(Step::Pending),
+        (None, _) => {
+            return Ok(Step::Pending(anyhow::anyhow!(
+                "Found an unexpected staged entry at {staging_path:?} after publishing link {path:?}"
+            )));
+        }
     };
-    if !cleaned {
-        return Ok(Step::Pending);
+    if let Err(error) = cleaned {
+        return Ok(Step::Pending(error));
     }
-    if !target_matches()? || !current_parent(root, parent, &dir)? {
-        return Ok(Step::Conflict);
+    if let Err(error) = check_target()? {
+        return Ok(Step::Conflict(error));
     }
-    let Entry::Link(link) = observe(&dir, name)? else {
-        return Ok(Step::Conflict);
+    if let Err(error) = current_parent(root, parent, &dir)? {
+        return Ok(Step::Conflict(error));
+    }
+    let observed = observe_visible()?;
+    let Entry::Link(link) = observed else {
+        return Ok(Step::Conflict(observed.conflict(format!(
+            "Published entry {path:?} is missing or is not a verified symlink"
+        ))));
     };
     if !Entry::Link(link.clone()).moved(replacement) {
-        return Ok(Step::Conflict);
+        return Ok(Step::Conflict(anyhow::anyhow!(
+            "Published link {path:?} differs from the staged replacement"
+        )));
     }
-    fs::fsync(&dir)?;
+    sync_move_directory(&dir, parent)?;
     Ok(Step::Done(Receipt {
-        link_path: intent.link_path.clone(),
+        link_path: path.clone(),
         ancestors: dir.ancestors.clone(),
         target: intent.target.clone(),
         link,
@@ -684,38 +969,69 @@ fn cleanup(
     temp: &str,
     stage: Option<&PinnedDirectory>,
     remove: Option<&LinkEvidence>,
-) -> Result<bool> {
+    staging_path: &str,
+) -> Result<Result<()>> {
     let Some(stage) = stage else {
-        return Ok(true);
+        return Ok(Ok(()));
     };
-    match workspace(dir, temp, stage.id())? {
+    let workspace = || {
+        workspace(dir, temp, stage.id()).with_context(|| {
+            format!("Reopen staging directory for {staging_path:?} during cleanup")
+        })
+    };
+    match workspace()? {
         Workspace::Owned(_) => {}
-        Workspace::Missing => return Ok(true),
-        Workspace::Changed => return Ok(false),
-    }
-    if let Some(expected) = remove {
-        match observe(stage, SLOT)? {
-            Entry::Absent => {}
-            entry if entry.moved(expected) => {
-                fs::unlinkat(stage, SLOT, AtFlags::empty())?;
-                fs::fsync(stage)?;
-            }
-            _ => return Ok(false),
+        Workspace::Missing => return Ok(Ok(())),
+        Workspace::Changed(error) => {
+            return Ok(Err(error.context(format!(
+                "Verify staging directory for {staging_path:?} during cleanup"
+            ))));
         }
     }
-    match workspace(dir, temp, stage.id())? {
+    if let Some(expected) = remove {
+        match observe(stage, SLOT)
+            .with_context(|| format!("Verify staged entry {staging_path:?} before removing it"))?
+        {
+            Entry::Absent => {}
+            entry if entry.moved(expected) => {
+                fs::unlinkat(stage, SLOT, AtFlags::empty())
+                    .with_context(|| format!("Remove owned staged entry {staging_path:?}"))?;
+                fs::fsync(stage).with_context(|| {
+                    format!("Sync staging directory after removing {staging_path:?}")
+                })?;
+            }
+            _ => {
+                return Ok(Err(anyhow::anyhow!(
+                    "Staged entry {staging_path:?} changed before cleanup"
+                )));
+            }
+        }
+    }
+    match workspace()? {
         Workspace::Owned(_) => {
             match fs::unlinkat(dir, temp, AtFlags::REMOVEDIR) {
                 Ok(()) | Err(Errno::NOENT) => {}
-                Err(Errno::NOTEMPTY) => return Ok(false),
-                Err(error) => return Err(error.into()),
+                Err(errno) => {
+                    let error = anyhow::Error::from(errno)
+                        .context(format!("Remove staging directory for {staging_path:?}"));
+                    if errno == Errno::NOTEMPTY {
+                        return Ok(Err(error));
+                    }
+                    return Err(error);
+                }
             }
-            fs::fsync(dir)?;
+            fs::fsync(dir).with_context(|| {
+                format!("Sync link directory after cleaning up {staging_path:?}")
+            })?;
         }
         Workspace::Missing => {}
-        Workspace::Changed => return Ok(false),
+        Workspace::Changed(error) => {
+            return Ok(Err(error.context(format!(
+                "Verify staging directory for {staging_path:?} after cleanup"
+            ))));
+        }
     }
-    Ok(true)
+    Ok(Ok(()))
 }
 
 #[cfg(test)]

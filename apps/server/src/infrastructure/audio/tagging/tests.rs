@@ -278,9 +278,15 @@ fn conflicting_source_staging_entry_and_hardlinks_are_preserved() -> Result<()> 
     let temp = root.join(format!(".musicdrawer-{}.tmp", reserved.token));
     disk::rename(&temp, root.join("reserved"))?;
     disk::write(&temp, b"another file")?;
-    assert_eq!(
-        done(&root, &reserved)?.reason.as_deref(),
-        Some("tag_conflict")
+    let failed = done(&root, &reserved)?;
+    assert_eq!(failed.reason.as_deref(), Some("tag_conflict"));
+    let details = failed.details.context("missing safe conflict details")?;
+    assert_eq!(details.file_errors.len(), 1);
+    assert_eq!(details.file_errors[0].stage, FileErrorStage::Verify);
+    assert!(
+        details.file_errors[0]
+            .message
+            .contains("Reserved tag staging entry was replaced")
     );
     assert_eq!(disk::read(&temp)?, b"another file");
     disk::hard_link(&path, root.join("link"))?;
@@ -289,6 +295,34 @@ fn conflicting_source_staging_entry_and_hardlinks_are_preserved() -> Result<()> 
         panic!("hard linked")
     };
     assert_eq!(item.reason.as_deref(), Some("tag_hard_link"));
+    Ok(())
+}
+
+#[test]
+fn published_checkpoint_with_foreign_staging_entry_stays_pending() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("song.wav");
+    write_wav(&path)?;
+    let values = TagValues {
+        artist: Some("Artist".into()),
+        ..Default::default()
+    };
+    let intent = ready(&root, "song.wav", &values, false)?;
+    assert_eq!(done(&root, &intent)?.status, ItemStatus::Updated);
+    let published = disk::read(&path)?;
+    let temp = root.join(format!(".musicdrawer-{}.tmp", intent.token));
+    disk::write(&temp, b"foreign data")?;
+    for replay in [advance, reconcile] {
+        let error = replay(&root, &intent).expect_err("must not acknowledge an uncertain exchange");
+        assert!(error_message(&error).contains("staging entry is not the displaced source"));
+    }
+    assert_eq!(disk::read(&path)?, published);
+    assert_eq!(disk::read(&temp)?, b"foreign data");
+    disk::remove_file(&temp)?;
+    assert!(
+        matches!(reconcile(&root, &intent)?, Step::Done(item) if item.status == ItemStatus::Updated)
+    );
     Ok(())
 }
 
@@ -373,7 +407,7 @@ fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage()
     fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
     let error = advance(&root, &ready).unwrap_err();
     assert_eq!(error.downcast_ref::<TagBusy>(), Some(&TagBusy::Locked));
-    drop(lock);
+    fs::flock(&lock, FlockOperation::Unlock)?;
     disk::write(root.join("song.lrc"), "[00:02] Newly provided lyrics")?;
     let retry = checkpoint(&root, &ready)?;
     let retry = serde_json::from_str(&serde_json::to_string(&retry)?)?;
@@ -414,6 +448,7 @@ fn readonly_and_extended_attributes_survive_replacement_policy() -> Result<()> {
         panic!("read-only")
     };
     assert_eq!(item.reason.as_deref(), Some("tag_read_only"));
+    assert!(item.details.is_none());
     disk::set_permissions(&path, disk::Permissions::from_mode(0o640))?;
     let custom = b"private annotation";
     let attr = "user.musicdrawer-test";

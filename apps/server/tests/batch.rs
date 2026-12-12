@@ -427,6 +427,7 @@ async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result
         failed: 0,
         missing_tags: 0,
         reason: None,
+        failure: None,
     };
     let store = running_with_frozen_input(&root, &url, &job, "track.wav").await?;
     let (tags, identity) = audio::read_with_identity(&root, "track.wav")?;
@@ -509,6 +510,7 @@ async fn interrupted_archive_recovers_the_lyrics_and_counts_the_move_once() -> R
         failed: 0,
         missing_tags: 0,
         reason: None,
+        failure: None,
     };
     let store = running_with_frozen_input(&root, &url, &job, "loose.wav").await?;
     store

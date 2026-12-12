@@ -9,17 +9,18 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use super::{Application, queue::check_cancelled, queued, root_key};
+use super::{Application, diagnostics::error_message, queue::check_cancelled, queued, root_key};
 use crate::{
     domain::{
-        jobs::{Job, JobItem, JobKind, JobStatus, JobTrigger},
+        diagnostics::FileErrorStage,
+        jobs::{Job, JobItem, JobKind, JobTrigger},
         sources::{
             JobOrigin, Source, SourceAction, SourceRule, SourceRunMode, SourceScope, Trigger,
             contains_path,
         },
     },
     infrastructure::{
-        discovery,
+        discovery::{self, WalkError},
         filesystem::{self, FileIdentity, FileObservation},
         monitor,
     },
@@ -288,13 +289,7 @@ impl Application {
             check_cancelled()?;
             match entry {
                 Ok(file) => page.push(file),
-                Err(path) => {
-                    if !self.store.has_input_item(&job.id, &path).await? {
-                        self.store
-                            .put_item(&job.id, &JobItem::failed(path, "discovery_failed"))
-                            .await?;
-                    }
-                }
+                Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == PAGE_SIZE {
                 self.store.claim_source_page(job, &key, &page).await?;
@@ -311,11 +306,25 @@ impl Application {
         Ok(walked)
     }
 
+    pub(super) async fn record_walk_error(&self, job: &Job, error: WalkError) -> Result<()> {
+        let WalkError { path, detail } = error;
+        if !self.store.has_input_item(&job.id, &path).await? {
+            let item = JobItem::failed(path.clone(), "discovery_failed")
+                .with_file_error(FileErrorStage::Discover, detail.clone());
+            self.store.put_item(&job.id, &item).await?;
+            tracing::warn!(job = %job.id, ?path, stage = "discover", %detail, "could not discover job input");
+        }
+        Ok(())
+    }
+
     async fn capture_imported_versions(&self, job: &Job, key: &str) -> Result<Result<()>> {
         let root = self.root.clone();
         let directory = job.directory.clone();
-        if let Err(error) =
-            spawn_blocking(move || discovery::resolve_directory(&root, &directory)).await?
+        if let Err(error) = spawn_blocking(move || {
+            discovery::resolve_directory(&root, &directory)
+                .context("open imported source directory")
+        })
+        .await?
         {
             return Ok(Err(error));
         }
@@ -345,13 +354,24 @@ impl Application {
                     .into_iter()
                     .filter_map(|input| {
                         let path = &input.path;
-                        let discovery::ScanPath::Audio(stamp) = scan.exact(path).ok()? else {
-                            return None;
+                        let stamp = match scan.exact(path) {
+                            Ok(discovery::ScanPath::Audio(stamp)) => stamp,
+                            Ok(_) => return None,
+                            Err(error) => {
+                                tracing::debug!(?path, stage = "discover", detail = %error_message(&error), "could not inspect imported source file");
+                                return None;
+                            }
                         };
                         if stamp.physical_identity() != input.file.identity {
                             return None;
                         }
-                        let observed = scan.observe(path, &stamp).ok()?;
+                        let observed = match scan.observe(path, &stamp) {
+                            Ok(observed) => observed,
+                            Err(error) => {
+                                tracing::debug!(?path, stage = "verify", detail = %error_message(&error), "could not verify imported source file");
+                                return None;
+                            }
+                        };
                         if observed.identity.ends_with(":-")
                             && observed.version != input.file.version
                         {
@@ -375,10 +395,14 @@ impl Application {
 
     pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
         if let Err(error) = self.capture_source_versions(job).await? {
-            tracing::warn!(job=%job.id, %error, "source folder unavailable");
+            let error = error.context(format!("discover source directory {:?}", job.directory));
             return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                .fail_job(
+                    job,
+                    "directory_unavailable",
+                    FileErrorStage::Discover,
+                    &error,
+                )
                 .await;
         }
         self.process_paths(job, |paths| async move {
@@ -455,18 +479,22 @@ fn discover_versions(
     root: &Path,
     directory: &str,
     exclusions: &[String],
-    mut visit: impl FnMut(Result<(String, String), String>) -> bool,
+    mut visit: impl FnMut(Result<(String, String), WalkError>) -> bool,
 ) -> Result<()> {
     discovery::walk(root, directory, |entry| {
         let path = match &entry {
-            Ok(path) | Err(path) => path,
+            Ok(path) => path,
+            Err(error) => &error.path,
         };
         if monitor::is_staging_path(path) || exclusions.iter().any(|dir| contains_path(dir, path)) {
             return true;
         }
         visit(entry.and_then(|path| match monitor::version(root, &path) {
             Ok(version) => Ok((path, version)),
-            Err(_) => Err(path),
+            Err(error) => Err(WalkError::new(
+                path,
+                error.context("read discovered audio version"),
+            )),
         }))
     })
 }

@@ -5,7 +5,7 @@ use std::{env, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
-        diagnostics::{FileErrorStage, JobFileDetails},
+        diagnostics::{FileError, FileErrorStage, JobFileDetails},
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicateState,
@@ -81,6 +81,7 @@ fn job(id: &str, created_at: i64) -> Job {
         revision: 0,
         status: JobStatus::Queued,
         reason: None,
+        failure: None,
         updated: 0,
         unchanged: 0,
         skipped: 0,
@@ -1468,6 +1469,7 @@ fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup,
             pairs,
             state: DuplicateState::Open,
             deleted: Vec::new(),
+            diagnostic: None,
         },
         serde_json::json!({ "hash": format!("scan evidence for {id}") }).to_string(),
     )
@@ -2297,6 +2299,33 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
     assert_eq!(
         store.job_file_details(root, id, &first_row).await?,
         with_details.details.map(|details| *details)
+    );
+    let previous_revision = store.snapshot(id).await?.unwrap().revision;
+    let corrected = moved
+        .clone()
+        .with_file_error(FileErrorStage::Verify, "a more precise cause".into());
+    reopened.put_item(id, &corrected).await?;
+    reopened.put_item(id, &corrected).await?;
+    assert_eq!(
+        store.snapshot(id).await?.unwrap().revision,
+        previous_revision + 1
+    );
+    assert_eq!(
+        store.job_file_details(root, id, &first_row).await?,
+        corrected.details.map(|details| *details)
+    );
+    let cleared = JobItem {
+        details: Some(Box::default()),
+        ..moved.clone()
+    };
+    reopened.put_item(id, &cleared).await?;
+    assert_eq!(
+        store.job_file_details(root, id, &first_row).await?,
+        Some(JobFileDetails::default())
+    );
+    assert_eq!(
+        store.snapshot(id).await?.unwrap().revision,
+        previous_revision + 2
     );
     assert_eq!(store.items(id, 0, 1, None).await?, vec![moved.clone()]);
     assert_eq!(store.next_intent(id, None).await?, None);
@@ -3320,6 +3349,47 @@ async fn storage_contract() -> Result<()> {
     move_receipt_contract(url, &store).await?;
     statistics::contract(url, &store).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
+    job_failure_contract(url, &store).await?;
+    Ok(())
+}
+
+async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
+    let failed = job("diagnostics-failed", 5);
+    let cancelled = job("diagnostics-cancelled", 6);
+    for job in [&failed, &cancelled] {
+        store.create(job).await?;
+        store.set_status(&job.id, JobStatus::Running, None).await?;
+    }
+    let cause = FileError {
+        stage: FileErrorStage::Discover,
+        message: "The input directory cannot be opened".into(),
+    };
+    assert!(store.request_cancel(&cancelled.id).await?);
+    store
+        .fail_job(&cancelled.id, "directory_unavailable", &cause)
+        .await?;
+    store
+        .fail_job(&failed.id, "directory_unavailable", &cause)
+        .await?;
+    store
+        .fail_job(
+            &failed.id,
+            "unexpected_retry",
+            &FileError {
+                stage: FileErrorStage::Run,
+                message: "Different error".into(),
+            },
+        )
+        .await?;
+    let reopened = Store::connect(url).await?;
+    let failure = reopened.snapshot(&failed.id).await?.unwrap();
+    assert_eq!(failure.status, JobStatus::Failed);
+    assert_eq!(failure.reason.as_deref(), Some("directory_unavailable"));
+    assert_eq!(failure.failure, Some(cause));
+    assert_eq!(reopened.get(&failed.id).await?, Some(failure));
+    let cancelled = reopened.snapshot(&cancelled.id).await?.unwrap();
+    assert_eq!(cancelled.status, JobStatus::Cancelled);
+    assert!(cancelled.failure.is_none());
     Ok(())
 }
 

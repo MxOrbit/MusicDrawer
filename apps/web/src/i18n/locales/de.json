@@ -119,7 +119,8 @@
     "unknown": "Anderer Grund ({{code}})",
     "tags_already_complete": "Die ausgewählten Tags sind bereits vollständig",
     "fields_filled_by_previous_sources": "Frühere Quellen haben die ausgewählten Felder ergänzt",
-    "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz"
+    "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz",
+    "directory_unavailable": "Der Ordner ist nicht verfügbar."
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -297,7 +298,10 @@
     "overwritten": "Überschrieben",
     "processing": "Dateien werden verarbeitet…",
     "processedSoFar_one": "{{count, number}} Datei verarbeitet",
-    "processedSoFar_other": "{{count, number}} Dateien verarbeitet"
+    "processedSoFar_other": "{{count, number}} Dateien verarbeitet",
+    "noCause": "Für diesen Auftrag wurde keine Ursache erfasst.",
+    "retrying": "Letzter Fehler",
+    "retryingNote": "Der Auftrag wiederholt unfertige Arbeit automatisch."
   },
   "files": {
     "loadMore": "Mehr laden",
@@ -719,7 +723,8 @@
     "waitingForFields": "Wartet auf {{fields}} ({{count, number}})",
     "waitingForTags": "Wartet auf erforderliche Tags ({{count, number}})",
     "waitingForGrace": "Wartet auf Ablauf der Schreibwartezeit ({{count, number}})",
-    "waitingForTask": "Wartet auf Dateifreigabe durch einen anderen Vorgang ({{count, number}})"
+    "waitingForTask": "Wartet auf Dateifreigabe durch einen anderen Vorgang ({{count, number}})",
+    "reconciling": "Wird abgeglichen, nachdem ein früherer Vorgang unterbrochen wurde ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Dateinamen oder Pfade suchen"
@@ -853,12 +858,19 @@
     "title": "Warum dieses Ergebnis",
     "loading": "Details werden geladen",
     "loadFailed": "Die Details dieses Ergebnisses konnten nicht geladen werden.",
-    "empty": "Zu diesem Ergebnis wurden keine weiteren Details aufgezeichnet.",
     "fileErrors": "Dateifehler",
     "sources": "Quellen",
     "stage": {
-      "read": "Datei konnte nicht gelesen werden",
-      "write": "Datei konnte nicht geschrieben werden"
+      "discover": "Datei suchen",
+      "read": "Lesen",
+      "plan": "Planen",
+      "move": "Verschieben",
+      "link": "Verknüpfung erstellen",
+      "write": "Schreiben",
+      "verify": "Überprüfen",
+      "fingerprint": "Fingerabdruck berechnen",
+      "delete": "Löschen",
+      "run": "Ausführen"
     },
     "outcome": {
       "found": "Daten gefunden",
@@ -867,7 +879,8 @@
       "failed": "Fehlgeschlagen",
       "not_queried": "Nicht abgefragt"
     },
-    "fields": "Felder: {{fields}}"
+    "fields": "Felder: {{fields}}",
+    "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst."
   },
   "history": {
     "heading": "Auftragsverlauf",

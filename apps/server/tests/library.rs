@@ -801,6 +801,23 @@ async fn unreadable_directory_preserves_old_tags_and_siblings_still_reconcile() 
     let problems = library.items(&scan, "reason=discovery_failed").await?;
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].result.path, "Blocked");
+    let (status, body) = library
+        .get(&format!(
+            "/api/jobs/{scan}/items/{}/details",
+            problems[0].id
+        ))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let details: JobFileDetails = serde_json::from_value(body)?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected one discovery error: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Discover);
+    assert!(error.message.contains("Permission denied"), "{error:?}");
+    assert!(
+        !error.message.contains(library.root.to_str().unwrap()),
+        "{error:?}"
+    );
     let removed = library.items(&scan, "observation=removed").await?;
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].result.path, "Open/gone.wav");

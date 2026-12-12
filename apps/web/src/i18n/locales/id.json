@@ -119,7 +119,8 @@
     "unknown": "Alasan lain ({{code}})",
     "tags_already_complete": "Tag yang dipilih sudah lengkap",
     "fields_filled_by_previous_sources": "Sumber sebelumnya sudah mengisi kolom yang dipilih",
-    "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz"
+    "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz",
+    "directory_unavailable": "Folder tidak tersedia."
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -297,7 +298,10 @@
     "overwritten": "Ditimpa",
     "processing": "Memproses file…",
     "processedSoFar_one": "{{count, number}} file diproses",
-    "processedSoFar_other": "{{count, number}} file diproses"
+    "processedSoFar_other": "{{count, number}} file diproses",
+    "noCause": "Tidak ada penyebab yang dicatat untuk tugas ini.",
+    "retrying": "Kesalahan terbaru",
+    "retryingNote": "Tugas mencoba ulang pekerjaan yang belum selesai secara otomatis."
   },
   "files": {
     "loadMore": "Muat lagi",
@@ -719,7 +723,8 @@
     "waitingForFields": "Menunggu {{fields}} ({{count, number}})",
     "waitingForTags": "Menunggu tag wajib ({{count, number}})",
     "waitingForGrace": "Menunggu masa tenggang penulisan berakhir ({{count, number}})",
-    "waitingForTask": "Menunggu operasi lain selesai menggunakan berkas ({{count, number}})"
+    "waitingForTask": "Menunggu operasi lain selesai menggunakan berkas ({{count, number}})",
+    "reconciling": "Memeriksa operasi sebelumnya ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Cari nama atau jalur file"
@@ -853,12 +858,19 @@
     "title": "Mengapa hasil ini",
     "loading": "Memuat detail",
     "loadFailed": "Detail hasil ini tidak dapat dimuat.",
-    "empty": "Tidak ada detail lain yang dicatat untuk hasil ini.",
     "fileErrors": "Kesalahan file",
     "sources": "Sumber",
     "stage": {
-      "read": "File tidak dapat dibaca",
-      "write": "File tidak dapat ditulis"
+      "discover": "Menemukan berkas",
+      "read": "Membaca",
+      "plan": "Merencanakan",
+      "move": "Memindahkan",
+      "link": "Membuat tautan",
+      "write": "Menulis",
+      "verify": "Memverifikasi",
+      "fingerprint": "Menghitung sidik jari",
+      "delete": "Menghapus",
+      "run": "Menjalankan"
     },
     "outcome": {
       "found": "Data ditemukan",
@@ -867,7 +879,8 @@
       "failed": "Gagal",
       "not_queried": "Tidak ditanya"
     },
-    "fields": "Kolom: {{fields}}"
+    "fields": "Kolom: {{fields}}",
+    "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini."
   },
   "history": {
     "heading": "Riwayat tugas",

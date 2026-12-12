@@ -19,6 +19,17 @@ const LYRICS: &[ItemKey] = &[ItemKey::Lyrics, ItemKey::UnsyncLyrics];
 const DATE: &[ItemKey] = &[ItemKey::RecordingDate, ItemKey::Year, ItemKey::ReleaseDate];
 const EDIT_SIGNATURE_VERSION: &str = "native-v1:";
 
+#[derive(Debug)]
+pub(crate) struct RefinementRead;
+
+impl std::fmt::Display for RefinementRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("read music file for editing")
+    }
+}
+
+impl std::error::Error for RefinementRead {}
+
 struct Input<'a> {
     root: &'a Path,
     path: &'a str,
@@ -30,8 +41,8 @@ struct Input<'a> {
 
 impl<'a> Input<'a> {
     fn open(root: &'a Path, path: &'a str) -> Result<Self> {
-        let (directory, name) = open_parent(root, path)?;
-        let source = open_regular_file(&directory, name)?;
+        let (directory, name) = open_parent(root, path).context("open audio parent directory")?;
+        let source = open_edit_file(&directory, name).context("open audio file")?;
         let identity = FileIdentity::from_file(&source)?;
         let time = change_time(&source)?;
         Ok(Self {
@@ -46,7 +57,7 @@ impl<'a> Input<'a> {
 
     fn check(&self) -> Result<()> {
         let (parent, name) = open_parent(self.root, self.path).map_err(stale_path)?;
-        let current = open_regular_file(&parent, name).map_err(stale_path)?;
+        let current = open_edit_file(&parent, name).map_err(stale_path)?;
         ensure!(
             parent.ancestors == self.directory.ancestors
                 && self.identity == FileIdentity::from_file(&current)?
@@ -80,20 +91,21 @@ impl<'a> Input<'a> {
         let input = Self::open(root, path)?;
         ensure!(
             physical_identity(&input.source, &input.identity)? == expected,
-            RevisionChanged
+            anyhow::Error::new(RevisionChanged)
+                .context("audio identity does not match the reviewed file")
         );
         input.check()?;
         Ok(input)
     }
 
     fn tagged(&self) -> Result<TaggedFile> {
-        let file = parse(&self.source, self.path);
+        let file = parse(&self.source, self.path).context("parse embedded audio tags");
         self.check()?;
         file
     }
 
     fn native_tag(&self, file: &TaggedFile) -> Result<ManualEdit> {
-        let tag = ManualEdit::read(&self.source, file);
+        let tag = ManualEdit::read(&self.source, file).context("read native metadata fields");
         self.check()?;
         tag
     }
@@ -107,9 +119,21 @@ impl<'a> Input<'a> {
 
 fn stale_path(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<Errno>() {
-        Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP) | None => RevisionChanged.into(),
+        Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP) => error.context(RevisionChanged),
         _ => error,
     }
+}
+
+fn open_edit_file(directory: &PinnedDirectory, name: &str) -> Result<File> {
+    open_regular_file(directory, name).map_err(|error| {
+        if fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+            fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
+        }) {
+            error.context(RevisionChanged)
+        } else {
+            error
+        }
+    })
 }
 
 pub(in crate::infrastructure::audio) fn cover(file: &TaggedFile) -> Option<(&'static str, &[u8])> {
@@ -311,16 +335,21 @@ pub(crate) fn plan_inventory_edit(
     expected: &str,
     patch: &TagPatch,
 ) -> Result<Plan> {
-    let input = Input::open_inventory(root, path, identity).map_err(stale_path)?;
+    let input = Input::open_inventory(root, path, identity)
+        .map_err(stale_path)
+        .context(RefinementRead)?;
     ensure!(
         expected.starts_with(EDIT_SIGNATURE_VERSION),
         RevisionChanged
     );
-    let tagged = input.tagged()?;
-    let native = input.native_tag(&tagged)?;
+    let tagged = input.tagged().context(RefinementRead)?;
+    let native = input.native_tag(&tagged).context(RefinementRead)?;
     let actual = edit_signature(&tagged, &native, patch, &editable_tags(&tagged));
     input.check()?;
-    ensure!(actual? == expected, RevisionChanged);
+    ensure!(
+        actual? == expected,
+        anyhow::Error::new(RevisionChanged).context("requested tag fields changed after review")
+    );
     plan_from_input(input, &tagged, native, patch, Some(Report::new(&[], &[])))
 }
 
@@ -334,7 +363,9 @@ fn plan_from_input(
     let edit = native.build(tagged, patch);
     // Revalidate even when preparation refuses a representation.
     input.check()?;
-    let changed = edit?.is_some();
+    let changed = edit
+        .context("prepare requested native tag changes")?
+        .is_some();
     let metadata = input.source.metadata()?;
     let status = if !changed {
         Some((ItemStatus::Unchanged, None))
@@ -627,7 +658,8 @@ fn validated_changes(original: &TaggedFile, patch: &TagPatch) -> Result<Vec<Chan
                 !tags(original)
                     .filter(|tag| tag.tag_type() != original.primary_tag_type())
                     .any(|tag| change.present(tag)),
-                "tag clear is unsupported with a matching secondary tag"
+                "tag clear is unsupported with a matching secondary tag for {:?}",
+                change.field
             );
         }
     }
@@ -1085,20 +1117,27 @@ impl ManualEdit {
         temp.rewind()?;
         let matches = match self {
             Self::Id3(tag) => {
-                tag.save_to(temp, options)?;
-                id3_bytes(&tag)? == id3_bytes(&read_id3(temp, kind)?)?
+                tag.save_to(temp, options).context("save native ID3 tags")?;
+                read_id3(temp, kind)
+                    .and_then(|written| Ok(id3_bytes(&tag)? == id3_bytes(&written)?))
             }
             Self::Vorbis(tag) => {
-                tag.save_to(temp, options)?;
-                tag == read_vorbis(temp, kind)?
+                tag.save_to(temp, options)
+                    .context("save native Vorbis comments")?;
+                read_vorbis(temp, kind).map(|written| tag == written)
             }
             Self::Mp4(tag) => {
-                tag.save_to(temp, options)?;
-                tag == read_mp4(temp)?
+                tag.save_to(temp, options)
+                    .context("save native MP4 metadata")?;
+                read_mp4(temp).map(|written| tag == written)
             }
         };
-        ensure!(matches, "native metadata did not round-trip");
-        Ok(())
+        matches
+            .and_then(|matches| {
+                ensure!(matches, "native metadata did not round-trip");
+                Ok(())
+            })
+            .context(TagVerification)
     }
 }
 
@@ -1112,11 +1151,22 @@ pub(super) fn stage(
     let Some(edit) = ManualEdit::read(source, &original)?.build(&original, patch)? else {
         return Ok(None);
     };
-    source.rewind()?;
-    std::io::copy(source, temp)?;
+    source.rewind().context("rewind audio for manual edit")?;
+    std::io::copy(source, temp).context("copy audio for manual edit")?;
     edit.save_and_verify(temp, original.file_type())?;
+    verify_stage(temp, path, patch, &original)
+        .context(TagVerification)
+        .map(Some)
+}
+
+fn verify_stage(
+    temp: &File,
+    path: &str,
+    patch: &TagPatch,
+    original: &TaggedFile,
+) -> Result<Vec<TagField>> {
     let written = parse(temp, path)?;
-    let before = tags(&original).filter(|tag| tag.tag_type() != original.primary_tag_type());
+    let before = tags(original).filter(|tag| tag.tag_type() != original.primary_tag_type());
     let after = tags(&written).filter(|tag| tag.tag_type() != written.primary_tag_type());
     ensure!(
         before.clone().count() == after.clone().count()
@@ -1126,20 +1176,20 @@ pub(super) fn stage(
         "secondary metadata did not round-trip"
     );
     verify_changes(&written, patch)?;
-    let original_tags = editable_tags(&original);
+    let original_tags = editable_tags(original);
     let written_tags = editable_tags(&written);
     let mut changed = Vec::new();
     for field in EditField::ALL
         .into_iter()
         .filter(|&field| patch.touches(field))
     {
-        if field_signature(&original, field, &original_tags, true)?
+        if field_signature(original, field, &original_tags, true)?
             != field_signature(&written, field, &written_tags, true)?
         {
             changed.push(tag_field(field));
         }
     }
-    Ok(Some(changed))
+    Ok(changed)
 }
 
 fn verify_changes(written: &TaggedFile, patch: &TagPatch) -> Result<()> {
@@ -1157,12 +1207,14 @@ fn verify_changes(written: &TaggedFile, patch: &TagPatch) -> Result<()> {
             };
             ensure!(
                 actual.as_ref() == Some(expected),
-                "manual tag value did not round-trip"
+                "manual tag value did not round-trip for {:?}",
+                change.field
             );
         } else {
             ensure!(
                 !tags(written).any(|tag| change.present(tag)),
-                "manual tag clear did not round-trip"
+                "manual tag clear did not round-trip for {:?}",
+                change.field
             );
         }
     }

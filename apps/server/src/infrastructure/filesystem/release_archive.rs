@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(target_os = "linux")]
 use rustix::fs::AtFlags;
 use rustix::fs::{self, Dir, FileType, Mode, RenameFlags, Stat};
@@ -13,7 +13,10 @@ use super::{
     DirectoryId, FileIdentity, PinnedDirectory, activity, archive::suffix, denied_path,
     open_directory, relative_path, split_path, stat, valid_name,
 };
-use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
+use crate::domain::{
+    diagnostics::FileErrorStage,
+    organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES},
+};
 use crate::infrastructure::audio::is_music;
 
 const UNSAFE: &str = "album_archive_unsafe";
@@ -83,8 +86,11 @@ impl Intent {
         let (parent, _) = split_path(&self.source).ok_or(Errno::INVAL)?;
         let location = Location::new(&self.source, music.pinned(parent, &self.source_ancestors)?);
         ensure!(
-            location.album(&music, &self.snapshot.album)?.is_some(),
-            Rejected(CONFLICT)
+            matches!(
+                location.album(&music, &self.snapshot.album)?,
+                Located::Found(_)
+            ),
+            Rejected(CONFLICT, "Source is no longer the planned album directory")
         );
         activity::WriteEvidence::album_move(root, &self.source, &self.target)
     }
@@ -99,18 +105,66 @@ pub enum Outcome {
 }
 
 #[derive(Debug)]
-struct Rejected(&'static str);
+struct Rejected(&'static str, &'static str);
 
 impl fmt::Display for Rejected {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(self.0)
+        out.write_str(self.1)
     }
 }
 
 impl std::error::Error for Rejected {}
 
+pub(crate) fn inventory_rejection(error: &anyhow::Error) -> &'static str {
+    rejected(error, UNSAFE)
+}
+
 fn rejected(error: &anyhow::Error, fallback: &'static str) -> &'static str {
     error.downcast_ref::<Rejected>().map_or(fallback, |e| e.0)
+}
+
+pub(crate) struct Report<T> {
+    pub result: T,
+    pub diagnostic: Option<(FileErrorStage, anyhow::Error)>,
+}
+
+impl<T> Report<T> {
+    fn clean(result: T) -> Self {
+        Self {
+            result,
+            diagnostic: None,
+        }
+    }
+
+    fn with_error(result: T, stage: FileErrorStage, error: anyhow::Error) -> Self {
+        Self {
+            result,
+            diagnostic: Some((stage, error)),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Verify(Option<anyhow::Error>);
+
+impl fmt::Display for Verify {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(error) => write!(
+                out,
+                "Verify the album archive after the source could not be located: {error:#}"
+            ),
+            None => out.write_str("Verify the album archive"),
+        }
+    }
+}
+
+pub(crate) fn apply_error_stage(error: &anyhow::Error) -> FileErrorStage {
+    if error.is::<Verify>() {
+        FileErrorStage::Verify
+    } else {
+        FileErrorStage::Move
+    }
 }
 
 /// On Linux, mount IDs distinguish a bind mount from its source, even on the same device.
@@ -135,11 +189,14 @@ impl Volume {
 
     #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
     fn check_entry(&self, _dir: &PinnedDirectory, _name: &str, entry: &Stat) -> Result<()> {
-        ensure!(entry.st_dev as u64 == self.device, Rejected(CROSS_DEVICE));
+        ensure!(
+            entry.st_dev as u64 == self.device,
+            Rejected(CROSS_DEVICE, "Entry is on another device")
+        );
         #[cfg(target_os = "linux")]
         ensure!(
             mount_id(_dir, _name, AtFlags::SYMLINK_NOFOLLOW)? == self.mount,
-            Rejected(CROSS_DEVICE)
+            Rejected(CROSS_DEVICE, "Entry is on another mount")
         );
         Ok(())
     }
@@ -148,19 +205,28 @@ impl Volume {
         self.check_entry(dir, name, entry)?;
         ensure!(
             FileType::from_raw_mode(entry.st_mode) == FileType::Directory,
-            Rejected(UNSAFE)
+            Rejected(UNSAFE, "Expected a real directory")
         );
         dir.descend(name.as_ref())?;
         let opened = Self::read(dir)?;
-        ensure!(opened.device == self.device, Rejected(CROSS_DEVICE));
+        ensure!(
+            opened.device == self.device,
+            Rejected(CROSS_DEVICE, "Opened directory is on another device")
+        );
         #[cfg(target_os = "linux")]
-        ensure!(opened.mount == self.mount, Rejected(CROSS_DEVICE));
+        ensure!(
+            opened.mount == self.mount,
+            Rejected(CROSS_DEVICE, "Opened directory is on another mount")
+        );
         #[cfg(target_vendor = "apple")]
         ensure!(
             opened.mount_point == self.mount_point,
-            Rejected(CROSS_DEVICE)
+            Rejected(CROSS_DEVICE, "Opened directory is on another mount")
         );
-        ensure!(Stamp::read(dir)? == Stamp::of(entry), Rejected(CHANGED));
+        ensure!(
+            Stamp::read(dir)? == Stamp::of(entry),
+            Rejected(CHANGED, "Directory changed while opening it")
+        );
         Ok(())
     }
 }
@@ -170,7 +236,7 @@ fn mount_id(dir: &PinnedDirectory, name: &str, flags: AtFlags) -> Result<u64> {
     let found = fs::statx(dir, name, flags, fs::StatxFlags::MNT_ID)?;
     ensure!(
         fs::StatxFlags::from_bits_truncate(found.stx_mask).contains(fs::StatxFlags::MNT_ID),
-        Rejected(UNSAFE)
+        Rejected(UNSAFE, "The filesystem did not report a mount ID")
     );
     Ok(found.stx_mnt_id)
 }
@@ -194,9 +260,15 @@ impl<'a> MusicRoot<'a> {
 
     fn directory(&self, path: &str) -> Result<PinnedDirectory> {
         let mut directory = self.directory.duplicate()?;
+        let mut current = String::new();
         for name in suffix("", path)? {
-            let entry = stat(&directory, name)?.ok_or(Errno::NOENT)?;
-            self.volume.descend(&mut directory, name, &entry)?;
+            current = relative_path(&current, name);
+            let entry = stat(&directory, name)
+                .and_then(|entry| entry.ok_or_else(|| Errno::NOENT.into()))
+                .with_context(|| format!("Inspect directory {current:?}"))?;
+            self.volume
+                .descend(&mut directory, name, &entry)
+                .with_context(|| format!("Open directory {current:?}"))?;
         }
         Ok(directory)
     }
@@ -204,7 +276,13 @@ impl<'a> MusicRoot<'a> {
     fn pinned(&self, path: &str, expected: &[DirectoryId]) -> Result<PinnedDirectory> {
         // Start at / again to detect replacement of the configured root or its ancestors.
         let directory = Self::open(self.path)?.directory(path)?;
-        ensure!(directory.ancestors == expected, Rejected(CONFLICT));
+        ensure!(
+            directory.ancestors == expected,
+            Rejected(
+                CONFLICT,
+                "Directory ancestry no longer matches the archive checkpoint"
+            )
+        );
         Ok(directory)
     }
 
@@ -332,11 +410,17 @@ impl Branch {
         let mut names = Vec::new();
         for entry in Dir::read_from(&directory)? {
             let entry = entry?;
-            let name = entry.file_name().to_str().map_err(|_| Rejected(UNSAFE))?;
+            let name = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| Rejected(UNSAFE, "Entry name is not UTF-8"))?;
             if matches!(name, "." | "..") {
                 continue;
             }
-            ensure!(valid_name(name), Rejected(UNSAFE));
+            if !valid_name(name) {
+                return Err(anyhow!(Rejected(UNSAFE, "Entry name is invalid")))
+                    .with_context(|| format!("Inspect entry {name:?}"));
+            }
             names.push(name.to_owned());
         }
         names.sort_unstable();
@@ -400,8 +484,12 @@ fn companion(path: &str) -> bool {
 }
 
 fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory) -> Result<Tree> {
-    let album = AlbumIdentity::read(directory)?;
-    let mut stack = vec![Branch::read(directory.duplicate()?, String::new(), false)?];
+    let album = AlbumIdentity::read(directory)
+        .with_context(|| format!("Read album directory identity {album_path:?}"))?;
+    let mut stack = vec![
+        Branch::read(directory.duplicate()?, String::new(), false)
+            .with_context(|| format!("Enumerate album directory {album_path:?}"))?,
+    ];
     let mut audio = Vec::new();
     let mut companions = Vec::new();
     let mut contents = blake3::Hasher::new();
@@ -413,59 +501,112 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
             .expect("root branch remains until scan ends");
         let Some(name) = branch.names.next() else {
             let branch = stack.pop().expect("a branch was just inspected");
-            ensure!(
-                Stamp::read(&branch.directory)? == branch.stamp,
-                Rejected(CHANGED)
-            );
+            let path = if branch.path.is_empty() {
+                album_path.to_owned()
+            } else {
+                relative_path(album_path, &branch.path)
+            };
+            let stamp = Stamp::read(&branch.directory)
+                .with_context(|| format!("Inspect enumerated directory {path:?}"))?;
+            if stamp != branch.stamp {
+                return Err(anyhow!(Rejected(
+                    CHANGED,
+                    "Directory changed during enumeration"
+                )))
+                .with_context(|| format!("Verify enumerated directory {path:?}"));
+            }
             let Some(parent) = stack.last_mut() else {
                 break branch.stamp;
             };
-            ensure!(branch.has_audio || branch.artwork, Rejected(UNSAFE));
+            if !branch.has_audio && !branch.artwork {
+                return Err(anyhow!(Rejected(
+                    UNSAFE,
+                    "Directory contains no audio and is not an artwork directory"
+                )))
+                .with_context(|| format!("Inspect album subdirectory {path:?}"));
+            }
             parent.has_audio |= branch.has_audio;
             branch.stamp.hash(&branch.path, &mut contents);
             continue;
         };
 
         let path = relative_path(&branch.path, &name);
+        let relative = relative_path(album_path, &path);
         let branch_len = path.len() + 1; // Includes the separator between album and child.
-        ensure!(root.fits(album_path, branch_len), Rejected(INVALID));
+        if !root.fits(album_path, branch_len) {
+            return Err(anyhow!(Rejected(
+                INVALID,
+                "Entry exceeds the filesystem path limit"
+            )))
+            .with_context(|| format!("Inspect album entry {relative:?}"));
+        }
         longest_branch = longest_branch.max(branch_len);
-        let entry = stat(&branch.directory, &name)?.ok_or(Rejected(CHANGED))?;
+        let entry = stat(&branch.directory, &name)
+            .and_then(|entry| {
+                entry
+                    .ok_or_else(|| Rejected(CHANGED, "Entry disappeared during enumeration").into())
+            })
+            .with_context(|| format!("Inspect album entry {relative:?}"))?;
         match FileType::from_raw_mode(entry.st_mode) {
             FileType::Directory => {
                 let mut child = branch.directory.duplicate()?;
-                root.volume.descend(&mut child, &name, &entry)?;
+                root.volume
+                    .descend(&mut child, &name, &entry)
+                    .with_context(|| format!("Open album subdirectory {relative:?}"))?;
                 let artwork = branch.artwork || artwork_directory(&name);
-                stack.push(Branch::read(child, path, artwork)?);
+                stack.push(
+                    Branch::read(child, path, artwork)
+                        .with_context(|| format!("Enumerate album subdirectory {relative:?}"))?,
+                );
             }
             FileType::RegularFile => {
-                root.volume.check_entry(&branch.directory, &name, &entry)?;
-                ensure!(entry.st_nlink == 1, Rejected(UNSAFE));
+                root.volume
+                    .check_entry(&branch.directory, &name, &entry)
+                    .with_context(|| format!("Check device of album entry {relative:?}"))?;
+                if entry.st_nlink != 1 {
+                    return Err(anyhow!(Rejected(UNSAFE, "Entry has multiple hard links")))
+                        .with_context(|| format!("Inspect album entry {relative:?}"));
+                }
                 Stamp::of(&entry).hash(&path, &mut contents);
                 let identity = FileIdentity::of(&entry).expect("regular file identity");
-                let absolute_relative = relative_path(album_path, &path);
                 if is_music(Path::new(&name)) {
                     branch.has_audio = true;
-                    audio.push((absolute_relative, identity));
+                    audio.push((relative, identity));
                 } else {
-                    ensure!(companion(&name), Rejected(UNSAFE));
-                    companions.push((absolute_relative, identity));
+                    if !companion(&name) {
+                        return Err(anyhow!(Rejected(
+                            UNSAFE,
+                            "File type is not supported as an album attachment"
+                        )))
+                        .with_context(|| format!("Inspect album entry {relative:?}"));
+                    }
+                    companions.push((relative, identity));
                 }
             }
-            _ => return Err(Rejected(UNSAFE).into()),
+            _ => {
+                return Err(anyhow!(Rejected(
+                    UNSAFE,
+                    "Entry is a symlink or other non-regular file"
+                )))
+                .with_context(|| format!("Inspect album entry {relative:?}"));
+            }
         }
     };
-    ensure!(!audio.is_empty(), Rejected(UNSAFE));
+    ensure!(
+        !audio.is_empty(),
+        Rejected(UNSAFE, "Album directory contains no audio")
+    );
     let audio_stems: BTreeSet<_> = audio
         .iter()
         .map(|(file, _)| Path::new(file).with_extension(""))
         .collect();
     for (path, _) in &companions {
-        if extension(path) == "lrc" {
-            ensure!(
-                audio_stems.contains(&Path::new(path).with_extension("")),
-                Rejected(UNSAFE)
-            );
+        if extension(path) == "lrc" && !audio_stems.contains(&Path::new(path).with_extension("")) {
+            return Err(anyhow!(Rejected(
+                UNSAFE,
+                "Lyrics file has no corresponding audio"
+            )))
+            .with_context(|| format!("Inspect album attachment {path:?}"));
         }
     }
 
@@ -484,17 +625,25 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
 }
 
 pub fn inventory(root: &Path, album_root: &str) -> Result<Inspection> {
-    if !valid_path(album_root) {
-        return Ok(Inspection::Skipped(UNSAFE));
-    }
-    let inspect = || -> Result<Inventory> {
-        let root = MusicRoot::open(root)?;
+    Ok(match inventory_observed(root, album_root) {
+        Ok(inventory) => Inspection::Ready(inventory),
+        Err(error) => Inspection::Skipped(inventory_rejection(&error)),
+    })
+}
+
+pub(crate) fn inventory_observed(root: &Path, album_root: &str) -> Result<Inventory> {
+    let inspect = || {
+        ensure!(
+            valid_path(album_root),
+            Rejected(UNSAFE, "Album path is invalid")
+        );
+        let root = MusicRoot::open(root).context("Open music root")?;
         let directory = root.directory(album_root)?;
         let tree = read_tree(&root, album_root, &directory)?;
         let current = root.pinned(album_root, &directory.ancestors)?;
         ensure!(
             Stamp::read(&current)? == tree.snapshot.stamp,
-            Rejected(CHANGED)
+            Rejected(CHANGED, "Album directory changed during inventory")
         );
         Ok(Inventory {
             album_root: album_root.into(),
@@ -502,10 +651,7 @@ pub fn inventory(root: &Path, album_root: &str) -> Result<Inspection> {
             tree,
         })
     };
-    Ok(match inspect() {
-        Ok(inventory) => Inspection::Ready(inventory),
-        Err(error) => Inspection::Skipped(rejected(&error, UNSAFE)),
-    })
+    inspect().with_context(|| format!("Inventory album {album_root:?}"))
 }
 
 fn valid_path(path: &str) -> bool {
@@ -521,23 +667,56 @@ pub fn prepare(
     destination_anchor: &str,
     target_folder: &str,
 ) -> Result<Plan> {
+    Ok(prepare_observed(root, inventory, destination_anchor, target_folder)?.result)
+}
+
+pub(crate) fn prepare_observed(
+    root: &Path,
+    inventory: &Inventory,
+    destination_anchor: &str,
+    target_folder: &str,
+) -> Result<Report<Plan>> {
     let source = inventory.album_root();
+    let skipped = |reason, error: anyhow::Error| {
+        Report::with_error(
+            Plan::Skipped(reason),
+            FileErrorStage::Plan,
+            error.context(format!(
+                "Prepare archive from {source:?} to {target_folder:?}"
+            )),
+        )
+    };
     let Some((target_parent, target_name)) =
         split_path(target_folder).filter(|_| valid_path(target_folder))
     else {
-        return Ok(Plan::Skipped(INVALID));
+        return Ok(skipped(INVALID, anyhow!("Destination path is invalid")));
     };
     let snapshot = &inventory.tree.snapshot;
-    let root = MusicRoot::open(root)?;
+    let root = MusicRoot::open(root).with_context(|| {
+        format!("Open music root to prepare archive from {source:?} to {target_folder:?}")
+    })?;
     if !root.fits(target_folder, snapshot.longest_branch) {
-        return Ok(Plan::Skipped(INVALID));
+        return Ok(skipped(
+            INVALID,
+            anyhow!("Destination and its contents exceed the filesystem path limit"),
+        ));
     }
     let (source_parent, source_name) = split_path(source).expect("inventory has a valid path");
     let plan = || -> Result<Plan> {
         let source_dir = root.pinned(source_parent, &inventory.ancestors)?;
-        let album =
-            locate(&root, &source_dir, source_name, &snapshot.album)?.ok_or(Rejected(CHANGED))?;
-        ensure!(Stamp::read(&album)? == snapshot.stamp, Rejected(CHANGED));
+        let album = match locate(&root, &source_dir, source_name, &snapshot.album)? {
+            Located::Found(album) => album,
+            Located::Unavailable(error) => {
+                return Err(error.context(Rejected(
+                    CHANGED,
+                    "Source is no longer the inventoried album directory",
+                )));
+            }
+        };
+        ensure!(
+            Stamp::read(&album)? == snapshot.stamp,
+            Rejected(CHANGED, "Source directory changed after inventory")
+        );
 
         let mut anchor = destination_anchor.to_owned();
         let mut dest = root.directory(&anchor)?;
@@ -545,25 +724,39 @@ pub fn prepare(
         if source == target_folder {
             ensure!(
                 read_tree(&root, source, &album)?.snapshot == *snapshot,
-                Rejected(CHANGED)
+                Rejected(CHANGED, "Album contents changed after inventory")
             );
             return Ok(Plan::Unchanged);
         }
         ensure!(
             !dest.ancestors.contains(&album.id())
                 && !target_folder.starts_with(&format!("{source}/")),
-            Rejected(CONFLICT)
+            Rejected(CONFLICT, "The destination is inside the source album")
         );
         for part in parts {
-            let Some(entry) = stat(&dest, part)? else {
+            let path = relative_path(&anchor, part);
+            let Some(entry) = stat(&dest, part)
+                .with_context(|| format!("Inspect destination parent {path:?}"))?
+            else {
                 break;
             };
-            root.volume.descend(&mut dest, part, &entry)?;
-            ensure!(!dest.ancestors.contains(&album.id()), Rejected(CONFLICT));
-            anchor = relative_path(&anchor, part);
+            root.volume
+                .descend(&mut dest, part, &entry)
+                .with_context(|| format!("Open destination parent {path:?}"))?;
+            ensure!(
+                !dest.ancestors.contains(&album.id()),
+                Rejected(
+                    CONFLICT,
+                    "The destination parent is inside the source album"
+                )
+            );
+            anchor = path;
         }
         if anchor == target_parent {
-            ensure!(stat(&dest, target_name)?.is_none(), Rejected(OCCUPIED));
+            ensure!(
+                stat(&dest, target_name)?.is_none(),
+                Rejected(OCCUPIED, "Destination already exists")
+            );
         }
         Ok(Plan::Ready(Intent {
             source: source.into(),
@@ -575,9 +768,14 @@ pub fn prepare(
         }))
     };
     Ok(match plan() {
-        Ok(plan) => plan,
-        Err(error) => Plan::Skipped(rejected(&error, UNSAFE)),
+        Ok(plan) => Report::clean(plan),
+        Err(error) => skipped(rejected(&error, UNSAFE), error),
     })
+}
+
+enum Located {
+    Found(PinnedDirectory),
+    Unavailable(anyhow::Error),
 }
 
 /// Finds the planned album by identity. A foreign occupant is left untouched and never scanned.
@@ -586,25 +784,33 @@ fn locate(
     parent: &PinnedDirectory,
     name: &str,
     expected: &AlbumIdentity,
-) -> Result<Option<PinnedDirectory>> {
+) -> Result<Located> {
     let Some(entry) = stat(parent, name)? else {
-        return Ok(None);
+        return Ok(Located::Unavailable(Errno::NOENT.into()));
     };
     let stamp = Stamp::of(&entry);
     if FileType::from_raw_mode(entry.st_mode) != FileType::Directory
         || stamp.device != expected.directory.device
         || stamp.inode != expected.directory.inode
     {
-        return Ok(None);
+        return Ok(Located::Unavailable(anyhow!(
+            "Entry is not the planned album directory"
+        )));
     }
     let mut album = parent.duplicate()?;
     if let Err(error) = root.volume.descend(&mut album, name, &entry) {
         if denied_path(&error) || error.is::<Rejected>() {
-            return Ok(None);
+            return Ok(Located::Unavailable(error));
         }
         return Err(error);
     }
-    Ok((AlbumIdentity::read(&album)? == *expected).then_some(album))
+    Ok(if AlbumIdentity::read(&album)? == *expected {
+        Located::Found(album)
+    } else {
+        Located::Unavailable(anyhow!(
+            "Directory identity differs from the archive checkpoint"
+        ))
+    })
 }
 
 fn destination_parent(
@@ -617,46 +823,60 @@ fn destination_parent(
     let mut path = intent.destination_anchor.clone();
     let mut directory = root.pinned(&path, &intent.destination_ancestors)?;
     for name in suffix(&intent.destination_anchor, parent)? {
+        let child = relative_path(&path, name);
         ensure!(
             !directory
                 .ancestors
                 .contains(&intent.snapshot.album.directory),
-            Rejected(CONFLICT)
+            Rejected(CONFLICT, "Destination parent is inside the source album")
         );
-        let entry = match stat(&directory, name)? {
+        let entry = match stat(&directory, name)
+            .with_context(|| format!("Inspect destination parent {child:?}"))?
+        {
             Some(entry) => entry,
             None if locked_source.is_some() => {
                 root.pinned(&path, &directory.ancestors)?;
                 if locked_source != Some(directory.id()) {
-                    activity::lock_move_directory(&directory)?;
+                    activity::lock_move_directory(&directory)
+                        .with_context(|| format!("Lock destination directory {path:?}"))?;
                 }
                 let before = evidence.as_ref().and_then(|_| fs::fstat(&directory).ok());
                 let created = match fs::mkdirat(&directory, name, Mode::from_raw_mode(0o777)) {
                     Ok(()) => true,
                     Err(Errno::EXIST) => false,
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("Create destination directory {child:?}"));
+                    }
                 };
-                let entry = stat(&directory, name)?.ok_or(Errno::NOENT)?;
+                let entry = stat(&directory, name)
+                    .and_then(|entry| entry.ok_or_else(|| Errno::NOENT.into()))
+                    .with_context(|| format!("Inspect created destination directory {child:?}"))?;
                 if created
                     && let Some(evidence) = &mut evidence
                     && let Some(before) = before
                 {
-                    evidence.created_directory(relative_path(&path, name), &path, &before, &entry);
+                    evidence.created_directory(child.clone(), &path, &before, &entry);
                 }
                 entry
             }
-            None => return Err(Errno::NOENT.into()),
+            None => {
+                return Err(Errno::NOENT)
+                    .with_context(|| format!("Open destination directory {child:?}"));
+            }
         };
         // Includes a mkdir left behind by an interrupted attempt.
-        fs::fsync(&directory)?;
-        root.volume.descend(&mut directory, name, &entry)?;
-        path = relative_path(&path, name);
+        fs::fsync(&directory).with_context(|| format!("Sync destination directory {path:?}"))?;
+        root.volume
+            .descend(&mut directory, name, &entry)
+            .with_context(|| format!("Open destination directory {child:?}"))?;
+        path = child;
     }
     ensure!(
         !directory
             .ancestors
             .contains(&intent.snapshot.album.directory),
-        Rejected(CONFLICT)
+        Rejected(CONFLICT, "Destination parent is inside the source album")
     );
     Ok(directory)
 }
@@ -679,21 +899,26 @@ impl<'a> Location<'a> {
         }
     }
 
-    fn album(
-        &self,
-        root: &MusicRoot<'_>,
-        expected: &AlbumIdentity,
-    ) -> Result<Option<PinnedDirectory>> {
+    fn album(&self, root: &MusicRoot<'_>, expected: &AlbumIdentity) -> Result<Located> {
         let directory = match root.pinned(self.parent, &self.directory.ancestors) {
             Ok(directory) => directory,
-            Err(error) if path_conflict(&error) => return Ok(None),
+            Err(error) if path_conflict(&error) => return Ok(Located::Unavailable(error)),
             Err(error) => return Err(error),
         };
         locate(root, &directory, self.name, expected)
     }
 
-    fn matches(&self, root: &MusicRoot<'_>, album: &PinnedDirectory, snapshot: &Snapshot) -> bool {
-        read_tree(root, self.path, album).is_ok_and(|tree| *tree.snapshot == *snapshot)
+    fn verify(
+        &self,
+        root: &MusicRoot<'_>,
+        album: &PinnedDirectory,
+        snapshot: &Snapshot,
+    ) -> Result<()> {
+        ensure!(
+            *read_tree(root, self.path, album)?.snapshot == *snapshot,
+            "Album contents changed after preparation"
+        );
+        Ok(())
     }
 }
 
@@ -701,63 +926,64 @@ fn path_conflict(error: &anyhow::Error) -> bool {
     denied_path(error) || error.is::<Rejected>()
 }
 
-fn at_source(
-    root: &MusicRoot<'_>,
-    source: Option<&Location<'_>>,
-    identity: &AlbumIdentity,
-    reason: &'static str,
-) -> Result<Outcome> {
-    if let Some(source) = source
-        && source.album(root, identity)?.is_some()
-    {
-        return Ok(Outcome::AtSource(reason));
-    }
-    Ok(Outcome::Conflict)
-}
-
 fn published(
     root: &MusicRoot<'_>,
     intent: &Intent,
     source: Option<&Location<'_>>,
     target: &Location<'_>,
-) -> Result<Outcome> {
+) -> Result<Report<Outcome>> {
     let identity = &intent.snapshot.album;
-    let Some(album) = target.album(root, identity)? else {
-        return Ok(Outcome::Conflict);
+    let conflict = |error| Report::with_error(Outcome::Conflict, FileErrorStage::Verify, error);
+    let album = match target.album(root, identity)? {
+        Located::Found(album) => album,
+        Located::Unavailable(error) => return Ok(conflict(error)),
     };
     // A case or normalization alias can resolve both names to one directory.
     if let Some(source) = source
-        && source.album(root, identity)?.is_some()
+        && matches!(source.album(root, identity)?, Located::Found(_))
     {
-        return Ok(Outcome::Conflict);
+        return Ok(conflict(anyhow!(
+            "The same album directory is visible at both archive paths"
+        )));
     }
-    fs::fsync(&target.directory)?;
+    fs::fsync(&target.directory)
+        .with_context(|| format!("Sync archive destination parent {:?}", target.parent))?;
     if let Some(source) = source
         && source.directory.id() != target.directory.id()
     {
-        fs::fsync(&source.directory)?;
+        fs::fsync(&source.directory)
+            .with_context(|| format!("Sync archive source parent {:?}", source.parent))?;
     }
     let observed = read_tree(root, target.path, &album);
-    let Some(current) = target.album(root, identity)? else {
-        return Ok(Outcome::Conflict);
+    let current = match target.album(root, identity)? {
+        Located::Found(album) => album,
+        Located::Unavailable(error) => return Ok(conflict(error)),
     };
-    let current_stamp = Stamp::read(&current)?;
-    let complete = observed.is_ok_and(|observed| {
-        intent.snapshot.matches_after_move(&observed.snapshot)
-            && observed.snapshot.stamp == current_stamp
+    let current_stamp = Stamp::read(&current)
+        .with_context(|| format!("Inspect published album {:?}", target.path))?;
+    let verified = observed.and_then(|observed| {
+        ensure!(
+            intent.snapshot.matches_after_move(&observed.snapshot),
+            "Published album contents differ from the archive checkpoint"
+        );
+        ensure!(
+            observed.snapshot.stamp == current_stamp,
+            "Published album directory changed during verification"
+        );
+        Ok(())
     });
-    if complete {
-        Ok(Outcome::Moved)
-    } else if identity.birth.is_some() {
-        Ok(Outcome::AtTarget(CHANGED))
-    } else {
+    Ok(match verified {
+        Ok(()) => Report::clean(Outcome::Moved),
+        Err(error) if identity.birth.is_some() => {
+            Report::with_error(Outcome::AtTarget(CHANGED), FileErrorStage::Verify, error)
+        }
         // A recycled inode with altered contents cannot prove publication without birth time.
-        Ok(Outcome::Conflict)
-    }
+        Err(error) => conflict(error),
+    })
 }
 
 pub fn apply(root: &Path, intent: &Intent) -> Result<Outcome> {
-    apply_observed(root, intent, false, None)
+    Ok(apply_observed(root, intent, false, None)?.result)
 }
 
 pub(crate) fn apply_observed(
@@ -765,7 +991,7 @@ pub(crate) fn apply_observed(
     intent: &Intent,
     published_only: bool,
     evidence: Option<&mut activity::WriteEvidence>,
-) -> Result<Outcome> {
+) -> Result<Report<Outcome>> {
     ensure!(
         valid_path(&intent.source)
             && valid_path(&intent.target)
@@ -773,58 +999,99 @@ pub(crate) fn apply_observed(
             && !intent.target.starts_with(&format!("{}/", intent.source)),
         "invalid album archive intent"
     );
-    let root = MusicRoot::open(root)?;
+    let root = MusicRoot::open(root).context("Open music root for archive move")?;
     let (source_parent, _) = split_path(&intent.source).expect("validated source");
     let (target_parent, _) = split_path(&intent.target).expect("validated target");
     let _parts = suffix(&intent.destination_anchor, target_parent)?;
+    let mut source_error = None;
     let source = match root.pinned(source_parent, &intent.source_ancestors) {
         Ok(dir) => Some(Location::new(&intent.source, dir)),
-        Err(error) if path_conflict(&error) => None,
-        Err(error) => return Err(error),
+        Err(error) if path_conflict(&error) => {
+            source_error =
+                Some(error.context(format!("Open archive source parent {source_parent:?}")));
+            None
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Open archive source parent {source_parent:?}"))
+                .context(Verify::default());
+        }
     };
     let identity = &intent.snapshot.album;
-    let original = |reason| at_source(&root, source.as_ref(), identity, reason);
+    let conflict = |error| Report::with_error(Outcome::Conflict, FileErrorStage::Verify, error);
+    let source_album = || match &source {
+        Some(source) => source
+            .album(&root, identity)
+            .with_context(|| format!("Locate original album {:?}", intent.source))
+            .context(Verify::default()),
+        None => Ok(Located::Unavailable(anyhow!(
+            "Could not open source parent {source_parent:?}: {:#}",
+            source_error.as_ref().expect("missing source has a cause"),
+        ))),
+    };
+    let original = |reason, stage, error: anyhow::Error, retain_unexpected: bool| {
+        let located =
+            source_album().with_context(|| format!("After archive operation failed: {error:#}"))?;
+        match located {
+            Located::Found(_) => Ok(Report::with_error(Outcome::AtSource(reason), stage, error)),
+            Located::Unavailable(location_error) if retain_unexpected => {
+                Err(error.context(Verify(Some(location_error))))
+            }
+            Located::Unavailable(location_error) => Ok(Report::with_error(
+                Outcome::Conflict,
+                stage,
+                error.context(format!(
+                    "Could not verify the album at the source: {location_error:#}"
+                )),
+            )),
+        }
+    };
     let before_move_error = |error: anyhow::Error| {
         if error.is::<activity::MoveBusy>() {
             return Err(error);
         }
-        let observed = original(rejected(&error, CONFLICT))?;
-        if observed != Outcome::Conflict || path_conflict(&error) {
-            Ok(observed)
-        } else {
-            Err(error)
-        }
+        let retain_unexpected = !path_conflict(&error);
+        original(
+            rejected(&error, CONFLICT),
+            FileErrorStage::Move,
+            error,
+            retain_unexpected,
+        )
     };
     if !root.fits(&intent.target, intent.snapshot.longest_branch) {
-        return original(INVALID);
+        return original(
+            INVALID,
+            FileErrorStage::Move,
+            anyhow!("Destination and its contents exceed the filesystem path limit"),
+            false,
+        );
     }
 
     let mut locked_album = None;
     let destination = match destination_parent(&root, intent, target_parent, None, None) {
         Err(error) if published_only && error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
-            if source
-                .as_ref()
-                .map(|source| source.album(&root, identity))
-                .transpose()?
-                .flatten()
-                .is_some()
-            {
-                return Err(super::UnpublishedMove.into());
-            }
-            return Ok(Outcome::Conflict);
+            return match source_album()? {
+                Located::Found(_) => Err(super::UnpublishedMove.into()),
+                Located::Unavailable(source_error) => Ok(conflict(error.context(format!(
+                    "Could not verify the source album: {source_error:#}"
+                )))),
+            };
         }
         Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
-            let Some(source) = &source else {
-                return Ok(Outcome::Conflict);
+            let album = match source_album()? {
+                Located::Found(album) => album,
+                Located::Unavailable(error) => return Ok(conflict(error)),
             };
-            let Some(album) = source.album(&root, identity)? else {
-                return Ok(Outcome::Conflict);
-            };
-            if !source.matches(&root, &album, &intent.snapshot) {
-                return original(CHANGED);
+            let source = source
+                .as_ref()
+                .expect("located original has a source parent");
+            if let Err(error) = source.verify(&root, &album, &intent.snapshot) {
+                return original(CHANGED, FileErrorStage::Verify, error, false);
             }
-            for directory in [&source.directory, &album] {
-                if let Err(error) = activity::lock_move_directory(directory) {
+            for (directory, path) in [(&source.directory, source.parent), (&album, source.path)] {
+                if let Err(error) = activity::lock_move_directory(directory)
+                    .with_context(|| format!("Lock archive source directory {path:?}"))
+                {
                     return before_move_error(error);
                 }
             }
@@ -845,58 +1112,97 @@ pub(crate) fn apply_observed(
     };
     let other = source
         .as_ref()
-        .map(|source| &source.directory)
-        .filter(|dir| dir.id() != target.directory.id());
+        .filter(|source| source.directory.id() != target.directory.id())
+        .map(|source| (&source.directory, source.parent));
+    let target_parent = (&target.directory, target.parent);
     let (first, second) = match other {
-        Some(dir) if dir.id() < target.directory.id() => (dir, Some(&target.directory)),
-        _ => (&target.directory, other),
+        Some(pair) if pair.0.id() < target.directory.id() => (pair, Some(target_parent)),
+        _ => (target_parent, other),
     };
-    for directory in std::iter::once(first).chain(second) {
+    for (directory, path) in std::iter::once(first).chain(second) {
         let already_locked = locked_album.is_some()
             && source
                 .as_ref()
                 .is_some_and(|source| source.directory.id() == directory.id());
-        if !already_locked && let Err(error) = activity::lock_move_directory(directory) {
+        if !already_locked
+            && let Err(error) = activity::lock_move_directory(directory)
+                .with_context(|| format!("Lock archive parent {path:?}"))
+        {
             return before_move_error(error);
         }
     }
 
-    match target.album(&root, identity) {
-        Ok(Some(_)) => return published(&root, intent, source.as_ref(), &target),
-        Ok(None) => (),
-        Err(error) => return before_move_error(error),
-    }
-    let Some(source) = &source else {
-        return Ok(Outcome::Conflict);
+    let verify_published =
+        || published(&root, intent, source.as_ref(), &target).context(Verify::default());
+    let target_unavailable = match target.album(&root, identity) {
+        Ok(Located::Found(_)) => return verify_published(),
+        Ok(Located::Unavailable(error)) => error,
+        Err(error) => return before_move_error(error.context("Inspect possible published album")),
     };
-    let Some(album) = source.album(&root, identity)? else {
-        return Ok(Outcome::Conflict);
+    let album = match source_album()? {
+        Located::Found(album) => album,
+        Located::Unavailable(error) => {
+            return Ok(conflict(error.context(format!(
+                "Could not verify the album at the destination: {target_unavailable:#}"
+            ))));
+        }
     };
+    let source = source
+        .as_ref()
+        .expect("located original has a source parent");
     if published_only {
         return Err(super::UnpublishedMove.into());
     }
     if locked_album.is_none()
         && let Err(error) = activity::lock_move_directory(&album)
+            .with_context(|| format!("Lock original album {:?}", source.path))
     {
         return before_move_error(error);
     }
-    match stat(&target.directory, target.name) {
-        Ok(Some(_)) => return original(OCCUPIED),
+    match stat(&target.directory, target.name).with_context(|| {
+        format!(
+            "Check whether archive destination {:?} is occupied",
+            target.path
+        )
+    }) {
+        Ok(Some(_)) => {
+            return original(
+                OCCUPIED,
+                FileErrorStage::Move,
+                anyhow!("Archive destination already exists"),
+                false,
+            );
+        }
         Ok(None) => (),
         Err(error) => return before_move_error(error),
     }
-    if !source.matches(&root, &album, &intent.snapshot) {
-        return original(CHANGED);
+    if let Err(error) = source.verify(&root, &album, &intent.snapshot) {
+        return original(CHANGED, FileErrorStage::Verify, error, false);
     }
 
     if let Err(error) = root.pinned(target.parent, &target.directory.ancestors) {
-        return original(rejected(&error, CONFLICT));
+        let reason = rejected(&error, CONFLICT);
+        return original(
+            reason,
+            FileErrorStage::Verify,
+            error.context(format!(
+                "Recheck archive destination parent {:?}",
+                target.parent
+            )),
+            false,
+        );
     }
-    let Some(album) = source.album(&root, identity)? else {
-        return Ok(Outcome::Conflict);
+    let album = match source_album()? {
+        Located::Found(album) => album,
+        Located::Unavailable(error) => return Ok(conflict(error)),
     };
-    if Stamp::read(&album)? != intent.snapshot.stamp {
-        return original(CHANGED);
+    if Stamp::read(&album).context(Verify::default())? != intent.snapshot.stamp {
+        return original(
+            CHANGED,
+            FileErrorStage::Verify,
+            anyhow!("Source directory changed after preparation"),
+            false,
+        );
     }
     match fs::renameat_with(
         &source.directory,
@@ -905,18 +1211,25 @@ pub(crate) fn apply_observed(
         target.name,
         RenameFlags::NOREPLACE,
     ) {
-        Ok(()) => published(&root, intent, Some(source), &target),
-        Err(Errno::EXIST | Errno::NOTEMPTY) => original(OCCUPIED),
-        Err(Errno::XDEV | Errno::BUSY) => original(CROSS_DEVICE),
-        Err(error)
-            if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
-        {
-            original(UNSUPPORTED)
+        Ok(()) => verify_published(),
+        Err(errno) => {
+            let error =
+                anyhow::Error::new(errno).context("Rename album directory without replacement");
+            let reason = match errno {
+                Errno::EXIST | Errno::NOTEMPTY => OCCUPIED,
+                Errno::XDEV | Errno::BUSY => CROSS_DEVICE,
+                Errno::NOSYS | Errno::INVAL | Errno::NOTSUP => UNSUPPORTED,
+                Errno::ACCESS
+                | Errno::PERM
+                | Errno::ROFS
+                | Errno::NOENT
+                | Errno::NOTDIR
+                | Errno::LOOP => CONFLICT,
+                _ if errno == Errno::OPNOTSUPP => UNSUPPORTED,
+                _ => return Err(error),
+            };
+            original(reason, FileErrorStage::Move, error, false)
         }
-        Err(
-            Errno::ACCESS | Errno::PERM | Errno::ROFS | Errno::NOENT | Errno::NOTDIR | Errno::LOOP,
-        ) => original(CONFLICT),
-        Err(error) => Err(error.into()),
     }
 }
 

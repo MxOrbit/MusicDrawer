@@ -3179,6 +3179,17 @@
             },
             "description": "Original paths of audio copies confirmed removed by this action."
           },
+          "diagnostic": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileError",
+                "description": "The latest observed problem with permanent deletion, when available."
+              }
+            ]
+          },
           "files": {
             "type": "array",
             "items": {
@@ -3399,8 +3410,16 @@
       "FileErrorStage": {
         "type": "string",
         "enum": [
+          "discover",
           "read",
-          "write"
+          "plan",
+          "move",
+          "link",
+          "write",
+          "verify",
+          "fingerprint",
+          "delete",
+          "run"
         ]
       },
       "FileRecord": {
@@ -3659,6 +3678,17 @@
           "failed": {
             "type": "integer",
             "format": "int64"
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileError",
+                "description": "Cause of a failed run, or the latest run-level error while it retries."
+              }
+            ]
           },
           "group_albums": {
             "oneOf": [
@@ -5293,7 +5323,8 @@
         "enum": [
           "waiting_for_tags",
           "write_grace",
-          "waiting_for_task"
+          "waiting_for_task",
+          "reconciling"
         ]
       },
       "WorkWaiting": {
@@ -5328,6 +5359,16 @@
           "missing_fields"
         ],
         "properties": {
+          "diagnostic": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileError"
+              }
+            ]
+          },
           "missing_fields": {
             "type": "array",
             "items": {

@@ -9,10 +9,10 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 use crate::{
     application::{Application, diagnostics::error_message, relocation::verified_read, root_key},
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileError, FileErrorStage},
         duplicates::matching::{self, Candidate},
         inventory::Publish,
-        jobs::{ItemStatus, Job, JobItem, JobStatus, TagSelection},
+        jobs::{ItemStatus, Job, JobItem, TagSelection},
     },
     infrastructure::{
         audio::duplicates as audio,
@@ -29,11 +29,13 @@ struct Scanned {
     metadata_read: bool,
     candidate: Candidate,
     evidence: Evidence,
+    diagnostics: Vec<(FileErrorStage, anyhow::Error)>,
 }
 
 fn inspect(root: &Path, path: &str, weak: bool) -> Result<Scanned> {
     let read = audio::inspect(root, path, weak)?;
-    let evidence = duplicate_delete::capture(root, path, &read.identity, &read.bytes)?
+    let evidence = duplicate_delete::capture(root, path, &read.identity, &read.bytes)
+        .context("collect duplicate deletion evidence")?
         .context("audio changed while collecting deletion evidence")?;
     Ok(Scanned {
         identity: read.identity,
@@ -46,27 +48,48 @@ fn inspect(root: &Path, path: &str, weak: bool) -> Result<Scanned> {
             modified_nanos: read.modified_nanos,
         },
         evidence,
+        diagnostics: read.diagnostics,
     })
 }
 
 impl Application {
     pub(in crate::application) async fn find_duplicates(&self, job: &Job) -> Result<()> {
         let weak = job.duplicates.as_ref().is_some_and(|o| o.include_weak);
-        if weak && !spawn_blocking(audio::weak_available).await? {
+        if weak && let Err(error) = spawn_blocking(audio::check_weak_availability).await? {
             return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("fingerprint_unavailable"))
+                .fail_duplicate_scan(
+                    job,
+                    "fingerprint_unavailable",
+                    FileErrorStage::Fingerprint,
+                    error,
+                )
                 .await;
         }
         // Comparison groups become visible together on commit. The queue does
         // not resume an interrupted comparison pass.
         self.store.reset_duplicate_scan(&job.id).await?;
+        let key = match root_key(&self.root) {
+            Ok(key) => key,
+            Err(error) => {
+                return self
+                    .fail_duplicate_scan(
+                        job,
+                        "directory_unavailable",
+                        FileErrorStage::Discover,
+                        error.context("inspect music root"),
+                    )
+                    .await;
+            }
+        };
         let (claimed, feed) = if job.origin.is_some() {
             if let Err(error) = self.capture_source_versions(job).await? {
-                tracing::warn!(job=%job.id,%error,"duplicate scan scope unavailable");
                 return self
-                    .store
-                    .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                    .fail_duplicate_scan(
+                        job,
+                        "directory_unavailable",
+                        FileErrorStage::Discover,
+                        error,
+                    )
                     .await;
             }
             let (tx, rx) = mpsc::channel(16);
@@ -122,12 +145,11 @@ impl Application {
         let mut candidates = Vec::new();
         let mut inodes = HashSet::new();
         let mut evidence = HashMap::new();
-        let key = root_key(&self.root)?;
         while let Some(entry) = rx.recv().await {
             super::super::queue::check_cancelled()?;
-            let (original, discovered) = match entry {
-                Ok(path) => (path, true),
-                Err(path) => (path, false),
+            let (original, walk_error) = match entry {
+                Ok(path) => (path, None),
+                Err(error) => (error.path, Some(error.detail)),
             };
             if !self.source_path_owned(job, &original).await? {
                 continue;
@@ -135,10 +157,13 @@ impl Application {
             let track = self.telemetry.track(&job.id, &original);
             track.start().await?;
             let explicit = job.selection.is_some();
-            let resolved = if explicit && discovered {
-                self.resolve_job_path(job, &original).await?
+            let (resolved, selection_error) = if explicit && walk_error.is_none() {
+                match self.resolve_job_path(job, &original).await? {
+                    Ok(input) => (Some(input), None),
+                    Err(error) => (None, Some((error.stage, error.message))),
+                }
             } else {
-                None
+                (None, None)
             };
             let path = resolved
                 .as_ref()
@@ -148,10 +173,10 @@ impl Application {
                 .wait_reserve(&job.id, &original, &[&original, &path])
                 .await?;
             let before = self.store.inventory_path(&key, &path).await?;
-            let mut result = if !discovered {
-                Err(("discovery_failed", None))
+            let mut result = if let Some(detail) = walk_error {
+                Err(("discovery_failed", Some((FileErrorStage::Discover, detail))))
             } else if explicit && resolved.is_none() {
-                Err(("source_file_changed", None))
+                Err(("source_file_changed", selection_error))
             } else {
                 let root = self.root.clone();
                 let name = path.clone();
@@ -160,7 +185,8 @@ impl Application {
                         crate::application::telemetry::Stage::Read,
                         spawn_blocking(move || {
                             let read = || -> Result<_> {
-                                let actual = filesystem::observe_identity(&root, &name)?;
+                                let actual = filesystem::observe_identity(&root, &name)
+                                    .context("verify candidate identity before duplicate scan")?;
                                 if resolved
                                     .as_ref()
                                     .is_some_and(|input| input.identity != actual.identity)
@@ -180,7 +206,12 @@ impl Application {
                                 if filesystem::is_symlink_entry(&root, &name) {
                                     Err(("duplicate_link_skipped", None))
                                 } else {
-                                    Err(("read_failed", Some(error_message(&error))))
+                                    let error = error
+                                        .context(format!("inspect duplicate candidate {name:?}"));
+                                    Err((
+                                        "read_failed",
+                                        Some((FileErrorStage::Read, error_message(&error))),
+                                    ))
                                 }
                             })
                         }),
@@ -222,13 +253,25 @@ impl Application {
                     item.actual_path.clear();
                     item
                 }
-                Ok((scanned, _)) => {
-                    let reason = (weak && !scanned.candidate.supports_weak_matching())
-                        .then(|| "fingerprint_unavailable_for_file".to_owned());
+                Ok((mut scanned, _)) => {
+                    let weak_diagnostic = if weak {
+                        scanned.candidate.weak_diagnostic()
+                    } else {
+                        None
+                    };
+                    if let Some(detail) = weak_diagnostic
+                        && scanned.candidate.fingerprint.is_some()
+                    {
+                        scanned
+                            .diagnostics
+                            .push((FileErrorStage::Fingerprint, anyhow::anyhow!(detail)));
+                    }
+                    let reason =
+                        weak_diagnostic.map(|_| "fingerprint_unavailable_for_file".to_owned());
                     let media = scanned.candidate.file.media.clone();
                     evidence.insert(path.clone(), scanned.evidence);
                     candidates.push(scanned.candidate);
-                    JobItem {
+                    let mut item = JobItem {
                         path: path.clone(),
                         actual_path: path,
                         status: ItemStatus::Unchanged,
@@ -238,11 +281,19 @@ impl Application {
                         links: vec![],
                         media: Some(media),
                         details: None,
+                    };
+                    for (stage, error) in scanned.diagnostics {
+                        let error =
+                            error.context(format!("inspect duplicate candidate {:?}", item.path));
+                        let detail = error_message(&error);
+                        tracing::warn!(job = %job.id, path = %item.path, ?stage, %detail, "duplicate scan evidence unavailable");
+                        item = item.with_file_error(stage, detail);
                     }
+                    item
                 }
                 Err((reason, detail)) => {
-                    if let Some(detail) = &detail {
-                        tracing::warn!(job = %job.id, %path, %detail, "could not read duplicate candidate");
+                    if let Some((stage, detail)) = &detail {
+                        tracing::warn!(job = %job.id, %path, ?stage, %detail, "could not inspect duplicate candidate");
                     }
                     let mut failed = JobItem::failed(path, reason);
                     if matches!(reason, "duplicate_link_skipped" | "source_file_changed") {
@@ -250,7 +301,7 @@ impl Application {
                         failed.actual_path.clear();
                     }
                     match detail {
-                        Some(detail) => failed.with_file_error(FileErrorStage::Read, detail),
+                        Some((stage, detail)) => failed.with_file_error(stage, detail),
                         None => failed,
                     }
                 }
@@ -268,10 +319,13 @@ impl Application {
             feed.await.context("joining duplicate claims")??;
         }
         if let Err(error) = worker.await.context("joining duplicate scan")? {
-            tracing::warn!(job=%job.id,%error,"duplicate scan scope unavailable");
             return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
+                .fail_duplicate_scan(
+                    job,
+                    "directory_unavailable",
+                    FileErrorStage::Discover,
+                    error,
+                )
                 .await;
         }
         let groups = spawn_blocking(move || -> Result<Vec<_>> {
@@ -293,5 +347,28 @@ impl Application {
         })
         .await??;
         self.store.publish_duplicate_groups(&job.id, &groups).await
+    }
+
+    async fn fail_duplicate_scan(
+        &self,
+        job: &Job,
+        reason: &str,
+        stage: FileErrorStage,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        let operation = match stage {
+            FileErrorStage::Fingerprint => "check fpcalc for duplicate scan",
+            _ => "enumerate duplicate scan scope",
+        };
+        let scope = if job.directory.is_empty() {
+            "."
+        } else {
+            &job.directory
+        };
+        let message = error_message(&error.context(format!("{operation} in {scope:?}")));
+        tracing::warn!(job=%job.id, directory=%job.directory, ?stage, %message, "duplicate scan failed");
+        self.store
+            .fail_job(&job.id, reason, &FileError { stage, message })
+            .await
     }
 }

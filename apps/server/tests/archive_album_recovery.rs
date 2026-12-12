@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,12 +20,19 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         sources::{JobOrigin, Source, Trigger},
+        stats::{JobStatistics, WorkWaitReason},
     },
     http::router,
-    infrastructure::{filesystem::identity, monitor, providers::Providers, storage::Store},
+    infrastructure::{
+        filesystem::{identity, links},
+        monitor,
+        providers::Providers,
+        storage::Store,
+    },
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -181,6 +188,31 @@ async fn job_items(app: &Router, id: &str) -> Result<Vec<FileResult>> {
     Ok(rows.into_iter().map(|row| row.result).collect())
 }
 
+async fn job_item_details(app: &Router, id: &str, path: &str) -> Result<(String, JobFileDetails)> {
+    let url = format!("/api/jobs/{id}/items");
+    let rows: Vec<JobFile> = request(
+        app,
+        "GET",
+        &format!("{url}?include_unchanged=true"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    let row = rows
+        .iter()
+        .find(|row| row.result.path == path)
+        .context("archive result row")?;
+    let details = request(
+        app,
+        "GET",
+        &format!("{url}/{}/details", row.id),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    Ok((row.id.clone(), details))
+}
+
 async fn completed(app: &Router, id: &str) -> Result<(Job, Vec<FileResult>)> {
     let path = format!("/api/jobs/{id}");
     let job: Job = wait_for("completed job", async || {
@@ -227,6 +259,155 @@ fn assert_updated(job: &Job, items: &[FileResult], expected: &[(&str, &str)]) {
         assert_eq!(item.status, ItemStatus::Updated);
         assert_eq!(item.reason, None);
     }
+}
+
+#[tokio::test]
+async fn active_archive_retries_the_published_alias_checkpoint_until_receipt_is_saved() -> Result<()>
+{
+    let library = Library::new()?;
+    write_track(&library.root.join("Inbox/input.wav"), "One", 1)?;
+    let store = Store::connect(&library.url).await?;
+    let app = library.start(&store)?;
+    let grouped = submit(
+        &app,
+        json!({
+            "kind":"group_albums", "directory":"Inbox",
+            "group_albums":{"destination":"Grouped", "link_other_releases":true, "additional_directory":"Extras"}
+        }),
+    ).await?;
+    let (grouped, items) = completed(&app, &grouped.id).await?;
+    assert_eq!((grouped.updated, grouped.failed), (1, 0), "{items:?}");
+    let [item] = items.as_slice() else {
+        anyhow::bail!("expected one grouped track: {items:?}");
+    };
+    let [alias] = item.links.as_slice() else {
+        anyhow::bail!("expected one managed alias: {item:?}");
+    };
+    let old_track = &item.actual_path;
+    let (album, filename) = old_track
+        .rsplit_once('/')
+        .context("grouped album directory")?;
+    let target = format!("{ARCHIVED}/{filename}");
+    let alias_path = library.root.join(alias);
+    let target_path = library.root.join(&target);
+    let key = store.root_key(&grouped.id).await?.context("root scope")?;
+    let prior = store
+        .managed_link(&key, alias)
+        .await?
+        .context("initial alias receipt")?;
+    assert_eq!(prior.target_path, *old_track);
+
+    library
+        .sql(
+            "CREATE TRIGGER block_active_archive_receipt BEFORE UPDATE ON managed_links
+         WHEN NEW.target_path LIKE 'Inbox/Archived/%'
+         BEGIN SELECT RAISE(ABORT, 'block active archive receipt'); END;",
+        )
+        .await?;
+    let queued = submit(
+        &app,
+        json!({"kind":"archive_albums", "directory":"Grouped", "archive_albums":archive_options()}),
+    )
+    .await?;
+    let stats_path = format!("/api/jobs/{}/stats", queued.id);
+    let (deadline, diagnostic) = wait_for("active album reconciliation", async || {
+        let stats: JobStatistics =
+            request(&app, "GET", &stats_path, Value::Null, StatusCode::OK).await?;
+        let Some(wait) = stats
+            .work_waiting
+            .iter()
+            .find(|wait| wait.reason == WorkWaitReason::Reconciling)
+        else {
+            return Ok(None);
+        };
+        assert_eq!(wait.count, 1);
+        let [path] = wait.paths.as_slice() else {
+            anyhow::bail!("expected exactly one waiting album: {wait:?}");
+        };
+        assert_eq!(path.path, album);
+        let diagnostic = path
+            .diagnostic
+            .clone()
+            .context("missing reconciliation diagnostic for archive")?;
+        Ok(store
+            .earliest_deferred(&queued.id)
+            .await?
+            .map(|due| (due, diagnostic)))
+    })
+    .await?;
+    assert_eq!(diagnostic.stage, FileErrorStage::Link);
+    assert!(diagnostic.message.contains(alias), "{diagnostic:?}");
+    assert!(diagnostic.message.contains(&target), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains("block active archive receipt"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(alias_path.canonicalize()?, target_path);
+    let alias_inode = fs::symlink_metadata(&alias_path)?.ino();
+    let checkpoint = store
+        .file_intent(&queued.id, old_track)
+        .await?
+        .context("saved member link checkpoint")?;
+    let payload: Value = serde_json::from_str(&checkpoint)?;
+    let intent: links::Intent = serde_json::from_value(payload["album_links"]["current"].clone())?;
+    assert!(intent.may_have_published());
+
+    // Observe a second scheduled attempt while the receipt remains blocked.
+    wait_for(
+        "retry of the blocked receipt while the task is active",
+        async || {
+            let job = store
+                .snapshot(&queued.id)
+                .await?
+                .context("queued archive job")?;
+            assert_eq!(job.status, JobStatus::Running, "{job:?}");
+            Ok(store
+                .earliest_deferred(&queued.id)
+                .await?
+                .filter(|next| *next > deadline))
+        },
+    )
+    .await?;
+    assert_eq!(
+        store.file_intent(&queued.id, old_track).await?.as_deref(),
+        Some(checkpoint.as_str())
+    );
+    assert_eq!(store.managed_link(&key, alias).await?, Some(prior));
+    assert_eq!(fs::symlink_metadata(&alias_path)?.ino(), alias_inode);
+    assert!(job_items(&app, &queued.id).await?.is_empty());
+
+    library
+        .sql("DROP TRIGGER block_active_archive_receipt")
+        .await?;
+    let (job, rows) = completed(&app, &queued.id).await?;
+    assert_updated(&job, &rows, &[(old_track, &target)]);
+    assert_eq!(rows[0].links, item.links);
+    assert!(
+        job_item_details(&app, &job.id, old_track)
+            .await?
+            .1
+            .file_errors
+            .is_empty()
+    );
+    assert_eq!(alias_path.canonicalize()?, target_path);
+    assert_eq!(fs::symlink_metadata(&alias_path)?.ino(), alias_inode);
+    let saved = store
+        .managed_link(&key, alias)
+        .await?
+        .context("recovered alias receipt")?;
+    assert_eq!(saved.target_path, target);
+    assert!(links::verify(
+        &library.root,
+        &serde_json::from_str(&saved.receipt)?,
+        &target,
+        &identity(&library.root, &target)?
+    )?);
+    assert_eq!(store.next_intent(&job.id, None).await?, None);
+    assert_eq!(store.next_archive_group(&job.id, None).await?, None);
+    let stats: JobStatistics =
+        request(&app, "GET", &stats_path, Value::Null, StatusCode::OK).await?;
+    assert!(stats.work_waiting.is_empty(), "{stats:?}");
+    Ok(())
 }
 
 #[test]
@@ -493,6 +674,155 @@ async fn source_sweep_moves_complete_nested_release_but_preserves_discs_outside_
     assert_eq!(fs::read(library.root.join(first))?, original[0]);
     assert_eq!(fs::read(library.root.join(second))?, original[1]);
     Ok(())
+}
+
+fn unacknowledged_archive(library: &Library) -> Result<String> {
+    let album = library.root.join(MULTIDISC);
+    let target = library.root.join(ARCHIVED);
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library
+            .sql(
+                "CREATE TRIGGER block_archive_ack BEFORE INSERT ON job_items
+             WHEN (SELECT kind FROM jobs WHERE id = NEW.job_id) = 'archive_albums'
+             BEGIN SELECT RAISE(ABORT, 'block archive acknowledgment'); END;",
+            )
+            .await?;
+        let app = library.start(&store)?;
+        let queued = submit(&app, json!({
+            "kind":"archive_albums", "directory":"Inbox/Imports", "archive_albums":archive_options()
+        })).await?;
+        wait_for("published archive awaiting acknowledgment", async || {
+            Ok((target.is_dir() && !album.exists()).then_some(()))
+        })
+        .await?;
+        assert!(
+            store
+                .archive_group_intent(&queued.id, MULTIDISC)
+                .await?
+                .is_some()
+        );
+        Ok(queued.id)
+    })
+}
+
+#[test]
+fn restart_replaces_pending_verification_error_after_access_is_restored() -> Result<()> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let library = Library::new()?;
+    library.seed_multidisc()?;
+    let inode = fs::metadata(library.root.join(MULTIDISC))?.ino();
+    let id = unacknowledged_archive(&library)?;
+    let parent = library.root.join("Inbox/Archived");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000))?;
+    let result = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("DROP TRIGGER block_archive_ack").await?;
+        let app = library.start(&store)?;
+        let (job, rows) = completed(&app, &id).await?;
+        assert_eq!((job.updated, job.failed), (0, 2), "{rows:?}");
+        assert!(store.archive_group_intent(&id, MULTIDISC).await?.is_some());
+        let mut pending = Vec::new();
+        for path in [DISC_ONE, DISC_TWO] {
+            let row = rows
+                .iter()
+                .find(|row| row.path == path)
+                .context("pending archive member")?;
+            assert_eq!(row.reason.as_deref(), Some("album_archive_pending"));
+            assert!(row.actual_path.is_empty());
+            let (row_id, details) = job_item_details(&app, &id, path).await?;
+            let [error] = details.file_errors.as_slice() else {
+                anyhow::bail!("expected pending archive diagnostic: {details:?}");
+            };
+            assert_eq!(error.stage, FileErrorStage::Verify);
+            assert!(error.message.contains(MULTIDISC), "{error:?}");
+            assert!(error.message.contains(ARCHIVED), "{error:?}");
+            assert!(error.message.contains("Permission denied"), "{error:?}");
+            pending.push((path, row_id));
+        }
+        Ok(pending)
+    });
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+    let pending = result?;
+
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        let app = library.start(&store)?;
+        wait_for("successful archive reconciliation", async || {
+            let job: Job = request(
+                &app,
+                "GET",
+                &format!("/api/jobs/{id}"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await?;
+            Ok((job.updated == 2
+                && job.failed == 0
+                && store.archive_group_intent(&id, MULTIDISC).await?.is_none())
+            .then_some(()))
+        })
+        .await?;
+        for (path, previous) in pending {
+            let (row, details) = job_item_details(&app, &id, path).await?;
+            assert_eq!(row, previous);
+            assert!(details.file_errors.is_empty(), "{details:?}");
+        }
+        assert!(store.archive_group_intent(&id, MULTIDISC).await?.is_none());
+        assert_eq!(fs::metadata(library.root.join(ARCHIVED))?.ino(), inode);
+        Ok(())
+    })
+}
+
+#[test]
+fn restart_reports_changed_attachment_at_the_verified_archive_target() -> Result<()> {
+    let library = Library::new()?;
+    library.seed_multidisc()?;
+    let target = library.root.join(ARCHIVED);
+    let inode = fs::metadata(library.root.join(MULTIDISC))?.ino();
+    let id = unacknowledged_archive(&library)?;
+
+    let foreign = format!("{ARCHIVED}/foreign.bin");
+    fs::write(library.root.join(&foreign), b"arrived after rename")?;
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("DROP TRIGGER block_archive_ack").await?;
+        let app = library.start(&store)?;
+        let (job, rows) = completed(&app, &id).await?;
+        assert_eq!((job.updated, job.failed), (0, 2), "{rows:?}");
+        for (path, target_path) in [
+            (DISC_ONE, format!("{ARCHIVED}/CD1/one.wav")),
+            (DISC_TWO, format!("{ARCHIVED}/Disc 2/two.wav")),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row.path == path)
+                .context("archived member row")?;
+            assert_eq!(row.reason.as_deref(), Some("source_changed"));
+            assert_eq!(row.actual_path, target_path);
+            let (_, details) = job_item_details(&app, &id, path).await?;
+            let [error] = details.file_errors.as_slice() else {
+                anyhow::bail!("expected archive verification diagnostic: {details:?}");
+            };
+            assert_eq!(error.stage, FileErrorStage::Verify);
+            assert!(error.message.contains(MULTIDISC), "{error:?}");
+            assert!(error.message.contains(&foreign), "{error:?}");
+            assert!(
+                error
+                    .message
+                    .contains("not supported as an album attachment"),
+                "{error:?}"
+            );
+        }
+        assert_eq!(fs::metadata(&target)?.ino(), inode);
+        assert_eq!(
+            fs::read(library.root.join(&foreign))?,
+            b"arrived after rename"
+        );
+        Ok(())
+    })
 }
 
 #[tokio::test]

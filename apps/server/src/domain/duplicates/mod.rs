@@ -1,6 +1,6 @@
 pub mod matching;
 
-use super::media::Media;
+use super::{diagnostics::FileError, media::Media};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -64,6 +64,9 @@ pub struct DuplicateGroup {
     pub state: DuplicateState,
     /// Original paths of audio copies confirmed removed by this action.
     pub deleted: Vec<String>,
+    /// The latest observed problem with permanent deletion, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<FileError>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

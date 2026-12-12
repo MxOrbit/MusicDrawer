@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,6 +20,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         sources::Trigger,
@@ -128,6 +129,27 @@ impl Fixture {
         ensure!(status == StatusCode::OK, "get items: {status} {body}");
         let rows: Vec<JobFile> = serde_json::from_value(body)?;
         Ok((job, rows.into_iter().map(|row| row.result).collect()))
+    }
+
+    async fn details(&self, job: &Job, path: &str) -> Result<JobFileDetails> {
+        let url = format!("/api/jobs/{}/items", job.id);
+        let (status, body) = self
+            .request("GET", &format!("{url}?include_unchanged=true"), Value::Null)
+            .await?;
+        ensure!(status == StatusCode::OK, "get items: {status} {body}");
+        let rows: Vec<JobFile> = serde_json::from_value(body)?;
+        let row = rows
+            .iter()
+            .find(|row| row.result.path == path)
+            .context("missing job row")?;
+        let (status, body) = self
+            .request("GET", &format!("{url}/{}/details", row.id), Value::Null)
+            .await?;
+        ensure!(
+            status == StatusCode::OK,
+            "get item details: {status} {body}"
+        );
+        Ok(serde_json::from_value(body)?)
     }
 }
 
@@ -285,6 +307,7 @@ async fn disc_scope_and_explicit_partial_selection_skip_and_allow_a_complete_nei
         Some("album_partial_selection")
     );
     assert_eq!(row(&rows, &first).actual_path, first);
+    assert!(fixture.details(&job, &first).await?.file_errors.is_empty());
 
     let mut request = archive("Inbox");
     request["selection"] = fixture.select_files(&[&first, neighbor]).await?;
@@ -299,6 +322,7 @@ async fn disc_scope_and_explicit_partial_selection_skip_and_allow_a_complete_nei
         row(&rows, &first).reason.as_deref(),
         Some("album_partial_selection")
     );
+    assert!(fixture.details(&job, &first).await?.file_errors.is_empty());
     assert_eq!(
         row(&rows, neighbor).actual_path,
         "Library/Album Artist/Neighbor Record/song.wav"
@@ -343,11 +367,26 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
         row(&rows, occupied).reason.as_deref(),
         Some("destination_exists")
     );
+    let details = fixture.details(&job, occupied).await?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected destination diagnostic: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Plan);
+    assert!(error.message.contains("Inbox/Occupied"), "{error:?}");
+    assert!(
+        error.message.contains("Library/Album Artist/Existing"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("Destination already exists"),
+        "{error:?}"
+    );
     for path in [first, second] {
         assert_eq!(
             row(&rows, path).reason.as_deref(),
             Some("album_mixed_releases")
         );
+        assert!(fixture.details(&job, path).await?.file_errors.is_empty());
     }
     for (path, content) in paths.into_iter().zip(bytes) {
         assert_eq!(row(&rows, path).actual_path, path);
@@ -366,8 +405,91 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
         "{rows:?}"
     );
     assert_eq!(row(&rows, occupied).status, ItemStatus::Updated);
+    assert!(
+        fixture
+            .details(&retry, occupied)
+            .await?
+            .file_errors
+            .is_empty()
+    );
     assert_eq!(identity(&target)?, source_identity);
     assert!(!root.join("Inbox/Occupied").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn item_details_distinguish_unsafe_inventory_from_audio_read_failure() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let unsafe_track = "Inbox/Unsafe/song.wav";
+    let unsafe_entry = "Inbox/Unsafe/cover.jpg";
+    let corrupt_track = "Inbox/Corrupt/broken.wav";
+    track(&fixture.root.join(unsafe_track), "Unsafe Album", 1, RELEASE)?;
+    symlink("song.wav", fixture.root.join(unsafe_entry))?;
+    fs::create_dir(fixture.root.join("Inbox/Corrupt"))?;
+    fs::write(fixture.root.join(corrupt_track), b"not a WAV")?;
+
+    let (job, rows) = fixture.submit(archive("Inbox")).await?;
+    let unsafe_row = row(&rows, unsafe_track);
+    assert_eq!(unsafe_row.status, ItemStatus::Skipped);
+    assert_eq!(unsafe_row.reason.as_deref(), Some("album_archive_unsafe"));
+    let details = fixture.details(&job, unsafe_track).await?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected unsafe inventory diagnostic: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Discover);
+    assert!(error.message.contains(unsafe_entry), "{error:?}");
+    assert!(error.message.contains("symlink"), "{error:?}");
+
+    let corrupt = row(&rows, corrupt_track);
+    assert_eq!(corrupt.status, ItemStatus::Failed);
+    assert_eq!(corrupt.reason.as_deref(), Some("read_failed"));
+    let details = fixture.details(&job, corrupt_track).await?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected read diagnostic: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Read);
+    assert!(error.message.contains(corrupt_track), "{error:?}");
+    assert!(
+        error.message.contains(" · "),
+        "missing parser cause: {error:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn denied_directory_rename_keeps_move_errno_and_both_archive_paths() -> Result<()> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let fixture = Fixture::new().await?;
+    let source = "Inbox/Protected";
+    let path = "Inbox/Protected/song.wav";
+    let target = "Library/Album Artist/Protected";
+    track(&fixture.root.join(path), "Protected", 1, RELEASE)?;
+    let before = identity(&fixture.root.join(source))?;
+    let parent = fixture.root.join("Inbox");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))?;
+    let result = fixture.submit(archive("Inbox")).await;
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+    let (job, rows) = result?;
+    let item = row(&rows, path);
+    assert_eq!(item.status, ItemStatus::Skipped);
+    assert_eq!(item.reason.as_deref(), Some("album_archive_conflict"));
+    assert_eq!(item.actual_path, path);
+    let details = fixture.details(&job, path).await?;
+    let [error] = details.file_errors.as_slice() else {
+        anyhow::bail!("expected rename failure diagnostic: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Move);
+    assert!(error.message.contains(source), "{error:?}");
+    assert!(error.message.contains(target), "{error:?}");
+    assert!(
+        error.message.contains("Rename album directory"),
+        "{error:?}"
+    );
+    assert!(error.message.contains("Permission denied"), "{error:?}");
+    assert_eq!(identity(&fixture.root.join(source))?, before);
+    assert!(!fixture.root.join(target).exists());
     Ok(())
 }
 
@@ -389,6 +511,7 @@ async fn missing_album_tags_feed_a_followup_tag_job() -> Result<()> {
     let item = row(&rows, missing);
     assert_eq!(item.reason.as_deref(), Some("missing_tags"));
     assert!(item.missing.iter().any(|field| field == "album"));
+    assert!(fixture.details(&job, missing).await?.file_errors.is_empty());
 
     let (tag, rows) = fixture
         .submit(json!({"kind":"tag","selection":{"mode":"missing_tags","job_id":job.id}}))

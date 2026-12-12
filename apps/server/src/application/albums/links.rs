@@ -4,10 +4,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
-use super::MovedFile;
+use super::{Deferred, MovedFile, error_message};
 use crate::{
     application::{Application, root_key},
-    domain::jobs::{ItemStatus, Job, JobItem},
+    domain::{
+        diagnostics::FileErrorStage,
+        jobs::{ItemStatus, Job, JobItem},
+    },
     infrastructure::{
         filesystem::{
             FileIdentity,
@@ -58,9 +61,9 @@ impl LinkWork {
 enum Progress {
     Advance(Intent),
     Verified(Receipt, bool),
-    Conflict,
-    Pending(String),
-    Unsupported,
+    Conflict(anyhow::Error),
+    Pending(String, anyhow::Error),
+    Unsupported(anyhow::Error),
 }
 
 fn prepare(
@@ -73,11 +76,18 @@ fn prepare(
     let prepared = match &task.previous {
         Some(row) => {
             if row.target_path != source && row.target_path != target {
-                return Ok(Progress::Conflict);
+                return Ok(Progress::Conflict(anyhow::anyhow!(
+                    "Link {:?} is registered for a different track {:?}",
+                    task.path,
+                    row.target_path
+                )));
             }
             let receipt: Receipt = serde_json::from_str(&row.receipt)?;
             if receipt.link_path() != task.path || receipt.target_path() != row.target_path {
-                return Ok(Progress::Conflict);
+                return Ok(Progress::Conflict(anyhow::anyhow!(
+                    "Receipt paths do not match the registration for link {:?}",
+                    task.path
+                )));
             }
             links::prepare_retarget(root, &receipt, target, identity)?
         }
@@ -92,7 +102,7 @@ fn prepare(
     Ok(match prepared {
         Preparation::Ready(intent) => Progress::Advance(intent),
         Preparation::Unchanged(receipt) => Progress::Verified(receipt, false),
-        Preparation::Conflict => Progress::Conflict,
+        Preparation::Conflict(error) => Progress::Conflict(error),
     })
 }
 
@@ -128,7 +138,8 @@ impl Application {
             }
             .await;
             if let Err(error) = result {
-                tracing::warn!(job=%id,%path,%error,"could not resume pending album link");
+                let detail = error_message(&error);
+                tracing::debug!(job=%id,%path,stage="link",%detail,"could not resume pending album link");
             }
             after = Some((id, path));
         }
@@ -202,7 +213,14 @@ impl Application {
             current: None,
             error: None,
         };
-        self.checkpoint_links(&job.id, &work).await?;
+        self.checkpoint_links(&job.id, &work)
+            .await
+            .with_context(|| {
+                format!(
+                    "Record physical result at {:?} before changing managed links",
+                    work.item.actual_path
+                )
+            })?;
         self.apply_links(&job.id, work).await
     }
 
@@ -212,42 +230,68 @@ impl Application {
             album_links: &'a LinkWork,
         }
         let payload = serde_json::to_string(&Checkpoint { album_links: work })?;
-        self.store.save_intent(job, &work.item.path, &payload).await
+        self.store
+            .save_intent(job, &work.item.path, &payload)
+            .await
+            .with_context(|| {
+                format!(
+                    "Save managed link checkpoint for {:?}",
+                    work.item.actual_path
+                )
+            })
     }
 
     pub(in crate::application) async fn apply_links(
         &self,
         job: &str,
-        mut work: LinkWork,
+        work: LinkWork,
     ) -> Result<()> {
         anyhow::ensure!(
             root_key(&self.root)? == work.root_key,
             "music root changed during link operation"
         );
+        let path = work.item.path.clone();
+        let target = work.item.actual_path.clone();
+        self.continue_links(job, work).await.map_err(|error| {
+            let detail = error_message(&error.context(format!(
+                "Reconcile managed links for audio at {target:?}"
+            )));
+            tracing::debug!(%job, %path, %target, stage="link", %detail, "managed links awaiting reconciliation");
+            Deferred::reconciliation(FileErrorStage::Link, detail).into()
+        })
+    }
+
+    async fn continue_links(&self, job: &str, mut work: LinkWork) -> Result<()> {
         while let Some(task) = work.remaining.last() {
+            let link = task.path.clone();
+            let target = work.item.actual_path.clone();
             let root = self.root.clone();
             let next = if let Some(intent) = work.current.take() {
+                let job = job.to_owned();
+                let link = link.clone();
+                let target = target.clone();
                 spawn_blocking(move || {
                     // An I/O error can arrive after rename (for example during fsync).
                     // Replay the same recorded step and observe the entries again.
+                    let staging = intent.staging_path();
                     let step = links::advance(&root, &intent).or_else(|error| {
-                        tracing::warn!(%error, "retrying album link checkpoint");
+                        let detail = error_message(&error);
+                        tracing::debug!(%job, %link, %target, %staging, stage="link", %detail, "retrying album link checkpoint");
                         links::advance(&root, &intent)
                     });
                     let step = match step {
                         Ok(step) => step,
                         Err(error) if intent.may_have_published() => {
-                            tracing::warn!(%error, "album link publication is uncertain");
-                            return Ok(Progress::Pending(intent.staging_path()));
+                            return Ok(Progress::Pending(staging, error));
                         }
                         Err(error) => return Err(error),
                     };
                     Ok(match step {
                         Step::Checkpoint(intent) => Progress::Advance(intent),
                         Step::Done(receipt) => Progress::Verified(receipt, true),
-                        Step::Conflict => Progress::Conflict,
-                        Step::Pending => Progress::Pending(intent.staging_path()),
-                        Step::Unsupported => Progress::Unsupported,
+                        Step::Conflict(error) => Progress::Conflict(error),
+                        Step::Pending(error) => Progress::Pending(staging, error),
+                        Step::Unsupported(error) => Progress::Unsupported(error),
                     })
                 })
                 .await?
@@ -258,7 +302,7 @@ impl Application {
                 let identity = work.identity.clone();
                 spawn_blocking(move || prepare(&root, &task, &source, &target, &identity)).await?
             };
-            match next {
+            let failure = match next {
                 Ok(Progress::Advance(intent)) => {
                     work.current = Some(intent);
                     self.checkpoint_links(job, &work).await?;
@@ -270,31 +314,65 @@ impl Application {
                         target_path: receipt.target_path().to_owned(),
                         receipt: serde_json::to_string(&receipt)?,
                     };
-                    if row.link_path == task.path
-                        && row.target_path == work.item.actual_path
-                        && self
-                            .store
-                            .save_managed_link(&work.root_key, &row, task.previous.as_ref())
-                            .await?
+                    if row.link_path != link || row.target_path != target {
+                        Some((
+                            "album_link_conflict",
+                            anyhow::anyhow!(
+                                "Verified receipt points from {:?} to {:?}; expected {link:?} to {target:?}",
+                                row.link_path,
+                                row.target_path
+                            ),
+                            true,
+                        ))
+                    } else if self
+                        .store
+                        .save_managed_link(&work.root_key, &row, task.previous.as_ref())
+                        .await
+                        .with_context(|| format!("Record verified link {link:?} to {target:?}"))?
                     {
                         work.item.links.push(task.path.clone());
                         if changed && work.item.status == ItemStatus::Unchanged {
                             work.item.status = ItemStatus::Updated;
                         }
+                        None
                     } else {
-                        work.error = Some("album_link_conflict".into());
+                        Some((
+                            "album_link_conflict",
+                            anyhow::anyhow!(
+                                "Managed link registration for {link:?} changed before saving its verified receipt"
+                            ),
+                            true,
+                        ))
                     }
                 }
-                Ok(Progress::Pending(staging)) => {
+                Ok(Progress::Pending(staging, error)) => {
                     // The last durable link checkpoint still identifies both sides
                     // of the exchange. Leave it intact while other files continue.
-                    tracing::warn!(%job,link=%task.path,%staging,"album link recovery pending");
-                    work.item.status = ItemStatus::Failed;
-                    work.item.reason = Some("album_link_pending".into());
+                    let detail = link_detail(
+                        &work,
+                        &link,
+                        error.context(format!(
+                            "Reconcile pending link using staged path {staging:?}"
+                        )),
+                    );
+                    if matches!(
+                        self.store.has_input_item(job, &work.item.path).await,
+                        Ok(false)
+                    ) {
+                        tracing::warn!(%job, %link, %target, %staging, stage="link", %detail, "album link recovery pending");
+                    } else {
+                        tracing::debug!(%job, %link, %target, %staging, stage="link", %detail, "album link recovery still pending");
+                    }
+                    let mut item = work
+                        .item
+                        .clone()
+                        .with_file_error(FileErrorStage::Link, detail);
+                    item.status = ItemStatus::Failed;
+                    item.reason = Some("album_link_pending".into());
                     return self
                         .complete_moved_input(
                             job,
-                            &work.item,
+                            &item,
                             work.source_path(),
                             &work.identity,
                             work.output_version.as_deref(),
@@ -302,17 +380,17 @@ impl Application {
                         )
                         .await;
                 }
-                Ok(Progress::Unsupported) => {
-                    work.error = Some("album_link_unsupported".into());
+                Ok(Progress::Unsupported(error)) => Some(("album_link_unsupported", error, true)),
+                Ok(Progress::Conflict(error)) => Some(("album_link_conflict", error, false)),
+                Err(error) => Some(("album_link_failed", error, true)),
+            };
+            if let Some((reason, error, replace_reason)) = failure {
+                if replace_reason || work.error.is_none() {
+                    work.error = Some(reason.into());
                 }
-                Ok(Progress::Conflict) => {
-                    work.error
-                        .get_or_insert_with(|| "album_link_conflict".into());
-                }
-                Err(error) => {
-                    tracing::warn!(job=%job, link=%task.path, %error, "album link could not be reconciled");
-                    work.error = Some("album_link_failed".into());
-                }
+                let detail = link_detail(&work, &link, error);
+                tracing::warn!(%job, %link, %target, stage="link", %reason, %detail, "album link could not be reconciled");
+                work.item = work.item.with_file_error(FileErrorStage::Link, detail);
             }
             work.remaining.pop();
             self.checkpoint_links(job, &work).await?;
@@ -331,6 +409,11 @@ impl Application {
                 };
             work.item.reason = Some(reason);
         }
+        // An earlier pending result has diagnostics of its own. The retained
+        // checkpoint only carries independently verified failures.
+        if work.item.details.is_none() {
+            work.item.details = Some(Box::default());
+        }
         self.complete_moved_input(
             job,
             &work.item,
@@ -341,4 +424,18 @@ impl Application {
         )
         .await
     }
+}
+
+fn link_detail(work: &LinkWork, link: &str, error: anyhow::Error) -> String {
+    let source = work.source_path();
+    let target = &work.item.actual_path;
+    let mut context = if source != target && work.item.status == ItemStatus::Updated {
+        format!("Update album link {link:?} after moving audio from {source:?} to {target:?}")
+    } else {
+        format!("Update album link {link:?} for audio at {target:?}")
+    };
+    if !work.item.links.is_empty() {
+        context.push_str(&format!(" ({} verified links)", work.item.links.len()));
+    }
+    error_message(&error.context(context))
 }

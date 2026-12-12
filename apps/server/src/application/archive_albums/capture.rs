@@ -4,9 +4,9 @@ use anyhow::{Context, Result};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
-    application::{Application, root_key},
+    application::{Application, diagnostics::error_message, root_key},
     domain::{
-        jobs::{Job, JobItem, TagSelection},
+        jobs::{Job, TagSelection},
         organization::album_root_for,
     },
     infrastructure::{
@@ -27,14 +27,19 @@ impl Application {
         let key = root_key(&self.root)?;
         let root = self.root.clone();
         let paths = paths.to_owned();
+        let job_id = job.id.clone();
         let mut inputs = spawn_blocking(move || -> Result<Vec<_>> {
-            let scan = discovery::ScanRoot::open(&root)?;
+            let scan = discovery::ScanRoot::open(&root).context("open music root for album input capture")?;
             Ok(paths
                 .into_iter()
                 .map(|path| {
                     let observation = match scan.exact(&path) {
                         Ok(discovery::ScanPath::Audio(stamp)) => Some(stamp),
-                        _ => None,
+                        Ok(_) => None,
+                        Err(error) => {
+                            tracing::debug!(job = %job_id, ?path, stage = "discover", detail = %error_message(&error), "could not inspect album input");
+                            None
+                        }
                     };
                     (path, observation)
                 })
@@ -145,11 +150,7 @@ impl Application {
                     super::super::queue::check_cancelled()?;
                     match entry {
                         Ok(path) => page.push(path),
-                        Err(path) => {
-                            self.store
-                                .put_item(&job.id, &JobItem::failed(path, "discovery_failed"))
-                                .await?
-                        }
+                        Err(error) => self.record_walk_error(job, error).await?,
                     }
                     if page.len() == PAGE {
                         self.stage_album_paths(job, &page).await?;

@@ -6,8 +6,9 @@ use tokio::task::spawn_blocking;
 
 use super::DuplicateError;
 use crate::{
-    application::{Application, root_key},
+    application::{Application, diagnostics::error_message, root_key},
     domain::{
+        diagnostics::{FileError, FileErrorStage},
         duplicates::{DuplicateGroup, DuplicatePreview, DuplicateState},
         inventory::InventoryInput,
         jobs::Job,
@@ -114,7 +115,8 @@ impl Application {
         }
         let root = self.root.clone();
         let (selection, mut preview) = spawn_blocking(move || -> Result<_> {
-            let preview = disk::preview(&root, &selection.selected, &selection.kept)?
+            let preview = disk::preview(&root, &selection.selected, &selection.kept)
+                .context("prepare duplicate deletion preview")?
                 .ok_or(DuplicateError::Conflict)?;
             Ok((selection, preview))
         })
@@ -201,6 +203,7 @@ impl Application {
             let root = app.root.clone();
             let intent = spawn_blocking(move || {
                 disk::prepare(&root, &selection.selected, &selection.kept, &disk_token)
+                    .context("recheck confirmed duplicate deletion")
             })
             .await??
             .ok_or(DuplicateError::Conflict)?;
@@ -241,7 +244,7 @@ impl Application {
             .await?
             .context("missing duplicate scan root")?;
         let mut check_content = true;
-        loop {
+        let previous_diagnostic = loop {
             ensure!(root_key(&self.root)? == key, "duplicate scan root changed");
             let root = self.root.clone();
             let intent = removal.intent;
@@ -250,11 +253,21 @@ impl Application {
                 (intent, step)
             })
             .await?;
-            match step? {
+            removal.intent = old;
+            let step = match step {
+                Ok(step) => step,
+                Err(error) => {
+                    return self
+                        .record_pending_duplicate_removal(job, group, &removal, error)
+                        .await;
+                }
+            };
+            match step {
                 Step::Checkpoint(next) => {
                     let previous_count = group.deleted.len();
-                    let changed = group.deleted != next.deleted_audio();
-                    if changed {
+                    let clear_diagnostic = group.diagnostic.take().is_some();
+                    let progress = group.deleted != next.deleted_audio();
+                    if progress {
                         group.deleted = next.deleted_audio().to_vec();
                     }
                     removal.intent = *next;
@@ -263,7 +276,8 @@ impl Application {
                             job,
                             &group.id,
                             &serde_json::to_string(&removal)?,
-                            changed.then(|| (&group, &group.deleted[previous_count..])),
+                            (progress || clear_diagnostic)
+                                .then(|| (&group, &group.deleted[previous_count..])),
                             (&removal.files, &removal.links),
                         )
                         .await?;
@@ -271,27 +285,82 @@ impl Application {
                 }
                 Step::Done => {
                     group.state = DuplicateState::Resolved;
-                    group.deleted = removal.audio;
-                    break;
+                    group.deleted.clone_from(&removal.audio);
+                    break group.diagnostic.take();
                 }
-                Step::Conflict => {
+                Step::Conflict(reason) => {
                     group.state = DuplicateState::Conflict;
-                    group.deleted = old.deleted_audio().to_vec();
-                    break;
+                    group.deleted = removal.intent.deleted_audio().to_vec();
+                    let previous = group.diagnostic.take();
+                    group.diagnostic = reason.map(|reason| {
+                        deletion_diagnostic(&removal.intent, anyhow::anyhow!(reason))
+                    });
+                    if let Some(diagnostic) = &group.diagnostic {
+                        tracing::warn!(%job, group=%group.id, message=%diagnostic.message, "duplicate deletion stopped");
+                    }
+                    break previous;
                 }
-                Step::Pending => {
-                    tracing::warn!(%job,group=%group.id,stage=?old.staging_path(),"duplicate deletion pending verification");
-                    group.deleted = old.deleted_audio().to_vec();
-                    return Ok(group);
+                Step::Pending(reason) => {
+                    return self
+                        .record_pending_duplicate_removal(
+                            job,
+                            group,
+                            &removal,
+                            anyhow::anyhow!(reason),
+                        )
+                        .await;
                 }
             }
-        }
-        self.store
+        };
+        if let Err(error) = self
+            .store
             .finish_duplicate_action_observed(job, &group, &removal.files, &removal.links)
-            .await?;
+            .await
+        {
+            let error = error.context("commit duplicate deletion result");
+            group.state = DuplicateState::Deleting;
+            group.diagnostic = previous_diagnostic;
+            if let Err(save_error) = self
+                .record_pending_duplicate_removal(
+                    job,
+                    group,
+                    &removal,
+                    anyhow::anyhow!(error_message(&error)),
+                )
+                .await
+            {
+                tracing::warn!(%job, message=%error_message(&save_error), "could not store pending duplicate deletion diagnostic");
+            }
+            return Err(error);
+        }
         self.store
             .hydrate_duplicate_group(Some(&key), &mut group)
             .await?;
+        Ok(group)
+    }
+
+    async fn record_pending_duplicate_removal(
+        &self,
+        job: &str,
+        mut group: DuplicateGroup,
+        removal: &Removal,
+        error: anyhow::Error,
+    ) -> Result<DuplicateGroup> {
+        let diagnostic = deletion_diagnostic(&removal.intent, error);
+        group.deleted = removal.intent.deleted_audio().to_vec();
+        if group.diagnostic.as_ref() != Some(&diagnostic) {
+            tracing::warn!(%job, group=%group.id, staging_path=?removal.intent.staging_path(), message=%diagnostic.message, "duplicate deletion pending");
+            group.diagnostic = Some(diagnostic);
+            self.store
+                .save_duplicate_action_observed(
+                    job,
+                    &group.id,
+                    &serde_json::to_string(removal)?,
+                    Some((&group, &[])),
+                    (&removal.files, &removal.links),
+                )
+                .await?;
+        }
         Ok(group)
     }
 
@@ -324,11 +393,22 @@ impl Application {
                 Ok(group) => pending |= group.state == DuplicateState::Deleting,
                 Err(error) => {
                     pending = true;
-                    tracing::warn!(%job,group=%id,%error,"could not resume duplicate deletion");
+                    tracing::warn!(%job, group=%id, message=%error_message(&error), "could not resume duplicate deletion");
                 }
             }
             cursor = Some((job, id));
         }
         Ok(pending)
+    }
+}
+
+fn deletion_diagnostic(intent: &Intent, error: anyhow::Error) -> FileError {
+    let error = match intent.current_path() {
+        Some(path) => error.context(format!("delete duplicate entry {path:?}")),
+        None => error.context("delete duplicate entries"),
+    };
+    FileError {
+        stage: FileErrorStage::Delete,
+        message: error_message(&error),
     }
 }

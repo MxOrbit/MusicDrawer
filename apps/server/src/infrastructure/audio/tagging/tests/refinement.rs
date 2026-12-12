@@ -474,7 +474,7 @@ fn rejects_clear_if_legacy_tag_would_reintroduce_field() -> Result<()> {
         ..Default::default()
     };
     let error = plan_edit(&root, path, &snapshot.revision, &patch).unwrap_err();
-    assert!(error.to_string().contains("secondary tag"));
+    assert!(error_message(&error).contains("secondary tag for Title"));
     assert_eq!(disk::read(disk_path)?, before);
     Ok(())
 }

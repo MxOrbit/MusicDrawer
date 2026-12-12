@@ -366,7 +366,10 @@ fn selection(
         let file = &evidence.audio.stamp.file;
         if !paths.insert(evidence.path())
             || !identities.insert((file.device, file.inode))
-            || !evidence.audio.current(root, false)?
+            || !evidence
+                .audio
+                .current(root, false)
+                .with_context(|| format!("verify deletion preview audio {:?}", evidence.path()))?
         {
             return Ok(None);
         }
@@ -385,14 +388,20 @@ fn selection(
     )?;
     for evidence in selected {
         let (parent, name) = evidence.audio.parts()?;
-        let Some(dir) = reopen(root, parent, &evidence.audio.ancestors)? else {
+        let Some(dir) = reopen(root, parent, &evidence.audio.ancestors)
+            .with_context(|| format!("open deletion preview directory {parent:?}"))?
+        else {
             return Ok(None);
         };
-        let current_lyrics = inspect_lyrics(&dir, evidence.path(), false)?;
+        let lyrics_context =
+            || format!("inspect deletion preview lyrics for {:?}", evidence.path());
+        let current_lyrics =
+            inspect_lyrics(&dir, evidence.path(), false).with_context(lyrics_context)?;
         if matches!(
             (&evidence.lyrics, &current_lyrics),
             (Lyrics::Absent, Lyrics::Absent)
-        ) || surviving_owner(&dir, name, &selected_names[&dir.id()])?
+        ) || surviving_owner(&dir, name, &selected_names[&dir.id()])
+            .with_context(lyrics_context)?
         {
             continue;
         }
@@ -467,6 +476,7 @@ pub fn prepare(
         deleted_audio: Vec::new(),
         stage: new_stage(),
         phase: Phase::Planned,
+        stop_reason: None,
     }))
 }
 
@@ -480,6 +490,8 @@ pub struct Intent {
     deleted_audio: Vec<String>,
     stage: String,
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -522,6 +534,12 @@ impl Intent {
         &self.deleted_audio
     }
 
+    pub fn current_path(&self) -> Option<&str> {
+        self.entries
+            .get(self.cursor)
+            .map(|entry| entry.path.as_str())
+    }
+
     pub fn staging_path(&self) -> Option<String> {
         if matches!(self.phase, Phase::Planned) {
             return None;
@@ -536,9 +554,20 @@ impl Intent {
         Step::Checkpoint(Box::new(next))
     }
 
-    fn removed(&self, workspace: WorkspaceId, stop: bool) -> Step {
+    fn stopped(&self, workspace: WorkspaceId, reason: String) -> Step {
         let mut next = self.clone();
-        next.phase = Phase::Removed { workspace, stop };
+        next.phase = Phase::Stopped { workspace };
+        next.stop_reason = Some(reason);
+        Step::Checkpoint(Box::new(next))
+    }
+
+    fn removed(&self, workspace: WorkspaceId, stop_reason: Option<String>) -> Step {
+        let mut next = self.clone();
+        next.phase = Phase::Removed {
+            workspace,
+            stop: stop_reason.is_some(),
+        };
+        next.stop_reason = stop_reason;
         if self.cursor < self.audio_count {
             next.deleted_audio
                 .push(self.entries[self.cursor].path.clone());
@@ -546,17 +575,24 @@ impl Intent {
         Step::Checkpoint(Box::new(next))
     }
 
-    fn remaining_current(&self, root: &Path, skip_current: bool, hash: bool) -> Result<bool> {
+    fn changed_remaining(
+        &self,
+        root: &Path,
+        skip_current: bool,
+        hash: bool,
+    ) -> Result<Option<&str>> {
         for entry in self.keepers.iter().chain(
             self.entries
                 .iter()
                 .skip(self.cursor + usize::from(skip_current)),
         ) {
-            if !entry.current(root, hash)? {
-                return Ok(false);
+            if !entry.current(root, hash).with_context(|| {
+                format!("verify duplicate deletion evidence for {:?}", entry.path)
+            })? {
+                return Ok(Some(&entry.path));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 }
 
@@ -564,8 +600,8 @@ impl Intent {
 pub enum Step {
     Checkpoint(Box<Intent>),
     Done,
-    Conflict,
-    Pending,
+    Conflict(Option<String>),
+    Pending(String),
 }
 
 fn new_stage() -> String {
@@ -623,25 +659,29 @@ fn rollback(
     entry: &Entry,
     dir: &PinnedDirectory,
     stage: &PinnedDirectory,
-    name: &str,
+    reason: String,
 ) -> Result<Step> {
-    let (parent, _) = entry.parts()?;
+    let (parent, name) = entry.parts()?;
     let id = WorkspaceId::of(stage)?;
     if reopen(root, parent, &entry.ancestors)?.is_none()
         || workspace(dir, &intent.stage, Some(id))?.is_none()
     {
-        return Ok(Step::Pending);
+        return Ok(Step::Pending(format!(
+            "cannot restore staged file because its directory or workspace changed: {reason}"
+        )));
     }
     // Even if a foreign object was raced into the source, restore it without
     // replacing the current source name. A blocked restoration stays staged.
     match fs::renameat_with(stage, SLOT, dir, name, RenameFlags::NOREPLACE) {
         Ok(()) => {
-            fs::fsync(stage)?;
-            fs::fsync(dir)?;
-            Ok(intent.checkpoint(Phase::Stopped { workspace: id }))
+            fs::fsync(stage).context("sync the workspace after restoring the staged file")?;
+            fs::fsync(dir).context("sync the original parent after restoring the staged file")?;
+            Ok(intent.stopped(id, reason))
         }
-        Err(Errno::EXIST | Errno::NOENT | Errno::NOSYS | Errno::NOTSUP) => Ok(Step::Pending),
-        Err(error) => Err(error.into()),
+        Err(error @ (Errno::EXIST | Errno::NOENT | Errno::NOSYS | Errno::NOTSUP)) => Ok(
+            Step::Pending(format!("restore staged file failed: {error}: {reason}")),
+        ),
+        Err(error) => Err(error).context("restore staged file"),
     }
 }
 
@@ -665,7 +705,9 @@ fn advance_with(
         "duplicate deletion needs a keeper"
     );
     let Some(entry) = intent.entries.get(intent.cursor) else {
-        return Ok(Step::Conflict);
+        return Ok(Step::Conflict(Some(
+            "deletion checkpoint has no current entry".into(),
+        )));
     };
     let (parent, name) = entry.parts()?;
     ensure!(
@@ -680,23 +722,30 @@ fn advance_with(
             },
         "invalid duplicate deletion stage or entry"
     );
-    let conflict = match intent.phase {
-        Phase::Planned | Phase::Removed { .. } | Phase::Stopped { .. } => Step::Conflict,
-        _ => Step::Pending,
+    let changed_parent = || {
+        let reason = "cannot verify the original parent directory".into();
+        match intent.phase {
+            Phase::Planned | Phase::Removed { .. } | Phase::Stopped { .. } => {
+                Step::Conflict(Some(reason))
+            }
+            _ => Step::Pending(reason),
+        }
     };
     let Some(dir) = reopen(root, parent, &entry.ancestors)? else {
-        return Ok(conflict);
+        return Ok(changed_parent());
     };
-    fs::flock(&dir, FlockOperation::LockExclusive)?;
+    fs::flock(&dir, FlockOperation::LockExclusive).context("lock deletion parent")?;
     if reopen(root, parent, &entry.ancestors)?.is_none() {
-        return Ok(conflict);
+        return Ok(changed_parent());
     }
 
     let stage_name = &intent.stage;
+    let cleanup_pending =
+        || Step::Pending("cannot verify safe cleanup of the deletion workspace".into());
     if let Phase::Stopped { workspace } = intent.phase {
         return match tidy(&dir, stage_name, workspace) {
-            Ok(true) => Ok(Step::Conflict),
-            Ok(false) => Ok(Step::Pending),
+            Ok(true) => Ok(Step::Conflict(intent.stop_reason.clone())),
+            Ok(false) => Ok(cleanup_pending()),
             // A read-only filesystem can leave the empty reservation behind.
             Err(error)
                 if error
@@ -704,25 +753,33 @@ fn advance_with(
                     .copied()
                     .is_some_and(write_denied) =>
             {
-                Ok(Step::Conflict)
+                let cleanup = format!("clean up deletion workspace: {error}");
+                Ok(Step::Conflict(Some(
+                    intent
+                        .stop_reason
+                        .as_ref()
+                        .map_or_else(|| cleanup.clone(), |reason| format!("{reason}; {cleanup}")),
+                )))
             }
-            Err(error) => Err(error),
+            Err(error) => Err(error).context("clean up deletion workspace"),
         };
     }
     if let Phase::Removed { workspace, stop } = intent.phase {
-        if !tidy(&dir, stage_name, workspace)? {
-            return Ok(Step::Pending);
+        if !tidy(&dir, stage_name, workspace).context("clean up deletion workspace")? {
+            return Ok(cleanup_pending());
         }
         // A recovery starting at cleanup still verifies every remaining file
         // before a new round of removals.
         if stop {
-            return Ok(Step::Conflict);
+            return Ok(Step::Conflict(intent.stop_reason.clone()));
         }
         if intent.cursor + 1 == intent.entries.len() {
             return Ok(Step::Done);
         }
-        if !intent.remaining_current(root, true, verify_content)? {
-            return Ok(Step::Conflict);
+        if let Some(path) = intent.changed_remaining(root, true, verify_content)? {
+            return Ok(Step::Conflict(Some(format!(
+                "scan evidence changed for {path:?}"
+            ))));
         }
         let mut next = intent.clone();
         next.cursor += 1;
@@ -732,14 +789,22 @@ fn advance_with(
     }
 
     let visible = stat(&dir, name)?;
-    let valid = |skip_current, hash| -> Result<bool> {
-        let exclusivity =
-            intent.cursor < intent.audio_count || !surviving_owner(&dir, name, &BTreeSet::new())?;
-        Ok(exclusivity && intent.remaining_current(root, skip_current, hash)?)
+    let invalid = |skip_current, hash| -> Result<Option<String>> {
+        if intent.cursor >= intent.audio_count
+            && surviving_owner(&dir, name, &BTreeSet::new())
+                .context("check for surviving lyrics owners")?
+        {
+            return Ok(Some(
+                "paired lyrics are now shared by a surviving audio file".into(),
+            ));
+        }
+        Ok(intent
+            .changed_remaining(root, skip_current, hash)?
+            .map(|path| format!("scan evidence changed for {path:?}")))
     };
     if let Phase::Planned = intent.phase {
-        if !valid(false, verify_content)? {
-            return Ok(Step::Conflict);
+        if let Some(reason) = invalid(false, verify_content)? {
+            return Ok(Step::Conflict(Some(reason)));
         }
         match fs::mkdirat(&dir, stage_name, PRIVATE) {
             Ok(()) => {}
@@ -750,14 +815,20 @@ fn advance_with(
                 next.stage = new_stage();
                 return Ok(Step::Checkpoint(Box::new(next)));
             }
-            Err(error) if write_denied(error) => return Ok(Step::Conflict),
-            Err(error) => return Err(error.into()),
+            Err(error) if write_denied(error) => {
+                return Ok(Step::Conflict(Some(format!(
+                    "create deletion workspace: {error}"
+                ))));
+            }
+            Err(error) => return Err(error).context("create deletion workspace"),
         }
         let Some(stage) = workspace(&dir, stage_name, None)? else {
-            return Ok(Step::Conflict);
+            return Ok(Step::Conflict(Some(
+                "cannot verify the newly created deletion workspace".into(),
+            )));
         };
-        fs::fsync(&stage)?;
-        fs::fsync(&dir)?;
+        fs::fsync(&stage).context("sync the new deletion workspace")?;
+        fs::fsync(&dir).context("sync the deletion parent")?;
         return Ok(intent.checkpoint(Phase::Reserved {
             workspace: WorkspaceId::of(&stage)?,
         }));
@@ -768,34 +839,56 @@ fn advance_with(
         _ => unreachable!("handled planned and removed phases"),
     };
     let Some(stage) = workspace(&dir, stage_name, Some(id))? else {
-        return Ok(Step::Pending);
+        return Ok(Step::Pending(
+            "cannot verify the saved deletion workspace".into(),
+        ));
     };
     let slot = stat(&stage, SLOT)?;
     if let Phase::Staged { ref stamp, .. } = intent.phase {
         if slot.is_none() {
             if visible.is_none() {
-                fs::fsync(&stage)?;
-                return Ok(intent.removed(id, !valid(true, verify_content)?));
+                fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
+                return Ok(intent.removed(id, invalid(true, verify_content)?));
             }
             // A rollback can restore the original and stop before returning.
             return Ok(
                 if Stamp::at(&dir, name)?.is_some_and(|visible| stamp.after_rename(&visible)) {
-                    intent.checkpoint(Phase::Stopped { workspace: id })
+                    intent.stopped(
+                        id,
+                        format!(
+                            "recovery found the staged entry at its original path {:?} and the staging slot empty",
+                            entry.path
+                        ),
+                    )
                 } else {
-                    Step::Pending
+                    Step::Pending("the staged slot is empty and the original path is occupied by an unverified entry".into())
                 },
             );
         }
         if visible.is_some() {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "the original path is occupied while the selected file is staged".into(),
+            ));
         }
         if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "the staged entry no longer matches its saved identity".into(),
+            ));
         }
         let verified =
             !verify_content || stamp.hash_at(&stage, SLOT)?.as_deref() == Some(&entry.digest);
-        if !verified || !valid(true, verify_content)? {
-            return rollback(root, intent, entry, &dir, &stage, name);
+        if !verified {
+            return rollback(
+                root,
+                intent,
+                entry,
+                &dir,
+                &stage,
+                "staged file contents changed".into(),
+            );
+        }
+        if let Some(reason) = invalid(true, verify_content)? {
+            return rollback(root, intent, entry, &dir, &stage, reason);
         }
         // Check the private slot and current public location immediately
         // before unlink. The only unlinks of files are inside this workspace.
@@ -803,41 +896,57 @@ fn advance_with(
             || workspace(&dir, stage_name, Some(id))?.is_none()
             || stat(&dir, name)?.is_some()
         {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "the deletion workspace or original path changed before unlink".into(),
+            ));
         }
-        if !valid(true, false)? {
-            return rollback(root, intent, entry, &dir, &stage, name);
+        if let Some(reason) = invalid(true, false)? {
+            return rollback(root, intent, entry, &dir, &stage, reason);
         }
         let Some(_pinned) = stamp.pin(&stage, SLOT)? else {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "cannot verify the staged file immediately before unlink".into(),
+            ));
         };
-        fs::unlinkat(&stage, SLOT, AtFlags::empty())?;
-        fs::fsync(&stage)?;
-        return Ok(intent.removed(id, false));
+        fs::unlinkat(&stage, SLOT, AtFlags::empty()).context("unlink staged duplicate entry")?;
+        fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
+        return Ok(intent.removed(id, None));
     }
 
     let pinned = if slot.is_none() {
-        if !valid(false, verify_content)? {
-            return Ok(intent.checkpoint(Phase::Stopped { workspace: id }));
+        if let Some(reason) = invalid(false, verify_content)? {
+            return Ok(intent.stopped(id, reason));
         }
         let Some(file) = entry.stamp.pin(&dir, name)? else {
-            return Ok(intent.checkpoint(Phase::Stopped { workspace: id }));
+            return Ok(intent.stopped(id, "cannot verify the selected entry before staging".into()));
         };
         if reopen(root, parent, &entry.ancestors)?.is_none()
             || workspace(&dir, stage_name, Some(id))?.is_none()
         {
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "the original parent or deletion workspace changed before staging".into(),
+            ));
         }
         match stage_file(&dir, name, &stage) {
             Ok(()) => {}
-            Err(Errno::EXIST) => return Ok(Step::Pending),
-            Err(Errno::NOENT | Errno::NOSYS | Errno::NOTSUP) => {
-                return Ok(intent.checkpoint(Phase::Stopped { workspace: id }));
+            Err(error @ Errno::EXIST) => {
+                return Ok(Step::Pending(format!(
+                    "move selected entry into deletion workspace: {error}"
+                )));
+            }
+            Err(error @ (Errno::NOENT | Errno::NOSYS | Errno::NOTSUP)) => {
+                return Ok(intent.stopped(
+                    id,
+                    format!("move selected entry into deletion workspace: {error}"),
+                ));
             }
             Err(error) if write_denied(error) => {
-                return Ok(intent.checkpoint(Phase::Stopped { workspace: id }));
+                return Ok(intent.stopped(
+                    id,
+                    format!("move selected entry into deletion workspace: {error}"),
+                ));
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error).context("move selected entry into deletion workspace"),
         }
         Some(file)
     } else {
@@ -846,16 +955,20 @@ fn advance_with(
         if !known {
             // This slot may contain a foreign replacement staged just before
             // a crash. Preserve both names when its origin is unprovable.
-            return Ok(Step::Pending);
+            return Ok(Step::Pending(
+                "cannot establish ownership of the staged entry".into(),
+            ));
         }
-        if !valid(true, verify_content)? {
-            return rollback(root, intent, entry, &dir, &stage, name);
+        if let Some(reason) = invalid(true, verify_content)? {
+            return rollback(root, intent, entry, &dir, &stage, reason);
         }
         None
     };
 
     if stat(&dir, name)?.is_some() {
-        return Ok(Step::Pending);
+        return Ok(Step::Pending(
+            "another entry appeared at the original path during staging".into(),
+        ));
     }
     if let Some(staged) = Stamp::at(&stage, SLOT)? {
         let known = if let Some(file) = &pinned {
@@ -869,15 +982,22 @@ fn advance_with(
             && entry.stamp.after_rename(&staged)
             && staged.hash_at(&stage, SLOT)?.as_deref() == Some(&entry.digest)
         {
-            fs::fsync(&stage)?;
-            fs::fsync(&dir)?;
+            fs::fsync(&stage).context("sync the workspace after staging")?;
+            fs::fsync(&dir).context("sync the original parent after staging")?;
             return Ok(intent.checkpoint(Phase::Staged {
                 workspace: id,
                 stamp: staged,
             }));
         }
     }
-    rollback(root, intent, entry, &dir, &stage, name)
+    rollback(
+        root,
+        intent,
+        entry,
+        &dir,
+        &stage,
+        "staged entry does not match the selected file's saved evidence".into(),
+    )
 }
 
 #[cfg(test)]

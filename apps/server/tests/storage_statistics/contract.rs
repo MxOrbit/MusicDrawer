@@ -5,6 +5,7 @@ use axum::{Router, http::StatusCode};
 use musicdrawer::{
     application::telemetry::{Stage, Telemetry},
     domain::{
+        diagnostics::{FileError, FileErrorStage},
         jobs::{ItemStatus, JobKind, JobStatus},
         refinement::{Catalog, SearchKind},
         stats::{Provider, WorkWaitReason},
@@ -127,6 +128,20 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     store
         .defer_file(&job.id, "internal.flac", "internal_backoff", 1_000)
         .await?;
+    let verification = FileError {
+        stage: FileErrorStage::Verify,
+        message: "Could not confirm the output".into(),
+    };
+    assert!(
+        store
+            .defer_reconciliation(&job.id, "verify.flac", 1_000, &verification)
+            .await?
+    );
+    assert!(
+        !store
+            .defer_reconciliation(&job.id, "verify.flac", 1_000, &verification)
+            .await?
+    );
 
     let reopened = Store::connect(url).await?;
     let recovered = Telemetry::new(reopened.clone());
@@ -134,7 +149,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(live.file_waiting.count, 23);
     assert_eq!(live.file_waiting.paths.len(), 20);
     assert_eq!(live.file_waiting.paths[0], "live/现场/a.flac");
-    assert_eq!(live.work_waiting.len(), 2);
+    assert_eq!(live.work_waiting.len(), 3);
     let work_wait = |reason| {
         live.work_waiting
             .iter()
@@ -151,6 +166,10 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(grace.count, 1);
     assert_eq!(grace.paths[0].path, "Release folder");
     assert!(grace.paths[0].missing_fields.is_empty());
+    let reconcile = work_wait(WorkWaitReason::Reconciling);
+    assert_eq!(reconcile.count, 1);
+    assert_eq!(reconcile.paths[0].path, "verify.flac");
+    assert_eq!(reconcile.paths[0].diagnostic, Some(verification));
     assert!(reopened.deferred_file(&job.id, "overlap.flac").await?);
     assert!(
         live.work_waiting

@@ -10,9 +10,10 @@ use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 use crate::{
-    application::{Operation, queue, queued, telemetry::Stage},
+    application::{Operation, diagnostics::error_message, queue, queued, telemetry::Stage},
     domain::{
-        inventory::InventoryInput,
+        diagnostics::FileErrorStage,
+        inventory::{FileAvailability, InventoryInput},
         jobs::{Job, JobItem, JobKind},
         refinement::{
             EditField, RefinementFieldCount, RefinementPreview, RefinementRequest, ReleaseScope,
@@ -285,10 +286,10 @@ impl Application {
             let patch = candidate.patch.clone();
             let common_patch = common_patch.clone();
             let revision = revision.clone();
-            self.read_refinement(move |root| {
+            self.read_refinement(input.path.clone(), "preview tag edit", move |root, path| {
                 let expected = tagging::inspect_edit_precondition(
                     root,
-                    &input.path,
+                    path,
                     &input.file.identity,
                     revision.as_deref(),
                     patch.as_ref().or(common_patch.as_deref()),
@@ -369,29 +370,47 @@ impl Application {
     }
 
     pub(in crate::application) async fn refine(&self, job: &Job, path: String) -> Result<()> {
-        let (file_id, payload, common_patch) = self
-            .store
-            .refinement_input(&job.id, &path)
-            .await?
-            .context("missing tag edit for accepted target")?;
-        let Some(input) = self
-            .store
-            .inventory_input(&root_key(&self.root)?, &file_id)
-            .await?
-        else {
-            let mut item = JobItem::failed(path, "refinement_changed");
-            item.actual_path.clear();
-            return self.store.put_item(&job.id, &item).await;
+        let (file_id, payload, common_patch) =
+            self.store
+                .refinement_input(&job.id, &path)
+                .await?
+                .with_context(|| format!("no saved tag edit for {path:?}"))?;
+        let root_key = root_key(&self.root)?;
+        let Some(input) = self.store.inventory_input(&root_key, &file_id).await? else {
+            let record = self.store.inventory_file(&root_key, &file_id).await?;
+            let cause = match record.as_ref().map(|file| file.availability) {
+                Some(FileAvailability::Replaced) => {
+                    "the reviewed audio was replaced by another file"
+                }
+                Some(FileAvailability::Removed) => "the reviewed audio was removed",
+                Some(FileAvailability::Unreadable) => {
+                    "the reviewed audio is marked unreadable in the library"
+                }
+                _ => "the reviewed file is no longer active in the library",
+            };
+            return self
+                .fail_refinement_item(
+                    job,
+                    &path,
+                    record.as_ref().map_or(path.as_str(), |file| &file.path),
+                    "refinement_changed",
+                    FileErrorStage::Verify,
+                    anyhow::anyhow!(cause),
+                )
+                .await;
         };
         let _lease = self.queue.reserve(&job.id, &path, &[&input.path])?;
-        let edit: SavedEdit = serde_json::from_str(&payload)?;
+        let edit: SavedEdit = serde_json::from_str(&payload)
+            .with_context(|| format!("decode saved tag edit for {path:?}"))?;
         let patch = match edit.patch {
             Some(patch) => patch,
-            None => serde_json::from_str::<Option<TagPatch>>(&common_patch)?
-                .context("missing shared patch for accepted target")?,
+            None => serde_json::from_str::<Option<TagPatch>>(&common_patch)
+                .with_context(|| format!("decode shared tag edit for {path:?}"))?
+                .with_context(|| format!("no shared tag edit for {path:?}"))?,
         };
         let root = self.root.clone();
         let inventory = input.file.clone();
+        let current_path = input.path.clone();
         let plan = self
             .telemetry
             .track(&job.id, &path)
@@ -407,29 +426,57 @@ impl Application {
                     )
                 }),
             )
-            .await?;
+            .await
+            .context("join manual tag planning")
+            .flatten();
         queue::check_cancelled()?;
         match plan {
             Ok(tagging::Plan::Write(mut intent)) => {
                 intent.inventory = Some(inventory);
                 self.store
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
-                    .await?;
-                self.apply(job, path, Operation::Tag(intent)).await
+                    .await
+                    .with_context(|| format!("save manual tag write for {current_path:?}"))?;
+                self.apply(job, path, Operation::Tag(intent))
+                    .await
+                    .with_context(|| format!("apply manual tag write for {current_path:?}"))
             }
             Ok(tagging::Plan::Done(item)) => self.put_input_item(&job.id, &path, item).await,
             Err(error) if error.is::<tagging::TagBusy>() => Err(error),
             Err(error) => {
-                tracing::debug!(job=%job.id, %path, %error, "could not plan tag edit");
-                let reason = if error.is::<RevisionChanged>() {
-                    "refinement_changed"
+                let (reason, stage) = if error.is::<RevisionChanged>() {
+                    let stage = if error.is::<tagging::RefinementRead>() {
+                        FileErrorStage::Verify
+                    } else {
+                        FileErrorStage::Plan
+                    };
+                    ("refinement_changed", stage)
+                } else if error.is::<tagging::RefinementRead>() {
+                    ("tag_failed", FileErrorStage::Read)
                 } else {
-                    "tag_failed"
+                    ("tag_failed", FileErrorStage::Plan)
                 };
-                let mut item = JobItem::failed(path, reason);
-                item.actual_path.clear();
-                self.store.put_item(&job.id, &item).await
+                self.fail_refinement_item(job, &path, &current_path, reason, stage, error)
+                    .await
             }
         }
+    }
+
+    async fn fail_refinement_item(
+        &self,
+        job: &Job,
+        original: &str,
+        path: &str,
+        reason: &str,
+        stage: FileErrorStage,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        let detail = error_message(&error.context(format!("prepare manual tag edit for {path:?}")));
+        let mut item =
+            JobItem::failed(original.into(), reason).with_file_error(stage, detail.clone());
+        item.actual_path.clear();
+        self.store.put_item(&job.id, &item).await?;
+        tracing::warn!(job=%job.id, %original, %path, ?stage, %reason, error=%detail, "manual tag edit failed");
+        Ok(())
     }
 }

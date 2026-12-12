@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::diagnostics::FileError;
+
 /// External HTTP service, including artwork and lyric services that support a
 /// metadata lookup. These identifiers are independent of the chosen catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
@@ -123,6 +125,7 @@ pub enum WorkWaitReason {
     WaitingForTags,
     WriteGrace,
     WaitingForTask,
+    Reconciling,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -139,6 +142,8 @@ pub struct WorkWaitingPath {
     pub path: String,
     /// Required tag fields at the most recent check, if waiting for tags.
     pub missing_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<FileError>,
 }
 
 pub(crate) const PATH_SAMPLE_LIMIT: usize = 20;

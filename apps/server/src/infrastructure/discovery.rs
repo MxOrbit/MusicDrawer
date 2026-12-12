@@ -11,7 +11,7 @@ use super::filesystem::{
     DirectoryId, FileIdentity, PinnedDirectory, activity, open_directory, open_parent,
 };
 use super::{audio, monitor};
-use crate::domain::media::Media;
+use crate::{application::diagnostics::error_message, domain::media::Media};
 
 const MAX_OPEN_DIRECTORIES: usize = 16;
 
@@ -28,14 +28,29 @@ pub(crate) fn valid_segment(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['\\', '\0'])
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct WalkError {
+    pub path: String,
+    pub detail: String,
+}
+
+impl WalkError {
+    pub(crate) fn new(path: String, error: anyhow::Error) -> Self {
+        Self {
+            path,
+            detail: error_message(&error),
+        }
+    }
+}
+
 /// Walk on a blocking worker. Sorted sibling entries are buffered by WalkDir.
 /// The callback receives each result as soon as it is available.
 pub fn walk(
     root: &Path,
     directory: &str,
-    mut visit: impl FnMut(Result<String, String>) -> bool,
+    mut visit: impl FnMut(Result<String, WalkError>) -> bool,
 ) -> Result<()> {
-    let selected = resolve_directory(root, directory)?;
+    let selected = resolve_directory(root, directory).context("open discovery directory")?;
     let mut walker = WalkDir::new(&selected)
         .follow_links(false)
         .follow_root_links(false)
@@ -57,8 +72,14 @@ pub fn walk(
                             .checked_sub(1)
                             .and_then(|depth| parents.get(depth).map(PathBuf::as_path))
                     })
-                    .unwrap_or(Path::new(directory));
-                if !visit(Err(relative.to_string_lossy().into_owned())) {
+                    .unwrap_or(Path::new(directory))
+                    .to_string_lossy()
+                    .into_owned();
+                let cause = match error.into_io_error() {
+                    Some(error) => anyhow::Error::new(error).context("enumerate directory entry"),
+                    None => anyhow::anyhow!("directory traversal encountered a loop"),
+                };
+                if !visit(Err(WalkError::new(relative, cause))) {
                     break;
                 }
                 continue;
@@ -71,12 +92,16 @@ pub fn walk(
             continue;
         }
         if file_type.is_dir() {
-            let readable = relative
+            let opened = relative
                 .to_str()
-                .is_some_and(|path| open_directory(root, path).is_ok());
-            if !readable {
+                .context("directory name is not valid UTF-8")
+                .and_then(|path| open_directory(root, path).context("open discovery directory"));
+            if let Err(error) = opened {
                 walker.skip_current_dir();
-                if !visit(Err(relative.to_string_lossy().into_owned())) {
+                if !visit(Err(WalkError::new(
+                    relative.to_string_lossy().into_owned(),
+                    error,
+                ))) {
                     break;
                 }
                 continue;
@@ -85,7 +110,7 @@ pub fn walk(
             parents.push(relative.to_owned());
         } else if file_type.is_file() && is_music(relative) {
             let result = readable_music(root, relative)
-                .ok_or_else(|| relative.to_string_lossy().into_owned());
+                .map_err(|error| WalkError::new(relative.to_string_lossy().into_owned(), error));
             if !visit(result) {
                 break;
             }
@@ -94,11 +119,13 @@ pub fn walk(
     Ok(())
 }
 
-fn readable_music(root: &Path, relative: &Path) -> Option<String> {
-    let path = relative.to_str()?;
-    let (parent, name) = open_parent(root, path).ok()?;
-    open_regular_file(&parent, name).ok()?;
-    Some(path.to_owned())
+fn readable_music(root: &Path, relative: &Path) -> Result<String> {
+    let path = relative
+        .to_str()
+        .context("audio filename is not valid UTF-8")?;
+    let (parent, name) = open_parent(root, path).context("open audio parent during discovery")?;
+    open_regular_file(&parent, name).context("open audio during discovery")?;
+    Ok(path.to_owned())
 }
 
 pub fn directories(root: &Path, directory: &str) -> Result<Vec<String>> {
@@ -280,7 +307,7 @@ pub(crate) enum ScanEvent {
     Covered(String, DirectoryStamp),
     Missing(String, Absence),
     Excluded(String),
-    Problem(String),
+    Problem(WalkError),
 }
 
 pub(crate) struct ScanRoot {
@@ -407,7 +434,8 @@ impl ScanRoot {
     }
 
     pub(crate) fn observe(&self, path: &str, initial: &AudioStamp) -> Result<FileObservation> {
-        let (version, file) = monitor::fingerprint(&self.root, path)?;
+        let (version, file) =
+            monitor::fingerprint(&self.root, path).context("read audio and lyrics version")?;
         ensure!(
             initial.file == file && *initial == self.audio(path)?,
             "audio changed while verifying it"
@@ -424,13 +452,16 @@ impl ScanRoot {
         initial: &AudioStamp,
     ) -> Result<(Media, FileObservation)> {
         use activity::GuardResult;
-        let guard = match activity::try_guard(&self.root, path, Some(&initial.file))? {
+        let guard = match activity::try_guard(&self.root, path, Some(&initial.file))
+            .context("open audio for a guarded scan read")?
+        {
             GuardResult::Ready(guard) => guard,
             GuardResult::Busy => return Err(ScanReadBusy.into()),
             GuardResult::Changed => anyhow::bail!("audio changed before reading"),
         };
         let before = self.observe(path, initial)?;
-        let (media, actual) = audio::read_with_identity(&self.root, path)?;
+        let (media, actual) =
+            audio::read_with_identity(&self.root, path).context("read audio tags")?;
         ensure!(
             actual == initial.file && guard.recheck()? && before == self.observe(path, initial)?,
             "audio or lyrics changed while reading tags"
@@ -487,7 +518,21 @@ impl ScanRoot {
                 Ok(ScanPath::Audio(_)) if candidates.is_some() => visit(ScanEvent::Audio(path)),
                 Ok(ScanPath::Excluded) if candidates.is_some() => visit(ScanEvent::Excluded(path)),
                 Ok(ScanPath::Other) if candidates.is_some() => true,
-                _ => visit(ScanEvent::Problem(path)),
+                Err(error) => visit(ScanEvent::Problem(WalkError::new(
+                    path,
+                    error.context("inspect scan selection"),
+                ))),
+                Ok(selection) => {
+                    let detail = match selection {
+                        ScanPath::Missing(_) => "scan directory is missing",
+                        ScanPath::Excluded => "scan directory is a symlink or special entry",
+                        _ => "scan selection is not a directory",
+                    };
+                    visit(ScanEvent::Problem(WalkError::new(
+                        path,
+                        anyhow::anyhow!(detail),
+                    )))
+                }
             };
             if !continue_walk {
                 break;
@@ -516,7 +561,14 @@ impl ScanRoot {
                     Ok(ScanPath::Directory(current)) if current == stamp => {
                         visit(ScanEvent::Covered(path, stamp))
                     }
-                    _ => visit(ScanEvent::Problem(path)),
+                    Err(error) => visit(ScanEvent::Problem(WalkError::new(
+                        path,
+                        error.context("verify directory coverage"),
+                    ))),
+                    Ok(_) => visit(ScanEvent::Problem(WalkError::new(
+                        path,
+                        anyhow::anyhow!("directory changed before coverage could be verified"),
+                    ))),
                 },
                 ScanEntry::Child(path) if excluded(exclusions, &path) => {
                     visit(ScanEvent::Excluded(path))
@@ -528,7 +580,10 @@ impl ScanRoot {
                     Ok(ScanPath::Audio(_)) => visit(ScanEvent::Audio(path)),
                     Ok(ScanPath::Excluded) => visit(ScanEvent::Excluded(path)),
                     Ok(ScanPath::Other | ScanPath::Missing(_)) => true,
-                    Err(_) => visit(ScanEvent::Problem(path)),
+                    Err(error) => visit(ScanEvent::Problem(WalkError::new(
+                        path,
+                        error.context("inspect discovered entry"),
+                    ))),
                 },
             };
             if !proceed {
@@ -547,16 +602,18 @@ impl ScanRoot {
         running: &impl Fn() -> bool,
     ) -> bool {
         match self.children(&path, &stamp, running) {
-            Ok((children, complete)) => {
-                if complete {
+            Ok((children, problem)) => {
+                if let Some(error) = problem {
+                    if !visit(ScanEvent::Problem(WalkError::new(path, error))) {
+                        return false;
+                    }
+                } else {
                     pending.push(ScanEntry::Covered(path, stamp));
-                } else if !visit(ScanEvent::Problem(path)) {
-                    return false;
                 }
                 pending.extend(children.into_iter().rev().map(ScanEntry::Child));
                 true
             }
-            Err(_) if running() => visit(ScanEvent::Problem(path)),
+            Err(error) if running() => visit(ScanEvent::Problem(WalkError::new(path, error))),
             Err(_) => false,
         }
     }
@@ -566,25 +623,29 @@ impl ScanRoot {
         path: &str,
         stamp: &DirectoryStamp,
         running: &impl Fn() -> bool,
-    ) -> Result<(Vec<String>, bool)> {
-        let directory = self.directory(path)?;
+    ) -> Result<(Vec<String>, Option<anyhow::Error>)> {
+        let directory = self
+            .directory(path)
+            .context("open directory for enumeration")?;
         ensure!(
             DirectoryStamp::new(&directory)? == *stamp,
             "directory changed"
         );
         let mut paths = Vec::new();
-        let mut complete = true;
-        for entry in Dir::read_from(&directory)? {
+        let mut problem = None;
+        for entry in Dir::read_from(&directory).context("open directory listing")? {
             ensure!(running(), "scan stopped");
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(_) => {
-                    complete = false;
+                Err(error) => {
+                    problem = Some(anyhow::Error::new(error).context("enumerate directory entry"));
                     break;
                 }
             };
             let Ok(name) = entry.file_name().to_str() else {
-                complete = false;
+                problem.get_or_insert_with(|| {
+                    anyhow::anyhow!("directory contains a filename that is not valid UTF-8")
+                });
                 continue;
             };
             if valid_segment(name) {
@@ -592,7 +653,7 @@ impl ScanRoot {
             }
         }
         paths.sort_unstable();
-        Ok((paths, complete))
+        Ok((paths, problem))
     }
 }
 
@@ -723,10 +784,14 @@ mod tests {
             files.push(item);
             true
         })?;
+        let [Ok(first), Err(error), Ok(last)] = files.as_slice() else {
+            panic!("unexpected walk results: {files:?}");
+        };
         assert_eq!(
-            files,
-            [Ok("a.mp3".into()), Err("b.mp3".into()), Ok("c.mp3".into())]
+            (first.as_str(), error.path.as_str(), last.as_str()),
+            ("a.mp3", "b.mp3", "c.mp3")
         );
+        assert!(error.detail.contains(&Errno::NOENT.to_string()));
         Ok(())
     }
 
@@ -748,7 +813,11 @@ mod tests {
             files.push(item);
             true
         })?;
-        assert_eq!(files, [Ok("a.mp3".into()), Err("b".into())]);
+        let [Ok(first), Err(error)] = files.as_slice() else {
+            panic!("unexpected walk results: {files:?}");
+        };
+        assert_eq!((first.as_str(), error.path.as_str()), ("a.mp3", "b"));
+        assert!(error.detail.contains("open discovery directory"));
         Ok(())
     }
 
@@ -890,7 +959,14 @@ mod tests {
             files.push(item);
             true
         })?;
-        assert_eq!(files, [Err("a\u{fffd}.mp3".into()), Ok("b.mp3".into())]);
+        let [Err(error), Ok(last)] = files.as_slice() else {
+            panic!("unexpected walk results: {files:?}");
+        };
+        assert_eq!(
+            (error.path.as_str(), last.as_str()),
+            ("a\u{fffd}.mp3", "b.mp3")
+        );
+        assert!(error.detail.contains("not valid UTF-8"));
         Ok(())
     }
 }

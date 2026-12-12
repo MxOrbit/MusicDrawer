@@ -42,9 +42,15 @@ fn complete_digest_survives_invalid_audio_and_uses_precise_mtime() -> Result<()>
     let modified = UNIX_EPOCH + Duration::new(10, 123_456_789);
     file.set_modified(modified)?;
     fs::write(root.join("unknown.LRC"), b"lyrics")?;
-    let result = inspect(&root, "unknown.opus", false)?;
+    // No duration is available, so the weak evidence fails before starting
+    // fpcalc while the exact file digest remains usable.
+    let result = inspect(&root, "unknown.opus", true)?;
     assert_eq!(result.bytes, blake3::hash(bytes).to_hex().as_str());
     assert!(result.pcm.is_none() && result.fingerprint.is_none());
+    assert!(result.diagnostics.iter().any(|(stage, error)| {
+        *stage == FileErrorStage::Fingerprint
+            && format!("{error:#}").contains("track duration unavailable")
+    }));
     assert_eq!(result.file.size, bytes.len() as u64);
     assert_eq!(result.file.media.lyrics_bytes, Some(6));
     let stat = file.metadata()?;
@@ -258,8 +264,13 @@ fn bounds_fpcalc_process_and_rejects_nonzero_exit() -> Result<()> {
     assert!(error.to_string().contains("timed out"));
     let error = fpcalc(&mut Command::new("yes"), Duration::from_secs(3)).unwrap_err();
     assert!(error.to_string().contains("output exceeds"));
-    let error = fpcalc(&mut Command::new("false"), Duration::from_secs(3)).unwrap_err();
+    let error = fpcalc(
+        Command::new("sh").args(["-c", "printf 'sample decoder error' >&2; exit 3"]),
+        Duration::from_secs(3),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("exited with"));
+    assert!(format!("{error:#}").contains("sample decoder error"));
     Ok(())
 }
 

@@ -19,6 +19,8 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::FileErrorStage,
+        inventory::FileFilter,
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, TagSelection},
         tagging::TagValues,
     },
@@ -332,6 +334,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             failed: 0,
             missing_tags: 0,
             reason: None,
+            failure: None,
         };
         let values = TagValues {
             recording_id: Some("12345678-1234-4234-8234-1234567890ab".into()),
@@ -471,7 +474,11 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
         let pending = JobItem {
             actual_path: track.renamed_path().to_string_lossy().into_owned(),
             ..JobItem::failed(track.primary.clone(), "album_link_pending")
-        };
+        }
+        .with_file_error(
+            FileErrorStage::Link,
+            "Fixture: link reconciliation pending".into(),
+        );
         // Persist the outcome of a prolonged link I/O failure using the real
         // checkpoint from the interrupted publication above.
         store
@@ -504,6 +511,16 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
         assert_eq!(items[0].actual_path, pending.actual_path);
         assert_eq!(items[0].status, pending.status);
         assert_eq!(items[0].reason, pending.reason);
+        let rows = store
+            .job_files(&track.scope, &id, &FileFilter::default(), 0, 10)
+            .await?;
+        let details = store
+            .job_file_details(&track.scope, &id, &rows[0].id)
+            .await?;
+        assert_eq!(
+            details.as_ref().map(|details| &details.file_errors),
+            pending.details.as_ref().map(|details| &details.file_errors)
+        );
         assert_eq!(store.next_intent(&id, None).await?, Some(checkpoint));
         assert_eq!(track.managed_link(&store).await?.target_path, track.primary);
         Ok(())
@@ -526,6 +543,27 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
         assert_eq!(Path::new(&item.actual_path), track.renamed_path());
         assert_eq!(item.reason, None);
         assert_eq!(item.links, std::slice::from_ref(&track.alias));
+        let rows = store
+            .job_files(
+                &track.scope,
+                &id,
+                &FileFilter {
+                    include_normal: true,
+                    ..FileFilter::default()
+                },
+                0,
+                10,
+            )
+            .await?;
+        let details = store
+            .job_file_details(&track.scope, &id, &rows[0].id)
+            .await?;
+        assert!(
+            details
+                .context("reconciled link row")?
+                .file_errors
+                .is_empty()
+        );
         assert!(!primary.exists());
         assert!(!primary.with_extension("lrc").exists());
         assert_eq!(fs::read(&renamed)?, original);

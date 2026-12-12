@@ -120,6 +120,9 @@ pub struct Job {
     pub created_at: i64,
     pub status: JobStatus,
     pub reason: Option<String>,
+    /// Cause of a failed run, or the latest run-level error while it retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FileError>,
     pub updated: i64,
     pub unchanged: i64,
     pub skipped: i64,
@@ -141,6 +144,7 @@ pub struct JobItem {
     #[serde(default)]
     pub links: Vec<String>,
     pub media: Option<Media>,
+    /// `None` preserves recorded details; an empty value clears them after reconciliation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<JobFileDetails>>,
 }

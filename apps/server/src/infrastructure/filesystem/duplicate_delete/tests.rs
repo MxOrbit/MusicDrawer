@@ -175,7 +175,7 @@ fn stale_lyric_at_preview_and_after_confirmation_is_untouched() -> Result<()> {
     assert!(prepare(&library.root, &selected, &kept, &old_preview.token)?.is_none());
     assert!(matches!(
         advance(&library.root, &intent, true)?,
-        Step::Conflict
+        Step::Conflict(_)
     ));
     assert_eq!(stdfs::read(lyric)?, b"replacement");
     assert_eq!(stdfs::read(library.root.join("Copies/Song.flac"))?, b"1234");
@@ -212,7 +212,7 @@ fn scan_hash_rejects_in_place_edits_with_same_size_and_mtime() -> Result<()> {
         let intent = library.intent(&[selected], &[keeper])?;
         assert!(matches!(
             advance(&library.root, &intent, true)?,
-            Step::Conflict
+            Step::Conflict(_)
         ));
         assert!(library.root.join("Copies/Song.flac").exists());
         assert!(library.root.join("Keep.wav").exists());
@@ -273,7 +273,7 @@ fn late_foreign_replacement_raced_into_stage_is_restored_without_unlink() -> Res
     )?)?;
     assert!(matches!(
         advance(&library.root, &stopped, true)?,
-        Step::Conflict
+        Step::Conflict(_)
     ));
     assert_eq!(stdfs::read_link(original)?, Path::new("../Keep.wav"));
     assert_eq!(stdfs::read(saved)?, b"1234");
@@ -295,10 +295,10 @@ fn two_occupants_at_restore_are_preserved_as_pending() -> Result<()> {
         stdfs::write(&original, b"second import").unwrap();
         Ok(())
     })?;
-    assert!(matches!(step, Step::Pending));
+    assert!(matches!(step, Step::Pending(reason) if reason.contains("original path")));
     assert!(matches!(
         advance(&library.root, &reserved, true)?,
-        Step::Pending
+        Step::Pending(_)
     ));
     let stage = library.root.join(reserved.staging_path().context("stage")?);
     assert_eq!(stdfs::read(stage.join(SLOT))?, b"first import");
@@ -320,9 +320,42 @@ fn disappearing_keeper_after_staging_restores_selected_audio() -> Result<()> {
         library.root.join("NewKeep.wav"),
     )?;
     let (step, intent) = library.finish(staged)?;
-    assert!(matches!(step, Step::Conflict));
+    assert!(matches!(step, Step::Conflict(Some(reason)) if reason.contains("Keep.wav")));
     assert!(intent.deleted_audio().is_empty());
     assert_eq!(stdfs::read(original)?, b"1234");
+    Ok(())
+}
+
+#[test]
+fn recovery_reports_restored_entry_when_stopped_checkpoint_was_lost() -> Result<()> {
+    let library = Library::new()?;
+    let intent = library.standard_intent()?;
+    let reserved = library.advance(&intent, true)?;
+    let staged = library.advance(&reserved, false)?;
+    let path = "Copies/Song.flac";
+    let workspace = library.root.join(staged.staging_path().context("stage")?);
+    stdfs::rename(
+        library.root.join("Keep.wav"),
+        library.root.join("NewKeep.wav"),
+    )?;
+
+    // Run the real rollback and simulate a crash before persisting Stopped.
+    let lost = library.advance(&staged, false)?;
+    assert!(matches!(lost.phase, Phase::Stopped { .. }));
+    assert_eq!(stdfs::read(library.root.join(path))?, b"1234");
+    assert!(!workspace.join(SLOT).exists());
+
+    let (step, finished) = library.finish(staged)?;
+    let Step::Conflict(Some(diagnostic)) = step else {
+        anyhow::bail!("expected the observed recovery conflict, got {step:?}");
+    };
+    assert!(diagnostic.contains(path), "{diagnostic}");
+    assert!(diagnostic.contains("staging slot empty"), "{diagnostic}");
+    assert!(!diagnostic.contains("Keep.wav"), "{diagnostic}");
+    assert!(finished.deleted_audio().is_empty());
+    assert_eq!(stdfs::read(library.root.join(path))?, b"1234");
+    assert_eq!(stdfs::read(library.root.join("NewKeep.wav"))?, b"1234");
+    assert!(!workspace.exists());
     Ok(())
 }
 
@@ -337,7 +370,7 @@ fn replacement_after_unlink_without_ack_remains_pending() -> Result<()> {
     stdfs::write(&original, b"new import")?;
     assert!(matches!(
         advance(&library.root, &staged, true)?,
-        Step::Pending
+        Step::Pending(_)
     ));
     assert_eq!(stdfs::read(original)?, b"new import");
     Ok(())
@@ -356,7 +389,7 @@ fn new_audio_owner_after_lyric_staging_restores_lyrics() -> Result<()> {
     assert!(!lyric.exists());
     stdfs::write(library.root.join("Copies/Song.m4a"), b"new owner")?;
     let (step, intent) = library.finish(intent)?;
-    assert!(matches!(step, Step::Conflict));
+    assert!(matches!(step, Step::Conflict(_)));
     assert_eq!(intent.deleted_audio(), ["Copies/Song.flac"]);
     assert_eq!(stdfs::read(lyric)?, b"lyrics");
     Ok(())
@@ -372,7 +405,7 @@ fn denied_pre_mutation_rename_finishes_without_removal() -> Result<()> {
         })?)?;
         assert!(matches!(
             advance(&library.root, &stopped, true)?,
-            Step::Conflict
+            Step::Conflict(Some(reason)) if reason.contains(&error.to_string())
         ));
         assert_eq!(stdfs::read(library.root.join("Copies/Song.flac"))?, b"1234");
         assert_eq!(stdfs::read_dir(library.root.join("Copies"))?.count(), 1);
@@ -392,7 +425,7 @@ fn read_only_parent_rejects_new_stage() -> Result<()> {
     stdfs::set_permissions(&parent, stdfs::Permissions::from_mode(0o555))?;
     let step = advance(&library.root, &intent, true);
     stdfs::set_permissions(&parent, old)?;
-    assert!(matches!(step?, Step::Conflict));
+    assert!(matches!(step?, Step::Conflict(_)));
     assert_eq!(stdfs::read(parent.join("Song.flac"))?, b"1234");
     Ok(())
 }
@@ -408,11 +441,11 @@ fn swapped_parent_ancestry_is_never_followed() -> Result<()> {
     symlink(&saved, &parent)?;
     assert!(matches!(
         advance(&library.root, &intent, true)?,
-        Step::Conflict
+        Step::Conflict(_)
     ));
     assert!(matches!(
         advance(&library.root, &reserved, true)?,
-        Step::Pending
+        Step::Pending(_)
     ));
     assert_eq!(stdfs::read(saved.join("Song.flac"))?, b"1234");
     Ok(())

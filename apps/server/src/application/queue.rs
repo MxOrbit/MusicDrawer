@@ -2,6 +2,7 @@ use super::{
     Application, Job, JobKind, JobStatus, Operation, now_millis, tagging::TagBusy, telemetry,
 };
 use crate::{
+    domain::diagnostics::{FileError, FileErrorStage},
     domain::stats::{
         JobStatistics, PATH_SAMPLE_LIMIT, WorkWaitReason, WorkWaiting, WorkWaitingPath,
     },
@@ -160,6 +161,7 @@ impl Queue {
                 .map(|path| WorkWaitingPath {
                     path: path.to_owned(),
                     missing_fields: Vec::new(),
+                    diagnostic: None,
                 })
                 .collect(),
         })
@@ -215,6 +217,7 @@ pub(super) struct Deferred {
     pub(super) reason: &'static str,
     pub(super) delay: Duration,
     missing_fields: Vec<String>,
+    diagnostic: Option<FileError>,
 }
 impl Deferred {
     pub(super) fn new(reason: &'static str, delay: Duration) -> Self {
@@ -222,6 +225,7 @@ impl Deferred {
             reason,
             delay,
             missing_fields: Vec::new(),
+            diagnostic: None,
         }
     }
 
@@ -230,12 +234,24 @@ impl Deferred {
             reason: "waiting_for_tags",
             delay: Duration::from_secs(2),
             missing_fields,
+            diagnostic: None,
+        }
+    }
+
+    pub(super) fn reconciliation(stage: FileErrorStage, message: String) -> Self {
+        Self {
+            diagnostic: Some(FileError { stage, message }),
+            ..Self::new("reconciling", Duration::from_secs(1))
         }
     }
 }
 impl fmt::Display for Deferred {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.reason)
+        if let Some(diagnostic) = &self.diagnostic {
+            write!(f, "{}: {}", self.reason, diagnostic.message)
+        } else {
+            f.write_str(self.reason)
+        }
     }
 }
 impl std::error::Error for Deferred {}
@@ -371,7 +387,15 @@ impl Application {
                             }).await;
                             app.queue.cancellations.lock().unwrap().remove(&id);
                             if let Err(err) = result {
-                                tracing::error!(job=%id,%err,"job interrupted; retrying durable work");
+                                let diagnostic = FileError {
+                                    stage: FileErrorStage::Run,
+                                    message: super::diagnostics::error_message(&err),
+                                };
+                                match app.store.record_job_retry(&id, &diagnostic).await {
+                                    Ok(true) => tracing::error!(job=%id, kind=?job.kind, detail=%diagnostic.message, "job will retry"),
+                                    Ok(false) => {},
+                                    Err(error) => tracing::error!(job=%id, kind=?job.kind, detail=%diagnostic.message, persistence=%super::diagnostics::error_message(&error), "could not record why the job will retry"),
+                                }
                                 tokio::time::sleep(Duration::from_secs(2)).await;
                             }
                         });
@@ -420,7 +444,8 @@ impl Application {
                 continue;
             }
             if let Err(error) = self.recover_file_intents(&job).boxed().await {
-                tracing::warn!(%id,%error,"saved file operation awaiting reconciliation");
+                let detail = super::diagnostics::error_message(&error);
+                tracing::warn!(job=%id, %detail, "saved file operation awaiting reconciliation");
             }
             if job.kind == JobKind::ArchiveAlbums {
                 self.recover_album_intents(&job).boxed().await?;
@@ -464,7 +489,8 @@ impl Application {
                 .boxed()
                 .await
             {
-                tracing::warn!(job=%id,%path,%error,"terminal file operation awaiting reconciliation");
+                let detail = super::diagnostics::error_message(&error);
+                tracing::warn!(job=%id, %path, %detail, "terminal file operation awaiting reconciliation");
             }
         }
         Ok(())
@@ -511,19 +537,18 @@ impl Application {
                     return self.apply(job, path.clone(), op).await;
                 }
                 if job.origin.is_some() && !self.source_path_owned(job, &path).await? {
-                    return self
-                        .store
-                        .put_item(&job.id, &super::changed_input(path.clone()))
-                        .await;
+                    let issue = FileError {
+                        stage: FileErrorStage::Verify,
+                        message: "This file now belongs to another folder automation".into(),
+                    };
+                    return self.put_rejected_input(job, path.clone(), issue).await;
                 }
                 if job.kind == JobKind::Refine {
                     return self.refine(job, path.clone()).boxed().await;
                 }
-                let Some(resolved) = self.resolve_job_path(job, &path).await? else {
-                    return self
-                        .store
-                        .put_item(&job.id, &super::changed_input(path.clone()))
-                        .await;
+                let resolved = match self.resolve_job_path(job, &path).await? {
+                    Ok(resolved) => resolved,
+                    Err(issue) => return self.put_rejected_input(job, path.clone(), issue).await,
                 };
                 let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
                 if matches!(
@@ -552,6 +577,13 @@ impl Application {
         Ok(())
     }
 
+    async fn put_rejected_input(&self, job: &Job, path: String, issue: FileError) -> Result<()> {
+        tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?issue.stage, detail=%issue.message, "could not verify the originally selected file");
+        self.store
+            .put_item(&job.id, &super::changed_input_with(path, issue))
+            .await
+    }
+
     pub(super) async fn check_grace(&self, job: &Job, path: &str, album: bool) -> Result<()> {
         match self.grace_status(job, path, album).await? {
             Gate::Ready => Ok(()),
@@ -569,6 +601,21 @@ impl Application {
         error: &anyhow::Error,
     ) -> Result<()> {
         let (reason, delay, missing_fields) = if let Some(wait) = error.downcast_ref::<Deferred>() {
+            if let Some(diagnostic) = &wait.diagnostic {
+                if self
+                    .store
+                    .defer_reconciliation(
+                        &job.id,
+                        path,
+                        i64::try_from(wait.delay.as_millis())?,
+                        diagnostic,
+                    )
+                    .await?
+                {
+                    tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?diagnostic.stage, detail=%diagnostic.message, "checking a saved file operation again");
+                }
+                return Ok(());
+            }
             (wait.reason, wait.delay, wait.missing_fields.as_slice())
         } else {
             if matches!(error.downcast_ref::<TagBusy>(), Some(TagBusy::Changed)) {

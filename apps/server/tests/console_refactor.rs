@@ -7,9 +7,11 @@ use axum::{
 };
 use futures_util::StreamExt;
 use musicdrawer::domain::{
+    diagnostics::FileErrorStage,
     inventory::{FileAvailability, InventoryChange},
     jobs::{Job, JobKind, JobStatus, JobTrigger},
     sources::Source,
+    stats::{JobStatistics, WorkWaitReason},
 };
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
@@ -596,9 +598,21 @@ fn restarts_after_a_filesystem_move_with_a_rejected_sql_result() -> Result<()> {
         until(
             "worker to hit the injected result write failure",
             || async {
-                Ok(fs::read_to_string(log.path())?
-                    .contains("injected move result failure")
-                    .then_some(()))
+                let stats: JobStatistics =
+                    console.get(&format!("/api/jobs/{}/stats", job.id)).await?;
+                let explained = stats.work_waiting.iter().any(|wait| {
+                    wait.reason == WorkWaitReason::Reconciling
+                        && wait.paths.iter().any(|sample| {
+                            sample.path == input_path
+                                && sample.diagnostic.as_ref().is_some_and(|cause| {
+                                    cause.stage == FileErrorStage::Verify
+                                        && cause.message.contains("injected move result failure")
+                                })
+                        })
+                });
+                let logged =
+                    fs::read_to_string(log.path())?.contains("injected move result failure");
+                Ok((explained && logged).then_some(()))
             },
         )
         .await?;
@@ -626,6 +640,9 @@ fn restarts_after_a_filesystem_move_with_a_rejected_sql_result() -> Result<()> {
         let console = library.start().await?;
         let repaired = console.finished(&job, JobStatus::Completed).await?;
         assert_eq!((repaired.updated, repaired.failed), (1, 0));
+        assert!(repaired.failure.is_none());
+        let stats: JobStatistics = console.get(&format!("/api/jobs/{}/stats", job.id)).await?;
+        assert!(stats.work_waiting.is_empty());
         let rows = console.items(&job, &[]).await?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].file_id.as_deref(), Some(original.id.as_str()));

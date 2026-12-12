@@ -2,6 +2,7 @@ use anyhow::Result;
 use jiff::Timestamp;
 
 use super::{Pool, Store};
+use crate::domain::diagnostics::FileError;
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
 const MAX_FILE_BUSY_DELAY_MS: i64 = 60_000;
@@ -257,6 +258,7 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                 super::statistics::finalize_job_statistics!(&mut *tx, id, now);
+                clear_job_failure!(&mut *tx, id);
                 delete_job_deferrals!(&mut *tx, id);
             }
             tx.commit().await?;
@@ -314,6 +316,7 @@ impl Store {
             .await?;
             for (id, status) in terminal {
                 record_job_end!(&mut *tx, &id, now);
+                clear_job_failure!(&mut *tx, &id);
                 if status == "cancelled" {
                     delete_job_deferrals!(&mut *tx, &id);
                 }
@@ -428,6 +431,31 @@ impl Store {
         delay_ms: i64,
         missing_fields: &[String],
     ) -> Result<()> {
+        self.defer_file_record(job, path, reason, delay_ms, missing_fields, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn defer_reconciliation(
+        &self,
+        job: &str,
+        path: &str,
+        delay_ms: i64,
+        diagnostic: &FileError,
+    ) -> Result<bool> {
+        self.defer_file_record(job, path, "reconciling", delay_ms, &[], Some(diagnostic))
+            .await
+    }
+
+    async fn defer_file_record(
+        &self,
+        job: &str,
+        path: &str,
+        reason: &str,
+        delay_ms: i64,
+        missing_fields: &[String],
+        diagnostic: Option<&FileError>,
+    ) -> Result<bool> {
         let missing_fields = serde_json::to_string(missing_fields)?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -442,7 +470,7 @@ impl Store {
             .await?;
             if active.rows_affected() == 0 {
                 tx.commit().await?;
-                return Ok(());
+                return Ok(false);
             }
             let finished: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)",
@@ -453,7 +481,7 @@ impl Store {
             .await?;
             if finished {
                 tx.commit().await?;
-                return Ok(());
+                return Ok(false);
             }
             let delay_ms = if reason == "file_busy" {
                 let previous: Option<i64> = sqlx::query_scalar(
@@ -486,8 +514,24 @@ impl Store {
             .bind(&missing_fields)
             .execute(&mut *tx)
             .await?;
+            let changed = if let Some(diagnostic) = diagnostic {
+                sqlx::query(
+                    "INSERT INTO job_reconciliation_details (job_id, path, diagnostic)
+                     VALUES ($1, $2, $3)
+                     ON CONFLICT (job_id, path) DO UPDATE SET diagnostic = excluded.diagnostic
+                     WHERE job_reconciliation_details.diagnostic IS DISTINCT FROM excluded.diagnostic",
+                )
+                .bind(job)
+                .bind(path)
+                .bind(serde_json::to_string(diagnostic)?)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected() != 0
+            } else {
+                false
+            };
             tx.commit().await?;
-            Ok(())
+            Ok(changed)
         })
     }
 

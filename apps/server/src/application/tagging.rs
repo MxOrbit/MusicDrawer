@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::{
     Application, Operation,
     diagnostics::error_message,
@@ -31,6 +29,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result};
+use rustix::io::Errno;
 use tokio::task::spawn_blocking;
 
 pub(super) use tagging::TagBusy;
@@ -63,9 +62,41 @@ impl Application {
             let source = source.clone();
             let identity = original_identity.clone();
             let observed =
-                spawn_blocking(move || discovery::observe_file(&root, &source, &identity))
-                    .await?
-                    .map_err(|_| TagBusy::Changed)?;
+                spawn_blocking(
+                    move || match discovery::observe_file(&root, &source, &identity) {
+                        Err(error)
+                            if error.downcast_ref::<Errno>().is_some_and(|code| {
+                                matches!(*code, Errno::NOENT | Errno::NOTDIR | Errno::LOOP)
+                            }) || filesystem::identity(&root, &source)
+                                .is_ok_and(|now| now != identity) =>
+                        {
+                            Err(TagBusy::Changed.into())
+                        }
+                        result => result,
+                    },
+                )
+                .await
+                .context("join tag input verification")
+                .flatten();
+            let observed = match observed {
+                Ok(observed) => observed,
+                Err(error) if error.is::<TagBusy>() => return Err(error),
+                Err(error) => {
+                    let message = error_message(
+                        &error.context(format!("verify tag input {physical_path:?}")),
+                    );
+                    let mut item = intent.failure("tag_failed", FileErrorStage::Read, message);
+                    item.path = path;
+                    return self
+                        .complete_tag_item(
+                            job,
+                            &physical_path,
+                            &item,
+                            expected.as_ref().map(|f| f.id.as_str()),
+                        )
+                        .await;
+                }
+            };
             let Some(expected) = expected.filter(|entry| entry.identity == observed.identity)
             else {
                 return Err(TagBusy::Changed.into());
@@ -110,7 +141,10 @@ impl Application {
                                     activity.record_replacement(&root, evidence, id);
                                 }
                                 let replacement =
-                                    filesystem::observe_identity(&root, &item.actual_path)?;
+                                    filesystem::observe_identity(&root, &item.actual_path)
+                                        .context(
+                                            "identify tagged audio before inventory publication",
+                                        )?;
                                 if &replacement.identity != id {
                                     anyhow::bail!(
                                         "tag output changed before inventory publication"
@@ -119,7 +153,8 @@ impl Application {
                                 let (media, observation) =
                                     verified_read(&root, &item.actual_path, id, || {
                                         audio::read(&root, &item.actual_path)
-                                    })?;
+                                    })
+                                    .context("read tagged audio before inventory publication")?;
                                 Some((replacement, observation, media))
                             }
                             _ => None,
@@ -162,18 +197,18 @@ impl Application {
                                 &observation,
                             )
                             .await;
-                        if let Err(error) = saved {
-                            tracing::warn!(job=%job.id,%physical_path,%error,"tag output awaiting inventory reconciliation");
-                            return Err(
-                                Deferred::new("waiting_for_task", Duration::from_secs(1)).into()
-                            );
-                        }
-                        return Ok(());
+                        return saved.map_err(|error| {
+                            tag_reconciliation(
+                                FileErrorStage::Verify,
+                                &physical_path,
+                                error.context("commit verified tag output to inventory"),
+                            )
+                        });
                     }
                     return self
-                        .store
-                        .complete_inventory_item(
-                            &job.id,
+                        .complete_tag_item(
+                            job,
+                            &physical_path,
                             &item,
                             expected.as_ref().map(|f| f.id.as_str()),
                         )
@@ -200,13 +235,38 @@ impl Application {
                     }
                     return Err(error);
                 }
-                Err(error) if ready && !error.is::<TagBusy>() => {
-                    tracing::warn!(job=%job.id,%physical_path,%error,"tag write awaiting reconciliation");
-                    return Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into());
+                Err(error) if error.is::<TagBusy>() => return Err(error),
+                Err(error) => {
+                    let stage = if ready {
+                        FileErrorStage::Verify
+                    } else {
+                        FileErrorStage::Write
+                    };
+                    return Err(tag_reconciliation(stage, &physical_path, error));
                 }
-                Err(error) => return Err(error.context("reconciling tag write")),
             }
         }
+    }
+
+    async fn complete_tag_item(
+        &self,
+        job: &Job,
+        path: &str,
+        item: &JobItem,
+        id: Option<&str>,
+    ) -> Result<()> {
+        self.store
+            .complete_inventory_item(&job.id, item, id)
+            .await
+            .map_err(|error| {
+                tag_reconciliation(
+                    FileErrorStage::Write,
+                    path,
+                    error.context("commit tag outcome"),
+                )
+            })?;
+        log_tag_file_errors(job, path, item);
+        Ok(())
     }
 
     pub(super) async fn tag(
@@ -253,18 +313,15 @@ impl Application {
             Ok(file) => file,
             Err(error) if error.is::<TagBusy>() => return Err(error),
             Err(error) => {
-                let message = error_message(&error);
-                tracing::warn!(job=%job.id, %path, reason="read_failed", error=%message, "could not read tags");
-                let mut item = JobItem::failed(path, "read_failed");
+                let message =
+                    error_message(&error.context(format!("inspect audio tags for {path:?}")));
+                let mut item = JobItem::failed(path.clone(), "read_failed");
                 item.details = Some(details);
-                return self
-                    .record_unreadable_input(
-                        &job.id,
-                        &original,
-                        expected_version,
-                        item.with_file_error(FileErrorStage::Read, message),
-                    )
-                    .await;
+                let item = item.with_file_error(FileErrorStage::Read, message);
+                self.record_unreadable_input(&job.id, &original, expected_version, item.clone())
+                    .await?;
+                log_tag_file_errors(job, &path, &item);
+                return Ok(());
             }
         };
         if *expected != inspected.identity {
@@ -392,6 +449,9 @@ impl Application {
             .await;
         match planned {
             Ok(Plan::Done(mut item)) => {
+                if let Some(existing) = &mut item.details {
+                    details.file_errors.append(&mut existing.file_errors);
+                }
                 item.details = Some(details);
                 if item.status == ItemStatus::Unchanged {
                     let unresolved_error =
@@ -408,8 +468,10 @@ impl Application {
                         item.reason = Some("tag_no_data".into());
                     }
                 }
-                self.put_observed_item(&job.id, &original, file_id.as_deref(), item)
-                    .await
+                self.put_observed_item(&job.id, &original, file_id.as_deref(), item.clone())
+                    .await?;
+                log_tag_file_errors(job, &path, &item);
+                Ok(())
             }
             Ok(Plan::Write(mut intent)) => {
                 check_cancelled()?;
@@ -422,16 +484,14 @@ impl Application {
             Err(error) if error.is::<TagBusy>() => Err(error),
             Err(error) => {
                 let reason = "tag_failed";
-                let message = error_message(&error);
-                tracing::warn!(job=%job.id, %path, %reason, error=%message, "could not plan tag write");
-                let mut item = JobItem::failed(path, reason);
+                let message = error_message(&error.context(format!("plan tag write for {path:?}")));
+                let mut item = JobItem::failed(path.clone(), reason);
                 item.details = Some(details);
-                self.put_input_item(
-                    &job.id,
-                    &original,
-                    item.with_file_error(FileErrorStage::Read, message),
-                )
-                .await
+                let item = item.with_file_error(FileErrorStage::Plan, message);
+                self.put_observed_item(&job.id, &original, file_id.as_deref(), item.clone())
+                    .await?;
+                log_tag_file_errors(job, &path, &item);
+                Ok(())
             }
         }
     }
@@ -589,6 +649,19 @@ impl Application {
         }
         lookup.values.artwork = lookup.optional_asset(TagField::Artwork, "catalog", artwork);
         Ok(Ok(lookup))
+    }
+}
+
+fn tag_reconciliation(stage: FileErrorStage, path: &str, error: anyhow::Error) -> anyhow::Error {
+    let detail = error_message(&error.context(format!("reconcile tag write for {path:?}")));
+    Deferred::reconciliation(stage, detail).into()
+}
+
+fn log_tag_file_errors(job: &Job, path: &str, item: &JobItem) {
+    if let Some(details) = &item.details {
+        for error in &details.file_errors {
+            tracing::warn!(job=%job.id, kind=?job.kind, %path, original=%item.path, stage=?error.stage, reason=?item.reason, error=%error.message, "tag operation failed");
+        }
     }
 }
 

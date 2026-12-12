@@ -59,7 +59,7 @@ function RunBlock({ jobId, row, result, jobKind, scanPath }: { jobId?: string; r
   return (
     <Stack gap="sm">
       <RunZone result={result} kind={jobKind ?? 'scan'} block />
-      {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} kind={jobKind ?? 'scan'} />}
+      {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} />}
       {jobId !== undefined && isFileConflict(result) && scanPath !== '' ? <ScanFileControl key={row.key} path={scanPath} /> : null}
     </Stack>
   );

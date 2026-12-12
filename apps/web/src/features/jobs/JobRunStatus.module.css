@@ -18,6 +18,10 @@
   padding-inline-start: 1.25rem;
 }
 
+.paths li {
+  overflow-wrap: anywhere;
+}
+
 .paths code {
   overflow-wrap: anywhere;
 }

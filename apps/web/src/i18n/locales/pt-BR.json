@@ -119,7 +119,8 @@
     "unknown": "Outro motivo ({{code}})",
     "tags_already_complete": "As tags selecionadas já estão completas",
     "fields_filled_by_previous_sources": "As fontes anteriores já preencheram os campos selecionados",
-    "musicbrainz_fields_only": "Os campos restantes só podem vir do MusicBrainz"
+    "musicbrainz_fields_only": "Os campos restantes só podem vir do MusicBrainz",
+    "directory_unavailable": "A pasta está indisponível."
   },
   "errors": {
     "directory_unavailable": "A pasta está indisponível.",
@@ -298,7 +299,10 @@
     "processing": "Processando arquivos…",
     "processedSoFar_one": "{{count, number}} arquivo processado",
     "processedSoFar_many": "{{count, number}} arquivos processados",
-    "processedSoFar_other": "{{count, number}} arquivos processados"
+    "processedSoFar_other": "{{count, number}} arquivos processados",
+    "noCause": "Nenhuma causa foi registrada para esta tarefa.",
+    "retrying": "Último erro",
+    "retryingNote": "A tarefa tenta novamente automaticamente o trabalho não concluído."
   },
   "files": {
     "loadMore": "Carregar mais",
@@ -733,7 +737,8 @@
     "waitingForFields": "Aguardando {{fields}} ({{count, number}})",
     "waitingForTags": "Aguardando as tags obrigatórias ({{count, number}})",
     "waitingForGrace": "Aguardando o fim do tempo de espera antes da gravação ({{count, number}})",
-    "waitingForTask": "Aguardando outra operação liberar os arquivos ({{count, number}})"
+    "waitingForTask": "Aguardando outra operação liberar os arquivos ({{count, number}})",
+    "reconciling": "Verificando uma operação anterior ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Buscar por nome ou caminho do arquivo"
@@ -877,12 +882,19 @@
     "title": "Por que este resultado",
     "loading": "Carregando detalhes",
     "loadFailed": "Não foi possível carregar os detalhes deste resultado.",
-    "empty": "Nenhum outro detalhe foi registrado para este resultado.",
     "fileErrors": "Erros do arquivo",
     "sources": "Fontes",
     "stage": {
-      "read": "Não foi possível ler o arquivo",
-      "write": "Não foi possível gravar o arquivo"
+      "discover": "Localizar arquivo",
+      "read": "Leitura",
+      "plan": "Planejamento",
+      "move": "Mover",
+      "link": "Criar link",
+      "write": "Gravação",
+      "verify": "Verificação",
+      "fingerprint": "Calcular impressão digital",
+      "delete": "Excluir",
+      "run": "Execução"
     },
     "outcome": {
       "found": "Dados encontrados",
@@ -891,7 +903,8 @@
       "failed": "Falhou",
       "not_queried": "Não consultada"
     },
-    "fields": "Campos: {{fields}}"
+    "fields": "Campos: {{fields}}",
+    "noCause": "Nenhuma causa foi registrada para este resultado com falha."
   },
   "history": {
     "heading": "Histórico de tarefas",

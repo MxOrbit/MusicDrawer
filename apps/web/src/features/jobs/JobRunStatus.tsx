@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Stack, Text } from '@mantine/core';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { components } from '../../api/schema';
@@ -43,7 +43,7 @@ export function JobProgress({ job, compact = false }: { job: Job; compact?: bool
   );
 }
 
-export function PathSamples({ paths, count, notes }: { paths: string[]; count: number; notes?: ReadonlyMap<string, string> }) {
+export function PathSamples({ paths, count, notes }: { paths: string[]; count: number; notes?: ReadonlyMap<string, ReactNode> }) {
   const { t } = useTranslation();
   const remaining = count - paths.length;
   if (paths.length === 0) return null;
@@ -67,6 +67,7 @@ const WORK_WAIT_LABELS = {
   waiting_for_tags: 'jobControl.waitingForTags',
   write_grace: 'jobControl.waitingForGrace',
   waiting_for_task: 'jobControl.waitingForTask',
+  reconciling: 'jobControl.reconciling',
 } as const satisfies Record<components['schemas']['WorkWaitReason'], string>;
 
 function WorkWaitAlert({ wait }: { wait: JobStatistics['work_waiting'][number] }) {
@@ -75,7 +76,11 @@ function WorkWaitAlert({ wait }: { wait: JobStatistics['work_waiting'][number] }
   const formatter = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const fieldList = (fields: string[]) => formatter.format(fields.map((field) => selectedTagFieldLabel(t, field)));
   const fieldPaths = paths.filter(({ missing_fields }) => missing_fields.length > 0);
-  const notes = new Map(fieldPaths.map(({ path, missing_fields }) => [path, fieldList(missing_fields)]));
+  const notes = new Map<string, ReactNode>(fieldPaths.map(({ path, missing_fields }) => [path, fieldList(missing_fields)]));
+  for (const { path, diagnostic } of paths) {
+    if (diagnostic == null) continue;
+    notes.set(path, <>{t(`diagnostics.stage.${diagnostic.stage}`)} · <span dir="auto" translate="no">{diagnostic.message}</span></>);
+  }
   const fields = reason === 'waiting_for_tags' && fieldPaths.length === count
     ? [...new Set(fieldPaths.flatMap(({ missing_fields }) => missing_fields))]
     : [];

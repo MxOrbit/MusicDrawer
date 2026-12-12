@@ -1,8 +1,10 @@
+use anyhow::Context;
 use axum::{Json, extract::Request, response::IntoResponse};
 use musicdrawer::domain::{
     diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome},
     inventory::{FileResult, JobOutcome},
     refinement::Catalog,
+    stats::{JobStatistics, WorkWaitReason},
     tagging::TagField,
 };
 use sqlx::{Connection, SqliteConnection};
@@ -368,7 +370,7 @@ async fn unreadable_and_complete_files_show_all_catalogs_were_not_queried() -> R
 }
 
 #[tokio::test]
-async fn write_failure_keeps_the_delivered_fields_and_the_codec_error() -> Result<()> {
+async fn verification_failure_keeps_the_delivered_fields_and_the_codec_error() -> Result<()> {
     let (result, details, _) = tag_with_assets(
         &["musicbrainz", "netease"],
         &[TagField::Date],
@@ -384,9 +386,54 @@ async fn write_failure_keeps_the_delivered_fields_and_the_codec_error() -> Resul
     assert_eq!(details.sources[0].fields, [TagField::Date]);
     assert_eq!(details.sources[1].outcome, LookupOutcome::NotQueried);
     assert_eq!(details.file_errors.len(), 1);
-    assert_eq!(details.file_errors[0].stage, FileErrorStage::Write);
+    assert_eq!(details.file_errors[0].stage, FileErrorStage::Verify);
     let message = &details.file_errors[0].message;
     assert!(message.contains("invalid timestamp"), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn staging_permission_failure_reports_the_write_error() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let (providers, server) =
+        asset_fixture(StatusCode::OK, StatusCode::NOT_FOUND, StatusCode::OK).await?;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let directory = root.join("Protected");
+    fs::create_dir(&directory)?;
+    let path = directory.join("Song.wav");
+    write_wav(&path, Some("Song"))?;
+    let original = fs::read(&path)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555))?;
+    let outcome = run_tag(&root, providers, &["musicbrainz"], &[TagField::Lyrics]).await;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+    server.abort();
+    let (result, details) = outcome?;
+    assert_eq!(result.status, ItemStatus::Failed);
+    assert_eq!(result.reason.as_deref(), Some("tag_failed"));
+    assert_eq!(details.sources[0].outcome, LookupOutcome::Found);
+    assert_eq!(details.file_errors.len(), 1);
+    let error = &details.file_errors[0];
+    assert_eq!(error.stage, FileErrorStage::Write);
+    assert!(
+        error.message.contains("Protected/Song.wav"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("reserve tag staging file"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("Permission denied"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fs::read(path)?, original);
     Ok(())
 }
 
@@ -443,7 +490,52 @@ async fn published_tag_replays_its_diagnostics_when_the_result_transaction_rolls
         saved_details.sources[0].errors[0].field,
         Some(TagField::Artwork)
     );
+    let wait_detail = async |cause: &str| {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let (status, stats) = request(
+                    &app,
+                    "GET",
+                    &format!("/api/jobs/{}/stats", job.id),
+                    Value::Null,
+                )
+                .await?;
+                assert_eq!(status, StatusCode::OK);
+                let stats = serde_json::from_value::<JobStatistics>(stats)?;
+                let visible = stats.work_waiting.iter().any(|waiting| {
+                    waiting.reason == WorkWaitReason::Reconciling
+                        && waiting.paths.iter().any(|sample| {
+                            sample.path == path
+                                && sample.diagnostic.as_ref().is_some_and(|error| {
+                                    error.stage == FileErrorStage::Verify
+                                        && error.message.contains(path)
+                                        && error.message.contains(cause)
+                                })
+                        })
+                });
+                if visible {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    };
+    wait_detail("interrupt diagnostics commit").await?;
     server.abort();
+    let token = checkpoint["token"]
+        .as_str()
+        .context("checkpoint token missing")?;
+    let staged = root.join(format!(".musicdrawer-{token}.tmp"));
+    fs::write(&staged, b"foreign staging occupant")?;
+    wait_detail("staging entry is not the displaced source").await?;
+    assert!(store.items(&job.id, 0, 1, None).await?.is_empty());
+    assert_eq!(
+        store.file_intent(&job.id, path).await?.as_deref(),
+        Some(saved.as_str())
+    );
+    assert_eq!(fs::read(&staged)?, b"foreign staging occupant");
+    fs::remove_file(&staged)?;
     sqlx::query("DROP TRIGGER fail_tag_details")
         .execute(&mut db)
         .await?;

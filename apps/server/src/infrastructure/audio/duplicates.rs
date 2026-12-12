@@ -34,7 +34,7 @@ use symphonia::{
 };
 
 use crate::{
-    domain::{duplicates::DuplicateFile, media::Media},
+    domain::{diagnostics::FileErrorStage, duplicates::DuplicateFile, media::Media},
     infrastructure::filesystem::{self, FileIdentity, open_parent},
 };
 
@@ -48,6 +48,7 @@ pub struct Inspected {
     pub bytes: String,
     pub pcm: Option<String>,
     pub fingerprint: Option<Vec<u32>>,
+    pub diagnostics: Vec<(FileErrorStage, anyhow::Error)>,
 }
 
 /// Called from a blocking worker. All evidence is derived from the same open regular file.
@@ -57,8 +58,8 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
         !supported.is_empty(),
         "unsupported music extension in {path:?}"
     );
-    let (parent, name) = open_parent(root, path)?;
-    let mut file = open_regular_file(&parent, name)?;
+    let (parent, name) = open_parent(root, path).context("open audio parent")?;
+    let mut file = open_regular_file(&parent, name).context("open duplicate candidate")?;
     let identity = FileIdentity::from_file(&file)?;
     let meta = file.metadata()?;
     let size = meta.len();
@@ -66,19 +67,32 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     let modified_ms = i64::try_from(modified_nanos.div_euclid(1_000_000))?;
 
     let mut hash = blake3::Hasher::new();
-    let count = io::copy(&mut (&file).take(size.saturating_add(1)), &mut hash)?;
+    let count = io::copy(&mut (&file).take(size.saturating_add(1)), &mut hash)
+        .context("hash duplicate candidate bytes")?;
     ensure!(count == size, "music file changed while hashing {path:?}");
     let bytes = hash.finalize().to_hex().to_string();
 
-    file.rewind()?;
-    let tagged = read_tags(&file, supported, ParseOptions::new()).unwrap_or_else(|error| {
-        tracing::debug!(%path, %error, "duplicate scan could not read tags");
-        None
-    });
-    let lyrics_bytes = lrc_bytes(&parent, name).unwrap_or_else(|error| {
-        tracing::debug!(%path, %error, "duplicate scan could not inspect paired lyrics");
-        None
-    });
+    let mut diagnostics = Vec::new();
+    let tagged = match file
+        .rewind()
+        .context("seek to read tags and audio properties")
+        .and_then(|()| read_tags(&file, supported, ParseOptions::new()))
+        .and_then(|tags| tags.context("unrecognized or mismatched audio container"))
+        .context("read tags and audio properties")
+    {
+        Ok(tags) => Some(tags),
+        Err(error) => {
+            diagnostics.push((FileErrorStage::Read, error));
+            None
+        }
+    };
+    let lyrics_bytes = match lrc_bytes(&parent, name).context("inspect paired lyrics") {
+        Ok(size) => size,
+        Err(error) => {
+            diagnostics.push((FileErrorStage::Read, error));
+            None
+        }
+    };
     let media = tagged.as_ref().map_or_else(
         || Media {
             lyrics_bytes,
@@ -88,32 +102,26 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
     );
     let mut display = display_file(path, media, tagged.as_ref(), size, modified_ms);
 
-    file.rewind()?;
-    let pcm = match get_probe().probe(
-        &Hint::new(),
-        MediaSourceStream::new(
-            Box::new(file.try_clone()?),
-            MediaSourceStreamOptions::default(),
-        ),
-        FormatOptions::default(),
-        MetadataOptions::default(),
-    ) {
-        Ok(mut format) => inspect_pcm(format.as_mut(), &mut display).unwrap_or_else(|error| {
-            tracing::debug!(%path, %error, "duplicate scan could not verify complete PCM");
-            None
-        }),
+    let pcm = match decode_pcm(&mut file, &mut display) {
+        Ok(pcm) => pcm,
         Err(error) => {
-            tracing::debug!(%path, %error, "duplicate scan could not open audio decoder input");
+            diagnostics.push((FileErrorStage::Verify, error));
             None
         }
     };
 
     let fingerprint = if include_weak {
-        file.rewind()?;
-        match fingerprint(&file, path, display.duration_ms) {
+        match file
+            .rewind()
+            .context("seek to fingerprint audio")
+            .and_then(|()| fingerprint(&file, path, display.duration_ms))
+        {
             Ok(fingerprint) => Some(fingerprint),
             Err(error) => {
-                tracing::debug!(%path, %error, "duplicate scan could not obtain fingerprint");
+                diagnostics.push((
+                    FileErrorStage::Fingerprint,
+                    error.context("fingerprint audio"),
+                ));
                 None
             }
         }
@@ -137,7 +145,24 @@ pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected>
         bytes,
         pcm,
         fingerprint,
+        diagnostics,
     })
+}
+
+fn decode_pcm(file: &mut File, display: &mut DuplicateFile) -> Result<Option<String>> {
+    file.rewind().context("seek to decode PCM")?;
+    let mut format = get_probe()
+        .probe(
+            &Hint::new(),
+            MediaSourceStream::new(
+                Box::new(file.try_clone().context("open PCM decoder input")?),
+                MediaSourceStreamOptions::default(),
+            ),
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .context("probe audio container for PCM decoding")?;
+    inspect_pcm(format.as_mut(), display).context("decode and verify complete PCM")
 }
 
 fn read_tags(
@@ -377,15 +402,24 @@ impl Pcm {
 }
 
 const MAX_FPCALC_OUTPUT: usize = 8 * 1024 * 1024;
+const MAX_FPCALC_DIAGNOSTIC: usize = 1_024;
 const LOOKUP_WINDOW_SECS: u64 = 120;
 
 /// Checks that fpcalc is executable and its libraries are available on this host.
 pub fn weak_available() -> bool {
-    fpcalc(
+    check_weak_availability().is_ok()
+}
+
+pub(crate) fn check_weak_availability() -> Result<()> {
+    let output = fpcalc(
         Command::new("fpcalc").arg("-version"),
         Duration::from_secs(2),
-    )
-    .is_ok_and(|output| output.starts_with(b"fpcalc version "))
+    )?;
+    ensure!(
+        output.starts_with(b"fpcalc version "),
+        "unexpected fpcalc version response"
+    );
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -507,7 +541,8 @@ fn fingerprint(file: &File, path: &str, duration_ms: Option<u64>) -> Result<Vec<
         duration_ms.context("track duration unavailable for fingerprint verification")?;
     let timeout = Duration::from_secs((10 + duration_ms / 10_000).min(180));
     let output = fpcalc_audio(file, path, timeout, &["-raw", "-length", "0"])?;
-    let fingerprint: Fingerprint<Vec<u32>> = serde_json::from_slice(&output)?;
+    let fingerprint: Fingerprint<Vec<u32>> =
+        serde_json::from_slice(&output).context("parse fpcalc fingerprint response")?;
     fingerprint.complete(duration_ms)
 }
 
@@ -544,7 +579,7 @@ fn fpcalc_audio(file: &File, path: &str, timeout: Duration, options: &[&str]) ->
 fn fpcalc(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     let mut child = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .context("start fpcalc")?;
     let result = read_child(&mut child, timeout);
@@ -556,35 +591,76 @@ fn fpcalc(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
 }
 
 fn read_child(child: &mut Child, timeout: Duration) -> Result<Vec<u8>> {
-    let mut stdout = child.stdout.take().context("open fpcalc stdout")?;
-    fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
+    let stdout = child.stdout.take().context("open fpcalc stdout")?;
+    let stderr = child.stderr.take().context("open fpcalc stderr")?;
+    let mut stdout = File::from(std::os::fd::OwnedFd::from(stdout));
+    let mut stderr = File::from(std::os::fd::OwnedFd::from(stderr));
+    for pipe in [&stdout, &stderr] {
+        fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?;
+    }
     let start = Instant::now();
     let mut output = Vec::new();
+    let mut diagnostic = Vec::new();
     let mut buffer = [0; 8192];
-    let mut eof = false;
+    let mut stdout_eof = false;
+    let mut stderr_eof = false;
     loop {
         ensure!(start.elapsed() < timeout, "fpcalc timed out");
-        if !eof {
-            match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
-                Ok(n) => {
-                    ensure!(
-                        n <= MAX_FPCALC_OUTPUT - output.len(),
-                        "fpcalc output exceeds limit"
-                    );
-                    output.extend_from_slice(&buffer[..n]);
-                    continue;
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
+        let mut progressed = false;
+        if !stdout_eof
+            && let Some(n) = read_pipe(&mut stdout, &mut buffer).context("read fpcalc output")?
+        {
+            stdout_eof = n == 0;
+            ensure!(
+                n <= MAX_FPCALC_OUTPUT - output.len(),
+                "fpcalc output exceeds limit"
+            );
+            output.extend_from_slice(&buffer[..n]);
+            progressed |= n != 0;
         }
-        if eof && let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "fpcalc exited with {status}");
+        if !stderr_eof
+            && let Some(n) =
+                read_pipe(&mut stderr, &mut buffer).context("read fpcalc diagnostics")?
+        {
+            stderr_eof = n == 0;
+            let retained = n.min(MAX_FPCALC_DIAGNOSTIC - diagnostic.len());
+            diagnostic.extend_from_slice(&buffer[..retained]);
+            progressed |= n != 0;
+        }
+        if stdout_eof
+            && stderr_eof
+            && let Some(status) = child.try_wait()?
+        {
+            if !status.success() {
+                let diagnostic = String::from_utf8_lossy(&diagnostic);
+                let message = diagnostic.trim();
+                if message.is_empty() {
+                    bail!("fpcalc exited with {status}");
+                }
+                return Err(
+                    anyhow::anyhow!("{message}").context(format!("fpcalc exited with {status}"))
+                );
+            }
             return Ok(output);
         }
-        thread::sleep(Duration::from_millis(10));
+        if !progressed {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn read_pipe(pipe: &mut File, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    match pipe.read(buffer) {
+        Ok(n) => Ok(Some(n)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 

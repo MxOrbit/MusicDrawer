@@ -65,7 +65,7 @@ describe('why a job result came out as it did', () => {
     expect(detailRequests).toEqual([{ jobId: 'job-1', rowId: 'row-1' }]);
 
     const fileErrors = within(section).getByRole('heading', { name: 'File errors' }).parentElement as HTMLElement;
-    expect(within(fileErrors).getByText('Could not read the file')).toBeInTheDocument();
+    expect(within(fileErrors).getByText('Reading')).toBeInTheDocument();
     expect(within(fileErrors).getByText('lofty: unexpected end of stream at byte 4096')).toBeInTheDocument();
 
     const sources = within(within(section).getByRole('heading', { name: 'Sources' }).parentElement as HTMLElement).getAllByRole('listitem');
@@ -110,7 +110,7 @@ describe('why a job result came out as it did', () => {
     const panel = await openRow(user, 'View a.flac');
     expect(await panel.findByText('The file details could not be loaded.')).toBeInTheDocument();
     expect(await panel.findByText('permission denied (os error 13)')).toBeInTheDocument();
-    expect(panel.getByText('Could not read the file')).toBeInTheDocument();
+    expect(panel.getByText('Reading')).toBeInTheDocument();
   });
 
   it('puts the run and its diagnostics above the player', async () => {
@@ -144,6 +144,21 @@ describe('why a job result came out as it did', () => {
     expect(panel.queryByText('No further details were recorded for this result.')).not.toBeInTheDocument();
   });
 
+  it('stays quiet for a tagging result that succeeded with nothing recorded', async () => {
+    const user = userEvent.setup();
+    const success: Partial<FileResult> = { status: 'updated', reason: null, missing: [], path: file.path, actual_path: file.path };
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', updated: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, success)] },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    await panel.findByText('Intro');
+    await waitFor(() => expect(panel.queryByRole('status', { name: 'Loading details' })).not.toBeInTheDocument());
+    expect(panel.queryByText(/No cause was recorded/)).not.toBeInTheDocument();
+    expect(panel.queryByText(/No further details/)).not.toBeInTheDocument();
+  });
+
   it('shows the empty note for a failed result', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
@@ -152,7 +167,56 @@ describe('why a job result came out as it did', () => {
       items: { 'job-1': [makeJobFile(1, { current: file }, failedRead)] },
     });
     const panel = await openRow(user, 'View a.flac');
-    expect(await panel.findByText('No further details were recorded for this result.')).toBeInTheDocument();
+    expect(await panel.findByText('No cause was recorded for this failed result.')).toBeInTheDocument();
+  });
+
+  it('names the stage of every kind of job error', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', failed: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, reason: 'album_archive_failed' })] },
+      fileDetails: {
+        'job-1/row-1': {
+          file_errors: [{ stage: 'move', message: 'rename Inbox/a.flac to Library/a.flac: Permission denied (os error 13)' }],
+          sources: [],
+        },
+      },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText('Moving')).toBeInTheDocument();
+    expect(panel.getByText('rename Inbox/a.flac to Library/a.flac: Permission denied (os error 13)')).toBeInTheDocument();
+    expect(panel.queryByText(/No cause was recorded/)).not.toBeInTheDocument();
+  });
+
+  it('shows the recorded cause of a skipped result too', async () => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', skipped: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, status: 'skipped', reason: 'destination_exists' })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'plan', message: 'Library/Album already holds other files' }], sources: [] } },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText('Planning')).toBeInTheDocument();
+    expect(panel.getByText('Library/Album already holds other files')).toBeInTheDocument();
+  });
+
+  it('shows why a whole job failed on its page', async () => {
+    const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', status: 'failed', reason: 'directory_unavailable', failure })],
+      items: { 'job-1': [] },
+    });
+    const alert = await screen.findByRole('alert', { name: 'Job failed' });
+    expect(within(alert).getByText('Finding files')).toBeInTheDocument();
+    expect(within(alert).getByText(failure.message)).toBeInTheDocument();
+  });
+
+  it('says plainly when a failed job kept no cause', async () => {
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_albums', status: 'failed' })], items: { 'job-1': [] } });
+    const alert = await screen.findByRole('alert', { name: 'Job failed' });
+    expect(within(alert).getByText('No cause was recorded for this job.')).toBeInTheDocument();
   });
 
   it('uses the same row for a record of a file that is gone', async () => {
@@ -164,7 +228,7 @@ describe('why a job result came out as it did', () => {
     });
 
     const panel = await openRow(user, 'Show what the job recorded for a.flac');
-    expect(await panel.findByText('Could not write the file')).toBeInTheDocument();
+    expect(await panel.findByText('Writing')).toBeInTheDocument();
     expect(panel.getByText('No space left on device')).toBeInTheDocument();
     expect(detailRequests).toEqual([{ jobId: 'job-1', rowId: 'row-1' }]);
   });
@@ -192,7 +256,7 @@ describe('why a job result came out as it did', () => {
     const alert = (await panel.findByText('Could not load the details of this result.')).closest('[role="alert"]') as HTMLElement;
     (state.fileDetails as Record<string, JobFileDetails | Error>)['job-1/row-1'] = { file_errors: [], sources: [] };
     await user.click(within(alert).getByRole('button', { name: 'Try again' }));
-    expect(await panel.findByText('No further details were recorded for this result.')).toBeInTheDocument();
+    expect(await panel.findByText('No cause was recorded for this failed result.')).toBeInTheDocument();
     expect(detailRequests).toHaveLength(2);
   });
 
@@ -208,8 +272,64 @@ describe('why a job result came out as it did', () => {
 
     await user.click(await screen.findByRole('button', { name: appI18n.t('viewer.open', { name: 'a.flac' }) }));
     const section = await screen.findByRole('region', { name: '结果原因' });
-    expect(within(section).getByText('无法读取文件')).toBeInTheDocument();
+    expect(within(section).getByText('读取')).toBeInTheDocument();
     expect(within(section).getByText('lofty: unexpected end of stream at byte 4096')).toBeInTheDocument();
     await waitFor(() => expect(within(section).getAllByText('失败').length).toBeGreaterThan(0));
+  });
+});
+
+describe('a whole-job failure beside the job page', () => {
+  it('warns about the latest error of a running job that retries, once, and not as a failure', async () => {
+    const user = userEvent.setup();
+    const failure = { stage: 'run' as const, message: 'database is locked' };
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', status: 'running', failure })],
+      items: { 'job-1': [] },
+    });
+    const warning = await screen.findByRole('status', { name: 'Latest error' });
+    expect(within(warning).getByText('The job retries unfinished work automatically.')).toBeInTheDocument();
+    expect(within(warning).getByText('Running')).toBeInTheDocument();
+    expect(screen.queryByRole('alert', { name: 'Job failed' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(screen.getAllByText('database is locked')).toHaveLength(1);
+  });
+
+  it('shows no warning once the job has completed', async () => {
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'completed' })], items: { 'job-1': [] } });
+    await screen.findByRole('button', { name: 'Details' });
+    expect(screen.queryByText('Latest error')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Latest error' })).not.toBeInTheDocument();
+  });
+
+  it('appears once when the job page and its details panel are both open', async () => {
+    const user = userEvent.setup();
+    const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', status: 'failed', reason: 'directory_unavailable', failure })],
+      items: { 'job-1': [] },
+    });
+    await screen.findByRole('alert', { name: 'Job failed' });
+    await user.click(screen.getByRole('button', { name: 'Details' }));
+    await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(screen.getAllByText(failure.message)).toHaveLength(1);
+  });
+});
+
+describe('a per-file skip for an unavailable folder', () => {
+  it.each(['group_albums', 'archive_albums'] as const)('names the reason on a %s result in English and Chinese', async (kind) => {
+    const skipped: Partial<FileResult> = { status: 'skipped', reason: 'directory_unavailable', missing: [], path: file.path, actual_path: file.path };
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind, skipped: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, skipped)] },
+      fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'plan', message: 'Library/Album: No such file or directory (os error 2)' }], sources: [] } },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText('Library/Album: No such file or directory (os error 2)')).toBeInTheDocument();
+    expect(screen.getAllByText('The folder is unavailable').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/directory_unavailable/)).not.toBeInTheDocument();
+    expect(appI18n.t('reasons.directory_unavailable', { lng: 'zh-CN' })).toBe('此文件夹不可用。');
   });
 });

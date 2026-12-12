@@ -360,16 +360,18 @@ impl Store {
             if active {
                 let counts: Vec<(String, i64)> = sqlx::query_as(
                     "SELECT reason, COUNT(*) FROM job_deferred_files
-                     WHERE job_id = $1 AND reason IN ('waiting_for_tags', 'write_grace')
+                     WHERE job_id = $1 AND reason IN ('waiting_for_tags', 'write_grace', 'reconciling')
                      GROUP BY reason ORDER BY reason",
                 )
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await?;
                 for (reason, count) in counts {
-                    let rows: Vec<(String, String)> = sqlx::query_as(
-                        "SELECT path, missing_fields FROM job_deferred_files
-                         WHERE job_id = $1 AND reason = $2 ORDER BY path LIMIT $3",
+                    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                        "SELECT f.path, f.missing_fields, d.diagnostic FROM job_deferred_files f
+                         LEFT JOIN job_reconciliation_details d
+                           ON f.reason = 'reconciling' AND d.job_id = f.job_id AND d.path = f.path
+                         WHERE f.job_id = $1 AND f.reason = $2 ORDER BY f.path LIMIT $3",
                     )
                     .bind(id)
                     .bind(&reason)
@@ -378,10 +380,14 @@ impl Store {
                     .await?;
                     let paths = rows
                         .into_iter()
-                        .map(|(path, fields)| {
+                        .map(|(path, fields, diagnostic)| {
                             Ok(WorkWaitingPath {
                                 path,
                                 missing_fields: serde_json::from_str(&fields)?,
+                                diagnostic: diagnostic
+                                    .as_deref()
+                                    .map(serde_json::from_str)
+                                    .transpose()?,
                             })
                         })
                         .collect::<Result<_>>()?;

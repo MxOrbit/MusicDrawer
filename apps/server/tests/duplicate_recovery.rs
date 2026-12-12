@@ -9,6 +9,7 @@ use axum::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::FileErrorStage,
         duplicates::DuplicateState,
         inventory::FileAvailability,
         jobs::{Job, JobStatus},
@@ -117,9 +118,22 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         .await?;
         assert!(!root.join("remove.wav").exists());
         assert!(!root.join("remove.lrc").exists());
-        assert_eq!(
-            store.duplicate_group(id, &group.id).await?.unwrap().0.state,
-            DuplicateState::Deleting
+        let pending = store
+            .duplicate_group(id, &group.id)
+            .await?
+            .context("pending group")?
+            .0;
+        assert_eq!(pending.state, DuplicateState::Deleting);
+        let diagnostic = pending
+            .diagnostic
+            .context("missing pending deletion diagnostic")?;
+        assert_eq!(diagnostic.stage, FileErrorStage::Delete);
+        assert!(diagnostic.message.contains("remove.lrc"), "{diagnostic:?}");
+        assert!(
+            diagnostic
+                .message
+                .contains("injected acknowledgement failure"),
+            "{diagnostic:?}"
         );
         let retired = store
             .inventory_file(&root_key, &file_id)
@@ -155,6 +169,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         .await??;
         assert_eq!(group.state, DuplicateState::Resolved);
         assert_eq!(group.deleted, ["remove.wav"]);
+        assert!(group.diagnostic.is_none());
         assert_eq!(fs::read(root.join("keep.wav"))?, wav);
         assert_eq!(fs::read(root.join("keep.lrc"))?, b"keep");
         assert_eq!(fs::read(root.join("remove.wav"))?, new_audio);

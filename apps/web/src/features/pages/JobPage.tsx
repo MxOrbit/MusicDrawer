@@ -10,9 +10,10 @@ import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
 import { jobFileKeys } from '../files/queries';
+import { JobFailureAlert } from '../jobs/FileDiagnostics';
 import { JobCancelButton, JobWaits } from '../jobs/JobRunStatus';
 import { JobStream } from '../jobs/JobStreams';
-import { errorLabel, reasonLabel } from '../jobs/labels';
+import { errorLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
 import { useJob, useJobStats, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, sameOutcomes } from '../jobs/outcomes';
@@ -120,9 +121,7 @@ function JobResults({ job }: { job: Job }) {
       </div>
 
       <JobStateLine job={job} />
-      {job.status === 'failed' ? (
-        <Alert color="red" title={t('detail.failureReason')} role="alert">{job.reason ? reasonLabel(t, job.reason) : null}</Alert>
-      ) : null}
+      <JobFailureAlert job={job} />
       {active && stats.data ? <JobWaits stats={stats.data} compact /> : null}
 
       {job.kind === 'find_duplicates' ? (

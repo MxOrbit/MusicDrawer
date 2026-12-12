@@ -18,6 +18,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         refinement::RefinementFile,
@@ -180,6 +181,13 @@ impl Fixture {
         let (status, body) = self.json("GET", &uri, Value::Null).await?;
         ensure!(status == StatusCode::OK, "items: {status} {body}");
         Ok((job, serde_json::from_value(body)?))
+    }
+
+    async fn details(&self, job: &str, row: &JobFile) -> Result<JobFileDetails> {
+        let uri = format!("/api/jobs/{job}/items/{}/details", row.id);
+        let (status, body) = self.json("GET", &uri, Value::Null).await?;
+        ensure!(status == StatusCode::OK, "details: {status} {body}");
+        Ok(serde_json::from_value(body)?)
     }
 }
 
@@ -408,6 +416,14 @@ async fn accepted_stable_id_does_not_write_a_same_path_replacement() -> Result<(
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
     assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
     assert_eq!(rows[0].result.reason.as_deref(), Some("refinement_changed"));
+    let details = fixture.details(&job.id, &rows[0]).await?;
+    assert_eq!(details.file_errors.len(), 1);
+    assert_eq!(details.file_errors[0].stage, FileErrorStage::Verify);
+    assert!(
+        details.file_errors[0]
+            .message
+            .contains("replaced by another file")
+    );
     assert_eq!(
         fixture
             .file_by_id(&replacement)
@@ -417,6 +433,68 @@ async fn accepted_stable_id_does_not_write_a_same_path_replacement() -> Result<(
             .as_deref(),
         Some("New")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_read_and_planning_failures_explain_the_real_cause() -> Result<()> {
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let root = fixture.root.path();
+    let first = root.join(FIRST);
+    let second = root.join(SECOND);
+    write_wav(&first, "First", None)?;
+    write_wav(&second, "Second", None)?;
+    let mut secondary = Tag::new(TagType::RiffInfo);
+    secondary.set_title("Secondary title".into());
+    secondary.save_to_path(&second, WriteOptions::default())?;
+    fixture.scan().await?;
+    let first_id = fixture.file_id(FIRST).await?;
+    let second_id = fixture.file_id(SECOND).await?;
+    let preview = fixture
+        .preview(json!({
+            "kind":"bulk_patch","file_ids":[first_id,second_id],"patch":{"clear":["title"]}
+        }))
+        .await?;
+    assert_eq!(preview["target_count"], 2);
+    // Damage the reviewed inode in place, rather than replacing the inventory ID.
+    fs::write(&first, b"corrupted audio")?;
+    let second_bytes = fs::read(&second)?;
+    let accepted = fixture.accept(&preview).await?;
+    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    assert_eq!((job.failed, job.updated), (2, 0), "{rows:?}");
+    for (id, path, stage, cause) in [
+        (
+            &first_id,
+            FIRST,
+            FileErrorStage::Read,
+            "unsupported music format",
+        ),
+        (
+            &second_id,
+            SECOND,
+            FileErrorStage::Plan,
+            "tag clear is unsupported with a matching secondary tag",
+        ),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.file_id.as_ref() == Some(id))
+            .context("missing failed item")?;
+        assert_eq!(row.result.reason.as_deref(), Some("tag_failed"));
+        let details = fixture.details(&job.id, row).await?;
+        assert!(details.sources.is_empty());
+        assert_eq!(details.file_errors.len(), 1);
+        let error = &details.file_errors[0];
+        assert_eq!(error.stage, stage);
+        assert!(
+            error.message.contains(path) && error.message.contains(cause),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains(root.to_str().unwrap()));
+    }
+    assert_eq!(fs::read(first)?, b"corrupted audio");
+    assert_eq!(fs::read(second)?, second_bytes);
     Ok(())
 }
 

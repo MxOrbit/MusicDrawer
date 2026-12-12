@@ -18,6 +18,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
         inventory::{FileRecord, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
@@ -29,7 +30,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     root: PathBuf,
     app: Router,
 }
@@ -46,7 +47,7 @@ impl Fixture {
         let application =
             Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?);
         Ok(Self {
-            _temp: temp,
+            temp,
             root,
             app: router(application, base.join("web")),
         })
@@ -294,6 +295,155 @@ async fn compares_real_wav_files_and_pages_filtered_groups() -> Result<()> {
     }
     assert!(f.root.join("Inbox/Alias.wav").is_symlink());
     assert!(f.root.join("Outside/First.wav").is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn persists_read_and_decode_diagnostics_without_losing_identical_file_evidence() -> Result<()>
+{
+    const A: &str = "Inbox/unrecognized-original.wav";
+    const B: &str = "Inbox/unrecognized-copy.wav";
+    let f = Fixture::new().await?;
+    fs::write(f.root.join(A), b"text saved with an audio extension")?;
+    f.copy(A, B)?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+        .await?;
+    assert_eq!(job.failed, 0);
+    assert_eq!(job.unchanged, 2);
+    let group = f.only_group(&job).await?;
+    assert_eq!(
+        evidence(&group, A, B),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+
+    let items = format!("/api/jobs/{}/items?include_unchanged=true", job.id);
+    let (status, body) = f.request("GET", &items, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<JobFile> = serde_json::from_value(body)?;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.result.status, ItemStatus::Unchanged);
+        let path = format!("/api/jobs/{}/items/{}/details", job.id, row.id);
+        let (status, body) = f.request("GET", &path, None).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let details: JobFileDetails = serde_json::from_value(body)?;
+        assert!(
+            details.file_errors.iter().any(|error| {
+                error.stage == FileErrorStage::Read
+                    && error.message.contains(&row.result.path)
+                    && error
+                        .message
+                        .contains("unrecognized or mismatched audio container")
+            }),
+            "{details:?}"
+        );
+        assert!(
+            details.file_errors.iter().any(|error| {
+                error.stage == FileErrorStage::Verify
+                    && error.message.contains(&row.result.path)
+                    && error.message.contains("probe audio container")
+            }),
+            "{details:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn persists_discovery_failure_after_a_queued_scope_disappears() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut queued = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Outside"}))
+        .await?;
+    let db = f.temp.path().canonicalize()?.join("jobs.db");
+    let store = Store::connect(&format!("sqlite://{}", db.display())).await?;
+    let key = store.root_key(&queued.id).await?.context("scan root")?;
+    queued.id = uuid::Uuid::new_v4().to_string();
+    queued.status = JobStatus::Queued;
+    queued.revision = 0;
+    // Seed the persisted state after acceptance and after the folder was removed.
+    fs::remove_dir(f.root.join(&queued.directory))?;
+    store.create_scoped(&queued, &key).await?;
+    f.submit(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+        .await?;
+
+    let url = format!("/api/jobs/{}", queued.id);
+    let failed = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (status, body) = f.request("GET", &url, None).await?;
+            ensure!(status == StatusCode::OK, "{status} {body}");
+            let job: Job = serde_json::from_value(body)?;
+            if job.status.is_terminal() {
+                break anyhow::Ok(job);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(failed.reason.as_deref(), Some("directory_unavailable"));
+    let diagnostic = failed.failure.context("missing scope diagnostic")?;
+    assert_eq!(diagnostic.stage, FileErrorStage::Discover);
+    assert!(diagnostic.message.contains("Outside"), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains("No such file or directory"),
+        "{diagnostic:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reports_denied_deletion_workspace_in_group() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().as_raw() == 0 {
+        return Ok(());
+    }
+    const A: &str = "Inbox/keep.wav";
+    const B: &str = "Inbox/Nested/remove.wav";
+    let f = Fixture::new().await?;
+    f.wav(A, 17)?;
+    f.copy(A, B)?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let preview = f.preview(&url, &[B]).await?;
+    let parent = f.root.join("Inbox/Nested");
+    let original_permissions = fs::metadata(&parent)?.permissions();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))?;
+    let response = f
+        .request(
+            "POST",
+            &format!("{url}/delete"),
+            Some(json!({
+                "paths": [B], "token": preview.token
+            })),
+        )
+        .await;
+    fs::set_permissions(parent, original_permissions)?;
+    let (status, body) = response?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let group: DuplicateGroup = serde_json::from_value(body)?;
+    assert_eq!(group.state, DuplicateState::Conflict);
+    assert!(group.deleted.is_empty());
+    let diagnostic = group
+        .diagnostic
+        .as_ref()
+        .context("missing deletion diagnostic")?;
+    assert_eq!(diagnostic.stage, FileErrorStage::Delete);
+    assert!(diagnostic.message.contains(B), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains("create deletion workspace"),
+        "{diagnostic:?}"
+    );
+    assert!(
+        diagnostic.message.contains("Permission denied"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(f.only_group(&job).await?, group);
+    assert_eq!(fs::read(f.root.join(A))?, fs::read(f.root.join(B))?);
     Ok(())
 }
 

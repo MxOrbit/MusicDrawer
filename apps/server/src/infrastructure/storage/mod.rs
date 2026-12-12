@@ -8,7 +8,7 @@ use sqlx::{ColumnIndex, Decode, PgPool, Row, SqlitePool, Type};
 use std::collections::BTreeMap;
 
 use crate::domain::{
-    diagnostics::JobFileDetails,
+    diagnostics::{FileError, JobFileDetails},
     jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, WatchBatch},
 };
 
@@ -52,6 +52,29 @@ macro_rules! delete_deferred {
 macro_rules! delete_job_deferrals {
     ($conn:expr, $job:expr) => {{
         sqlx::query("DELETE FROM job_deferred_files WHERE job_id = $1")
+            .bind($job)
+            .execute($conn)
+            .await?;
+    }};
+}
+
+macro_rules! write_job_failure {
+    ($conn:expr, $job:expr, $failure:expr) => {{
+        sqlx::query(
+            "INSERT INTO job_failures (job_id, failure) VALUES ($1, $2)
+             ON CONFLICT (job_id) DO UPDATE SET failure = excluded.failure
+             WHERE job_failures.failure IS DISTINCT FROM excluded.failure",
+        )
+        .bind($job)
+        .bind(serde_json::to_string($failure)?)
+        .execute($conn)
+        .await?
+    }};
+}
+
+macro_rules! clear_job_failure {
+    ($conn:expr, $job:expr) => {{
+        sqlx::query("DELETE FROM job_failures WHERE job_id = $1")
             .bind($job)
             .execute($conn)
             .await?;
@@ -292,7 +315,8 @@ impl Store {
                 "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums,
                         duplicates, CAST(NULL AS TEXT) AS selection, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
-                        watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed
+                        watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed,
+                        (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
                                     created_at DESC, id DESC
                  LIMIT $1 OFFSET $2",
@@ -303,7 +327,12 @@ impl Store {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Job>> {
-        self.read_job("SELECT * FROM jobs WHERE id = $1", id).await
+        self.read_job(
+            "SELECT *, (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
+             FROM jobs WHERE id = $1",
+            id,
+        )
+        .await
     }
 
     /// Read the public job state without fetching the persisted selection.
@@ -313,7 +342,8 @@ impl Store {
                     CAST(NULL AS TEXT) AS selection,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
-                    revision, inputs_sealed, archive_inputs_sealed
+                    revision, inputs_sealed, archive_inputs_sealed,
+                    (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
         )
@@ -334,6 +364,44 @@ impl Store {
         id: &str,
         status: JobStatus,
         reason: Option<&str>,
+    ) -> Result<()> {
+        self.transition_job(id, status, reason, None).await
+    }
+
+    pub async fn fail_job(&self, id: &str, reason: &str, failure: &FileError) -> Result<()> {
+        self.transition_job(id, JobStatus::Failed, Some(reason), Some(failure))
+            .await
+    }
+
+    pub(crate) async fn record_job_retry(&self, id: &str, failure: &FileError) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let locked = sqlx::query(
+                "UPDATE jobs SET revision = revision WHERE id = $1
+                 AND status IN ('queued', 'running') AND cancel_requested = 0",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            let changed = locked.rows_affected() != 0
+                && write_job_failure!(&mut *tx, id, failure).rows_affected() != 0;
+            if changed {
+                sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(changed)
+        })
+    }
+
+    async fn transition_job(
+        &self,
+        id: &str,
+        status: JobStatus,
+        reason: Option<&str>,
+        failure: Option<&FileError>,
     ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -360,34 +428,49 @@ impl Store {
                         THEN COALESCE(ended_at, $4)
                         ELSE ended_at
                     END
-                 WHERE id = $1 RETURNING status",
+                 WHERE id = $1 AND (NOT $5 OR status IN ('queued', 'running')) RETURNING status",
             )
             .bind(id)
             .bind(status_name(status))
             .bind(reason)
             .bind(jiff::Timestamp::now().as_millisecond())
+            .bind(failure.is_some())
             .fetch_optional(&mut *tx)
             .await?;
-            ensure!(effective.is_some(), "job {id} does not exist");
-            match effective.as_deref() {
-                Some("running") => statistics::start_job_statistics!(
+            let Some(effective) = effective.as_deref() else {
+                let exists: bool =
+                    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE id = $1)")
+                        .bind(id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                ensure!(exists, "job {id} does not exist");
+                tx.commit().await?;
+                return Ok(());
+            };
+            match effective {
+                "running" => statistics::start_job_statistics!(
                     &mut *tx,
                     id,
                     jiff::Timestamp::now().as_millisecond()
                 ),
-                Some("completed" | "cancelled" | "failed" | "interrupted") => {
+                "completed" | "cancelled" | "failed" | "interrupted" => {
                     statistics::finalize_job_statistics!(
                         &mut *tx,
                         id,
                         jiff::Timestamp::now().as_millisecond()
-                    )
+                    );
+                    if let Some(failure) = failure.filter(|_| effective == "failed") {
+                        write_job_failure!(&mut *tx, id, failure);
+                    } else if effective != "failed" {
+                        clear_job_failure!(&mut *tx, id);
+                    }
                 }
                 _ => {}
             }
-            if effective.as_deref() == Some("cancelled") {
+            if effective == "cancelled" {
                 delete_job_deferrals!(&mut *tx, id);
             }
-            if status == JobStatus::Completed && effective.as_deref() == Some("completed") {
+            if status == JobStatus::Completed && effective == "completed" {
                 // Only discard an edit once its original path has a durable result
                 // and no checkpoint still needs reconciliation.
                 sqlx::query(
@@ -685,6 +768,10 @@ where
         created_at: row.try_get("created_at")?,
         status,
         reason: row.try_get("reason")?,
+        failure: row
+            .try_get::<Option<&str>, _>("failure")?
+            .map(serde_json::from_str)
+            .transpose()?,
         updated: row.try_get("updated")?,
         unchanged: row.try_get("unchanged")?,
         skipped: row.try_get("skipped")?,
@@ -789,7 +876,7 @@ where
     .await?;
     let (row_id, path) =
         previous.unwrap_or_else(|| (uuid::Uuid::new_v4().to_string(), item.path.clone()));
-    sqlx::query(
+    let changed: Option<String> = sqlx::query_scalar(
         "INSERT INTO job_items
             (id, job_id, path, actual_path, file_id, replaced_file_id, observation,
              status, reason, missing, links, updated_fields)
@@ -809,7 +896,8 @@ where
                 OR job_items.reason IS DISTINCT FROM excluded.reason
                 OR job_items.missing IS DISTINCT FROM excluded.missing
                 OR job_items.links IS DISTINCT FROM excluded.links
-                OR job_items.updated_fields IS DISTINCT FROM excluded.updated_fields)",
+                OR job_items.updated_fields IS DISTINCT FROM excluded.updated_fields)
+         RETURNING id",
     )
     .bind(&row_id)
     .bind(job)
@@ -823,18 +911,35 @@ where
     .bind(serde_json::to_string(&item.missing)?)
     .bind(serde_json::to_string(&item.links)?)
     .bind(serde_json::to_string(&item.updated_fields)?)
-    .execute(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
     if let Some(details) = item.details.as_deref() {
-        sqlx::query(
-            "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
-             ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
-             WHERE job_file_details.details IS DISTINCT FROM excluded.details",
-        )
-        .bind(&row_id)
-        .bind(serde_json::to_string(details)?)
-        .execute(conn)
-        .await?;
+        let details_changed: Option<String> =
+            if details.file_errors.is_empty() && details.sources.is_empty() {
+                sqlx::query_scalar(
+                    "DELETE FROM job_file_details WHERE result_id = $1 RETURNING result_id",
+                )
+                .bind(&row_id)
+                .fetch_optional(&mut *conn)
+                .await?
+            } else {
+                sqlx::query_scalar(
+                    "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
+                 ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
+                 WHERE job_file_details.details IS DISTINCT FROM excluded.details
+                 RETURNING result_id",
+                )
+                .bind(&row_id)
+                .bind(serde_json::to_string(details)?)
+                .fetch_optional(&mut *conn)
+                .await?
+            };
+        if changed.is_none() && details_changed.is_some() {
+            sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
+                .bind(job)
+                .execute(conn)
+                .await?;
+        }
     }
     Ok(())
 }

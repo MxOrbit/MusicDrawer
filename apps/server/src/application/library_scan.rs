@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileError, FileErrorStage},
         inventory::{
             FileScanResult, FileVersion, InventoryInput, InventoryObservation, ObservationChange,
             Publish,
@@ -66,14 +66,14 @@ enum MoveSource {
 }
 
 impl MoveSource {
-    fn inspect(root: &ScanRoot, path: &str, destination: &AudioStamp) -> Option<Self> {
-        match root.exact(path).ok()? {
+    fn inspect(root: &ScanRoot, path: &str, destination: &AudioStamp) -> Result<Option<Self>> {
+        Ok(match root.exact(path)? {
             ScanPath::Missing(proof) => Some(Self::Missing(proof)),
             ScanPath::Audio(current) if current.different_inode(destination) => {
                 Some(Self::Reoccupied(current))
             }
             _ => None,
-        }
+        })
     }
 }
 
@@ -91,7 +91,7 @@ enum FileProgress {
     Done,
     Held,
     Moved(String),
-    Retry,
+    Retry(Option<anyhow::Error>),
 }
 
 #[derive(Debug)]
@@ -123,7 +123,7 @@ enum FileScanRead {
 impl FileScanRead {
     fn read(root: &ScanRoot, path: &str) -> Result<Self> {
         let found = root.exact(path).map_err(|error| {
-            tracing::debug!(%path, %error, "could not inspect file for scan");
+            tracing::debug!(?path, stage = "discover", detail = %error_message(&error), "could not inspect file for scan");
             FileScanError::Unavailable
         })?;
         match found {
@@ -131,7 +131,7 @@ impl FileScanRead {
                 Ok((media, observed)) => Ok(Self::Audio(stamp, Some((Box::new(media), observed)))),
                 Err(error) if error.is::<ScanReadBusy>() => Err(FileScanError::Busy.into()),
                 Err(error) => {
-                    tracing::debug!(%path, %error, "could not read audio for scan");
+                    tracing::debug!(?path, stage = "read", detail = %error_message(&error), "could not read audio for scan");
                     Ok(Self::Audio(stamp, None))
                 }
             },
@@ -146,11 +146,18 @@ impl FileScanRead {
         path: &str,
         movement: Option<MoveEvidence>,
     ) -> Option<ObservationChange> {
-        match (self, root.exact(path).ok()?) {
+        let current = root.exact(path).map_err(|error| {
+            tracing::debug!(?path, stage = "verify", detail = %error_message(&error), "could not verify file scan");
+        }).ok()?;
+        match (self, current) {
             (Self::Audio(previous, read), ScanPath::Audio(current)) if previous == current => {
                 if let Some((media, observed)) = read {
                     let (observed, movement) =
-                        verify_audio(root, path, &previous, observed, movement)?;
+                        verify_audio(root, path, &previous, observed, movement)
+                            .map_err(|error| {
+                                tracing::debug!(?path, stage = "verify", detail = %error_message(&error), "could not verify audio scan");
+                            })
+                            .ok()?;
                     Some(audio_change(observed, *media, movement))
                 } else {
                     Some(ObservationChange::Unreadable {
@@ -175,9 +182,14 @@ impl Application {
         let key = self.inventory_root_key()?;
         let music_root = self.root.clone();
         let expected_key = key.to_owned();
+        let scanned = path.clone();
         let root = spawn_blocking(move || {
-            let root = ScanRoot::open(&music_root).map_err(|_| FileScanError::Unavailable)?;
-            let current_key = root_key(&music_root).map_err(|_| FileScanError::Unavailable)?;
+            let unavailable = |error| {
+                tracing::debug!(path = ?scanned, stage = "discover", detail = %error_message(&error), "could not open or identify music root for file scan");
+                FileScanError::Unavailable
+            };
+            let root = ScanRoot::open(&music_root).map_err(unavailable)?;
+            let current_key = root_key(&music_root).map_err(unavailable)?;
             anyhow::ensure!(current_key == expected_key, FileScanError::Changed);
             Ok::<_, anyhow::Error>(Arc::new(root))
         })
@@ -241,12 +253,17 @@ impl Application {
         let path = self.root.clone();
         let expected = key.clone();
         let root = interruptible(spawn_blocking(move || {
-            let root = ScanRoot::open(&path)?;
-            anyhow::ensure!(root_key(&path)? == expected, "music root changed");
-            root.recheck()?;
+            let root = ScanRoot::open(&path).context("open music root for library scan")?;
+            anyhow::ensure!(
+                root_key(&path).context("identify music root for library scan")? == expected,
+                "music root changed"
+            );
+            root.recheck()
+                .context("verify music root for library scan")?;
             Ok::<_, anyhow::Error>(Arc::new(root))
         }))
-        .await???;
+        .await??
+        .with_context(|| format!("initialize scan for directory {:?}", job.directory))?;
 
         let scan = Scan {
             app: self,
@@ -282,10 +299,17 @@ impl Application {
         let root = root.clone();
         let prior_path = source.clone();
         let destination = stamp.clone();
-        let proof = interruptible(spawn_blocking(move || {
+        let proof = match interruptible(spawn_blocking(move || {
             MoveSource::inspect(&root, &prior_path, &destination)
         }))
-        .await??;
+        .await??
+        {
+            Ok(proof) => proof,
+            Err(error) => {
+                tracing::debug!(?path, ?source, stage = "verify", detail = %error_message(&error), "could not inspect possible move source");
+                return Ok(None);
+            }
+        };
         Ok(proof.map(|proof| MoveEvidence {
             source,
             prior,
@@ -333,11 +357,20 @@ impl Scan<'_> {
                 ScanEvent::Excluded(path) => {
                     coverage.blocked.insert(path);
                 }
-                ScanEvent::Problem(path) => {
-                    if coverage.blocked.insert(path.clone()) && !coverage.observed.contains(&path) {
-                        self.put_read_problem(&path, "discovery_failed")
-                            .boxed()
-                            .await?;
+                ScanEvent::Problem(error) => {
+                    if coverage.blocked.insert(error.path.clone())
+                        && !coverage.observed.contains(&error.path)
+                    {
+                        self.put_read_problem(
+                            &error.path,
+                            "discovery_failed",
+                            Some(FileError {
+                                stage: FileErrorStage::Discover,
+                                message: error.detail,
+                            }),
+                        )
+                        .boxed()
+                        .await?;
                     }
                 }
             }
@@ -373,6 +406,7 @@ impl Scan<'_> {
     async fn file(&self, path: &str, defer_replacement: bool) -> Result<FileProgress> {
         let track = self.app.telemetry.track(&self.job.id, path);
         track.start().await?;
+        let mut last_verification_error = None;
         for _ in 0..RECHECK_ATTEMPTS {
             check_cancelled()?;
             let expected = self.app.store.inventory_path(self.key, path).await?;
@@ -423,7 +457,10 @@ impl Scan<'_> {
                 .boxed()
                 .await?
             {
-                FileProgress::Retry => continue,
+                FileProgress::Retry(error) => {
+                    last_verification_error = error;
+                    continue;
+                }
                 FileProgress::Held => return Ok(FileProgress::Held),
                 result => {
                     track.finish().await?;
@@ -431,9 +468,16 @@ impl Scan<'_> {
                 }
             }
         }
-        self.put_read_problem(path, "source_file_changed")
-            .boxed()
-            .await?;
+        self.put_read_problem(
+            path,
+            "source_file_changed",
+            last_verification_error.map(|error| FileError {
+                stage: FileErrorStage::Verify,
+                message: error_message(&error),
+            }),
+        )
+        .boxed()
+        .await?;
         track.finish().await?;
         Ok(FileProgress::Done)
     }
@@ -488,8 +532,9 @@ impl Scan<'_> {
                     verify_audio(&root, &selected, &stamp, observed, movement)
                 }))
                 .await??;
-                let Some((observed, movement)) = verified else {
-                    return Ok(FileProgress::Retry);
+                let (observed, movement) = match verified {
+                    Ok(verified) => verified,
+                    Err(error) => return Ok(FileProgress::Retry(Some(error))),
                 };
                 let version = observed.version.clone();
                 let (change, item) = scan_result(path, observed, *media, movement);
@@ -497,17 +542,24 @@ impl Scan<'_> {
             }
             FileRead::Failed(before, error) => {
                 let identity = before.as_ref().map(AudioStamp::physical_identity);
-                let stable = interruptible(spawn_blocking(move || {
+                let verified = interruptible(spawn_blocking(move || {
                     match (before, root.probe(&selected)) {
-                        (Some(before), Ok(ScanPath::Audio(current))) => before == current,
-                        (None, Ok(ScanPath::Audio(_))) => false,
-                        (None, _) => true,
-                        _ => false,
+                        (None, Ok(ScanPath::Audio(_))) => {
+                            Err(anyhow::anyhow!("audio appeared after the failed read"))
+                        }
+                        (None, _) => Ok(()),
+                        (Some(before), Ok(ScanPath::Audio(current))) if before == current => Ok(()),
+                        (Some(_), Err(error)) => {
+                            Err(error.context("verify audio after the failed read"))
+                        }
+                        (Some(_), Ok(_)) => {
+                            Err(anyhow::anyhow!("audio changed after the failed read"))
+                        }
                     }
                 }))
                 .await??;
-                if !stable {
-                    return Ok(FileProgress::Retry);
+                if let Err(error) = verified {
+                    return Ok(FileProgress::Retry(Some(error)));
                 }
                 let detail = error_message(&error);
                 (
@@ -551,16 +603,21 @@ impl Scan<'_> {
         if outcome != Publish::Stale
             && let Some(detail) = detail
         {
-            tracing::warn!(job = %self.job.id, %path, stage = "read", %detail, "could not read scan audio");
+            tracing::warn!(job = %self.job.id, ?path, stage = "read", %detail, "could not read scan audio");
         }
         Ok(match (outcome, observation.change) {
-            (Publish::Stale, _) => FileProgress::Retry,
+            (Publish::Stale, _) => FileProgress::Retry(None),
             (_, ObservationChange::Move { source, .. }) => FileProgress::Moved(source),
             _ => FileProgress::Done,
         })
     }
 
-    async fn put_read_problem(&self, path: &str, reason: &str) -> Result<()> {
+    async fn put_read_problem(
+        &self,
+        path: &str,
+        reason: &str,
+        error: Option<FileError>,
+    ) -> Result<()> {
         let _mutation = interruptible(self.app.mutation.lock()).await?;
         if self
             .app
@@ -570,7 +627,10 @@ impl Scan<'_> {
         {
             return self.put_pending(path).await;
         }
-        let item = JobItem::failed(path.to_owned(), reason);
+        let mut item = JobItem::failed(path.to_owned(), reason);
+        if let Some(error) = &error {
+            item = item.with_file_error(error.stage, error.message.clone());
+        }
         for _ in 0..RECHECK_ATTEMPTS {
             let expected = self.app.store.inventory_path(self.key, path).await?;
             let observation = InventoryObservation {
@@ -585,6 +645,9 @@ impl Scan<'_> {
                 .record_scan_observation(self.key, &self.job.id, &observation, &item, None)
                 .await?;
             if result != Publish::Stale {
+                if let Some(error) = &error {
+                    tracing::warn!(job = %self.job.id, ?path, stage = ?error.stage, detail = %error.message, "could not scan library path");
+                }
                 break;
             }
         }
@@ -675,7 +738,7 @@ impl Scan<'_> {
             Err(error) => {
                 // An unscanned or inaccessible sibling may not have produced
                 // an audio event. Keep its old inventory row either way.
-                tracing::debug!(job = %self.job.id, %path, %error, "could not confirm absence");
+                tracing::debug!(job = %self.job.id, ?path, stage = "verify", detail = %error_message(&error), "could not confirm absence");
                 return Ok(());
             }
             _ => return Ok(()),
@@ -739,10 +802,9 @@ fn probe_read(root: &ScanRoot, path: &str, old_identity: Option<&str>) -> Probed
             }
             read_audio(root, path, stamp)
         }
-        Ok(ScanPath::Missing(_)) => FileRead::Failed(
-            None,
-            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
-        ),
+        Ok(ScanPath::Missing(_)) => {
+            FileRead::Failed(None, anyhow::anyhow!("audio disappeared after discovery"))
+        }
         Ok(_) => FileRead::Failed(None, anyhow::anyhow!("expected a regular audio file")),
         Err(error) => FileRead::Failed(None, error),
     };
@@ -775,13 +837,22 @@ fn verify_audio(
     stamp: &AudioStamp,
     observed: FileObservation,
     movement: Option<MoveEvidence>,
-) -> Option<(FileObservation, Option<MoveEvidence>)> {
-    if let Some(found) = &movement
-        && MoveSource::inspect(root, &found.source, stamp).as_ref() != Some(&found.proof)
-    {
-        return None;
+) -> Result<(FileObservation, Option<MoveEvidence>)> {
+    if let Some(found) = &movement {
+        let proof = MoveSource::inspect(root, &found.source, stamp)
+            .with_context(|| format!("verify possible move source {:?}", found.source))?;
+        anyhow::ensure!(
+            proof.as_ref() == Some(&found.proof),
+            "move source {:?} changed before verification",
+            found.source
+        );
     }
-    (root.observe(path, stamp).ok().as_ref() == Some(&observed)).then_some((observed, movement))
+    let current = root.observe(path, stamp).context("verify scanned audio")?;
+    anyhow::ensure!(
+        current == observed,
+        "audio or lyrics changed before scan publication"
+    );
+    Ok((observed, movement))
 }
 
 fn audio_change(

@@ -14,6 +14,8 @@ use rustix::fs::{self, FileType, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
+use crate::application::diagnostics::error_message;
+use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem, RenameOptions};
 use crate::domain::media::Media;
 use crate::domain::organization::{RenameName, rename_name};
@@ -189,10 +191,22 @@ impl FileMove {
     fn observe(
         &self,
         directory: &PinnedDirectory,
+        source_parent: &str,
         target: &PinnedDirectory,
+        target_parent: &str,
     ) -> Result<Observation> {
-        let source = stat(directory, &self.source)?;
-        let destination = stat(target, &self.destination)?;
+        let source = stat(directory, &self.source).with_context(|| {
+            format!(
+                "Inspect move source {:?}",
+                relative_path(source_parent, &self.source)
+            )
+        })?;
+        let destination = stat(target, &self.destination).with_context(|| {
+            format!(
+                "Inspect move destination {:?}",
+                relative_path(target_parent, &self.destination)
+            )
+        })?;
         let source_matches =
             source.as_ref().and_then(FileIdentity::of).as_ref() == Some(&self.identity);
         let destination_matches =
@@ -231,7 +245,7 @@ fn item(
     }
 }
 
-fn denied_path(error: &anyhow::Error) -> bool {
+pub(crate) fn denied_path(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<Errno>(),
         Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP)
@@ -303,35 +317,53 @@ fn prepare_rename(
     expected: Option<&FileIdentity>,
 ) -> Result<Decision> {
     let done = |status, reason| Ok(Decision::Done(item(path, path, status, reason, media)));
-    let failed = |reason| {
-        Ok(Decision::Done(item(
-            path,
-            "",
-            ItemStatus::Failed,
-            Some(reason),
-            media,
-        )))
+    let failed = |reason, error: anyhow::Error| {
+        Ok(Decision::Done(
+            item(path, "", ItemStatus::Failed, Some(reason), media)
+                .with_file_error(FileErrorStage::Plan, error_message(&error)),
+        ))
     };
     if split_path(path).is_none() {
-        return failed("invalid_path");
+        return failed(
+            "invalid_path",
+            anyhow::anyhow!("Invalid relative rename source {path:?}"),
+        );
     }
     let (directory, source) = match open_parent(root, path) {
         Ok(opened) => opened,
-        Err(error) if denied_path(&error) => return failed("invalid_path"),
-        Err(error) => return Err(error),
+        Err(error) => {
+            let denied = denied_path(&error);
+            let error = error.context(format!("Open parent of rename source {path:?}"));
+            return if denied {
+                failed("invalid_path", error)
+            } else {
+                Err(error)
+            };
+        }
     };
-    let Some(source_stat) = stat(&directory, source)? else {
-        return failed("source_missing");
+    let Some(source_stat) =
+        stat(&directory, source).with_context(|| format!("Inspect rename source {path:?}"))?
+    else {
+        return failed(
+            "source_missing",
+            anyhow::anyhow!("Rename source {path:?} is missing"),
+        );
     };
     let Some(identity) = FileIdentity::of(&source_stat) else {
         let reason = match FileType::from_raw_mode(source_stat.st_mode) {
             FileType::Symlink => "symlink",
             _ => "not_regular_file",
         };
-        return failed(reason);
+        return failed(
+            reason,
+            anyhow::anyhow!("Rename source {path:?} is not a regular file"),
+        );
     };
     if expected.is_some_and(|expected| *expected != identity) {
-        return failed("source_changed");
+        return failed(
+            "source_changed",
+            anyhow::anyhow!("Rename source {path:?} changed after inspection"),
+        );
     }
     if !is_music(Path::new(source)) {
         return done(ItemStatus::Skipped, Some("invalid_filename"));
@@ -354,6 +386,7 @@ fn prepare_rename(
         media,
         &directory,
         Some(&directory),
+        path.rsplit_once('/').map_or("", |(parent, _)| parent),
         FileMove {
             source: source.into(),
             destination,
@@ -367,41 +400,67 @@ fn plan_move(
     media: &Media,
     directory: &PinnedDirectory,
     target: Option<&PinnedDirectory>,
+    target_parent: &str,
     audio: FileMove,
 ) -> Result<Decision> {
-    let skip = |reason| {
-        Ok(Decision::Done(item(
-            path,
-            path,
-            ItemStatus::Skipped,
-            Some(reason),
-            media,
-        )))
+    let skip = |reason, error: anyhow::Error| {
+        Ok(Decision::Done(
+            item(path, path, ItemStatus::Skipped, Some(reason), media)
+                .with_file_error(FileErrorStage::Plan, error_message(&error)),
+        ))
     };
     let source = &audio.source;
     let destination = &audio.destination;
+    let source_parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let target_path = relative_path(target_parent, destination);
     if let Some(target) = target
-        && stat(target, destination)?.is_some()
+        && stat(target, destination)
+            .with_context(|| format!("Inspect audio destination {target_path:?}"))?
+            .is_some()
     {
-        return skip("destination_exists");
+        return skip(
+            "destination_exists",
+            anyhow::anyhow!("Audio destination {target_path:?} already exists"),
+        );
     }
 
-    let sidecars = Sidecars::inspect(directory, source, target, destination)?;
+    let sidecars = Sidecars::inspect(directory, source, target, destination)
+        .with_context(|| format!("Inspect lyric sidecars for {path:?} and {target_path:?}"))?;
     if !sidecars.destination_lyrics.is_empty() {
-        return skip("destination_exists");
+        let paths = sidecar_paths(target_parent, &sidecars.destination_lyrics);
+        return skip(
+            "destination_exists",
+            anyhow::anyhow!("Lyric destination already exists: {paths:?}"),
+        );
     }
 
     let lyrics = match sidecars.source_lyrics.as_slice() {
         [] => None,
         [lyric] => {
-            let Some(lyric_identity) = stat(directory, lyric)?.as_ref().and_then(FileIdentity::of)
+            let lyric_path = relative_path(source_parent, lyric);
+            let Some(lyric_identity) = stat(directory, lyric)
+                .with_context(|| format!("Inspect lyric source {lyric_path:?}"))?
+                .as_ref()
+                .and_then(FileIdentity::of)
             else {
-                return skip("lyrics_conflict");
+                return skip(
+                    "lyrics_conflict",
+                    anyhow::anyhow!(
+                        "Lyric source {lyric_path:?} is missing or is not a regular file"
+                    ),
+                );
             };
             if sidecars.source_shared {
                 None
             } else if sidecars.destination_shared || lyric_identity == audio.identity {
-                return skip("lyrics_conflict");
+                let error = if sidecars.destination_shared {
+                    anyhow::anyhow!(
+                        "Moving lyric {lyric_path:?} would share it with another track at the destination of {target_path:?}"
+                    )
+                } else {
+                    anyhow::anyhow!("Lyric source {lyric_path:?} refers to the audio file {path:?}")
+                };
+                return skip("lyrics_conflict", error);
             } else {
                 let lyric_destination = Path::new(destination)
                     .with_extension("lrc")
@@ -415,7 +474,13 @@ fn plan_move(
                 })
             }
         }
-        _ => return skip("lyrics_conflict"),
+        _ => {
+            let paths = sidecar_paths(source_parent, &sidecars.source_lyrics);
+            return skip(
+                "lyrics_conflict",
+                anyhow::anyhow!("Multiple lyric sidecars match {path:?}: {paths:?}"),
+            );
+        }
     };
 
     Ok(Decision::Move(Intent {
@@ -452,14 +517,18 @@ pub(crate) fn reconcile(root: &Path, intent: &Intent) -> Result<JobItem> {
 fn apply_rename(root: &Path, intent: &Intent, published_only: bool) -> Result<JobItem> {
     let (parent, _) = split_path(&intent.path).context("invalid rename intent path")?;
     validate_move(intent, true)?;
-    let Some(directory) = reopen(root, parent, &intent.ancestors)? else {
-        return Ok(item(
-            &intent.path,
-            "",
-            ItemStatus::Failed,
-            Some("rename_conflict"),
-            &intent.media,
-        ));
+    let directory = match reopen_observed(root, parent, &intent.ancestors)? {
+        Ok(directory) => directory,
+        Err(error) => {
+            return Ok(item(
+                &intent.path,
+                "",
+                ItemStatus::Failed,
+                Some("rename_conflict"),
+                &intent.media,
+            )
+            .with_file_error(FileErrorStage::Verify, error_message(&error)));
+        }
     };
     apply_move(
         root,
@@ -491,11 +560,27 @@ fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
 }
 
 fn reopen(root: &Path, parent: &str, ancestors: &[DirectoryId]) -> Result<Option<PinnedDirectory>> {
+    Ok(reopen_observed(root, parent, ancestors)?.ok())
+}
+
+// The inner error is an observed conflict. An outer error could not establish
+// either state and must leave a persisted move available for reconciliation.
+fn reopen_observed(
+    root: &Path,
+    parent: &str,
+    ancestors: &[DirectoryId],
+) -> Result<Result<PinnedDirectory>> {
+    let name = if parent.is_empty() { "." } else { parent };
     match open_directory(root, parent) {
-        Ok(dir) if dir.ancestors == ancestors => Ok(Some(dir)),
-        Ok(_) => Ok(None),
-        Err(error) if denied_path(&error) => Ok(None),
-        Err(error) => Err(error),
+        Ok(dir) if dir.ancestors == ancestors => Ok(Ok(dir)),
+        Ok(_) => Ok(Err(anyhow::anyhow!(
+            "Directory {name:?} was replaced after planning"
+        ))),
+        Err(error) => {
+            let denied = denied_path(&error);
+            let error = error.context(format!("Reopen move directory {name:?}"));
+            if denied { Ok(Err(error)) } else { Err(error) }
+        }
     }
 }
 
@@ -520,6 +605,17 @@ fn relative_path(parent: &str, name: &str) -> String {
     }
 }
 
+fn sidecar_paths(parent: &str, names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| relative_path(parent, name))
+        .collect()
+}
+
+fn directory_path(path: &str) -> &str {
+    if path.is_empty() { "." } else { path }
+}
+
 fn apply_move(
     root: &Path,
     intent: &Intent,
@@ -535,37 +631,39 @@ fn apply_move(
     validate_move(intent, same_dir)?;
     // Order by filesystem identity so even opposite moves through directory aliases agree.
     let (first, second) = if directory.id() <= target.id() {
-        (directory, target)
+        ((directory, source_parent), (target, parent))
     } else {
-        (target, directory)
+        ((target, parent), (directory, source_parent))
     };
-    activity::lock_move_directory(first)?;
+    lock_move_path(first.0, first.1)?;
     if !same_dir {
-        activity::lock_move_directory(second)?;
+        lock_move_path(second.0, second.1)?;
     }
     let sync = || -> Result<()> {
-        fs::fsync(target)?;
+        sync_move_directory(target, parent)?;
         if !same_dir {
-            fs::fsync(directory)?;
+            sync_move_directory(directory, source_parent)?;
         }
         Ok(())
     };
     let directory_conflict = || -> Result<Option<JobItem>> {
-        let source_ok = reopen(root, source_parent, &directory.ancestors)?.is_some();
-        let dest_ok = reopen(root, parent, &target.ancestors)?.is_some();
-        if source_ok && dest_ok {
+        let source = reopen_observed(root, source_parent, &directory.ancestors)?;
+        let destination = reopen_observed(root, parent, &target.ancestors)?;
+        if source.is_ok() && destination.is_ok() {
             return Ok(None);
         }
-        let source_matches = source_ok
+        let source_matches = source.is_ok()
             && intent
                 .audio
                 .identity
-                .matches(directory, &intent.audio.source)?;
-        let dest_matches = dest_ok
+                .matches(directory, &intent.audio.source)
+                .with_context(|| format!("Verify audio at source {:?}", intent.path))?;
+        let dest_matches = destination.is_ok()
             && intent
                 .audio
                 .identity
-                .matches(target, &intent.audio.destination)?;
+                .matches(target, &intent.audio.destination)
+                .with_context(|| format!("Verify audio at destination {dest_path:?}"))?;
         let actual = if source_matches {
             &intent.path
         } else if dest_matches {
@@ -578,29 +676,35 @@ fn apply_move(
         } else {
             reasons.conflict
         };
-        Ok(Some(item(
+        let mut result = item(
             &intent.path,
             actual,
             ItemStatus::Failed,
             Some(reason),
             &intent.media,
-        )))
+        );
+        for error in [source.err(), destination.err()].into_iter().flatten() {
+            result = result.with_file_error(FileErrorStage::Verify, error_message(&error));
+        }
+        Ok(Some(result))
     };
 
-    let mut operation_error = None;
+    let mut operation_error: Option<(Errno, anyhow::Error)> = None;
     let mut input_guards = Vec::new();
     for step in 0..=2 {
         if let Some(conflict) = directory_conflict()? {
-            return Ok(conflict);
+            return Ok(with_rename_errno(conflict, operation_error.as_ref()));
         }
-        let audio = intent.audio.observe(directory, target)?;
+        let audio = intent
+            .audio
+            .observe(directory, source_parent, target, parent)?;
         if published_only && audio.source_matches && !audio.destination_matches {
             return Err(UnpublishedMove.into());
         }
         let lyrics = intent
             .lyrics
             .as_ref()
-            .map(|plan| plan.observe(directory, target))
+            .map(|plan| plan.observe(directory, source_parent, target, parent))
             .transpose()?;
         let lyric_position = lyrics
             .as_ref()
@@ -617,12 +721,13 @@ fn apply_move(
         };
         let result =
             |status, reason| item(&intent.path, &actual_path, status, reason, &intent.media);
-        let blocked = |reason| {
-            if all_at_source {
+        let blocked = |reason, detail: anyhow::Error| {
+            let item = if all_at_source {
                 result(ItemStatus::Skipped, Some(reason))
             } else {
                 result(ItemStatus::Failed, Some(reasons.incomplete))
-            }
+            };
+            item.with_file_error(FileErrorStage::Verify, error_message(&detail))
         };
 
         if audio.position == Position::Conflict || lyric_position == Position::Conflict {
@@ -635,10 +740,65 @@ fn apply_move(
             } else {
                 reasons.conflict
             };
-            return Ok(result(ItemStatus::Failed, Some(reason)));
+            let mut item = result(ItemStatus::Failed, Some(reason));
+            if audio.position == Position::Conflict {
+                item = item.with_file_error(
+                    FileErrorStage::Verify,
+                    error_message(&verification_conflict(
+                        "Audio",
+                        &intent.audio,
+                        &audio,
+                        source_parent,
+                        parent,
+                    )),
+                );
+            }
+            if let Some((lyric, observation)) = intent.lyrics.as_ref().zip(lyrics.as_ref())
+                && lyric_position == Position::Conflict
+            {
+                item = item.with_file_error(
+                    FileErrorStage::Verify,
+                    error_message(&verification_conflict(
+                        "Lyric",
+                        lyric,
+                        observation,
+                        source_parent,
+                        parent,
+                    )),
+                );
+            }
+            return Ok(with_rename_errno(item, operation_error.as_ref()));
         }
         if audio.position == Position::Occupied || lyric_position == Position::Occupied {
-            return Ok(blocked("destination_exists"));
+            let mut item = if audio.position == Position::Occupied {
+                blocked(
+                    "destination_exists",
+                    anyhow::anyhow!("Audio destination {dest_path:?} already exists"),
+                )
+            } else {
+                let lyric = intent
+                    .lyrics
+                    .as_ref()
+                    .expect("observed occupied lyric destination");
+                let path = relative_path(parent, &lyric.destination);
+                blocked(
+                    "destination_exists",
+                    anyhow::anyhow!("Lyric destination {path:?} already exists"),
+                )
+            };
+            if audio.position == Position::Occupied
+                && lyric_position == Position::Occupied
+                && let Some(lyric) = &intent.lyrics
+            {
+                let path = relative_path(parent, &lyric.destination);
+                item = item.with_file_error(
+                    FileErrorStage::Verify,
+                    error_message(&anyhow::anyhow!(
+                        "Lyric destination {path:?} already exists"
+                    )),
+                );
+            }
+            return Ok(with_rename_errno(item, operation_error.as_ref()));
         }
         if audio.position == Position::Moved && lyric_position == Position::Moved {
             sync()?;
@@ -653,23 +813,25 @@ fn apply_move(
             }
             return Ok(moved);
         }
-        if let Some(error) = operation_error {
-            if error == Errno::XDEV {
-                return Ok(blocked("cross_device"));
-            }
-            if error == Errno::EXIST {
-                return Ok(blocked("destination_exists"));
-            }
-            let reason = if all_at_source {
-                reasons.failed
+        if let Some((errno, error)) = &operation_error {
+            let (status, reason) = if !all_at_source {
+                (ItemStatus::Failed, reasons.incomplete)
+            } else if *errno == Errno::XDEV {
+                (ItemStatus::Skipped, "cross_device")
+            } else if *errno == Errno::EXIST {
+                (ItemStatus::Skipped, "destination_exists")
             } else {
-                reasons.incomplete
+                (ItemStatus::Failed, reasons.failed)
             };
-            return Ok(result(ItemStatus::Failed, Some(reason)));
+            return Ok(result(status, Some(reason))
+                .with_file_error(FileErrorStage::Move, error_message(error)));
         }
 
         if step == 2 {
-            return Ok(result(ItemStatus::Failed, Some(reasons.incomplete)));
+            return Ok(result(ItemStatus::Failed, Some(reasons.incomplete)).with_file_error(
+                FileErrorStage::Verify,
+                error_message(&anyhow::anyhow!("Move from {:?} to {dest_path:?} remained incomplete after rechecking the audio and lyric entries", intent.path)),
+            ));
         }
 
         let sidecars = Sidecars::inspect(
@@ -677,12 +839,22 @@ fn apply_move(
             &intent.audio.source,
             Some(target),
             &intent.audio.destination,
-        )?;
+        )
+        .with_context(|| {
+            format!(
+                "Verify lyric sidecars for {:?} and {dest_path:?}",
+                intent.path
+            )
+        })?;
         // Other LRC extension spellings can occupy the destination on case-sensitive filesystems.
         if !sidecars.destination_lyrics.is_empty()
             && (intent.lyrics.is_none() || lyric_position == Position::Ready)
         {
-            return Ok(blocked("destination_exists"));
+            let paths = sidecar_paths(parent, &sidecars.destination_lyrics);
+            return Ok(blocked(
+                "destination_exists",
+                anyhow::anyhow!("Lyric destination already exists: {paths:?}"),
+            ));
         }
         if let Some(plan) = &intent.lyrics {
             if lyric_position == Position::Ready
@@ -690,18 +862,45 @@ fn apply_move(
                     || sidecars.destination_shared
                     || sidecars.source_lyrics.as_slice() != [plan.source.as_str()])
             {
-                return Ok(blocked("lyrics_conflict"));
+                let source = relative_path(source_parent, &plan.source);
+                let destination = relative_path(parent, &plan.destination);
+                let detail = if sidecars.source_shared || sidecars.destination_shared {
+                    anyhow::anyhow!(
+                        "Lyric move from {source:?} to {destination:?} now shares a stem with another audio file"
+                    )
+                } else {
+                    let paths = sidecar_paths(source_parent, &sidecars.source_lyrics);
+                    anyhow::anyhow!(
+                        "Expected only lyric {source:?} before moving it to {destination:?}, found {paths:?}"
+                    )
+                };
+                return Ok(blocked("lyrics_conflict", detail));
             }
             if lyric_position == Position::Moved
                 && (!sidecars.source_lyrics.is_empty()
                     || sidecars.destination_lyrics.len() != 1
-                    || lyrics::has_other_audio(target, &intent.audio.destination)?
-                    || lyrics::has_other_audio(directory, &intent.audio.source)?)
+                    || lyrics::has_other_audio(target, &intent.audio.destination).with_context(
+                        || format!("Verify shared lyrics at audio destination {dest_path:?}"),
+                    )?
+                    || lyrics::has_other_audio(directory, &intent.audio.source).with_context(
+                        || format!("Verify shared lyrics at audio source {:?}", intent.path),
+                    )?)
             {
-                return Ok(blocked("lyrics_conflict"));
+                let source = relative_path(source_parent, &plan.source);
+                let destination = relative_path(parent, &plan.destination);
+                return Ok(blocked(
+                    "lyrics_conflict",
+                    anyhow::anyhow!(
+                        "Lyric entries or same-stem audio changed while reconciling {source:?} and {destination:?}"
+                    ),
+                ));
             }
         } else if !sidecars.source_lyrics.is_empty() && !sidecars.source_shared {
-            return Ok(blocked("lyrics_conflict"));
+            let paths = sidecar_paths(source_parent, &sidecars.source_lyrics);
+            return Ok(blocked(
+                "lyrics_conflict",
+                anyhow::anyhow!("Unplanned lyric entries for {:?}: {paths:?}", intent.path),
+            ));
         }
 
         let plan = if audio.position == Position::Ready {
@@ -709,31 +908,57 @@ fn apply_move(
         } else {
             intent.lyrics.as_ref().expect("only the lyrics remain")
         };
+        let source_path = relative_path(source_parent, &plan.source);
+        let destination_path = relative_path(parent, &plan.destination);
+        let kind = if audio.position == Position::Ready {
+            "audio"
+        } else {
+            "lyric"
+        };
 
         // Reopen the path to catch replaced ancestors since this directory was pinned.
         if let Some(conflict) = directory_conflict()? {
             return Ok(conflict);
         }
-        if plan.observe(directory, target)?.position != Position::Ready {
+        if plan
+            .observe(directory, source_parent, target, parent)?
+            .position
+            != Position::Ready
+        {
             // Reconcile again after a concurrent change to the entries.
             continue;
         }
         if all_at_source && input_guards.is_empty() {
             for file in std::iter::once(&intent.audio).chain(&intent.lyrics) {
                 let path = relative_path(source_parent, &file.source);
-                match activity::try_guard(root, &path, Some(&file.identity))? {
+                match activity::try_guard(root, &path, Some(&file.identity))
+                    .with_context(|| format!("Lock move input {path:?}"))?
+                {
                     activity::GuardResult::Ready(guard) => input_guards.push(guard),
                     activity::GuardResult::Busy => return Err(activity::MoveBusy.into()),
                     activity::GuardResult::Changed => {
-                        return Ok(result(ItemStatus::Failed, Some(reasons.conflict)));
+                        return Ok(result(ItemStatus::Failed, Some(reasons.conflict))
+                            .with_file_error(
+                                FileErrorStage::Verify,
+                                error_message(&anyhow::anyhow!(
+                                    "Move input {path:?} changed before locking"
+                                )),
+                            ));
                     }
                 }
             }
         }
         if let Some(guard) = input_guards.get(usize::from(audio.position == Position::Moved))
-            && !guard.recheck()?
+            && !guard
+                .recheck()
+                .with_context(|| format!("Verify locked {kind} source {source_path:?}"))?
         {
-            return Ok(blocked(reasons.conflict));
+            return Ok(blocked(
+                reasons.conflict,
+                anyhow::anyhow!(
+                    "Locked {kind} source {source_path:?} changed before moving to {destination_path:?}"
+                ),
+            ));
         }
         if let Some(conflict) = directory_conflict()? {
             return Ok(conflict);
@@ -747,10 +972,53 @@ fn apply_move(
             RenameFlags::NOREPLACE,
         ) {
             Ok(()) => sync()?,
-            Err(error) => operation_error = Some(error),
+            Err(errno) => {
+                let error = anyhow::Error::from(errno).context(format!(
+                    "Move {kind} {source_path:?} to {destination_path:?}"
+                ));
+                operation_error = Some((errno, error));
+            }
         }
     }
     unreachable!("the last loop iteration reports a terminal outcome")
+}
+
+fn with_rename_errno(item: JobItem, error: Option<&(Errno, anyhow::Error)>) -> JobItem {
+    match error {
+        Some((_, error)) => item.with_file_error(FileErrorStage::Move, error_message(error)),
+        None => item,
+    }
+}
+
+fn verification_conflict(
+    kind: &str,
+    entry: &FileMove,
+    observation: &Observation,
+    source_parent: &str,
+    parent: &str,
+) -> anyhow::Error {
+    let source = relative_path(source_parent, &entry.source);
+    let target = relative_path(parent, &entry.destination);
+    let state = match (observation.source_matches, observation.destination_matches) {
+        (true, true) => "the planned file was observed at both paths",
+        (true, false) => "the planned file is still at the source",
+        (false, true) => {
+            "the planned file is at the destination, but the source is no longer empty"
+        }
+        (false, false) => "neither path has the planned file",
+    };
+    anyhow::anyhow!(
+        "{kind} move from {source:?} to {target:?} conflicts with current entries ({state})"
+    )
+}
+
+fn lock_move_path(directory: &PinnedDirectory, path: &str) -> Result<()> {
+    activity::lock_move_directory(directory)
+        .with_context(|| format!("Lock move directory {:?}", directory_path(path)))
+}
+
+fn sync_move_directory(directory: &PinnedDirectory, path: &str) -> Result<()> {
+    fs::fsync(directory).with_context(|| format!("Sync move directory {:?}", directory_path(path)))
 }
 
 fn valid_move(plan: &FileMove, lyrics: bool, same_directory: bool) -> bool {

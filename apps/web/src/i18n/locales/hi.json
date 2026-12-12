@@ -119,7 +119,8 @@
     "unknown": "अन्य कारण ({{code}})",
     "tags_already_complete": "चुने हुए टैग पहले से पूरे हैं",
     "fields_filled_by_previous_sources": "पिछले स्रोतों ने चुने हुए फ़ील्ड भर दिए",
-    "musicbrainz_fields_only": "बाकी फ़ील्ड केवल MusicBrainz से मिल सकते हैं"
+    "musicbrainz_fields_only": "बाकी फ़ील्ड केवल MusicBrainz से मिल सकते हैं",
+    "directory_unavailable": "फ़ोल्डर उपलब्ध नहीं है।"
   },
   "errors": {
     "directory_unavailable": "फ़ोल्डर उपलब्ध नहीं है।",
@@ -297,7 +298,10 @@
     "overwritten": "बदल दिए गए",
     "processing": "फ़ाइलें प्रोसेस हो रही हैं…",
     "processedSoFar_one": "{{count, number}} फ़ाइल प्रोसेस हुई",
-    "processedSoFar_other": "{{count, number}} फ़ाइलें प्रोसेस हुईं"
+    "processedSoFar_other": "{{count, number}} फ़ाइलें प्रोसेस हुईं",
+    "noCause": "इस कार्य का कोई कारण दर्ज नहीं हुआ।",
+    "retrying": "नवीनतम त्रुटि",
+    "retryingNote": "कार्य अधूरे काम को अपने आप फिर आज़माता है।"
   },
   "files": {
     "loadMore": "और लोड करें",
@@ -719,7 +723,8 @@
     "waitingForFields": "{{fields}} की प्रतीक्षा ({{count, number}})",
     "waitingForTags": "ज़रूरी टैग की प्रतीक्षा ({{count, number}})",
     "waitingForGrace": "लिखने से पहले तय समय पूरा होने की प्रतीक्षा ({{count, number}})",
-    "waitingForTask": "दूसरी प्रक्रिया से फ़ाइलें मुक्त होने की प्रतीक्षा ({{count, number}})"
+    "waitingForTask": "दूसरी प्रक्रिया से फ़ाइलें मुक्त होने की प्रतीक्षा ({{count, number}})",
+    "reconciling": "पिछले ऑपरेशन की जाँच जारी है ({{count, number}})"
   },
   "libraryFiles": {
     "search": "फ़ाइल का नाम या पाथ खोजें"
@@ -853,12 +858,19 @@
     "title": "यह परिणाम क्यों",
     "loading": "विवरण लोड हो रहा है",
     "loadFailed": "इस परिणाम का विवरण लोड नहीं हो सका।",
-    "empty": "इस परिणाम के लिए और कोई विवरण दर्ज नहीं हुआ।",
     "fileErrors": "फ़ाइल की त्रुटियाँ",
     "sources": "स्रोत",
     "stage": {
-      "read": "फ़ाइल पढ़ी नहीं जा सकी",
-      "write": "फ़ाइल लिखी नहीं जा सकी"
+      "discover": "फ़ाइल खोजना",
+      "read": "पढ़ना",
+      "plan": "योजना बनाना",
+      "move": "स्थानांतरित करना",
+      "link": "लिंक बनाना",
+      "write": "लिखना",
+      "verify": "सत्यापन",
+      "fingerprint": "फ़िंगरप्रिंट निकालना",
+      "delete": "हटाना",
+      "run": "चलाना"
     },
     "outcome": {
       "found": "डेटा मिला",
@@ -867,7 +879,8 @@
       "failed": "नाकाम",
       "not_queried": "पूछा नहीं गया"
     },
-    "fields": "फ़ील्ड: {{fields}}"
+    "fields": "फ़ील्ड: {{fields}}",
+    "noCause": "इस विफल परिणाम का कोई कारण दर्ज नहीं हुआ।"
   },
   "history": {
     "heading": "कार्य इतिहास",

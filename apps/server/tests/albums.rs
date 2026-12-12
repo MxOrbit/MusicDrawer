@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,6 +21,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
@@ -129,6 +130,172 @@ impl Fixture {
         let rows: Vec<JobFile> = serde_json::from_value(body)?;
         Ok((job, rows.into_iter().map(|row| row.result).collect()))
     }
+
+    async fn details(&self, job: &Job, source: &str) -> Result<JobFileDetails> {
+        let route = format!("/api/jobs/{}/items", job.id);
+        let (status, body) = self.request("GET", &route, Value::Null).await?;
+        ensure!(status == StatusCode::OK, "get rows: {status} {body}");
+        let rows: Vec<JobFile> = serde_json::from_value(body)?;
+        let row = rows
+            .iter()
+            .find(|row| row.result.path == source)
+            .context("missing result row")?;
+        let (status, body) = self
+            .request("GET", &format!("{route}/{}/details", row.id), Value::Null)
+            .await?;
+        ensure!(status == StatusCode::OK, "get details: {status} {body}");
+        Ok(serde_json::from_value(body)?)
+    }
+}
+
+#[tokio::test]
+async fn group_archive_and_rename_report_real_permission_failures() -> Result<()> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let fixture = Fixture::new().await?;
+    const SOURCE: &str = "Inbox/one.wav";
+    let audio = fixture.root.join(SOURCE);
+    album_track(&audio, "First", 1, 1)?;
+    let original = fs::read(&audio)?;
+    fs::write(audio.with_extension("lrc"), b"[00:01.00]First")?;
+    let albums = fixture.root.join("Albums");
+    let inbox = fixture.root.join("Inbox");
+
+    // The destination can be opened, but checking a child requires search permission.
+    fs::set_permissions(&albums, fs::Permissions::from_mode(0o444))?;
+    let result = fixture.submit(group("Inbox")).await;
+    fs::set_permissions(&albums, fs::Permissions::from_mode(0o755))?;
+    let (job, rows) = result?;
+    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
+    let probe = row(&rows, SOURCE);
+    assert_eq!(probe.status, ItemStatus::Skipped);
+    assert_eq!(probe.reason.as_deref(), Some("directory_unavailable"));
+    assert_eq!(probe.actual_path, SOURCE);
+    let details = fixture.details(&job, SOURCE).await?;
+    let [error] = details.file_errors.as_slice() else {
+        panic!("expected one destination probe error: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Plan);
+    assert!(error.message.contains("Albums/Record - Album Artist"));
+    assert!(
+        error
+            .message
+            .contains(&rustix::io::Errno::ACCESS.to_string())
+    );
+
+    let cases = [
+        (
+            group("Inbox"),
+            &albums,
+            "archive_failed",
+            "Create archive destination directory",
+            "Albums/Record - Album Artist",
+        ),
+        (
+            json!({"kind":"archive_tracks","directory":"Inbox","archive":{
+                "destination":"Albums","directory_template":"{artist}","include_album_tracks":true
+            }}),
+            &albums,
+            "archive_failed",
+            "Create archive destination directory",
+            "Albums/Track Artist",
+        ),
+        (
+            json!({"kind":"rename","directory":"Inbox","options":{
+                "album_template":"{title}","loose_template":"{title}"
+            }}),
+            &inbox,
+            "rename_failed",
+            "Move audio",
+            "Inbox/First.wav",
+        ),
+    ];
+    for (request, protected, reason, operation, destination) in cases {
+        fs::set_permissions(protected, fs::Permissions::from_mode(0o555))?;
+        let result = fixture.submit(request).await;
+        fs::set_permissions(protected, fs::Permissions::from_mode(0o755))?;
+        let (job, rows) = result?;
+        assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+        let result = row(&rows, SOURCE);
+        assert_eq!(result.status, ItemStatus::Failed);
+        assert_eq!(result.reason.as_deref(), Some(reason));
+        assert_eq!(result.actual_path, SOURCE);
+        let details = fixture.details(&job, SOURCE).await?;
+        let [error] = details.file_errors.as_slice() else {
+            panic!("expected one filesystem error: {details:?}");
+        };
+        assert_eq!(error.stage, FileErrorStage::Move);
+        assert!(error.message.contains(operation), "{error:?}");
+        assert!(error.message.contains(destination), "{error:?}");
+        assert!(
+            error
+                .message
+                .contains(&rustix::io::Errno::ACCESS.to_string()),
+            "{error:?}"
+        );
+        assert!(!error.message.contains(fixture.root.to_str().unwrap()));
+        assert_eq!(fs::read(&audio)?, original);
+        assert_eq!(fs::read(audio.with_extension("lrc"))?, b"[00:01.00]First");
+        assert!(!fixture.root.join(destination).exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn move_diagnostics_distinguish_an_occupied_lyric_and_a_failed_link_after_grouping()
+-> Result<()> {
+    let fixture = Fixture::new().await?;
+    const SOURCE: &str = "Inbox/one.wav";
+    let audio = fixture.root.join(SOURCE);
+    album_track(&audio, "First", 1, 1)?;
+    let original = fs::read(&audio)?;
+    let lyric = fixture.root.join("Inbox/First.LRC");
+    fs::write(&lyric, b"existing lyric")?;
+    let (rename, rows) = fixture
+        .submit(json!({
+            "kind":"rename", "directory":"Inbox",
+            "options":{"album_template":"{title}", "loose_template":"{title}"}
+        }))
+        .await?;
+    assert_eq!(rows[0].status, ItemStatus::Skipped);
+    assert_eq!(rows[0].reason.as_deref(), Some("destination_exists"));
+    let details = fixture.details(&rename, SOURCE).await?;
+    let [error] = details.file_errors.as_slice() else {
+        panic!("expected one lyric conflict: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Plan);
+    assert!(error.message.contains("Lyric destination"));
+    assert!(error.message.contains("Inbox/First."));
+    assert_eq!(fs::read(&audio)?, original);
+    assert_eq!(fs::read(lyric)?, b"existing lyric");
+
+    fs::write(fixture.root.join("Extras/First.wav"), b"foreign entry")?;
+    let mut request = group("Inbox");
+    request["group_albums"]["link_other_releases"] = json!(true);
+    request["group_albums"]["additional_directory"] = json!("Extras");
+    let (group, rows) = fixture.submit(request).await?;
+    let result = row(&rows, SOURCE);
+    assert_eq!(result.status, ItemStatus::Failed);
+    assert_eq!(result.reason.as_deref(), Some("album_link_conflict"));
+    assert!(result.links.is_empty());
+    assert_ne!(result.actual_path, SOURCE);
+    assert_eq!(fs::read(fixture.root.join(&result.actual_path))?, original);
+    assert_eq!(
+        fs::read(fixture.root.join("Extras/First.wav"))?,
+        b"foreign entry"
+    );
+    assert!(!audio.exists());
+    let details = fixture.details(&group, SOURCE).await?;
+    let [error] = details.file_errors.as_slice() else {
+        panic!("expected one link conflict: {details:?}");
+    };
+    assert_eq!(error.stage, FileErrorStage::Link);
+    assert!(error.message.contains("Extras/First.wav"));
+    assert!(error.message.contains("after moving audio"));
+    assert!(error.message.contains(&result.actual_path));
+    assert!(error.message.contains("already exists"));
+    Ok(())
 }
 
 fn write_wav(path: &Path) -> Result<()> {

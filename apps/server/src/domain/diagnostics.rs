@@ -18,8 +18,16 @@ pub struct FileError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FileErrorStage {
+    Discover,
     Read,
+    Plan,
+    Move,
+    Link,
     Write,
+    Verify,
+    Fingerprint,
+    Delete,
+    Run,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

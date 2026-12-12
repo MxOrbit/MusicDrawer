@@ -17,7 +17,7 @@ pub(crate) mod viewer;
 
 use crate::{
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileError, FileErrorStage},
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
@@ -123,13 +123,19 @@ impl Application {
 
     async fn run(&self, job: &Job) -> Result<()> {
         tracing::info!(job = %job.id, kind = ?job.kind, "processing job");
-        if let Some(expected) = self.store.root_key(&job.id).await?
-            && root_key(&self.root).ok().as_ref() != Some(&expected)
-        {
-            return self
-                .store
-                .set_status(&job.id, JobStatus::Failed, Some("music_root_changed"))
-                .await;
+        if let Some(expected) = self.store.root_key(&job.id).await? {
+            let checked = root_key(&self.root).and_then(|actual| {
+                anyhow::ensure!(
+                    actual == expected,
+                    "The music root points to a different directory than when this job was queued"
+                );
+                Ok(())
+            });
+            if let Err(error) = checked {
+                return self
+                    .fail_job(job, "music_root_changed", FileErrorStage::Discover, &error)
+                    .await;
+            }
         }
         self.store
             .set_status(&job.id, JobStatus::Running, None)
@@ -194,6 +200,20 @@ impl Application {
         Ok(())
     }
 
+    async fn fail_job(
+        &self,
+        job: &Job,
+        reason: &str,
+        stage: FileErrorStage,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        let message = diagnostics::error_message(error);
+        tracing::warn!(job=%job.id, kind=?job.kind, path=%job.directory, ?stage, %reason, detail=%message, "job stopped");
+        self.store
+            .fail_job(&job.id, reason, &FileError { stage, message })
+            .await
+    }
+
     async fn recover_file_intents(&self, job: &Job) -> Result<()> {
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
@@ -201,11 +221,11 @@ impl Application {
             let operation = match operation {
                 Ok(operation) => operation,
                 Err(error) => {
-                    tracing::error!(job = %job.id, %path, %error, "invalid recorded operation");
-                    self.store
-                        .set_status(&job.id, JobStatus::Failed, Some("invalid_intent"))
-                        .await?;
-                    return Ok(());
+                    let error = anyhow::Error::from(error)
+                        .context(format!("Read saved operation for {path:?}"));
+                    return self
+                        .fail_job(job, "invalid_intent", FileErrorStage::Verify, &error)
+                        .await;
                 }
             };
             after = Some(path.clone());
@@ -289,10 +309,7 @@ impl Application {
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
                 Ok(input) => page.push(input),
-                Err(path) => {
-                    let item = JobItem::failed(path, "discovery_failed");
-                    self.store.put_item(&job.id, &item).await?;
-                }
+                Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == page.capacity() {
                 self.store.freeze_file_inputs(&job.id, &key, &page).await?;
@@ -300,10 +317,13 @@ impl Application {
             }
         }
         if let Err(error) = walk.await.context("joining directory walk").and_then(|r| r) {
-            tracing::warn!(job = %job.id, %error, "directory walk failed");
-            self.store
-                .set_status(&job.id, JobStatus::Failed, Some("directory_unavailable"))
-                .await?;
+            self.fail_job(
+                job,
+                "directory_unavailable",
+                FileErrorStage::Discover,
+                &error,
+            )
+            .await?;
             return Ok(false);
         }
         if !page.is_empty() {
@@ -369,6 +389,11 @@ impl Application {
         };
         match result {
             filesystem::Decision::Done(mut item) => {
+                if let Some(details) = item.details.as_deref() {
+                    for error in &details.file_errors {
+                        tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?error.stage, detail=%error.message, "file operation could not be prepared");
+                    }
+                }
                 if job.kind == JobKind::Rename
                     && job.origin.is_some()
                     && item.reason.as_deref() == Some("missing_tags")
@@ -432,11 +457,17 @@ impl Application {
             Operation::Tag(intent) => {
                 if job.origin.is_some() && self.store.unbound_imported_claim(&job.id, &path).await?
                 {
+                    let unresolved = || {
+                        changed_input_with(
+                            path.clone(),
+                            FileError {
+                                stage: FileErrorStage::Verify,
+                                message: "The saved tag operation has no verified identity for this imported file".into(),
+                            },
+                        )
+                    };
                     if intent.is_unstarted() {
-                        return self
-                            .store
-                            .complete_intent(&job.id, &changed_input(path))
-                            .await;
+                        return self.store.complete_intent(&job.id, &unresolved()).await;
                     }
                     let mut recovery = job.clone();
                     recovery.status = JobStatus::Interrupted;
@@ -446,7 +477,7 @@ impl Application {
                     if !job.status.is_terminal()
                         && !self.store.has_input_item(&job.id, &path).await?
                     {
-                        self.store.put_item(&job.id, &changed_input(path)).await?;
+                        self.store.put_item(&job.id, &unresolved()).await?;
                     }
                     return Ok(());
                 }
@@ -554,6 +585,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         created_at: now_millis()?,
         status: JobStatus::Queued,
         reason: None,
+        failure: None,
         updated: 0,
         unchanged: 0,
         skipped: 0,
@@ -592,6 +624,10 @@ fn changed_input(path: String) -> JobItem {
     }
 }
 
+fn changed_input_with(path: String, error: FileError) -> JobItem {
+    changed_input(path).with_file_error(error.stage, error.message)
+}
+
 pub(crate) fn root_key(root: &Path) -> Result<String> {
     let metadata = std::fs::symlink_metadata(root)?;
     anyhow::ensure!(metadata.is_dir(), "music root unavailable");
@@ -627,8 +663,10 @@ fn inspect(
         ),
     };
     let plan = planned.unwrap_or_else(|error| {
-        tracing::warn!(%path, %failure, %error, "could not prepare file operation");
-        Decision::Done(JobItem::failed(path.to_owned(), failure))
+        Decision::Done(
+            JobItem::failed(path.to_owned(), failure)
+                .with_file_error(FileErrorStage::Plan, diagnostics::error_message(&error)),
+        )
     });
     Ok((media, observation, plan))
 }

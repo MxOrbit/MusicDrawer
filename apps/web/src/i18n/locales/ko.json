@@ -119,7 +119,8 @@
     "unknown": "기타 사유 ({{code}})",
     "tags_already_complete": "선택한 태그가 이미 모두 채워져 있습니다",
     "fields_filled_by_previous_sources": "앞선 소스가 선택한 항목을 이미 채웠습니다",
-    "musicbrainz_fields_only": "나머지 항목은 MusicBrainz에서만 가져올 수 있습니다"
+    "musicbrainz_fields_only": "나머지 항목은 MusicBrainz에서만 가져올 수 있습니다",
+    "directory_unavailable": "이 폴더를 사용할 수 없습니다."
   },
   "errors": {
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
@@ -297,7 +298,10 @@
     "overwritten": "덮어씀",
     "processing": "파일 처리 중…",
     "processedSoFar_one": "파일 {{count, number}}개 처리됨",
-    "processedSoFar_other": "파일 {{count, number}}개 처리됨"
+    "processedSoFar_other": "파일 {{count, number}}개 처리됨",
+    "noCause": "이 작업의 원인이 기록되지 않았습니다.",
+    "retrying": "최근 오류",
+    "retryingNote": "작업이 완료되지 않은 항목을 자동으로 다시 시도합니다."
   },
   "files": {
     "loadMore": "더 불러오기",
@@ -719,7 +723,8 @@
     "waitingForFields": "{{fields}} 입력 대기 ({{count, number}}건)",
     "waitingForTags": "필수 태그 입력 대기 ({{count, number}}건)",
     "waitingForGrace": "쓰기 유예 기간 종료 대기 ({{count, number}}건)",
-    "waitingForTask": "다른 작업이 파일을 놓을 때까지 대기 중 ({{count, number}}건)"
+    "waitingForTask": "다른 작업이 파일을 놓을 때까지 대기 중 ({{count, number}}건)",
+    "reconciling": "이전 작업을 확인하는 중 ({{count, number}}건)"
   },
   "libraryFiles": {
     "search": "파일 이름 또는 경로 검색"
@@ -853,12 +858,19 @@
     "title": "이 결과의 이유",
     "loading": "세부 정보 불러오는 중",
     "loadFailed": "이 결과의 세부 정보를 불러오지 못했습니다.",
-    "empty": "이 결과에 대해 기록된 추가 세부 정보가 없습니다.",
     "fileErrors": "파일 오류",
     "sources": "소스",
     "stage": {
-      "read": "파일을 읽을 수 없습니다",
-      "write": "파일에 쓸 수 없습니다"
+      "discover": "파일 찾기",
+      "read": "읽기",
+      "plan": "계획",
+      "move": "이동",
+      "link": "링크 만들기",
+      "write": "쓰기",
+      "verify": "검증",
+      "fingerprint": "지문 추출",
+      "delete": "삭제",
+      "run": "실행"
     },
     "outcome": {
       "found": "데이터 찾음",
@@ -867,7 +879,8 @@
       "failed": "실패",
       "not_queried": "조회 안 함"
     },
-    "fields": "항목: {{fields}}"
+    "fields": "항목: {{fields}}",
+    "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다."
   },
   "history": {
     "heading": "작업 기록",

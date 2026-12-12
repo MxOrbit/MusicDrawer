@@ -6,6 +6,7 @@ import { ApiError } from '../../api/errors';
 import type { DuplicateFile, DuplicateGroup, DuplicateMatchLevel, DuplicateState, Job } from '../../api/types';
 import { hasMetadata } from '../../api/types';
 import { useFormatters, type Formatters } from '../../i18n/format';
+import { FileErrorList } from '../jobs/FileDiagnostics';
 import { errorLabel } from '../jobs/labels';
 import { splitFilePath } from '../library/paths';
 import { ViewerModal, type ViewerTarget } from '../viewer/ViewerModal';
@@ -45,6 +46,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const selectable = activeFiles(group, filter).length > 0;
   const canAct = group.state === 'open' && selectable;
   const hiddenCount = group.files.length - files.length;
+  const diagnostic = group.diagnostic;
   const copyNumber = (path: string) => group.files.findIndex((file) => file.path === path) + 1;
   const headingId = `duplicate-group-${group.id}`;
   const headingFile = files.find((file) => file.path === group.recommended) ?? files[0];
@@ -224,6 +226,12 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
           </Text>
         ) : null}
       </Group>
+
+      {diagnostic == null ? null : (
+        <Stack gap={4} component="section" aria-label={t('diagnostics.title')}>
+          <FileErrorList errors={[diagnostic]} />
+        </Stack>
+      )}
 
       <DeleteDuplicatesModal jobId={job.id} groupId={group.id} paths={canAct ? reviewing : null} onClose={() => setReviewing(null)} />
       <ViewerModal target={viewing} onClose={() => setViewing(null)} />

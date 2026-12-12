@@ -1,6 +1,6 @@
 use std::{io::Read, path::Path};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use lofty::{
     file::{TaggedFile, TaggedFileExt},
     picture::PictureType,
@@ -52,8 +52,9 @@ pub(crate) struct Inspection {
 }
 
 pub(crate) fn inspect(root: &Path, path: &str, options: &TaggingOptions) -> Result<Inspection> {
-    let (directory, name) = open_parent(root, path)?;
-    let observed = open_regular_file(&directory, name)?;
+    let (directory, name) =
+        open_parent(root, path).context("open parent directory for tag inspection")?;
+    let observed = open_regular_file(&directory, name).context("open audio for tag inspection")?;
     let observed_id = FileIdentity::from_file(&observed)?;
     let observed_time = change_time(&observed)?;
     let guard = match activity::try_guard(root, path, Some(&observed_id))? {
@@ -68,7 +69,7 @@ pub(crate) fn inspect(root: &Path, path: &str, options: &TaggingOptions) -> Resu
         return Err(TagBusy::Changed.into());
     }
     let inspected = (|| -> Result<_> {
-        let tagged = parse(file, path)?;
+        let tagged = parse(file, path).context("parse embedded audio tags")?;
         let sidecar = options
             .fields
             .contains(&TagField::Lyrics)
@@ -230,11 +231,13 @@ pub(super) fn has_sidecar(directory: &PinnedDirectory, name: &str) -> Result<boo
                 {
                     continue;
                 }
-                return Err(error);
+                return Err(error.context(format!("open lyrics sidecar {sidecar:?}")));
             }
         };
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        file.take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("read lyrics sidecar {sidecar:?}"))?;
         let truncated = bytes.len() as u64 > LIMIT;
         bytes.truncate(LIMIT as usize);
         let lyrics = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {

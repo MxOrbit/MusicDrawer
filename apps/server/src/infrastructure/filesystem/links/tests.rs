@@ -96,7 +96,7 @@ fn creates_nested_relative_link_and_replays_publication_with_stable_receipt() ->
     assert!(!root.join(PARENT).join(temp(&staged)).exists());
     assert!(matches!(
         prepare_create(&root, LINK, "albums", TRACK, receipt.target_identity())?,
-        Preparation::Conflict
+        Preparation::Conflict(_)
     ));
     Ok(())
 }
@@ -149,9 +149,9 @@ fn preflight_rejects_recreated_symlink_with_the_same_contents() -> Result<()> {
     assert!(!verify(&root, &old, TRACK, old.target_identity())?);
     assert!(matches!(
         prepare_retarget(&root, &old, MOVED, &new)?,
-        Preparation::Conflict
+        Preparation::Conflict(_)
     ));
-    assert!(matches!(advance(&root, &ready)?, Step::Conflict));
+    assert!(matches!(advance(&root, &ready)?, Step::Conflict(_)));
     assert!(!root.join(PARENT).join(temp(&ready)).exists());
     assert_eq!(stdfs::read(root.join(LINK))?, b"original audio");
     Ok(())
@@ -174,11 +174,11 @@ fn exchange_recovery_restores_foreign_occupant_even_when_new_target_is_gone() ->
     stdfs::remove_file(root.join(MOVED))?;
     assert!(matches!(
         advance(&root, &roundtrip(&staged)?)?,
-        Step::Conflict
+        Step::Conflict(_)
     ));
     assert_eq!(stdfs::read(root.join(LINK))?, b"foreign audio");
     assert!(!root.join(PARENT).join(temp(&staged)).exists());
-    assert!(matches!(advance(&root, &staged)?, Step::Conflict));
+    assert!(matches!(advance(&root, &staged)?, Step::Conflict(_)));
     Ok(())
 }
 
@@ -189,17 +189,17 @@ fn pins_existing_and_checkpointed_ancestors_and_rejects_link_targets() -> Result
     let dir = next(advance(&root, &intent)?);
     stdfs::rename(root.join("albums/Artist"), root.join("albums/Old"))?;
     stdfs::create_dir(root.join("albums/Artist"))?;
-    assert!(matches!(advance(&root, &dir)?, Step::Conflict));
+    assert!(matches!(advance(&root, &dir)?, Step::Conflict(_)));
 
     stdfs::rename(root.join("albums"), root.join("elsewhere"))?;
     symlink(root.join("elsewhere"), root.join("albums"))?;
-    assert!(matches!(advance(&root, &intent)?, Step::Conflict));
+    assert!(matches!(advance(&root, &intent)?, Step::Conflict(_)));
     assert!(!root.join("elsewhere/Artist/Compilation").exists());
 
     symlink("original.flac", root.join(MOVED))?;
     assert!(matches!(
         prepare_create(&root, "link.flac", "", MOVED, &identity(&root, TRACK)?)?,
-        Preparation::Conflict
+        Preparation::Conflict(_)
     ));
     assert!(matches!(
         prepare_create(
@@ -209,7 +209,7 @@ fn pins_existing_and_checkpointed_ancestors_and_rejects_link_targets() -> Result
             TRACK,
             &identity(&root, TRACK)?
         )?,
-        Preparation::Conflict
+        Preparation::Conflict(_)
     ));
     Ok(())
 }
@@ -225,7 +225,7 @@ fn leaves_uncheckpointed_stage_and_never_replaces_occupied_destination() -> Resu
     assert!(root.join(PARENT).join(temp(&abandoned)).exists());
     let staged = stage(&root, retry)?;
     symlink("foreign.flac", root.join(LINK))?;
-    assert!(matches!(advance(&root, &staged)?, Step::Conflict));
+    assert!(matches!(advance(&root, &staged)?, Step::Conflict(_)));
     assert_eq!(
         stdfs::read_link(root.join(LINK))?,
         Path::new("foreign.flac")
@@ -258,7 +258,7 @@ fn keeps_displaced_link_pending_when_public_alias_or_target_changes() -> Result<
         stdfs::rename(root.join(changed), &backup)?;
         stdfs::write(root.join(changed), b"foreign data")?;
         for _ in 0..2 {
-            assert!(matches!(advance(&root, &ready)?, Step::Pending));
+            assert!(matches!(advance(&root, &ready)?, Step::Pending(_)));
             assert_eq!(stdfs::read(root.join(changed))?, b"foreign data");
             assert_eq!(
                 stdfs::read_link(root.join(&slot))?,
@@ -309,7 +309,11 @@ fn unsupported_promotion_cleans_only_its_own_staged_symlink() -> Result<()> {
             }
             Err(error)
         })?;
-        assert!(matches!(result, Step::Unsupported));
+        let Step::Unsupported(detail) = result else {
+            panic!("expected unsupported promotion, got {result:?}");
+        };
+        assert_eq!(detail.downcast_ref::<Errno>(), Some(&error));
+        assert!(format!("{detail:#}").contains(LINK));
         assert!(stdfs::symlink_metadata(&slot).is_err());
         assert_eq!(stdfs::read(stage_dir.join("unrelated"))?, b"unrelated data");
         if let Some(prior) = prior {
@@ -365,12 +369,12 @@ fn unsupported_rollback_preserves_displaced_foreign_file_until_retry() -> Result
             assert_eq!(flags, RenameFlags::EXCHANGE);
             Err(Errno::OPNOTSUPP)
         })?,
-        Step::Pending
+        Step::Pending(_)
     ));
     assert_eq!(stdfs::read(root.join(&slot))?, b"foreign audio");
     assert_eq!(stdfs::read(root.join(LINK))?, b"new target audio");
 
-    assert!(matches!(advance(&root, &ready)?, Step::Conflict));
+    assert!(matches!(advance(&root, &ready)?, Step::Conflict(_)));
     assert_eq!(stdfs::read(root.join(LINK))?, b"foreign audio");
     assert!(stdfs::symlink_metadata(root.join(&slot)).is_err());
     Ok(())

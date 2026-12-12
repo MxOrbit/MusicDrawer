@@ -119,7 +119,8 @@
     "unknown": "Otro motivo ({{code}})",
     "tags_already_complete": "Las etiquetas seleccionadas ya están completas",
     "fields_filled_by_previous_sources": "Las fuentes anteriores completaron los campos seleccionados",
-    "musicbrainz_fields_only": "Los campos restantes solo pueden venir de MusicBrainz"
+    "musicbrainz_fields_only": "Los campos restantes solo pueden venir de MusicBrainz",
+    "directory_unavailable": "La carpeta no está disponible."
   },
   "errors": {
     "directory_unavailable": "La carpeta no está disponible.",
@@ -298,7 +299,10 @@
     "processing": "Procesando archivos…",
     "processedSoFar_one": "{{count, number}} archivo procesado",
     "processedSoFar_other": "{{count, number}} archivos procesados",
-    "processedSoFar_many": "{{count, number}} archivos procesados"
+    "processedSoFar_many": "{{count, number}} archivos procesados",
+    "noCause": "No se registró ninguna causa para esta tarea.",
+    "retrying": "Último error",
+    "retryingNote": "La tarea reintenta automáticamente el trabajo pendiente."
   },
   "files": {
     "loadMore": "Cargar más",
@@ -733,7 +737,8 @@
     "waitingForFields": "Esperando {{fields}} ({{count, number}})",
     "waitingForTags": "Esperando las etiquetas necesarias ({{count, number}})",
     "waitingForGrace": "Esperando a que termine el periodo de gracia para escribir ({{count, number}})",
-    "waitingForTask": "Esperando a que otra operación libere los archivos ({{count, number}})"
+    "waitingForTask": "Esperando a que otra operación libere los archivos ({{count, number}})",
+    "reconciling": "Comprobando una operación anterior ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Buscar por nombre o ruta"
@@ -877,12 +882,19 @@
     "title": "Por qué este resultado",
     "loading": "Cargando detalles",
     "loadFailed": "No se pudieron cargar los detalles de este resultado.",
-    "empty": "No se registraron más detalles de este resultado.",
     "fileErrors": "Errores del archivo",
     "sources": "Fuentes",
     "stage": {
-      "read": "No se pudo leer el archivo",
-      "write": "No se pudo escribir el archivo"
+      "discover": "Buscar archivo",
+      "read": "Lectura",
+      "plan": "Planificación",
+      "move": "Mover",
+      "link": "Crear enlace",
+      "write": "Escritura",
+      "verify": "Verificación",
+      "fingerprint": "Calcular huella",
+      "delete": "Eliminar",
+      "run": "Ejecución"
     },
     "outcome": {
       "found": "Datos encontrados",
@@ -891,7 +903,8 @@
       "failed": "Fallido",
       "not_queried": "No consultada"
     },
-    "fields": "Campos: {{fields}}"
+    "fields": "Campos: {{fields}}",
+    "noCause": "No se registró ninguna causa para este resultado fallido."
   },
   "history": {
     "heading": "Historial de tareas",

@@ -14,8 +14,8 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub(crate) fn supports_weak_matching(&self) -> bool {
-        Fingerprint::from_candidate(self).is_some()
+    pub(crate) fn weak_diagnostic(&self) -> Option<&'static str> {
+        Fingerprint::from_candidate(self).err()
     }
 }
 
@@ -66,6 +66,7 @@ pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
                 recommended: candidates[keeper].file.path.clone(),
                 state: DuplicateState::Open,
                 deleted: Vec::new(),
+                diagnostic: None,
             };
             (first, group)
         })
@@ -208,13 +209,23 @@ struct Fingerprint<'a> {
 }
 
 impl<'a> Fingerprint<'a> {
-    fn from_candidate(candidate: &'a Candidate) -> Option<Self> {
+    fn from_candidate(candidate: &'a Candidate) -> Result<Self, &'static str> {
         let duration = candidate
             .file
             .duration_ms
-            .filter(|&duration| duration > 0)?;
-        let words = candidate.fingerprint.as_deref()?;
-        (words.len() >= MIN_OVERLAP && informative(words)).then_some(Self { duration, words })
+            .filter(|&duration| duration > 0)
+            .ok_or("track duration unavailable for weak matching")?;
+        let words = candidate
+            .fingerprint
+            .as_deref()
+            .ok_or("fingerprint unavailable")?;
+        if words.len() < MIN_OVERLAP {
+            return Err("fingerprint is too short for weak matching");
+        }
+        if !informative(words) {
+            return Err("fingerprint does not vary enough for weak matching");
+        }
+        Ok(Self { duration, words })
     }
 
     fn anchor_position(&self, region: usize) -> usize {
@@ -247,7 +258,7 @@ fn anchor_bands(words: &[u32], position: usize) -> impl Iterator<Item = (usize, 
 fn weak_pairs(candidates: &[Candidate]) -> Vec<(usize, usize)> {
     let fingerprints = candidates
         .iter()
-        .map(Fingerprint::from_candidate)
+        .map(|candidate| Fingerprint::from_candidate(candidate).ok())
         .collect::<Vec<_>>();
     let mut index: HashMap<AnchorKey, Vec<(usize, usize)>> = HashMap::new();
     for (file, fingerprint) in fingerprints.iter().enumerate() {
@@ -651,10 +662,19 @@ mod tests {
         duration_missing.file.duration_ms = None;
         let mut wrong_duration = with_print("wrong-duration", fingerprint);
         wrong_duration.file.duration_ms = Some(44_000);
-        assert!(full.supports_weak_matching());
-        assert!(!short.supports_weak_matching());
-        assert!(!duration_missing.supports_weak_matching());
-        assert!(!with_print("silence", vec![0; 300]).supports_weak_matching());
+        assert_eq!(full.weak_diagnostic(), None);
+        assert_eq!(
+            short.weak_diagnostic(),
+            Some("fingerprint is too short for weak matching")
+        );
+        assert_eq!(
+            duration_missing.weak_diagnostic(),
+            Some("track duration unavailable for weak matching")
+        );
+        assert_eq!(
+            with_print("silence", vec![0; 300]).weak_diagnostic(),
+            Some("fingerprint does not vary enough for weak matching")
+        );
         assert!(groups(&[full, short, duration_missing, wrong_duration]).is_empty());
     }
 }

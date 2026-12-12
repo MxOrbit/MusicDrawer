@@ -8,12 +8,12 @@ use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    Application, Operation, changed_input, diagnostics::error_message, output_version,
+    Application, Operation, changed_input_with, diagnostics::error_message, output_version,
     queue::Deferred, relocation::verified_read, root_key,
 };
 use crate::{
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileError, FileErrorStage},
         inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobKind},
         organization::{
@@ -59,6 +59,12 @@ struct MovedFile {
     links: Vec<LinkRequest>,
 }
 
+enum AlbumPath {
+    Available(String),
+    Occupied(String),
+    Unavailable(anyhow::Error),
+}
+
 impl Application {
     pub(super) async fn group_albums(
         &self,
@@ -91,6 +97,7 @@ impl Application {
         let ((media, identity, tags), observed) = match inspected {
             Ok(snapshot) => snapshot,
             Err(error) => {
+                let error = error.context(format!("Read album tags from {path:?}"));
                 let detail = error_message(&error);
                 tracing::warn!(job = %job.id, %path, stage = "read", %detail, "could not read album tags");
                 return self
@@ -105,7 +112,14 @@ impl Application {
             }
         };
         if expected != identity {
-            return self.store.put_item(&job.id, &changed_input(original)).await;
+            let issue = FileError {
+                stage: FileErrorStage::Verify,
+                message: "The audio file changed while its album tags were being read".into(),
+            };
+            return self
+                .store
+                .put_item(&job.id, &changed_input_with(original, issue))
+                .await;
         }
         let file_id = match self
             .register_file_read(&job.id, &original, &path, before, observed, media.clone())
@@ -148,15 +162,19 @@ impl Application {
                     .await;
             }
         };
-        let Some(primary) = self.album_path(&key, &options.destination, primary).await? else {
-            return self
-                .put_observed_item(
-                    &job.id,
-                    &original,
-                    file_id.as_deref(),
+        let primary = match self.album_path(&key, &options.destination, primary).await? {
+            AlbumPath::Available(path) => path,
+            outcome => {
+                let item = group_placement_failure(
+                    job,
+                    &path,
                     skipped("destination_exists", vec![]),
-                )
-                .await;
+                    outcome,
+                );
+                return self
+                    .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                    .await;
+            }
         };
         let mut requests = Vec::new();
         for placement in placements {
@@ -169,15 +187,19 @@ impl Application {
                     .as_ref()
                     .context("missing additional folder")?
             };
-            let Some(alias) = self.album_path(&key, anchor, placement).await? else {
-                return self
-                    .put_observed_item(
-                        &job.id,
-                        &original,
-                        file_id.as_deref(),
+            let alias = match self.album_path(&key, anchor, placement).await? {
+                AlbumPath::Available(path) => path,
+                outcome => {
+                    let item = group_placement_failure(
+                        job,
+                        &path,
                         skipped("album_link_conflict", vec![]),
-                    )
-                    .await;
+                        outcome,
+                    );
+                    return self
+                        .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                        .await;
+                }
             };
             if explicit && self.same_album_folder(&primary, &alias).await? {
                 continue;
@@ -194,8 +216,9 @@ impl Application {
         let root = self.root.clone();
         let anchor = options.destination.clone();
         let expected = identity.clone();
+        let target = primary.clone();
         let decision = spawn_blocking(move || {
-            archive::prepare_target(&root, &source, &media, &anchor, &primary, &expected)
+            archive::prepare_target(&root, &source, &media, &anchor, &target, &expected)
         })
         .await?;
         let physical = match decision {
@@ -206,18 +229,24 @@ impl Application {
                 GroupFile::InPlace(Box::new(item))
             }
             Ok(Decision::Done(item)) => {
+                log_physical_details(job, &item, &path, Some(&primary));
                 return self
                     .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                     .await;
             }
             Err(error) => {
-                tracing::warn!(%path, %error, "could not prepare album move");
+                let error = error.context(format!(
+                    "Plan primary album move from {path:?} to {primary:?}"
+                ));
+                let detail = error_message(&error);
+                tracing::warn!(job=%job.id, source=%path, target=%primary, stage="plan", %detail, "could not prepare primary album move");
                 return self
                     .put_observed_item(
                         &job.id,
                         &original,
                         file_id.as_deref(),
-                        JobItem::failed(path, "group_failed"),
+                        JobItem::failed(path, "group_failed")
+                            .with_file_error(FileErrorStage::Plan, detail),
                     )
                     .await;
             }
@@ -244,10 +273,17 @@ impl Application {
         let root = self.root.clone();
         Ok(spawn_blocking(move || {
             let identity = |path: &Path| {
-                filesystem::open_directory(&root, path.to_str()?)
-                    .ok()?
-                    .ancestors
-                    .pop()
+                let path = path.to_str()?;
+                match filesystem::open_directory(&root, path) {
+                    Ok(mut dir) => dir.ancestors.pop(),
+                    Err(error) => {
+                        if !filesystem::denied_path(&error) {
+                            let detail = error_message(&error.context(format!("Compare album folder identity for {path:?}")));
+                            tracing::warn!(%path, stage="plan", %detail, "could not compare album folders");
+                        }
+                        None
+                    }
+                }
             };
             identity(&primary).is_some_and(|id| Some(id) == identity(&alias))
         })
@@ -261,9 +297,9 @@ impl Application {
         root: &str,
         destination: &str,
         placement: AlbumPlacement,
-    ) -> Result<Option<String>> {
+    ) -> Result<AlbumPath> {
         let Some(key) = placement.release_key else {
-            return Ok(Some(placement.path));
+            return Ok(AlbumPath::Available(placement.path));
         };
         let (proposed, name) = placement
             .path
@@ -274,7 +310,7 @@ impl Application {
             .existing_album_directory(root, destination, &key)
             .await?
         {
-            return Ok(Some(format!("{folder}/{name}")));
+            return Ok(AlbumPath::Available(format!("{folder}/{name}")));
         }
         let hash = blake3::hash(key.as_bytes()).to_hex();
         let (parent, folder) = proposed.rsplit_once('/').unwrap_or(("", proposed));
@@ -293,8 +329,9 @@ impl Application {
             match spawn_blocking(move || filesystem::entry_exists(&base, &path)).await? {
                 Ok(true) => continue,
                 Err(error) => {
-                    tracing::warn!(%candidate,%error,"album folder unavailable");
-                    return Ok(None);
+                    return Ok(AlbumPath::Unavailable(
+                        error.context(format!("Inspect candidate album folder {candidate:?}")),
+                    ));
                 }
                 Ok(false) => {}
             }
@@ -304,10 +341,10 @@ impl Application {
                 .album_directory(root, destination, &key, &candidate, &normalized)
                 .await?
             {
-                return Ok(Some(format!("{chosen}/{name}")));
+                return Ok(AlbumPath::Available(format!("{chosen}/{name}")));
             }
         }
-        Ok(None)
+        Ok(AlbumPath::Occupied(proposed.to_owned()))
     }
 
     pub(super) async fn follow_archived_track(
@@ -464,16 +501,24 @@ impl Application {
                 return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             Err(error) => {
-                tracing::warn!(job=%job.id,%path,%error,"could not reconcile file move");
-                if target_path.is_some() {
-                    return Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into());
+                if let Some(target) = &target_path {
+                    let detail = error_message(&error.context(format!(
+                        "Reconcile file move from {source_path:?} to {target:?}"
+                    )));
+                    tracing::debug!(job=%job.id, %path, source=%source_path, %target, stage="move", %detail, "file move awaiting filesystem reconciliation");
+                    return Err(Deferred::reconciliation(FileErrorStage::Move, detail).into());
                 }
                 let reason = match job.kind {
                     JobKind::ArchiveTracks => "archive_unverified",
                     JobKind::GroupAlbums => "group_unverified",
                     _ => "rename_unverified",
                 };
-                let mut item = JobItem::failed(path, reason);
+                let detail = error_message(&error.context(format!(
+                    "Verify track {source_path:?} before creating album links"
+                )));
+                tracing::warn!(job=%job.id, %path, source=%source_path, stage="verify", %detail, "could not verify link target");
+                let mut item =
+                    JobItem::failed(path, reason).with_file_error(FileErrorStage::Verify, detail);
                 item.actual_path.clear();
                 return self
                     .store
@@ -482,13 +527,58 @@ impl Application {
             }
         };
         moved.item.path = path;
+        log_physical_details(job, &moved.item, &source_path, target_path.as_deref());
+        let actual = moved.item.actual_path.clone();
+        let status = moved.item.status;
+        let source = source_path.clone();
         match self.follow_move(job, moved, source_path, version).await {
             Ok(()) => Ok(()),
-            Err(error) if target_path.is_some() => {
-                tracing::warn!(job=%job.id,%error,"file move awaiting inventory reconciliation");
-                Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into())
+            Err(error) if error.is::<Deferred>() => Err(error),
+            Err(error) if let Some(target) = target_path => {
+                let context = if actual == target && status == ItemStatus::Updated {
+                    format!("Record completed physical move from {source:?} to {target:?}")
+                } else {
+                    format!(
+                        "Record observed outcome of physical move from {source:?} to {target:?}"
+                    )
+                };
+                let detail = error_message(&error.context(context));
+                tracing::debug!(job=%job.id, %source, %target, actual=%actual, stage="verify", %detail, "file move awaiting inventory reconciliation");
+                Err(Deferred::reconciliation(FileErrorStage::Verify, detail).into())
             }
             Err(error) => Err(error),
+        }
+    }
+}
+
+fn group_placement_failure(
+    job: &Job,
+    source: &str,
+    mut item: JobItem,
+    outcome: AlbumPath,
+) -> JobItem {
+    let error = match outcome {
+        AlbumPath::Occupied(folder) => anyhow::anyhow!(
+            "No unoccupied album folder could be reserved for the proposed folder {folder:?}"
+        ),
+        AlbumPath::Unavailable(error) => {
+            item.reason = Some("directory_unavailable".into());
+            error
+        }
+        AlbumPath::Available(_) => {
+            unreachable!("an available album path is not a planning failure")
+        }
+    };
+    let detail = error_message(&error);
+    tracing::warn!(job=%job.id, %source, stage="plan", %detail, "could not choose album folder");
+    item.with_file_error(FileErrorStage::Plan, detail)
+}
+
+fn log_physical_details(job: &Job, item: &JobItem, source: &str, target: Option<&str>) {
+    if let Some(details) = &item.details {
+        for error in &details.file_errors {
+            tracing::warn!(job=%job.id, path=%item.path, %source, ?target, actual=%item.actual_path,
+                reason=?item.reason, stage=?error.stage, detail=%error.message, "file move outcome");
         }
     }
 }

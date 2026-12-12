@@ -824,6 +824,7 @@ impl Store {
                 .bind(now)
                 .execute(&mut *tx)
                 .await?;
+            clear_job_failure!(&mut *tx, &scan.id);
             super::queue::record_job_end!(&mut *tx, &scan.id, now);
             tx.commit().await?;
             Ok(true)

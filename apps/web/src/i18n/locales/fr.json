@@ -119,7 +119,8 @@
     "unknown": "Autre motif ({{code}})",
     "tags_already_complete": "Les tags sélectionnés sont déjà complets",
     "fields_filled_by_previous_sources": "Les sources précédentes ont rempli les champs sélectionnés",
-    "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz"
+    "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz",
+    "directory_unavailable": "Ce dossier est indisponible."
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -298,7 +299,10 @@
     "processing": "Traitement des fichiers…",
     "processedSoFar_one": "{{count, number}} fichier traité",
     "processedSoFar_other": "{{count, number}} fichiers traités",
-    "processedSoFar_many": "{{count, number}} fichiers traités"
+    "processedSoFar_many": "{{count, number}} fichiers traités",
+    "noCause": "Aucune cause n’a été enregistrée pour cette tâche.",
+    "retrying": "Dernière erreur",
+    "retryingNote": "La tâche relance automatiquement le travail inachevé."
   },
   "files": {
     "loadMore": "Charger la suite",
@@ -733,7 +737,8 @@
     "waitingForFields": "En attente de {{fields}} ({{count, number}})",
     "waitingForTags": "En attente des tags requis ({{count, number}})",
     "waitingForGrace": "En attente de la fin du délai avant écriture ({{count, number}})",
-    "waitingForTask": "En attente de la libération des fichiers par une autre opération ({{count, number}})"
+    "waitingForTask": "En attente de la libération des fichiers par une autre opération ({{count, number}})",
+    "reconciling": "Vérification d’une opération précédente ({{count, number}})"
   },
   "libraryFiles": {
     "search": "Rechercher par nom de fichier ou chemin"
@@ -877,12 +882,19 @@
     "title": "Pourquoi ce résultat",
     "loading": "Chargement des détails",
     "loadFailed": "Impossible de charger les détails de ce résultat.",
-    "empty": "Aucun autre détail n’a été enregistré pour ce résultat.",
     "fileErrors": "Erreurs du fichier",
     "sources": "Sources",
     "stage": {
-      "read": "Impossible de lire le fichier",
-      "write": "Impossible d’écrire le fichier"
+      "discover": "Recherche du fichier",
+      "read": "Lecture",
+      "plan": "Planification",
+      "move": "Déplacement",
+      "link": "Création du lien",
+      "write": "Écriture",
+      "verify": "Vérification",
+      "fingerprint": "Calcul de l’empreinte",
+      "delete": "Suppression",
+      "run": "Exécution"
     },
     "outcome": {
       "found": "Données trouvées",
@@ -891,7 +903,8 @@
       "failed": "Échec",
       "not_queried": "Non interrogée"
     },
-    "fields": "Champs : {{fields}}"
+    "fields": "Champs : {{fields}}",
+    "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec."
   },
   "history": {
     "heading": "Historique des tâches",

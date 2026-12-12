@@ -11,7 +11,7 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
-    application::{Application, DuplicateError},
+    application::{Application, DuplicateError, diagnostics::error_message},
     domain::duplicates::{DuplicateGroup, DuplicatePreview},
 };
 
@@ -148,6 +148,6 @@ pub(super) fn error(err: anyhow::Error) -> ApiError {
         Some(DuplicateError::WeakUnavailable) => {
             ApiError(StatusCode::BAD_REQUEST, "fingerprint_unavailable")
         }
-        None => internal(err),
+        None => internal(error_message(&err)),
     }
 }

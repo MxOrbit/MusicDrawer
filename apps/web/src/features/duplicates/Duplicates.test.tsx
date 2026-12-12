@@ -303,6 +303,18 @@ describe('duplicate results', () => {
     expect(card.getAllByRole('checkbox').every((box) => (box as HTMLInputElement).disabled)).toBe(true);
   });
 
+  it('shows the recorded cause under a group that stopped on a conflict or is still pending', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)],
+      items: { 'job-1': [] },
+      duplicates: { 'job-1': [threeCopies({ state: 'conflict', diagnostic: { stage: 'delete', message: 'unlink Music/02 Song.flac: Permission denied (os error 13)' } })] },
+    });
+
+    const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
+    expect(card.getByText('Deleting')).toBeInTheDocument();
+    expect(card.getByText('unlink Music/02 Song.flac: Permission denied (os error 13)')).toBeInTheDocument();
+  });
+
   it('keeps all copies of a group without deleting anything', async () => {
     const user = userEvent.setup();
     const { kept, deletions } = renderApp('/jobs/job-1', {

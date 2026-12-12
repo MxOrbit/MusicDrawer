@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import type { FileResult, JobFileDetails, JobKind, SourceDiagnostic, SourceOutcome } from '../../api/types';
+import { isJobActive, type FileErrorDetail, type FileResult, type Job, type JobFileDetails, type SourceDiagnostic, type SourceOutcome } from '../../api/types';
 import { catalogName } from '../tagging/catalogs';
 import { useJobFileDetails } from './queries';
 import { reasonLabel, selectedTagFieldLabel } from './labels';
@@ -24,7 +24,7 @@ const REASON_OF_OUTCOME: Partial<Record<SourceOutcome, string[]>> = {
  * Why one result of a job came out as it did. It asks the server when the panel opens and shows the
  * errors the file gave and what each source answered. The messages are the server's own words.
  */
-export function FileDiagnostics({ jobId, rowKey, result, kind }: { jobId: string; rowKey: string; result: FileResult; kind: JobKind }) {
+export function FileDiagnostics({ jobId, rowKey, result }: { jobId: string; rowKey: string; result: FileResult }) {
   const { t } = useTranslation();
   const details = useJobFileDetails(jobId, rowKey);
 
@@ -41,29 +41,64 @@ export function FileDiagnostics({ jobId, rowKey, result, kind }: { jobId: string
       </Alert>
     );
   }
-  // Nothing recorded is only worth saying where someone looks for a cause, in a failure or a tagging result.
-  const explainsAbsence = result.status === 'failed' || kind === 'tag';
-  return <DiagnosticsBody details={details.data} explainsAbsence={explainsAbsence} />;
+  // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
+  const failed = result.status === 'failed';
+  return <DiagnosticsBody details={details.data} absenceNote={failed ? 'diagnostics.noCause' : null} />;
 }
 
-function DiagnosticsBody({ details, explainsAbsence }: { details: JobFileDetails; explainsAbsence: boolean }) {
+/** The recorded stage and server message of each error, in the server's own words. */
+export function FileErrorList({ errors }: { errors: FileErrorDetail[] }) {
+  const { t } = useTranslation();
+  return (
+    <ul className={classes.list}>
+      {errors.map((error, index) => (
+        <li key={`${error.stage}-${index}`} className={classes.item}>
+          <span className={classes.name}>{t(`diagnostics.stage.${error.stage}`, { defaultValue: error.stage })}</span>
+          <pre className={classes.message} dir="auto" translate="no">{error.message}</pre>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The recorded cause for a whole job, in one alert for the job page and for the inspector on other pages.
+ * A failed job says so. A job still active says only that its latest attempt hit an error and that it retries.
+ */
+export function JobFailureAlert({ job }: { job: Job }) {
+  const { t } = useTranslation();
+  const failure = job.failure;
+  if (job.status === 'failed') {
+    return (
+      <Alert color="red" title={t('detail.failureReason')} role="alert">
+        {job.reason ? <Text size="sm">{reasonLabel(t, job.reason)}</Text> : null}
+        {failure == null ? null : <FileErrorList errors={[failure]} />}
+        {job.reason || failure != null ? null : <Text size="sm">{t('detail.noCause')}</Text>}
+      </Alert>
+    );
+  }
+  if (isJobActive(job) && failure != null) {
+    return (
+      <Alert color="yellow" title={t('detail.retrying')} role="status">
+        <Text size="sm">{t('detail.retryingNote')}</Text>
+        <FileErrorList errors={[failure]} />
+      </Alert>
+    );
+  }
+  return null;
+}
+
+function DiagnosticsBody({ details, absenceNote }: { details: JobFileDetails; absenceNote: string | null }) {
   const { t } = useTranslation();
   if (details.file_errors.length === 0 && details.sources.length === 0) {
-    return explainsAbsence ? <Text size="sm" c="dimmed">{t('diagnostics.empty')}</Text> : null;
+    return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
   return (
     <Stack gap="sm" component="section" aria-label={t('diagnostics.title')}>
       {details.file_errors.length > 0 ? (
         <Stack gap={4}>
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.fileErrors')}</Text>
-          <ul className={classes.list}>
-            {details.file_errors.map((error, index) => (
-              <li key={`${error.stage}-${index}`} className={classes.item}>
-                <span className={classes.name}>{t(`diagnostics.stage.${error.stage}`)}</span>
-                <pre className={classes.message}>{error.message}</pre>
-              </li>
-            ))}
-          </ul>
+          <FileErrorList errors={details.file_errors} />
         </Stack>
       ) : null}
       {details.sources.length > 0 ? (
@@ -95,7 +130,7 @@ function SourceRow({ source }: { source: SourceDiagnostic }) {
       {source.errors.map((error, index) => (
         <div key={`${error.field ?? ''}-${index}`}>
           {error.field == null ? null : <span className={classes.detail}>{selectedTagFieldLabel(t, error.field)}</span>}
-          <pre className={classes.message}>{error.message}</pre>
+          <pre className={classes.message} dir="auto" translate="no">{error.message}</pre>
         </div>
       ))}
     </li>

@@ -16,7 +16,7 @@ use crate::{
         audio, discovery,
         filesystem::{
             FileIdentity,
-            release_archive::{self as fs, Inspection, Plan},
+            release_archive::{self as fs, Plan},
         },
     },
 };
@@ -59,27 +59,68 @@ pub(super) fn plan(
 ) -> Result<Preparation> {
     let skip =
         |reason: &str| Preparation::Done(selected.iter().map(|p| skipped(p, reason)).collect());
-    let inventory = match fs::inventory(root, album)? {
-        Inspection::Ready(inventory) => inventory,
-        Inspection::Skipped(reason) => return Ok(skip(reason)),
+    let inventory = match fs::inventory_observed(root, album) {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            let reason = fs::inventory_rejection(&error);
+            let detail = error_message(&error);
+            return Ok(Preparation::Done(
+                selected
+                    .iter()
+                    .map(|path| {
+                        skipped(path, reason)
+                            .with_file_error(FileErrorStage::Discover, detail.clone())
+                    })
+                    .collect(),
+            ));
+        }
     };
     let audio: BTreeMap<_, _> = inventory
         .audio()
         .iter()
         .map(|(p, id)| (p.as_str(), id))
         .collect();
-    if selected.iter().any(|p| !audio.contains_key(p.as_str())) {
-        return Ok(skip("source_changed"));
-    }
     if claims.len() != selected.len()
         || claims
             .iter()
             .any(|(p, id)| audio.get(p.as_str()).copied() != Some(id))
     {
-        return Ok(skip("source_changed"));
+        return Ok(Preparation::Done(
+            selected
+                .iter()
+                .map(|path| {
+                    let item = skipped(path, "source_changed");
+                    match (audio.get(path.as_str()), claims.get(path)) {
+                        (Some(observed), Some(expected)) if *observed == expected => item,
+                        (None, _) => item.with_file_error(
+                            FileErrorStage::Verify,
+                            error_message(&anyhow::anyhow!(
+                                "Album member {path:?} was absent from the inventory of {album:?}"
+                            )),
+                        ),
+                        _ => item.with_file_error(
+                            FileErrorStage::Verify,
+                            error_message(&anyhow::anyhow!(
+                                "Album member {path:?} does not match its captured identity"
+                            )),
+                        ),
+                    }
+                })
+                .collect(),
+        ));
     }
-    if audio.keys().any(|p| album_root_for(p) != album) {
-        return Ok(skip("album_archive_unsafe"));
+    if let Some(path) = audio.keys().find(|p| album_root_for(p) != album) {
+        let error = anyhow::anyhow!("Audio {path:?} belongs to a nested album inside {album:?}");
+        let detail = error_message(&error);
+        return Ok(Preparation::Done(
+            selected
+                .iter()
+                .map(|path| {
+                    skipped(path, "album_archive_unsafe")
+                        .with_file_error(FileErrorStage::Discover, detail.clone())
+                })
+                .collect(),
+        ));
     }
     if audio.len() != selected.len() {
         return Ok(skip("album_partial_selection"));
@@ -112,10 +153,14 @@ pub(super) fn plan(
             Ok(_) => {
                 item.actual_path.clear();
                 item.reason = Some("source_changed".into());
+                let detail = error_message(&anyhow::anyhow!(
+                    "Album member {path:?} changed identity while its tags were read"
+                ));
+                item = item.with_file_error(FileErrorStage::Verify, detail);
             }
             Err(error) => {
+                let error = error.context(format!("Read album member {path:?}"));
                 let detail = error_message(&error);
-                tracing::warn!(%path, %detail, "could not read album member");
                 item.status = ItemStatus::Failed;
                 item.reason = Some("read_failed".into());
                 item = item.with_file_error(FileErrorStage::Read, detail);
@@ -142,7 +187,8 @@ pub(super) fn plan(
             return Ok(Preparation::Done(items));
         }
     };
-    match fs::prepare(root, &inventory, &options.destination, &target)? {
+    let prepared = fs::prepare_observed(root, &inventory, &options.destination, &target)?;
+    match prepared.result {
         Plan::Ready(intent) => Ok(Preparation::Move(Box::new(SavedAlbum {
             intent,
             members,
@@ -157,6 +203,13 @@ pub(super) fn plan(
         }
         Plan::Skipped(reason) => {
             skip_items(&mut items, reason);
+            if let Some((stage, error)) = prepared.diagnostic {
+                let detail = error_message(&error);
+                items = items
+                    .into_iter()
+                    .map(|item| item.with_file_error(stage, detail.clone()))
+                    .collect();
+            }
             Ok(Preparation::Done(items))
         }
     }

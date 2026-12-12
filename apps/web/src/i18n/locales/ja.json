@@ -119,7 +119,8 @@
     "unknown": "その他の理由（{{code}}）",
     "tags_already_complete": "選択したタグはすでに揃っています",
     "fields_filled_by_previous_sources": "前のソースが選択した項目を補いました",
-    "musicbrainz_fields_only": "残りの項目は MusicBrainz からのみ取得できます"
+    "musicbrainz_fields_only": "残りの項目は MusicBrainz からのみ取得できます",
+    "directory_unavailable": "フォルダーを利用できません。"
   },
   "errors": {
     "directory_unavailable": "フォルダーを利用できません。",
@@ -297,7 +298,10 @@
     "overwritten": "上書き",
     "processing": "ファイルを処理中…",
     "processedSoFar_one": "{{count, number}} 件のファイルを処理済み",
-    "processedSoFar_other": "{{count, number}} 件のファイルを処理済み"
+    "processedSoFar_other": "{{count, number}} 件のファイルを処理済み",
+    "noCause": "このタスクには原因が記録されていません。",
+    "retrying": "直近のエラー",
+    "retryingNote": "タスクは未完了の処理を自動的に再試行します。"
   },
   "files": {
     "loadMore": "さらに表示",
@@ -719,7 +723,8 @@
     "waitingForFields": "{{fields}} の補完を待機中（{{count, number}} 件）",
     "waitingForTags": "必須タグの補完を待機中（{{count, number}} 件）",
     "waitingForGrace": "書き込み猶予期間の終了を待機中（{{count, number}} 件）",
-    "waitingForTask": "ほかの処理がファイルを解放するのを待機中（{{count, number}} 件）"
+    "waitingForTask": "ほかの処理がファイルを解放するのを待機中（{{count, number}} 件）",
+    "reconciling": "以前の操作を確認中（{{count, number}} 件）"
   },
   "libraryFiles": {
     "search": "ファイル名やパスで検索"
@@ -853,12 +858,19 @@
     "title": "この結果の理由",
     "loading": "詳細を読み込み中",
     "loadFailed": "この結果の詳細を読み込めませんでした。",
-    "empty": "この結果に関する詳細は記録されていません。",
     "fileErrors": "ファイルのエラー",
     "sources": "ソース",
     "stage": {
-      "read": "ファイルを読み取れませんでした",
-      "write": "ファイルに書き込めませんでした"
+      "discover": "ファイル検出",
+      "read": "読み取り",
+      "plan": "計画",
+      "move": "移動",
+      "link": "リンク作成",
+      "write": "書き込み",
+      "verify": "検証",
+      "fingerprint": "フィンガープリント取得",
+      "delete": "削除",
+      "run": "実行"
     },
     "outcome": {
       "found": "データあり",
@@ -867,7 +879,8 @@
       "failed": "失敗",
       "not_queried": "未照会"
     },
-    "fields": "項目: {{fields}}"
+    "fields": "項目: {{fields}}",
+    "noCause": "この失敗した結果には原因が記録されていません。"
   },
   "history": {
     "heading": "ジョブ履歴",

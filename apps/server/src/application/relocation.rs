@@ -1,10 +1,11 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use tokio::task::spawn_blocking;
 
 use crate::{
     domain::{
+        diagnostics::{FileError, FileErrorStage},
         inventory::{FileVersion, InventoryObservation, ObservationChange, Publish},
         jobs::{Job, JobItem, JobKind},
         media::Media,
@@ -16,7 +17,7 @@ use crate::{
     },
 };
 
-use super::{Application, Operation, root_key};
+use super::{Application, Operation, diagnostics::error_message, root_key};
 
 #[derive(Debug)]
 pub(super) struct ResolvedInput {
@@ -179,7 +180,7 @@ impl Application {
     ) -> Result<()> {
         let moved = !item.actual_path.is_empty() && item.actual_path != source;
         let key = root_key(&self.root)?;
-        let (verified, observation) = if !item.actual_path.is_empty() {
+        let (verified, observation, verification_error) = if !item.actual_path.is_empty() {
             let prior = if moved {
                 self.store.inventory_path(&key, source).await?
             } else {
@@ -189,16 +190,29 @@ impl Application {
             let root = self.root.clone();
             let target = item.actual_path.clone();
             let identity = expected.clone();
-            let read = spawn_blocking(move || {
+            let (read, verification_error) = spawn_blocking(move || {
                 let read = verified_read(&root, &target, &identity, || audio::read(&root, &target));
-                let verified = read.is_ok()
-                    || filesystem::identity(&root, &target).ok().as_ref() == Some(&identity);
-                (verified, read)
+                let verification_error = if read.is_ok() {
+                    None
+                } else {
+                    filesystem::identity(&root, &target)
+                        .and_then(|actual| {
+                            ensure!(
+                                actual == identity,
+                                "The destination no longer identifies the moved file"
+                            );
+                            Ok(())
+                        })
+                        .with_context(|| format!("Verify move at {target:?}"))
+                        .err()
+                };
+                (read, verification_error)
             })
             .await?;
-            let media_and_observation = match read.1 {
+            let verified = verification_error.is_none();
+            let media_and_observation = match read {
                 Ok(value) => Some(value),
-                Err(error) if moved && read.0 => {
+                Err(error) if moved && verified => {
                     return Err(error.context("read verified move output"));
                 }
                 Err(_) => None,
@@ -232,9 +246,9 @@ impl Application {
                     change,
                 })
             });
-            (read.0, observation)
+            (verified, observation, verification_error)
         } else {
-            (false, None)
+            (false, None, None)
         };
         let mut unverified;
         let item = if moved && !verified {
@@ -243,6 +257,11 @@ impl Application {
             if !retain_intent {
                 unverified.status = crate::domain::jobs::ItemStatus::Failed;
                 unverified.reason = Some("source_file_changed".into());
+            }
+            if let Some(error) = verification_error {
+                let detail = error_message(&error);
+                tracing::warn!(%job, path=%item.path, target=%item.actual_path, stage="verify", %detail, "could not verify the moved file");
+                unverified = unverified.with_file_error(FileErrorStage::Verify, detail);
             }
             &unverified
         } else {
@@ -279,7 +298,7 @@ impl Application {
         &self,
         job: &Job,
         original_path: &str,
-    ) -> Result<Option<ResolvedInput>> {
+    ) -> Result<Result<ResolvedInput, FileError>> {
         let key = root_key(&self.root)?;
         if self
             .store
@@ -287,7 +306,7 @@ impl Application {
             .await?
             .is_some_and(|saved| saved != key)
         {
-            return Ok(None);
+            return Ok(Err(verification_issue("The job's music root changed")));
         }
         let imported = job.origin.is_some() && self.store.is_imported_run(&job.id).await?;
         if let Some(input) = self
@@ -296,67 +315,89 @@ impl Application {
             .await?
         {
             let Some(current) = self.store.inventory_input(&key, &input.file.id).await? else {
-                return Ok(None);
+                return Ok(Err(verification_issue(
+                    "The original file is no longer active in the music library",
+                )));
             };
             if imported && !self.source_path_owned(job, &current.path).await? {
-                return Ok(None);
+                return Ok(Err(verification_issue(
+                    "The file moved outside this folder automation's scope",
+                )));
             }
             let root = self.root.clone();
-            return spawn_blocking(move || {
-                use discovery::ScanPath;
-                let scan = discovery::ScanRoot::open(&root).ok()?;
-                let ScanPath::Audio(stamp) = scan.exact(&current.path).ok()? else {
-                    return None;
-                };
-                if stamp.physical_identity() != current.file.identity {
-                    return None;
-                }
-                let identity = filesystem::identity(&root, &current.path).ok()?;
-                let observed = discovery::observe_file(&root, &current.path, &identity).ok()?;
-                if observed.identity != current.file.identity
-                    || (observed.identity.ends_with(":-")
-                        && (observed.version != current.file.version
-                            || (imported
-                                && observed.identity == input.file.identity
-                                && observed.version != input.file.version)))
-                {
-                    return None;
-                }
-                Some(ResolvedInput {
+            let resolved = spawn_blocking(move || {
+                let identity = (|| {
+                    use discovery::ScanPath;
+                    let scan = discovery::ScanRoot::open(&root)?;
+                    let ScanPath::Audio(stamp) = scan.exact(&current.path)? else {
+                        anyhow::bail!("No regular audio file is present at the recorded path");
+                    };
+                    ensure!(
+                        stamp.physical_identity() == current.file.identity,
+                        "A different file is present at this path"
+                    );
+                    let identity = filesystem::identity(&root, &current.path)?;
+                    let observed = discovery::observe_file(&root, &current.path, &identity)?;
+                    ensure!(
+                        observed.identity == current.file.identity,
+                        "The audio file changed while it was being verified"
+                    );
+                    if observed.identity.ends_with(":-") {
+                        ensure!(
+                            observed.version == current.file.version
+                                && (!imported
+                                    || observed.identity != input.file.identity
+                                    || observed.version == input.file.version),
+                            "The recorded file or its lyrics changed since it was observed"
+                        );
+                    }
+                    Ok::<_, anyhow::Error>(identity)
+                })()
+                .with_context(|| format!("Verify selected file {:?}", current.path))?;
+                Ok(ResolvedInput {
                     path: current.path,
                     identity,
                 })
             })
-            .await
-            .map_err(Into::into);
+            .await?;
+            return Ok(resolved.map_err(|error| verification_issue(error_message(&error))));
         }
         if imported {
-            return Ok(None);
+            return Ok(Err(verification_issue(
+                "This imported file has no saved library identity",
+            )));
         }
         let path = original_path.to_owned();
         let has_claim =
             job.origin.is_some() && self.store.source_version(&job.id, &path).await?.is_some();
         if !has_claim {
             if job.origin.is_some() && job.kind != JobKind::ArchiveAlbums {
-                return Ok(None);
+                return Ok(Err(verification_issue(
+                    "This file was not recorded for the folder automation",
+                )));
             }
             let root = self.root.clone();
-            return Ok(spawn_blocking(move || {
-                let identity = filesystem::identity(&root, &path).ok()?;
-                Some(ResolvedInput { path, identity })
+            let resolved = spawn_blocking(move || {
+                filesystem::identity(&root, &path).map(|identity| ResolvedInput { path, identity })
             })
-            .await?);
+            .await?;
+            return Ok(resolved.map_err(|error| verification_issue(error_message(&error))));
         }
         let root = self.root.clone();
         let owned_path = path.clone();
         let observed = spawn_blocking(move || {
-            let observed = filesystem::observe_identity(&root, &owned_path).ok()?;
-            let (version, identity) = monitor::fingerprint(&root, &owned_path).ok()?;
-            (observed.identity == identity).then_some((observed, version))
+            let observed = filesystem::observe_identity(&root, &owned_path)?;
+            let (version, identity) = monitor::fingerprint(&root, &owned_path)?;
+            ensure!(
+                observed.identity == identity,
+                "Audio changed while verifying the file and its lyrics"
+            );
+            Ok::<_, anyhow::Error>((observed, version))
         })
         .await?;
-        let Some((observed, version)) = observed else {
-            return Ok(None);
+        let (observed, version) = match observed {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(verification_issue(error_message(&error)))),
         };
         if self
             .source_observation_matches(job, &path, &version)
@@ -376,6 +417,9 @@ impl Application {
                 .map(|_| ResolvedInput {
                     path,
                     identity: observed.identity,
+                })
+                .ok_or_else(|| {
+                    verification_issue("A different file now occupies this watched path")
                 }));
         }
         if let Some(Some(saved)) = self.store.bound_file_observation(&job.id, &path).await?
@@ -384,9 +428,20 @@ impl Application {
             let identity = self
                 .retry_source_tag_observation(job, &path, &path, &saved)
                 .await?;
-            return Ok(identity.map(|identity| ResolvedInput { path, identity }));
+            if let Some(identity) = identity {
+                return Ok(Ok(ResolvedInput { path, identity }));
+            }
         }
-        Ok(None)
+        Ok(Err(verification_issue(
+            "The file or its lyrics changed after the folder automation found it",
+        )))
+    }
+}
+
+fn verification_issue(message: impl Into<String>) -> FileError {
+    FileError {
+        stage: FileErrorStage::Verify,
+        message: message.into(),
     }
 }
 

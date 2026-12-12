@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::Write,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,6 +21,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{InventoryChange, JobFile},
         jobs::{Job, JobKind, JobStatus, JobTrigger},
         sources::{JobOrigin, Trigger},
@@ -1353,4 +1355,80 @@ async fn source_tag_retry_reinspects_in_place_edits_and_leaves_replacements_alon
         server.abort();
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn source_and_album_capture_report_discovery_errors_with_their_operations() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let album = root.join("Inbox/Denied");
+    let denied_file = root.join("Inbox/Unreadable.wav");
+    fs::create_dir_all(&album)?;
+    fs::create_dir(root.join("Library"))?;
+    write_wav(&album.join("track.wav"), None)?;
+    write_wav(&denied_file, None)?;
+    symlink(&denied_file, root.join("Inbox/Alias.wav"))?;
+
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let source = create_source(
+        &app,
+        json!({
+            "directory": "Inbox",
+            "actions": [{"action":{"kind":"rename","options":{
+                "loose_template":"{title}", "album_template":"{title}"
+            }}}]
+        }),
+    )
+    .await?;
+    let mode = fs::metadata(&album)?.permissions();
+    fs::set_permissions(&denied_file, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&album, fs::Permissions::from_mode(0o000))?;
+    let run = async {
+        if fs::read_dir(&album).is_ok() || fs::File::open(&denied_file).is_ok() {
+            return Ok(());
+        }
+        let source_id = source["id"].as_str().context("missing source ID")?;
+        let rename = format!("/api/sources/{source_id}/run/rename");
+        let archive = json!({
+            "kind": "archive_albums",
+            "directory": "Inbox",
+            "archive_albums": {"destination":"Library", "directory_template":"{album}"}
+        });
+        for (url, payload) in [(&*rename, Value::Null), ("/api/jobs", archive)] {
+            let (status, body) = request(&app, "POST", url, payload).await?;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            let id = body["id"].as_str().context("missing job ID")?;
+            let job = finish(&app, id).await?;
+            let rows = items(&app, &job).await?;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            for row in rows {
+                assert_eq!(row.result.reason.as_deref(), Some("discovery_failed"));
+                let (status, body) = request(
+                    &app,
+                    "GET",
+                    &format!("/api/jobs/{id}/items/{}/details", row.id),
+                    Value::Null,
+                )
+                .await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let details: JobFileDetails = serde_json::from_value(body)?;
+                let [error] = details.file_errors.as_slice() else {
+                    anyhow::bail!("expected one discovery error: {details:?}");
+                };
+                assert_eq!(error.stage, FileErrorStage::Discover);
+                let operation = match row.result.path.as_str() {
+                    "Inbox/Denied" => "directory",
+                    "Inbox/Unreadable.wav" => "open audio during discovery",
+                    path => anyhow::bail!("unexpected discovery path: {path}"),
+                };
+                assert!(error.message.contains(operation), "{error:?}");
+                assert!(error.message.contains("Permission denied"), "{error:?}");
+                assert!(!error.message.contains(root.to_str().unwrap()), "{error:?}");
+            }
+        }
+        Ok(())
+    }
+    .await;
+    fs::set_permissions(&album, mode)?;
+    run
 }

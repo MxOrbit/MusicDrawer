@@ -68,6 +68,7 @@ const ALBUM_LINK_REASONS = [
 
 const ARCHIVE_ALBUMS_REASONS = [
   ...ALBUM_LINK_REASONS,
+  'directory_unavailable',
   'album_partial_selection',
   'album_incomplete_metadata',
   'missing_tags',
@@ -86,6 +87,7 @@ const ARCHIVE_ALBUMS_REASONS = [
 ];
 
 const GROUP_ALBUMS_REASONS = [
+  'directory_unavailable',
   'missing_tags',
   'album_metadata_ambiguous',
   'destination_exists',

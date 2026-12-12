@@ -29,6 +29,22 @@ where
     .await
     .context("initializing job file details")?;
     sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS job_failures (
+            job_id TEXT NOT NULL PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+            failure TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS job_reconciliation_details (
+            job_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            diagnostic TEXT NOT NULL,
+            PRIMARY KEY (job_id, path),
+            FOREIGN KEY (job_id, path) REFERENCES job_deferred_files(job_id, path) ON DELETE CASCADE
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing job failure details")?;
+    sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS tagging_preferences (
             singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
             catalogs TEXT
