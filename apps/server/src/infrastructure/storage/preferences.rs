@@ -2,13 +2,25 @@ use anyhow::Result;
 
 use super::{Pool, Store};
 use crate::domain::{
-    jobs::{ArchivePreferences, Job, PreferenceUpdate},
+    jobs::{ArchivePreferences, Job, JobKind, PreferenceUpdate},
     refinement::Catalog,
 };
 
 const ALBUM_DIRECTORY: &str = "album_directory";
 const TRACK_DIRECTORY: &str = "track_directory";
 const TRACK_FILENAME: &str = "track_filename";
+
+pub(super) fn source_catalogs(job: &Job) -> Option<&[Catalog]> {
+    match job.kind {
+        JobKind::Tag => Some(&job.tagging.catalogs),
+        JobKind::ArchiveAlbums => job
+            .archive_albums
+            .as_ref()
+            .filter(|options| options.lookup_enabled())
+            .map(|options| options.catalogs.as_slice()),
+        _ => None,
+    }
+}
 
 pub(super) fn template_updates<'a>(
     job: &'a Job,
@@ -41,10 +53,11 @@ pub(super) fn template_updates<'a>(
 macro_rules! update {
     ($conn:expr, $job:expr, $preferences:expr) => {
         if let Some(remember) = $preferences.sources
-            && $job.kind == $crate::domain::jobs::JobKind::Tag
+            && let Some(catalogs) =
+                $crate::infrastructure::storage::preferences::source_catalogs($job)
         {
             let catalogs = remember
-                .then(|| serde_json::to_string(&$job.tagging.catalogs))
+                .then(|| serde_json::to_string(catalogs))
                 .transpose()?;
             // A clear writes NULL on the same key so it serializes with saves even
             // when the database has never stored a preference.
@@ -120,9 +133,8 @@ mod tests {
         application::queued,
         domain::{
             inventory::{InventoryObservation, ObservationChange},
-            jobs::JobKind,
             media::Media,
-            organization::ArchiveOptions,
+            organization::{ArchiveAlbumsOptions, ArchiveOptions},
         },
     };
 
@@ -327,6 +339,49 @@ mod tests {
             Some("{title} - {artist}")
         );
         assert_eq!(store.get(&job.id).await?.unwrap().archive, job.archive);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn album_job_sources_roll_back_if_saving_the_template_fails() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        store
+            .create_scoped_with_preferences(&tag_job()?, "root", remember_sources(true))
+            .await?;
+        let mut job = queued(JobKind::ArchiveAlbums, String::new())?;
+        job.archive_albums = Some(ArchiveAlbumsOptions {
+            destination: "Library".into(),
+            directory_template: "{date}/{album}".into(),
+            lookup_release_date: true,
+            catalogs: vec![Catalog::Musicbrainz, Catalog::Netease],
+        });
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        sqlx::raw_sql(
+            "CREATE TRIGGER reject_template BEFORE INSERT ON archive_preferences
+             BEGIN SELECT RAISE(ABORT, 'template rejected'); END;",
+        )
+        .execute(pool)
+        .await?;
+        let error = store
+            .create_scoped_with_preferences(
+                &job,
+                "root",
+                PreferenceUpdate {
+                    sources: Some(true),
+                    directory_template: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("template rejected"));
+        assert!(store.get(&job.id).await?.is_none());
+        assert_eq!(
+            store.remembered_tagging_catalogs().await?,
+            Some(CATALOGS.to_vec())
+        );
         Ok(())
     }
 

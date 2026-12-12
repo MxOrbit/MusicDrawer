@@ -21,6 +21,8 @@ export interface RememberControl {
   checked: boolean;
   disabled: boolean;
   onChange: (remember: boolean) => void;
+  /** Replaces the usual wording, for a choice that also applies elsewhere. */
+  label?: string;
 }
 
 export function resolveRemember(choice: boolean | undefined, saved: string | null | undefined) {

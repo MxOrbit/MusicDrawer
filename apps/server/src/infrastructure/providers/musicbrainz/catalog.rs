@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -6,6 +8,8 @@ use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSum
 
 use super::super::catalog::{MAX_RELEASE_TRACKS, SEARCH_LIMIT, edition_values, metadata_text};
 use super::{ArtistCredit, Providers, Recording, artist_name, deserialize_id, escape_query};
+
+const ALBUM_DATE_SEARCH_LIMIT: usize = 100;
 
 impl Providers {
     pub(in super::super) async fn musicbrainz_search(
@@ -57,9 +61,59 @@ impl Providers {
         Ok(results)
     }
 
+    pub(in super::super) async fn musicbrainz_date_search(
+        &self,
+        album: &str,
+    ) -> Result<Option<Vec<ReleaseSummary>>> {
+        let mut url = self.musicbrainz.join("/ws/2/release")?;
+        url.query_pairs_mut()
+            .append_pair("query", &format!("release:\"{}\"", escape_query(album)))
+            .append_pair("fmt", "json")
+            .append_pair("limit", &ALBUM_DATE_SEARCH_LIMIT.to_string())
+            .append_pair("offset", "0");
+        let Some(body) = self.musicbrainz_json::<serde_json::Value>(url).await? else {
+            return Ok(None);
+        };
+        let Ok(result) = serde_json::from_value::<AlbumDateSearch>(body) else {
+            return Ok(None);
+        };
+        // The search limit covers one page. A truncated search cannot establish uniqueness.
+        if result.offset != 0
+            || result.count > ALBUM_DATE_SEARCH_LIMIT
+            || result.count != result.releases.len()
+        {
+            return Ok(None);
+        }
+        let mut seen = HashSet::new();
+        Ok(result
+            .releases
+            .iter()
+            .map(|release| {
+                release
+                    .summary()
+                    .filter(|summary| seen.insert(summary.id.clone()))
+            })
+            .collect())
+    }
+
     pub(in super::super) async fn musicbrainz_detail(
         &self,
         id: Uuid,
+    ) -> Result<Option<ReleaseDetail>> {
+        self.musicbrainz_edition_detail(id, false).await
+    }
+
+    pub(in super::super) async fn musicbrainz_date_detail(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<ReleaseDetail>> {
+        self.musicbrainz_edition_detail(id, true).await
+    }
+
+    async fn musicbrainz_edition_detail(
+        &self,
+        id: Uuid,
+        require_complete_tracks: bool,
     ) -> Result<Option<ReleaseDetail>> {
         let mut url = self.musicbrainz.join(&format!("/ws/2/release/{id}"))?;
         url.query_pairs_mut()
@@ -72,6 +126,9 @@ impl Providers {
             edition.id == id,
             "MusicBrainz returned an unexpected release ID"
         );
+        if require_complete_tracks && !edition.complete_tracks() {
+            return Ok(None);
+        }
         let release = edition
             .summary()
             .context("invalid MusicBrainz release title")?;
@@ -106,6 +163,13 @@ impl Providers {
 }
 
 #[derive(Deserialize)]
+struct AlbumDateSearch {
+    count: usize,
+    offset: usize,
+    releases: Vec<Edition>,
+}
+
+#[derive(Deserialize)]
 struct SearchResponse {
     releases: Option<Vec<Edition>>,
     recordings: Option<Vec<RecordingResult>>,
@@ -133,6 +197,24 @@ struct Edition {
 }
 
 impl Edition {
+    fn complete_tracks(&self) -> bool {
+        let Some(media) = self.media.as_ref().filter(|media| !media.is_empty()) else {
+            return false;
+        };
+        let mut discs = HashSet::new();
+        media.iter().all(|medium| {
+            medium
+                .position
+                .is_some_and(|disc| disc > 0 && discs.insert(disc))
+                && medium.tracks.as_ref().is_some_and(|tracks| {
+                    let mut positions = HashSet::new();
+                    !tracks.is_empty()
+                        && medium.track_count.is_none_or(|count| count == tracks.len())
+                        && tracks.iter().all(|track| positions.insert(track.position))
+                })
+        })
+    }
+
     fn summary(&self) -> Option<ReleaseSummary> {
         Some(ReleaseSummary {
             source: Catalog::Musicbrainz,
@@ -171,9 +253,11 @@ struct LabelInfo {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct Medium {
     position: Option<u32>,
     format: Option<String>,
+    track_count: Option<usize>,
     tracks: Option<Vec<Track>>,
 }
 

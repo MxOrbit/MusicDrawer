@@ -627,6 +627,9 @@ export function createFakeApi(state: FakeApiState) {
       if (body.kind === 'tag' && body.remember_sources != null) {
         taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
       }
+      if (body.archive_albums?.catalogs && body.remember_sources != null) {
+        taggingPreference = body.remember_sources ? [...body.archive_albums.catalogs] : null;
+      }
       if (body.archive_albums && body.remember_directory_template != null) {
         archivePreferences.album_directory_template = body.remember_directory_template
           ? body.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE : null;

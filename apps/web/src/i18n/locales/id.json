@@ -114,7 +114,7 @@
     "album_archive_unsupported": "Sistem file tidak dapat memindahkan folder album dengan aman",
     "album_archive_pending": "Pengarsipan tidak dapat diverifikasi dan akan dicoba lagi setelah server dimulai ulang",
     "album_archive_failed": "Pengarsipan album gagal",
-    "album_date_conflict": "Tanggal rilis trek berbeda-beda, seluruh album dilewati",
+    "album_date_conflict": "Tanggal rilis album tidak konsisten, seluruh album dilewati",
     "refinement_changed": "File berubah setelah dibuka di editor",
     "duplicate_deleted": "Dihapus karena merupakan duplikat",
     "fingerprint_unavailable": "Sidik jari audio tidak tersedia di server ini",
@@ -463,16 +463,23 @@
     "layouts": {
       "artist_album": "Artis album / Album",
       "artist_album_date": "Artis album / Album (Tanggal)",
+      "album_date_artist": "Album (Tanggal rilis) - Artis album",
       "album": "Album saja (tanggal rilis)",
       "custom": "Kustom"
     },
     "layoutDescriptions": {
       "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap albumnya.",
       "artist_album_date": "Satu folder untuk setiap artis album. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
+      "album_date_artist": "Folder album langsung masuk ke folder tujuan. Jika tanggal atau artis album tidak ada, tanda kurung atau pemisah yang terkait dihilangkan.",
       "album": "Folder album langsung masuk ke folder tujuan. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
       "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
     },
-    "dateHint": "Gunakan tanggal rilis yang sama pada trek yang memilikinya. Jika tidak ada trek yang punya tanggal, tanggal dihilangkan dari nama folder. Tanggal yang bertentangan membuat seluruh album dilewati.",
+    "lookupReleaseDate": "Cari tanggal rilis album secara online",
+    "lookupReleaseDateHint": "Hanya jika tanggal rilis album tidak ada. Hanya untuk menamai folder.",
+    "catalogOrder": "Sumber dicari berurutan sampai ada yang memastikan rilisannya. Pencarian berhenti begitu tanggal ditemukan.",
+    "rememberSources": "Ingat sumber dan urutan untuk pengarsipan dan penandaan",
+    "dateHint": "Jika tanggal tidak ditemukan, tanggal dan tanda kurung dihilangkan. Jika tanggal rilis album di file saling bertentangan, seluruh album dilewati.",
+    "offlineDateHint": "Hanya tanggal rilis album di file yang dipakai. Jika tidak ada, tanggal dan tanda kurung dihilangkan. Jika tidak konsisten, seluruh album dilewati.",
     "folderTemplate": "Templat folder album",
     "rememberFolderTemplate": "Ingat templat folder album",
     "example": "Contoh: folder album dipindahkan ke {{path}}. Nama file, folder cakram, lirik, sampul, dan buklet tetap sama.",

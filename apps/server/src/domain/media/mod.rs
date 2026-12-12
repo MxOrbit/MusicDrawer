@@ -59,7 +59,10 @@ impl MediaCache {
         extension: &str,
         lyrics: Option<&PreferredLyrics>,
     ) -> bool {
-        self.changed == changed && self.extension == extension && self.lyrics.as_ref() == lyrics
+        self.changed == changed
+            && self.extension == extension
+            && self.lyrics.as_ref() == lyrics
+            && (self.albums.dates.is_empty() || self.albums.release_dates.is_some())
     }
 }
 

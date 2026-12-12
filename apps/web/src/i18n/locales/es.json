@@ -114,7 +114,7 @@
     "album_archive_unsupported": "El sistema de archivos no permite mover carpetas de álbumes de forma segura",
     "album_archive_pending": "No se pudo verificar el archivado. Se volverá a intentar tras reiniciar",
     "album_archive_failed": "No se pudo archivar el álbum",
-    "album_date_conflict": "Las pistas tienen fechas de lanzamiento distintas, se omitió el álbum completo",
+    "album_date_conflict": "Las fechas de lanzamiento del álbum no coinciden, se omitió el álbum completo",
     "refinement_changed": "El archivo cambió después de abrirlo en el editor",
     "duplicate_deleted": "Eliminado por estar duplicado",
     "fingerprint_unavailable": "Las huellas acústicas no están disponibles en este servidor",
@@ -472,16 +472,23 @@
     "layouts": {
       "artist_album": "Artista del álbum / Álbum",
       "artist_album_date": "Artista del álbum / Álbum (Fecha)",
+      "album_date_artist": "Álbum (Fecha de lanzamiento) - Artista del álbum",
       "album": "Solo álbum (fecha de lanzamiento)",
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
       "artist_album": "Una carpeta por artista del álbum, con una subcarpeta por álbum.",
       "artist_album_date": "Una carpeta por artista del álbum. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
+      "album_date_artist": "Las carpetas de álbum van directamente al destino. Si falta la fecha o el artista del álbum, se omiten los paréntesis o el separador correspondientes.",
       "album": "Las carpetas de álbum van directamente al destino. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
       "custom": "Crea la ruta de la carpeta a partir de las etiquetas de álbum {album_artist}, {album} y {date}."
     },
-    "dateHint": "Se usa la fecha de lanzamiento que comparten las pistas que la tienen. Si ninguna tiene fecha, se omite en el nombre de la carpeta. Si las fechas se contradicen, se omite el álbum completo.",
+    "lookupReleaseDate": "Buscar en línea la fecha de lanzamiento del álbum",
+    "lookupReleaseDateHint": "Solo si falta la fecha de lanzamiento del álbum. Solo para nombrar carpetas.",
+    "catalogOrder": "Se consultan las fuentes por orden hasta que una confirme la edición. La búsqueda termina al encontrar una fecha.",
+    "rememberSources": "Recordar fuentes y orden para archivar y etiquetar",
+    "dateHint": "Si no se encuentra una fecha, se omiten la fecha y los paréntesis. Si las fechas del álbum en los archivos se contradicen, se omite el álbum completo.",
+    "offlineDateHint": "Solo se usa la fecha de lanzamiento del álbum que figura en los archivos. Si falta, se omiten la fecha y los paréntesis. Si no coinciden, se omite el álbum completo.",
     "folderTemplate": "Plantilla de carpeta de álbum",
     "rememberFolderTemplate": "Recordar la plantilla de carpeta de álbum",
     "example": "Ejemplo: la carpeta del álbum se mueve a {{path}}. Los archivos, las carpetas de discos, las letras, las portadas y los folletos conservan sus nombres.",

@@ -580,7 +580,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the source order remembered for manual tagging. */
+        /** Read the source order remembered for manual tagging and album release date lookup. */
         get: operations["tagging_preferences"];
         put?: never;
         post?: never;
@@ -644,6 +644,8 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         ArchiveAlbumsOptions: {
+            /** @description Catalogs in priority order for album release date lookups. */
+            catalogs?: components["schemas"]["Catalog"][];
             /** @description An existing directory relative to the music root. Empty selects the root. */
             destination: string;
             /**
@@ -651,6 +653,8 @@ export interface components {
              * @default {album_artist}/{album}
              */
             directory_template: string;
+            /** @description Look up a missing album release date for folder naming only. Defaults to true. */
+            lookup_release_date?: boolean;
         };
         ArchiveOptions: {
             /** @description An existing directory relative to the music root. Empty selects the root. */
@@ -706,7 +710,8 @@ export interface components {
             remember_directory_template?: boolean | null;
             remember_filename_template?: boolean | null;
             /**
-             * @description For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
+             * @description For `tag` jobs and `archive_albums` jobs with release date lookup enabled.
+             *     True remembers the chosen source order, false clears it and omission keeps it.
              *     The change takes effect when the job is accepted.
              */
             remember_sources?: boolean | null;

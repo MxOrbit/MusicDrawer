@@ -64,6 +64,7 @@ pub struct Application {
     activity: activity::Activity,
     pub(crate) telemetry: telemetry::Telemetry,
     providers: Arc<Providers>,
+    release_dates: Arc<archive_albums::ReleaseDateCache>,
     refinement_reads: Arc<Semaphore>,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     // An event from a move or tag replacement may arrive before the result is
@@ -84,6 +85,7 @@ impl Application {
             queue: queue::Queue::default(),
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
+            release_dates: Arc::default(),
             refinement_reads: Arc::new(Semaphore::new(4)),
             reload_sources,
             mutation: Arc::new(Mutex::new(())),

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
-import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../albumArchive/options';
+import { DEFAULT_ALBUM_FOLDER_TEMPLATE, archiveCatalogs, toArchiveAlbumsForm, usesDate } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
@@ -19,6 +19,7 @@ export function JobSettings({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
+  const albumFolders = job.kind === 'archive_albums' && job.archive_albums ? toArchiveAlbumsForm(job.archive_albums) : null;
 
   return (
   <dl className={classes.facts}>
@@ -104,6 +105,16 @@ export function JobSettings({ job }: { job: Job }) {
           <dt>{t('detail.albumFolders')}</dt>
           <dd className={classes.path}>{job.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE}</dd>
         </div>
+        {albumFolders !== null && usesDate(albumFolders) ? (
+          <div>
+            <dt>{t('archiveAlbums.lookupReleaseDate')}</dt>
+            <dd>
+              {albumFolders.lookupReleaseDate
+                ? formatList.format(archiveCatalogs(albumFolders).map((catalog) => catalogName(t, catalog)))
+                : t('folderAutomation.disabled')}
+            </dd>
+          </div>
+        ) : null}
       </>
     ) : null}
     {job.kind === 'find_duplicates' ? (

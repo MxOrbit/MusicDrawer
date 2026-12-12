@@ -111,11 +111,15 @@ export const EXPECTED_SCAN = {
   failed: BROKEN_FILES,
 };
 
-function id3TextFrame(id: string, text: string): Buffer {
+function id3TextFrame(id: string, text: string, syncsafeSize = false): Buffer {
   const body = Buffer.concat([Buffer.from([0]), Buffer.from(text, 'latin1')]);
   const header = Buffer.alloc(10);
   header.write(id, 0, 'latin1');
-  header.writeUInt32BE(body.length, 4);
+  if (syncsafeSize) {
+    syncsafe(body.length).copy(header, 4);
+  } else {
+    header.writeUInt32BE(body.length, 4);
+  }
   return Buffer.concat([header, body]);
 }
 
@@ -131,19 +135,24 @@ export interface WavTags {
   track?: number;
   disc?: number;
   year?: string;
+  /** Album release date written as an ID3v2.4 TDRL frame. Makes the whole tag ID3v2.4. */
+  releaseDate?: string;
 }
 
 function id3Chunk(tags: WavTags): Buffer {
+  const v24 = tags.releaseDate !== undefined;
+  const textFrame = (id: string, value: string) => id3TextFrame(id, value, v24);
   const frames = Buffer.concat([
-    id3TextFrame('TPE1', tags.artist),
-    ...(tags.title === undefined ? [] : [id3TextFrame('TIT2', tags.title)]),
-    ...(tags.album === undefined ? [] : [id3TextFrame('TALB', tags.album)]),
-    ...(tags.albumArtist === undefined ? [] : [id3TextFrame('TPE2', tags.albumArtist)]),
-    ...(tags.track === undefined ? [] : [id3TextFrame('TRCK', String(tags.track))]),
-    ...(tags.disc === undefined ? [] : [id3TextFrame('TPOS', String(tags.disc))]),
-    ...(tags.year === undefined ? [] : [id3TextFrame('TYER', tags.year)]),
+    textFrame('TPE1', tags.artist),
+    ...(tags.title === undefined ? [] : [textFrame('TIT2', tags.title)]),
+    ...(tags.album === undefined ? [] : [textFrame('TALB', tags.album)]),
+    ...(tags.albumArtist === undefined ? [] : [textFrame('TPE2', tags.albumArtist)]),
+    ...(tags.track === undefined ? [] : [textFrame('TRCK', String(tags.track))]),
+    ...(tags.disc === undefined ? [] : [textFrame('TPOS', String(tags.disc))]),
+    ...(tags.year === undefined || v24 ? [] : [textFrame('TYER', tags.year)]),
+    ...(tags.releaseDate === undefined ? [] : [textFrame('TDRL', tags.releaseDate)]),
   ]);
-  const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0]), syncsafe(frames.length), frames]);
+  const tag = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, v24 ? 4 : 3, 0, 0]), syncsafe(frames.length), frames]);
   const padded = tag.length % 2 === 0 ? tag : Buffer.concat([tag, Buffer.from([0])]);
   const header = Buffer.alloc(8);
   header.write('ID3 ', 0, 'latin1');
@@ -279,7 +288,7 @@ function writeAlbumArchiveFixture(musicRoot: string): void {
     album.files.forEach((file, index) => {
       writeFileSync(
         join(folder, file),
-        wavFile({ artist: album.artist, albumArtist: album.artist, album: album.album, title: file.slice(0, -4), track: index + 1, year: '2020' }),
+        wavFile({ artist: album.artist, albumArtist: album.artist, album: album.album, title: file.slice(0, -4), track: index + 1, releaseDate: '2020' }),
       );
     });
     writeFileSync(join(folder, companions[0]), `cover of ${album.album}`);

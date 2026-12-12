@@ -1,16 +1,19 @@
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use super::{ARCHIVE_CONFLICT, Member, MemberVersion, SavedAlbum, archive_reason};
+use super::{
+    ARCHIVE_CONFLICT, Application, Member, MemberVersion, SavedAlbum, archive_reason, queue,
+};
 use crate::{
     application::{albums::read_album_media, diagnostics::error_message, queue::Deferred},
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileErrorStage, SourceLookup},
         inventory::CachedMedia,
-        jobs::{ItemStatus, JobItem},
+        jobs::{ItemStatus, Job, JobItem},
         media::Media,
         organization::{
-            ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrackError, album_root_for,
-            archive_albums_target, archive_release_track,
+            ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack,
+            ArchiveReleaseTrackError, album_root_for, archive_album, archive_albums_target,
+            archive_release_track,
         },
     },
     infrastructure::{
@@ -65,7 +68,20 @@ fn same_companions(before: &[(String, FileIdentity)], after: &[(String, FileIden
             })
 }
 
-pub(super) fn plan(
+pub(super) enum Inspection {
+    Done(Vec<JobItem>),
+    Ready(Box<InspectedAlbum>),
+}
+
+pub(super) struct InspectedAlbum {
+    inventory: fs::Inventory,
+    members: Vec<Member>,
+    tracks: Vec<ArchiveReleaseTrack>,
+    items: Vec<JobItem>,
+    replanned: bool,
+}
+
+pub(super) fn inspect(
     root: &Path,
     album: &str,
     selected: &[String],
@@ -73,11 +89,11 @@ pub(super) fn plan(
     options: &ArchiveAlbumsOptions,
     previous: Option<&SavedAlbum>,
     reads: &mut Vec<TrackRead>,
-) -> Result<Preparation> {
+) -> Result<Inspection> {
     let skip =
-        |reason: &str| Preparation::Done(selected.iter().map(|p| skipped(p, reason)).collect());
+        |reason: &str| Inspection::Done(selected.iter().map(|p| skipped(p, reason)).collect());
     let changed = |detail: String| {
-        Preparation::Done(
+        Inspection::Done(
             selected
                 .iter()
                 .map(|path| {
@@ -99,7 +115,7 @@ pub(super) fn plan(
         Err(error) => {
             let reason = archive_reason(fs::inventory_rejection(&error));
             let detail = error_message(&error);
-            return Ok(Preparation::Done(
+            return Ok(Inspection::Done(
                 selected
                     .iter()
                     .map(|path| {
@@ -122,7 +138,7 @@ pub(super) fn plan(
                 .is_some_and(|found| id.same_file(found))
         })
     {
-        return Ok(Preparation::Done(
+        return Ok(Inspection::Done(
             selected
                 .iter()
                 .map(|path| {
@@ -151,7 +167,7 @@ pub(super) fn plan(
     if let Some(path) = audio.keys().find(|p| album_root_for(p) != album) {
         let error = anyhow::anyhow!("Audio {path:?} belongs to a nested album inside {album:?}");
         let detail = error_message(&error);
-        return Ok(Preparation::Done(
+        return Ok(Inspection::Done(
             selected
                 .iter()
                 .map(|path| {
@@ -203,7 +219,7 @@ pub(super) fn plan(
                         "Original album member {path:?} could not be verified for replanning"
                     )));
                 }
-                match archive_release_track(path, &media, &cache.albums) {
+                match archive_release_track(path, &cache.albums, options) {
                     Ok(track) => tracks.push(track),
                     Err(ArchiveReleaseTrackError::Missing(fields)) => {
                         item.reason = Some("missing_tags".into());
@@ -244,7 +260,7 @@ pub(super) fn plan(
         items.push(item);
     }
     if tracks.len() != items.len() || tracks.is_empty() {
-        return Ok(Preparation::Done(items));
+        return Ok(Inspection::Done(items));
     }
     if let Some(previous) = previous
         && previous
@@ -257,7 +273,57 @@ pub(super) fn plan(
             "Album tree changed without a verified audio version change".into(),
         ));
     }
-    let (target, release_key) = match archive_albums_target(&tracks, options) {
+    Ok(Inspection::Ready(Box::new(InspectedAlbum {
+        inventory,
+        members,
+        tracks,
+        items,
+        replanned: previous.is_some(),
+    })))
+}
+
+pub(super) async fn prepare(
+    app: &Application,
+    job: &Job,
+    inspection: Inspection,
+    options: &ArchiveAlbumsOptions,
+) -> Result<Preparation> {
+    let InspectedAlbum {
+        inventory,
+        members,
+        tracks,
+        mut items,
+        replanned,
+    } = match inspection {
+        Inspection::Done(items) => return Ok(Preparation::Done(items)),
+        Inspection::Ready(album) => *album,
+    };
+    let mut sources = Vec::new();
+    let target = match archive_album(&tracks, options) {
+        Ok(album) => {
+            let mut date = None;
+            if options.lookup_enabled() && album.date.is_none() {
+                let result = app
+                    .lookup_album_date(
+                        job,
+                        inventory.album_root(),
+                        &album,
+                        &members,
+                        &options.catalogs,
+                    )
+                    .await?;
+                date = result.date;
+                sources = result.sources;
+                queue::check_cancelled()?;
+            }
+            archive_albums_target(&album, options, date.as_deref())
+        }
+        Err(reason) => reason,
+    };
+    for item in &mut items {
+        attach_sources(item, &sources);
+    }
+    let (target, release_key) = match target {
         ArchiveAlbumsTarget::Directory { path, release_key } => (path, release_key),
         ArchiveAlbumsTarget::DateConflict {
             first: (first, date),
@@ -290,14 +356,22 @@ pub(super) fn plan(
             return Ok(Preparation::Done(items));
         }
     };
-    let prepared = fs::prepare_observed(root, &inventory, &options.destination, &target)?;
+    let root = app.root.clone();
+    let destination = options.destination.clone();
+    let (prepared, inventory) = tokio::task::spawn_blocking(move || {
+        let report = fs::prepare_observed(&root, &inventory, &destination, &target);
+        (report, inventory)
+    })
+    .await?;
+    let prepared = prepared?;
     match prepared.result {
         Plan::Ready(intent) => Ok(Preparation::Move(Box::new(SavedAlbum {
             intent,
             members,
             release_key,
             companions: Some(inventory.companions().to_vec()),
-            replanned: previous.is_some(),
+            replanned,
+            sources,
         }))),
         Plan::Unchanged => {
             for item in &mut items {
@@ -317,5 +391,11 @@ pub(super) fn plan(
             }
             Ok(Preparation::Done(items))
         }
+    }
+}
+
+pub(super) fn attach_sources(item: &mut JobItem, sources: &[SourceLookup]) {
+    if !sources.is_empty() {
+        item.details.get_or_insert_with(Box::default).sources = sources.to_vec();
     }
 }

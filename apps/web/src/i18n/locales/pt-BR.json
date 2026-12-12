@@ -114,7 +114,7 @@
     "album_archive_unsupported": "O sistema de arquivos não permite mover pastas de álbuns com segurança",
     "album_archive_pending": "Não foi possível verificar o arquivamento. O sistema tentará novamente após reiniciar",
     "album_archive_failed": "Não foi possível arquivar o álbum",
-    "album_date_conflict": "As faixas têm datas de lançamento diferentes, o álbum inteiro foi ignorado",
+    "album_date_conflict": "As datas de lançamento do álbum não coincidem, o álbum inteiro foi ignorado",
     "refinement_changed": "O arquivo mudou depois de ser aberto no editor",
     "duplicate_deleted": "Excluído por ser uma duplicata",
     "fingerprint_unavailable": "As impressões digitais de áudio não estão disponíveis neste servidor",
@@ -472,16 +472,23 @@
     "layouts": {
       "artist_album": "Artista do álbum / Álbum",
       "artist_album_date": "Artista do álbum / Álbum (data)",
+      "album_date_artist": "Álbum (Data de lançamento) - Artista do álbum",
       "album": "Só o álbum (data de lançamento)",
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
       "artist_album": "Uma pasta por artista do álbum, com uma subpasta para cada álbum.",
       "artist_album_date": "Uma pasta por artista do álbum. Se houver data de lançamento, ela vem depois do nome do álbum.",
+      "album_date_artist": "As pastas de álbum vão direto para o destino. Se faltar a data ou o artista do álbum, os parênteses ou o separador correspondentes são omitidos.",
       "album": "As pastas de álbum vão direto para o destino. Se houver data de lançamento, ela vem depois do nome do álbum.",
       "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
     },
-    "dateHint": "Usa-se a data de lançamento comum às faixas que a têm. Se nenhuma tiver data, ela é omitida do nome da pasta. Datas conflitantes fazem o álbum inteiro ser ignorado.",
+    "lookupReleaseDate": "Buscar online a data de lançamento do álbum",
+    "lookupReleaseDateHint": "Só consulta se faltar a data de lançamento do álbum. Usada apenas para nomear pastas.",
+    "catalogOrder": "As fontes são consultadas em ordem até uma confirmar a edição. A busca para assim que uma data é encontrada.",
+    "rememberSources": "Lembrar fontes e ordem para arquivamento e marcação",
+    "dateHint": "Se nenhuma data for encontrada, a data e os parênteses são omitidos. Se as datas de lançamento do álbum nos arquivos entrarem em conflito, o álbum inteiro é ignorado.",
+    "offlineDateHint": "Usa apenas a data de lançamento do álbum que está nos arquivos. Se faltar, a data e os parênteses são omitidos. Se forem diferentes, o álbum inteiro é ignorado.",
     "folderTemplate": "Modelo de pasta do álbum",
     "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
     "example": "Exemplo: a pasta do álbum é movida para {{path}}. Os arquivos, as pastas de discos, as letras, as capas e os encartes mantêm seus nomes.",

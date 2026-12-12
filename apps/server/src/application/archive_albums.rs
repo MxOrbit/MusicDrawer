@@ -1,5 +1,8 @@
 mod capture;
+mod date;
 mod plan;
+
+pub(super) use date::ReleaseDateCache;
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -11,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::{Application, Operation, diagnostics::error_message, now_millis, queue, root_key};
 use crate::{
     domain::{
-        diagnostics::{FileError, FileErrorStage},
+        diagnostics::{FileError, FileErrorStage, SourceLookup},
         inventory::Publish,
         jobs::{ItemStatus, Job, JobItem, JobStatus},
         media::Media,
@@ -43,6 +46,8 @@ struct SavedAlbum {
     intent: fs::Intent,
     members: Vec<Member>,
     release_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceLookup>,
     #[serde(default)]
     companions: Option<Vec<(String, FileIdentity)>>,
     #[serde(default)]
@@ -249,12 +254,7 @@ impl Application {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, album, true).await?;
                 }
-                track
-                    .stage(
-                        super::telemetry::Stage::Read,
-                        self.plan_album_group(job, album, None),
-                    )
-                    .await?;
+                Box::pin(self.plan_album_group(job, album, None)).await?;
                 payload = self.store.archive_group_intent(&job.id, album).await?;
             }
             if let Some(payload) = payload {
@@ -392,22 +392,31 @@ impl Application {
             let root = self.root.clone();
             let folder = album.to_owned();
             let selected = paths.clone();
-            let options = options.clone();
-            let (planned, observed) = spawn_blocking(move || {
+            let inspect_options = options.clone();
+            let inspection = spawn_blocking(move || {
                 let mut observed = Vec::new();
-                let result = plan::plan(
+                let result = plan::inspect(
                     &root,
                     &folder,
                     &selected,
                     &claims,
-                    &options,
+                    &inspect_options,
                     previous.as_ref(),
                     &mut observed,
                 );
                 (result, observed)
-            })
-            .await?;
+            });
+            let (inspected, observed) = self
+                .telemetry
+                .track(&job.id, album)
+                .stage(super::telemetry::Stage::Read, inspection)
+                .await?;
             reads = observed;
+            let planned = match inspected {
+                Ok(inspection) => Box::pin(plan::prepare(self, job, inspection, &options)).await,
+                Err(error) => Err(error),
+            };
+            queue::check_cancelled()?;
             match planned {
                 Ok(plan) => plan,
                 Err(error) if error.is::<queue::Deferred>() => return Err(error),
@@ -474,6 +483,7 @@ impl Application {
                     .map(|m| {
                         let mut item = skipped(&m.path, "destination_exists");
                         item.media = Some(m.media.clone());
+                        plan::attach_sources(&mut item, &saved.sources);
                         item.with_file_error(FileErrorStage::Plan, error_message(&anyhow!(
                             "Prepare archive from {album:?} to {target:?}: destination conflicts with an album directory reservation"
                         )))
@@ -690,6 +700,7 @@ impl Application {
             };
             let (mut item, id, version) =
                 spawn_blocking(move || member.observe(&root, actual, status, reason)).await?;
+            plan::attach_sources(&mut item, &saved.sources);
             if let Some(details) = &item.details {
                 for detail in &details.file_errors {
                     log_failure(job, album, Some(&item.path), detail);

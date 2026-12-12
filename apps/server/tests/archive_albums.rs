@@ -2,14 +2,16 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Router,
+    Json, Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
+    response::IntoResponse,
 };
 use lofty::{
     config::WriteOptions,
@@ -20,7 +22,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        diagnostics::{FileErrorStage, JobFileDetails},
+        diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         sources::Trigger,
@@ -40,6 +42,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_providers(local_providers("http://127.0.0.1:9")?).await
+    }
+
+    async fn with_providers(providers: Providers) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let parent = temp.path().canonicalize()?;
         let root = parent.join("Music");
@@ -49,7 +55,7 @@ impl Fixture {
         let url = format!("sqlite://{}", parent.join("jobs.db").display());
         let store = Store::connect(&url).await?;
         let app = router(
-            Application::start(root.clone(), store.clone(), Providers::new()?),
+            Application::start(root.clone(), store.clone(), providers),
             parent.join("web"),
         );
         Ok(Self {
@@ -173,7 +179,7 @@ fn write_wav(path: &Path) -> Result<()> {
 }
 
 fn track(path: &Path, album: &str, disc: u32, release: &str) -> Result<()> {
-    write_track(path, album, disc, Some(release), None)
+    write_track(path, album, disc, Some(release), None, Some("Album Artist"))
 }
 
 fn write_track(
@@ -181,18 +187,21 @@ fn write_track(
     album: &str,
     disc: u32,
     release: Option<&str>,
-    date: Option<&str>,
+    date: Option<(ItemKey, &str)>,
+    album_artist: Option<&str>,
 ) -> Result<()> {
     write_wav(path)?;
     let mut tag = Tag::new(TagType::Id3v2);
     tag.set_title(format!("Song {disc}"));
     tag.set_artist("Track Artist".into());
     tag.set_album(album.into());
-    tag.insert_text(ItemKey::AlbumArtist, "Album Artist".into());
+    if let Some(artist) = album_artist {
+        tag.insert_text(ItemKey::AlbumArtist, artist.into());
+    }
     tag.set_disk(disc);
     tag.set_track(1);
-    if let Some(date) = date {
-        tag.insert_text(ItemKey::RecordingDate, date.into());
+    if let Some((key, date)) = date {
+        tag.insert_text(key, date.into());
     }
     let mut id3 = Id3v2Tag::from(tag);
     if let Some(release) = release {
@@ -213,6 +222,47 @@ fn archive(directory: &str) -> Value {
         "directory":directory,
         "archive_albums":{"destination":"Library"}
     })
+}
+
+fn local_providers(base: &str) -> Result<Providers> {
+    Providers::with_endpoints(base, base, base)?
+        .with_qqmusic(base)?
+        .with_netease(base)?
+        .with_kugou(base)?
+        .with_migu(base)?
+        .with_kuwo(base)
+}
+
+async fn release_date_fixture() -> Result<(Fixture, Arc<Mutex<Vec<String>>>)> {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let service = Router::new().fallback({
+        let requests = requests.clone();
+        move |request: Request<Body>| {
+            let requests = requests.clone();
+            async move {
+                let method = request.method();
+                let path = request.uri().path();
+                requests.lock().unwrap().push(format!("{method} {path}"));
+                if method == Method::GET && path == format!("/ws/2/release/{RELEASE}") {
+                    Json(json!({
+                        "id": RELEASE,
+                        "title": "Record",
+                        "date": "2004-03-15"
+                    }))
+                    .into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    Ok((
+        Fixture::with_providers(local_providers(&base)?).await?,
+        requests,
+    ))
 }
 
 fn row<'a>(rows: &'a [FileResult], path: &str) -> &'a FileResult {
@@ -486,12 +536,13 @@ async fn date_presets_archive_undated_albums_and_lyrics_without_empty_parenthese
         let fixture = Fixture::new().await?;
         let path = "Inbox/Searching/song.wav";
         let source = fixture.root.join(path);
-        write_track(&source, "Record", 1, None, None)?;
+        write_track(&source, "Record", 1, None, None, Some("Album Artist"))?;
         let lyrics = b"[00:00.10]lyrics";
         fs::write(source.with_extension("lrc"), lyrics)?;
 
         let mut request = archive("Inbox");
         request["archive_albums"]["directory_template"] = json!(template);
+        request["archive_albums"]["lookup_release_date"] = json!(false);
         let (job, rows) = fixture.submit(request).await?;
 
         assert_eq!(
@@ -522,12 +573,20 @@ async fn archive_uses_the_only_known_date_for_the_whole_album() -> Result<()> {
     ];
     let source = fixture.root.join("Inbox/Searching");
     for (name, date) in tracks {
-        write_track(&source.join(name), "Record", 1, None, date)?;
+        write_track(
+            &source.join(name),
+            "Record",
+            1,
+            None,
+            date.map(|date| (ItemKey::ReleaseDate, date)),
+            Some("Album Artist"),
+        )?;
     }
     let original = identity(&source)?;
 
     let mut request = archive("Inbox");
     request["archive_albums"]["directory_template"] = json!("{album_artist}/{album} ({date})");
+    request["archive_albums"]["lookup_release_date"] = json!(false);
     let (job, rows) = fixture.submit(request).await?;
 
     assert_eq!(
@@ -555,13 +614,21 @@ async fn archive_leaves_an_album_with_conflicting_dates_in_place() -> Result<()>
         ("Inbox/Searching/second.wav", "2002"),
     ];
     for (path, date) in tracks {
-        write_track(&fixture.root.join(path), "Record", 1, None, Some(date))?;
+        write_track(
+            &fixture.root.join(path),
+            "Record",
+            1,
+            None,
+            Some((ItemKey::ReleaseDate, date)),
+            Some("Album Artist"),
+        )?;
     }
     let source = fixture.root.join("Inbox/Searching");
     let original = identity(&source)?;
 
     let mut request = archive("Inbox");
     request["archive_albums"]["directory_template"] = json!("{album} ({date})");
+    request["archive_albums"]["lookup_release_date"] = json!(false);
     let (job, rows) = fixture.submit(request).await?;
 
     assert_eq!(
@@ -585,6 +652,112 @@ async fn archive_leaves_an_album_with_conflicting_dates_in_place() -> Result<()>
     assert_eq!(error.stage, FileErrorStage::Plan);
     for (path, date) in tracks {
         assert!(error.message.contains(path) && error.message.contains(date));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_looks_up_the_exact_release_date_once_without_rewriting_tracks() -> Result<()> {
+    let (fixture, requests) = release_date_fixture().await?;
+    let tracks = ["Inbox/Searching/first.wav", "Inbox/Searching/second.wav"];
+    let recording_date = Some((ItemKey::RecordingDate, "1999"));
+    let mut original = Vec::new();
+    for (path, disc) in tracks.into_iter().zip([1, 2]) {
+        let source = fixture.root.join(path);
+        write_track(
+            &source,
+            "Record",
+            disc,
+            Some(RELEASE),
+            recording_date,
+            Some("Album Artist"),
+        )?;
+        original.push(fs::read(source)?);
+    }
+
+    let mut request = archive("Inbox");
+    request["archive_albums"]["directory_template"] = json!("{album} ({date}) - {album_artist}");
+    request["archive_albums"]["catalogs"] = json!(["qqmusic", "musicbrainz", "netease"]);
+    let (job, rows) = fixture.submit(request.clone()).await?;
+
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            "GET /soso/fcgi-bin/client_search_cp".to_owned(),
+            format!("GET /ws/2/release/{RELEASE}"),
+        ]
+    );
+    let details = fixture.details(&job, tracks[0]).await?;
+    assert_eq!(details.sources.len(), 2);
+    assert_eq!(details.sources[0].outcome, LookupOutcome::Failed);
+    assert_eq!(details.sources[1].outcome, LookupOutcome::Found);
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (2, 0, 0),
+        "{rows:?}"
+    );
+    assert!(!fixture.root.join("Inbox/Searching").exists());
+    for (path, bytes) in tracks.into_iter().zip(original) {
+        let item = row(&rows, path);
+        let name = path.strip_prefix("Inbox/Searching/").unwrap();
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(
+            item.actual_path,
+            format!("Library/Record (2004-03-15) - Album Artist/{name}")
+        );
+        assert_eq!(fs::read(fixture.root.join(&item.actual_path))?, bytes);
+    }
+
+    request["directory"] = json!("Library");
+    request["archive_albums"]["catalogs"] = json!(["musicbrainz"]);
+    let (repeat, _) = fixture.submit(request).await?;
+    assert_eq!(repeat.unchanged, 2);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_skips_lookup_when_disabled_or_when_the_template_has_no_date() -> Result<()> {
+    let (fixture, requests) = release_date_fixture().await?;
+    for (album, template, lookup, target) in [
+        (
+            "Record",
+            "{album} ({date}) - {album_artist}",
+            Some(false),
+            "Library/Record",
+        ),
+        ("Other Record", "{album}", None, "Library/Other Record"),
+    ] {
+        let path = "Inbox/Searching/song.wav";
+        write_track(
+            &fixture.root.join(path),
+            album,
+            1,
+            Some(RELEASE),
+            None,
+            None,
+        )?;
+        let mut request = archive("Inbox");
+        request["archive_albums"]["directory_template"] = json!(template);
+        if let Some(lookup) = lookup {
+            request["archive_albums"]["lookup_release_date"] = json!(lookup);
+        }
+        let (job, rows) = fixture.submit(request).await?;
+
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "unexpected lookup for {template}"
+        );
+        assert_eq!(
+            (job.updated, job.skipped, job.failed),
+            (1, 0, 0),
+            "{template}: {rows:?}"
+        );
+        let item = row(&rows, path);
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(item.actual_path, format!("{target}/song.wav"));
+        assert!(!fixture.root.join("Inbox/Searching").exists());
+        assert!(fixture.root.join(&item.actual_path).is_file());
     }
     Ok(())
 }

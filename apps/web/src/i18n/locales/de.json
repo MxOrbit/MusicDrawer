@@ -114,7 +114,7 @@
     "album_archive_unsupported": "Das Dateisystem kann Albumordner nicht sicher verschieben",
     "album_archive_pending": "Archivierung konnte nicht überprüft werden. Nach einem Neustart folgt ein neuer Versuch",
     "album_archive_failed": "Archivieren des Albums fehlgeschlagen",
-    "album_date_conflict": "Titel haben unterschiedliche Erscheinungsdaten, das ganze Album wurde übersprungen",
+    "album_date_conflict": "Erscheinungsdaten des Albums widersprechen sich, das ganze Album wurde übersprungen",
     "refinement_changed": "Datei wurde nach dem Öffnen im Editor geändert",
     "duplicate_deleted": "Als Duplikat gelöscht",
     "fingerprint_unavailable": "Audiofingerabdrücke sind auf diesem Server nicht verfügbar",
@@ -463,16 +463,23 @@
     "layouts": {
       "artist_album": "Albuminterpret / Album",
       "artist_album_date": "Albuminterpret / Album (Datum)",
+      "album_date_artist": "Album (Erscheinungsdatum) - Albuminterpret",
       "album": "Nur Album (Erscheinungsdatum)",
       "custom": "Benutzerdefiniert"
     },
     "layoutDescriptions": {
       "artist_album": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album.",
       "artist_album_date": "Ein Ordner pro Albuminterpret. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
+      "album_date_artist": "Die Albumordner kommen direkt in den Zielordner. Fehlt das Datum oder der Albuminterpret, entfallen die zugehörigen Klammern oder das Trennzeichen.",
       "album": "Die Albumordner kommen direkt in den Zielordner. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
       "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
     },
-    "dateHint": "Das Erscheinungsdatum nutzen, das die Titel mit Datum gemeinsam haben. Hat kein Titel ein Datum, entfällt es im Ordnernamen. Widersprüchliche Daten überspringen das ganze Album.",
+    "lookupReleaseDate": "Erscheinungsdatum von Alben online nachschlagen",
+    "lookupReleaseDateHint": "Nur wenn das Albumdatum fehlt. Nur für Ordnernamen.",
+    "catalogOrder": "Die Quellen werden der Reihe nach abgefragt, bis eine die Veröffentlichung bestätigt. Sobald ein Datum gefunden ist, endet die Suche.",
+    "rememberSources": "Quellen und Reihenfolge für Archivierung und Tagging merken",
+    "dateHint": "Findet sich kein Datum, entfallen Datum und Klammern. Widersprechen sich die Albumdaten in den Dateien, wird das ganze Album übersprungen.",
+    "offlineDateHint": "Es wird nur das Albumdatum aus den Dateien verwendet. Fehlt es, entfallen Datum und Klammern. Widersprechen sich die Daten, wird das ganze Album übersprungen.",
     "folderTemplate": "Vorlage für Albumordner",
     "rememberFolderTemplate": "Vorlage für Albumordner merken",
     "example": "Beispiel: Der Albumordner wird nach {{path}} verschoben. Dateien, Disc-Unterordner, Liedtexte, Cover und Booklets behalten ihre Namen.",

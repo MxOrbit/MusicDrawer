@@ -54,7 +54,26 @@ test('moves an album whose files are all selected and skips an album selected on
   );
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 3 }), { exact: true })).toBeVisible();
   await chooseDestination(panel, page, picksDestination);
-  await panel.getByRole('radio', { name: text('archiveAlbums.layouts.album') }).check();
+  const datedArtist = panel.getByRole('radio', { name: text('archiveAlbums.layouts.album_date_artist'), exact: true });
+  const albumOnly = panel.getByRole('radio', { name: text('archiveAlbums.layouts.album'), exact: true });
+  const datedArtistBox = await datedArtist.boundingBox();
+  const albumOnlyBox = await albumOnly.boundingBox();
+  expect(datedArtistBox).not.toBeNull();
+  expect(albumOnlyBox).not.toBeNull();
+  expect((datedArtistBox?.y ?? 0) < (albumOnlyBox?.y ?? 0)).toBe(true);
+  await datedArtist.check();
+  await expect(panel.getByText(text('archiveAlbums.layoutDescriptions.album_date_artist'), { exact: true })).toBeVisible();
+
+  const lookup = panel.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate') });
+  const sources = panel.getByText(text('tagging.catalogs'), { exact: true });
+  await expect(lookup).toBeChecked();
+  await expect(sources).toBeVisible();
+  await lookup.uncheck();
+  await expect(sources).toBeHidden();
+  await lookup.check();
+  await expect(sources).toBeVisible();
+
+  await albumOnly.check();
   const before = await knownJobIds(request);
   await submitAction(panel, 'archive_albums');
   const jobId = await newJobSince(request, before, 'archive_albums');

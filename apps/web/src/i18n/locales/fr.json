@@ -114,7 +114,7 @@
     "album_archive_unsupported": "Le système de fichiers ne permet pas de déplacer les dossiers d’album en toute sécurité",
     "album_archive_pending": "Impossible de vérifier l’archivage. Une nouvelle tentative aura lieu après un redémarrage",
     "album_archive_failed": "Échec de l’archivage de l’album",
-    "album_date_conflict": "Les pistes ont des dates de sortie différentes, l’album entier a été ignoré",
+    "album_date_conflict": "Les dates de sortie de l’album ne concordent pas, l’album entier a été ignoré",
     "refinement_changed": "Le fichier a changé depuis son ouverture dans l’éditeur",
     "duplicate_deleted": "Supprimé en tant que doublon",
     "fingerprint_unavailable": "Les empreintes audio sont indisponibles sur ce serveur",
@@ -472,16 +472,23 @@
     "layouts": {
       "artist_album": "Artiste de l’album / Album",
       "artist_album_date": "Artiste de l’album / Album (date)",
+      "album_date_artist": "Album (Date de sortie) - Artiste de l’album",
       "album": "Album uniquement (date de sortie)",
       "custom": "Personnalisé"
     },
     "layoutDescriptions": {
       "artist_album": "Un dossier par artiste de l’album, avec un sous-dossier par album.",
       "artist_album_date": "Un dossier par artiste de l’album. Si la date de sortie existe, elle suit le nom de l’album.",
+      "album_date_artist": "Les dossiers d’album vont directement dans le dossier de destination. Si la date ou l’artiste de l’album manque, les parenthèses ou le séparateur correspondants sont omis.",
       "album": "Les dossiers d’album vont directement dans le dossier de destination. Si la date de sortie existe, elle suit le nom de l’album.",
       "custom": "Composez le chemin du dossier avec les tags d’album {album_artist}, {album} et {date}."
     },
-    "dateHint": "On utilise la date de sortie commune aux pistes qui en ont une. Si aucune n’a de date, elle est omise du nom du dossier. Des dates contradictoires font ignorer l’album entier.",
+    "lookupReleaseDate": "Rechercher la date de sortie des albums en ligne",
+    "lookupReleaseDateHint": "Uniquement si la date de sortie de l’album manque. Sert seulement à nommer les dossiers.",
+    "catalogOrder": "Les sources sont interrogées dans l’ordre jusqu’à ce que l’une confirme l’édition. La recherche s’arrête dès qu’une date est trouvée.",
+    "rememberSources": "Mémoriser les sources et leur ordre pour l’archivage et le tagging",
+    "dateHint": "Si aucune date n’est trouvée, la date et ses parenthèses sont omises. Si les dates de sortie de l’album dans les fichiers se contredisent, l’album entier est ignoré.",
+    "offlineDateHint": "Seule la date de sortie de l’album présente dans les fichiers est utilisée. Si elle manque, la date et ses parenthèses sont omises. Si elles diffèrent, l’album entier est ignoré.",
     "folderTemplate": "Modèle de chemin du dossier d’album",
     "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier d’album",
     "example": "Exemple : le dossier d’album est déplacé vers {{path}}. Ses fichiers, dossiers de disques, paroles, pochettes et livrets gardent leur nom.",

@@ -35,8 +35,12 @@ export function normalizeTagging(
   };
 }
 
-export function isTaggingValid({ catalogs, fields }: TaggingOptions, available?: readonly Catalog[]): boolean {
-  return catalogs.length > 0 && fields.length > 0
-    && new Set(catalogs).size === catalogs.length && new Set(fields).size === fields.length
+export function isCatalogChoiceValid(catalogs: readonly Catalog[], available?: readonly Catalog[]): boolean {
+  return catalogs.length > 0
+    && new Set(catalogs).size === catalogs.length
     && (available === undefined || catalogs.every((catalog) => available.includes(catalog)));
+}
+
+export function isTaggingValid({ catalogs, fields }: TaggingOptions, available?: readonly Catalog[]): boolean {
+  return isCatalogChoiceValid(catalogs, available) && fields.length > 0 && new Set(fields).size === fields.length;
 }

@@ -21,6 +21,8 @@ use crate::domain::refinement::CatalogAccessError;
 
 use super::*;
 
+mod album_date;
+
 const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
 const RECORDING: &str = "12345678-1234-4abc-8abc-123456789012";
 const OTHER_RELEASE: &str = "87654321-1234-4abc-8abc-123456789013";

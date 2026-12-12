@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, Source, SourceActionKind } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
+import { needsCatalogs } from '../albumArchive/options';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { useCatalogs } from '../refinement/queries';
 import { defaultTaggingOptions } from '../tagging/options';
@@ -13,7 +14,7 @@ import {
   browserTimezone,
   createSourceForm,
   getSourceFormErrors,
-  hasRule,
+  needsSourceList,
   MAX_GRACE_SECONDS,
   SOURCE_ACTION_KINDS,
   sourceToForm,
@@ -69,7 +70,9 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   const errors = getSourceFormErrors(form, tagging, catalogs.data);
   const editing = source !== null;
   const pending = save.isPending || backfill.isPending;
-  const waitingForCatalogs = hasRule(form, 'tag') && !catalogs.isSuccess;
+  const waitingForCatalogs = needsSourceList(form) && !catalogs.isSuccess;
+  const catalogPickerVisible = openedRules.includes('tag')
+    || (openedRules.includes('archive_albums') && needsCatalogs(form.archiveAlbums));
 
   function update(changes: Partial<SourceForm>) {
     setForm((current) => ({ ...current, ...changes }));
@@ -96,7 +99,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
       setOpenedRules((current) => [...new Set([...current, ...errors.actions])]);
       return;
     }
-    save.mutate({ config: toSourceConfig(form, tagging), includeExisting: form.includeExisting });
+    save.mutate({ config: toSourceConfig(form, tagging, catalogs.data), includeExisting: form.includeExisting });
   }
 
   return (
@@ -209,7 +212,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                   {save.error instanceof ApiError ? t('sources.form.saveFailedWithDetail', { detail: errorLabel(t, save.error) }) : t('sources.form.saveFailed')}
                 </Alert>
               ) : null}
-              {waitingForCatalogs && catalogs.isError && !openedRules.includes('tag') ? (
+              {waitingForCatalogs && catalogs.isError && !catalogPickerVisible ? (
                 <Alert color="red" role="alert">
                   <Group justify="space-between" gap="xs">
                     {t('tagging.catalogLoadFailed')}

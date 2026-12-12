@@ -118,7 +118,7 @@ export const en = {
     album_archive_unsupported: 'Filesystem cannot safely move album folders',
     album_archive_pending: 'Archiving could not be verified; will retry after a restart',
     album_archive_failed: 'Album archiving failed',
-    album_date_conflict: 'Tracks have different release dates, so the whole album was skipped',
+    album_date_conflict: 'Album release dates differ, so the whole album was skipped',
     refinement_changed: 'File changed after it was opened in the editor',
     duplicate_deleted: 'Deleted as a duplicate',
     fingerprint_unavailable: 'Audio fingerprints are unavailable on this server',
@@ -468,17 +468,26 @@ export const en = {
     layouts: {
       artist_album: 'Album artist / Album',
       artist_album_date: 'Album artist / Album (Date)',
+      album_date_artist: 'Album (Release date) - Album artist',
       album: 'Album (Release date)',
       custom: 'Custom',
     },
     layoutDescriptions: {
       artist_album: 'One folder per album artist, with one folder per album inside it.',
       artist_album_date: 'One folder per album artist. The release date is added after the album name when there is one.',
+      album_date_artist:
+        'Album folders go directly into the destination. If the date or album artist is missing, the matching parentheses or separator are omitted.',
       album: 'Album folders go directly into the destination. The release date is added after the album name when there is one.',
       custom: 'Build the folder path from the album tags {album_artist}, {album} and {date}.',
     },
+    lookupReleaseDate: 'Look up album release dates online',
+    lookupReleaseDateHint: 'Only searched when the album release date is missing. Used only to name folders.',
+    catalogOrder: 'Sources are tried in order until one confirms the release. The search stops once a date is found.',
+    rememberSources: 'Remember sources and order for archiving and tagging',
     dateHint:
-      'Use the release date shared by tracks that have one. If none have a date, omit it from the folder name. Conflicting dates skip the entire album.',
+      'If no date is found, the date and its parentheses are omitted. If the album release dates in the files conflict, the whole album is skipped.',
+    offlineDateHint:
+      'Only the album release date in the files is used. If there is none, the date and its parentheses are omitted. If the dates differ, the whole album is skipped.',
     folderTemplate: 'Album folder template',
     rememberFolderTemplate: 'Remember album folder template',
     example: 'Example: the album folder is moved to {{path}}. Its files, disc folders, lyrics, covers and booklets keep their names.',

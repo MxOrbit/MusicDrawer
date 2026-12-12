@@ -1214,6 +1214,8 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
     archive.archive_albums = Some(ArchiveAlbumsOptions {
         destination: "Archive/现场's Records".into(),
         directory_template: "{date}/{album}".into(),
+        lookup_release_date: false,
+        catalogs: vec![Catalog::Netease, Catalog::Musicbrainz],
     });
     archive.selection = Some(TagSelection::Paths {
         paths: vec!["root.flac".into(), "Album/CD1/a.flac".into()],

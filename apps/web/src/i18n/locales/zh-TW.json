@@ -114,7 +114,7 @@
     "album_archive_unsupported": "檔案系統無法安全地移動專輯資料夾",
     "album_archive_pending": "無法確認是否已歸檔，重新啟動後會重試",
     "album_archive_failed": "專輯歸檔失敗",
-    "album_date_conflict": "曲目發行日期不一致，已跳過整張專輯",
+    "album_date_conflict": "專輯發行日期不一致，已跳過整張專輯",
     "refinement_changed": "檔案在編輯器開啟後已變更",
     "duplicate_deleted": "已刪除重複檔案",
     "fingerprint_unavailable": "此伺服器不支援音訊指紋",
@@ -463,16 +463,23 @@
     "layouts": {
       "artist_album": "專輯演出者 / 專輯",
       "artist_album_date": "專輯演出者 / 專輯（日期）",
+      "album_date_artist": "專輯（發行日期） - 專輯藝術家",
       "album": "僅專輯（發行日期）",
       "custom": "自訂"
     },
     "layoutDescriptions": {
       "artist_album": "先按專輯演出者分資料夾，再為每張專輯建立子資料夾。",
       "artist_album_date": "按專輯演出者分資料夾，有發行日期時在專輯名稱後附上日期。",
+      "album_date_artist": "專輯直接放入目標資料夾。缺少日期或專輯藝術家時，省略對應的括號或分隔符號。",
       "album": "專輯直接放入目標資料夾，有發行日期時在專輯名稱後附上日期。",
       "custom": "使用專輯標籤 {album_artist}、{album} 和 {date} 組成資料夾路徑。"
     },
-    "dateHint": "只要已填寫的發行日期一致，就使用該日期。全部缺失時省略日期和括號。日期不一致時跳過整張專輯。",
+    "lookupReleaseDate": "線上查詢專輯發行日期",
+    "lookupReleaseDateHint": "缺少專輯發行日期時才查詢。僅用於資料夾命名。",
+    "catalogOrder": "依序查詢能確認發行版本的來源，找到日期後停止。",
+    "rememberSources": "記住來源和順序（與補標籤共用）",
+    "dateHint": "查不到日期時省略日期和括號。檔案中的專輯發行日期互相衝突時，跳過整張專輯。",
+    "offlineDateHint": "僅使用檔案中的專輯發行日期。沒有日期時省略日期和括號，日期不一致時跳過整張專輯。",
     "folderTemplate": "專輯資料夾範本",
     "rememberFolderTemplate": "記住專輯資料夾範本",
     "example": "例如，專輯資料夾會移至 {{path}}。其中的檔案、碟片資料夾、歌詞、封面和專輯小冊皆保留原名。",

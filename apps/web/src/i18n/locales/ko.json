@@ -114,7 +114,7 @@
     "album_archive_unsupported": "파일 시스템에서 앨범 폴더를 안전하게 이동할 수 없음",
     "album_archive_pending": "보관을 확인할 수 없음. 재시작 후 다시 시도할 예정",
     "album_archive_failed": "앨범 보관 실패",
-    "album_date_conflict": "트랙의 발매일이 서로 달라 앨범 전체를 건너뜀",
+    "album_date_conflict": "앨범 발매일이 서로 달라 앨범 전체를 건너뜀",
     "refinement_changed": "편집기에서 연 뒤 파일이 변경됨",
     "duplicate_deleted": "중복 파일로 삭제됨",
     "fingerprint_unavailable": "이 서버에서 오디오 지문을 사용할 수 없음",
@@ -463,16 +463,23 @@
     "layouts": {
       "artist_album": "앨범 아티스트 / 앨범",
       "artist_album_date": "앨범 아티스트 / 앨범 (날짜)",
+      "album_date_artist": "앨범(발매일) - 앨범 아티스트",
       "album": "앨범만(발매일)",
       "custom": "사용자 지정"
     },
     "layoutDescriptions": {
       "artist_album": "앨범 아티스트별 폴더를 만들고 그 안에 앨범별 폴더를 둡니다.",
       "artist_album_date": "앨범 아티스트별로 폴더를 나눕니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
+      "album_date_artist": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 날짜나 앨범 아티스트가 없으면 해당 괄호나 구분 기호를 생략합니다.",
       "album": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
       "custom": "앨범 태그 {album_artist}, {album}, {date}로 폴더 경로를 구성합니다."
     },
-    "dateHint": "발매일이 있는 트랙들이 공통으로 가진 날짜를 씁니다. 발매일이 있는 트랙이 없으면 폴더 이름에서 날짜를 뺍니다. 날짜가 서로 어긋나면 앨범 전체를 건너뜁니다.",
+    "lookupReleaseDate": "앨범 발매일 온라인 조회",
+    "lookupReleaseDateHint": "앨범 발매일이 없을 때만 조회합니다. 폴더 이름에만 사용합니다.",
+    "catalogOrder": "발매 버전을 확인할 수 있는 출처를 순서대로 조회하고, 날짜를 찾으면 멈춥니다.",
+    "rememberSources": "보관과 태그 지정에 쓸 출처와 순서 기억",
+    "dateHint": "날짜를 찾지 못하면 날짜와 괄호를 뺍니다. 파일의 앨범 발매일이 서로 충돌하면 앨범 전체를 건너뜁니다.",
+    "offlineDateHint": "파일에 있는 앨범 발매일만 사용합니다. 날짜가 없으면 날짜와 괄호를 빼고, 날짜가 서로 다르면 앨범 전체를 건너뜁니다.",
     "folderTemplate": "앨범 폴더 템플릿",
     "rememberFolderTemplate": "앨범 폴더 템플릿 기억하기",
     "example": "예시: 앨범 폴더를 {{path}} 경로로 옮깁니다. 파일, 디스크 폴더, 가사, 커버, 북클릿의 이름은 그대로 유지됩니다.",

@@ -1,17 +1,21 @@
-import { Button, Group, Radio, Stack, Text, TextInput } from '@mantine/core';
+import { Button, Checkbox, Group, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/ArchiveFields';
 import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { useCatalogs } from '../refinement/queries';
 import { useFolderLabel } from '../shell/labels';
+import { CatalogOrderField } from '../tagging/CatalogOrderField';
 import classes from './ArchiveAlbumsFields.module.css';
 import {
   ALBUM_FOLDER_FIELDS,
   ALBUM_FOLDER_PRESETS,
+  archiveCatalogs,
   getArchiveAlbumsErrors,
   sampleAlbumPath,
-  usesReleaseDate,
+  usesDate,
+  hasOptionalDate,
   type AlbumFolderPreset,
   type ArchiveAlbumsForm,
 } from './options';
@@ -21,10 +25,13 @@ interface ArchiveAlbumsFieldsProps {
   onChange: (value: ArchiveAlbumsForm) => void;
   showErrors: boolean;
   remember?: RememberControl;
+  /** Offers to keep the sources for the next job. Without it the sources belong to this form alone. */
+  rememberSources?: RememberControl;
 }
 
-export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: ArchiveAlbumsFieldsProps) {
+export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rememberSources }: ArchiveAlbumsFieldsProps) {
   const { t } = useTranslation();
+  const catalogs = useCatalogs();
   const [pickerOpened, picker] = useDisclosure(false);
   const templateError = getArchiveAlbumsErrors(value).template;
   const folderLabel = useFolderLabel();
@@ -77,7 +84,27 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember }: A
         />
       ) : null}
 
-      {usesReleaseDate(value) ? <Text size="xs" c="dimmed">{t('archiveAlbums.dateHint')}</Text> : null}
+      {usesDate(value) ? (
+        <Stack gap="xs">
+          <Checkbox
+            label={t('archiveAlbums.lookupReleaseDate')}
+            description={t('archiveAlbums.lookupReleaseDateHint')}
+            checked={value.lookupReleaseDate}
+            onChange={(event) => onChange({ ...value, lookupReleaseDate: event.currentTarget.checked })}
+          />
+          {value.lookupReleaseDate ? (
+            <CatalogOrderField
+              value={archiveCatalogs(value, catalogs.data)}
+              onChange={(selected) => onChange({ ...value, catalogs: selected })}
+              description={t('archiveAlbums.catalogOrder')}
+              remember={rememberSources === undefined ? undefined : { ...rememberSources, label: t('archiveAlbums.rememberSources') }}
+            />
+          ) : null}
+          {hasOptionalDate(value) ? (
+            <Text size="xs" c="dimmed">{t(value.lookupReleaseDate ? 'archiveAlbums.dateHint' : 'archiveAlbums.offlineDateHint')}</Text>
+          ) : null}
+        </Stack>
+      ) : null}
 
       <p className={classes.example}>
         {templateError === null

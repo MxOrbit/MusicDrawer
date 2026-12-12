@@ -64,6 +64,9 @@ pub struct AlbumTags {
     pub(crate) album_artists: Vec<String>,
     pub(crate) track_artists: Vec<String>,
     pub(crate) dates: Vec<String>,
+    /// Explicit release dates from a tag that has been checked.
+    #[serde(default)]
+    pub(crate) release_dates: Option<Vec<String>>,
     pub(crate) discs: Vec<Option<u32>>,
     pub(crate) tracks: Vec<Option<u32>>,
     pub(crate) compilation: bool,
@@ -347,6 +350,7 @@ pub fn group_album_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::media::MediaCache;
     use serde_json::{from_value, json};
 
     const MBID: &str = "ce8bc458-d683-4ae3-a1f1-e0a17b0f07d8";
@@ -364,6 +368,24 @@ mod tests {
             panic!("expected target for {tags:?}");
         };
         primary
+    }
+
+    #[test]
+    fn legacy_cache_requires_a_release_date_check_only_when_it_has_dates() {
+        let changed = (1, 0);
+        let matches = |tags| {
+            MediaCache::new(tags, changed, vec![], "wav", None).matches(changed, "wav", None)
+        };
+        let mut legacy = json!(AlbumTags {
+            dates: vec!["2001".into()],
+            ..Default::default()
+        });
+        legacy.as_object_mut().unwrap().remove("release_dates");
+        let mut tags: AlbumTags = from_value(legacy).unwrap();
+        assert!(!matches(tags.clone()));
+        tags.release_dates = Some(vec![]);
+        assert!(matches(tags));
+        assert!(matches(AlbumTags::default()));
     }
 
     #[test]

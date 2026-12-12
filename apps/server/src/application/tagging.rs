@@ -9,7 +9,7 @@ use crate::{
     domain::{
         diagnostics::{FileErrorStage, JobFileDetails, LookupError, LookupOutcome, SourceLookup},
         inventory::{InventoryObservation, ObservationChange, Publish},
-        jobs::{ItemStatus, Job, JobItem},
+        jobs::{ItemStatus, Job, JobItem, JobKind},
         refinement::{Catalog, CatalogAccessError},
         tagging::{
             AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagField, TagValues,
@@ -173,7 +173,20 @@ impl Application {
                 }
                 Ok((tagging::Step::Done(mut item), replacement, _)) => {
                     item.path = path;
-                    if let Some((replacement, observed, media)) = replacement {
+                    if let Some((replacement, observed, mut media)) = replacement {
+                        // Automatic tagging writes the matched edition date to the format's
+                        // common date tag. Only the verified output of that write has this
+                        // provenance. A fresh read of an external file cannot assume it.
+                        if job.kind == JobKind::Tag
+                            && item.updated_fields.contains(&TagField::Date)
+                            && let Some(cache) = &mut media.cache
+                            && cache.albums.albums.len() == 1
+                            && let Some(dates) = &mut cache.albums.release_dates
+                            && dates.is_empty()
+                            && let Some(date) = &media.date
+                        {
+                            dates.push(date.clone());
+                        }
                         let observation = InventoryObservation {
                             path: physical_path.clone(),
                             expected: expected.clone(),
@@ -662,7 +675,7 @@ fn log_tag_file_errors(job: &Job, path: &str, item: &JobItem) {
     }
 }
 
-fn lookup_failure(
+pub(super) fn lookup_failure(
     job: &Job,
     path: &str,
     catalog: Catalog,
@@ -673,6 +686,6 @@ fn lookup_failure(
         .downcast_ref::<CatalogAccessError>()
         .map_or("provider_failed", |error| error.code());
     let message = error_message(error);
-    tracing::warn!(job=%job.id, %path, ?catalog, ?field, %reason, error=%message, "tag lookup failed");
+    tracing::warn!(job=%job.id, %path, ?catalog, ?field, %reason, error=%message, "metadata lookup failed");
     (LookupError { field, message }, reason)
 }

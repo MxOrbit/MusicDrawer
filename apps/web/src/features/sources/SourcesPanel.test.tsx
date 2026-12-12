@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/errors';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
+import { appI18n } from '../../i18n';
 import { createFakeApi, makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
@@ -266,6 +267,33 @@ describe('folder automation', () => {
       },
       { method: 'backfill', id: 'source-1' },
     ]);
+  });
+
+  it('saves a dated album rule with its own source order, then reopens it with the order and the lookup choice', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources({
+      refinement: { catalogs: ['musicbrainz', 'discogs'] },
+      taggingPreference: ['discogs'],
+    });
+    const dialog = await clickAdd(user);
+    await chooseFolder(user, 'Inbox');
+    const albums = await openRule(user, dialog, 'Archive albums');
+    await user.click(albums.getByRole('radio', { name: 'Album (Release date)' }));
+    expect(albums.getByRole('checkbox', { name: 'Look up album release dates online' })).toBeChecked();
+    expect(albums.queryByRole('checkbox', { name: appI18n.t('archiveAlbums.rememberSources') })).not.toBeInTheDocument();
+    await user.click(await albums.findByRole('button', { name: 'Move Discogs earlier' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(sourceRequests).toHaveLength(1));
+    expect(sourceRequests[0]).toMatchObject({
+      method: 'create',
+      config: { actions: [{ action: { archive_albums: { lookup_release_date: true, catalogs: ['discogs', 'musicbrainz'] } } }] },
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    const again = await openRule(user, reopened, 'Archive albums');
+    expect(again.getByRole('checkbox', { name: 'Look up album release dates online' })).toBeChecked();
+    expect(await again.findByRole('button', { name: 'Move MusicBrainz earlier' })).toBeInTheDocument();
   });
 
   it('reports a failed backfill separately and retries it without saving the folder again', async () => {

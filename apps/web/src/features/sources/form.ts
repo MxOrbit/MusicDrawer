@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_ARCHIVE_ALBUMS_FORM,
   isArchiveAlbumsFormValid,
+  needsCatalogs,
   toArchiveAlbumsForm,
   toArchiveAlbumsOptions,
   type ArchiveAlbumsForm,
@@ -152,6 +153,11 @@ export function hasRule(form: SourceForm, kind: SourceActionKind): boolean {
     || (kind === 'tag' && (rule.scope !== 'incremental' || form.includeExisting));
 }
 
+/** Whether saving must wait until the sources that are set up are known, because a rule chooses among them. */
+export function needsSourceList(form: SourceForm): boolean {
+  return hasRule(form, 'tag') || (hasRule(form, 'archive_albums') && needsCatalogs(form.archiveAlbums));
+}
+
 function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
   switch (kind) {
     case 'scan':
@@ -160,7 +166,7 @@ function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: Tagging
     case 'tag': return isTaggingValid(tagging, available);
     case 'rename': return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
     case 'archive_tracks': return isArchiveFormValid(form.archive);
-    case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums);
+    case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums, available);
   }
 }
 
@@ -176,7 +182,7 @@ export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, a
   };
 }
 
-function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions): SourceAction {
+function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): SourceAction {
   switch (kind) {
     case 'scan': return { kind };
     case 'tag': return { kind, tagging };
@@ -184,11 +190,11 @@ function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOpti
     case 'find_duplicates': return { kind, duplicates: form.duplicates };
     case 'archive_tracks': return { kind, archive: toArchiveOptions(form.archive) };
     case 'group_albums': return { kind, group_albums: toGroupAlbumsOptions(form.groupAlbums) };
-    case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums) };
+    case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums, available) };
   }
 }
 
-export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defaultTaggingOptions()): SourceConfig {
+export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defaultTaggingOptions(), available?: readonly Catalog[]): SourceConfig {
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
   const quietSeconds = isQuietValid(form.watchQuietSeconds) ? form.watchQuietSeconds : DEFAULT_WATCH_QUIET_SECONDS;
   if (form.watch && !isQuietValid(form.watchQuietSeconds)) throw new Error('Invalid watch quiet period');
@@ -202,7 +208,7 @@ export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defau
     actions: SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind) => {
       const rule = form.rules[kind];
       return {
-        action: toAction(form, kind, tagging),
+        action: toAction(form, kind, tagging, available),
         enabled: rule.enabled,
         schedules: rule.schedules.map(({ time, timezone }) => ({ time, timezone })),
         on_discovery: supportsDiscovery(kind) && rule.onDiscovery,

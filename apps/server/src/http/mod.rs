@@ -62,7 +62,8 @@ struct CreateJob {
     options: RenameOptions,
     #[serde(default)]
     tagging: Option<TaggingOptions>,
-    /// For `tag` jobs. True remembers the chosen source order, false clears it and omission keeps it.
+    /// For `tag` jobs and `archive_albums` jobs with release date lookup enabled.
+    /// True remembers the chosen source order, false clears it and omission keeps it.
     /// The change takes effect when the job is accepted.
     remember_sources: Option<bool>,
     remember_directory_template: Option<bool>,
@@ -162,7 +163,7 @@ async fn directories(
     }))
 }
 
-/// Read the source order remembered for manual tagging.
+/// Read the source order remembered for manual tagging and album release date lookup.
 #[utoipa::path(get, path="/api/tagging/preferences", responses(
     (status=200, body=TaggingPreferences), (status=500, body=ErrorBody)))]
 async fn tagging_preferences(
@@ -197,9 +198,17 @@ async fn create_job(
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    let can_remember_sources = match input.kind {
+        JobKind::Tag => true,
+        JobKind::ArchiveAlbums => input
+            .archive_albums
+            .as_ref()
+            .is_some_and(ArchiveAlbumsOptions::lookup_enabled),
+        _ => false,
+    };
     if input.kind == JobKind::Refine
-        || input.kind != JobKind::Tag
-            && (input.tagging.is_some() || input.remember_sources.is_some())
+        || input.kind != JobKind::Tag && input.tagging.is_some()
+        || input.remember_sources.is_some() && !can_remember_sources
         || !matches!(input.kind, JobKind::ArchiveTracks | JobKind::ArchiveAlbums)
             && input.remember_directory_template.is_some()
         || input.kind != JobKind::ArchiveTracks && input.remember_filename_template.is_some()
@@ -292,18 +301,19 @@ async fn create_job(
 
 fn validate_catalog(app: &Application, options: &TaggingOptions) -> Result<(), ApiError> {
     let available = app.catalogs();
-    if options
-        .catalogs
-        .iter()
-        .any(|catalog| !available.contains(catalog))
-    {
+    require_available_catalogs(&options.catalogs, &available)?;
+    if !options.valid_for(&available) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_tagging_options"));
+    }
+    Ok(())
+}
+
+fn require_available_catalogs(catalogs: &[Catalog], available: &[Catalog]) -> Result<(), ApiError> {
+    if catalogs.iter().any(|catalog| !available.contains(catalog)) {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "catalog_unavailable",
         ));
-    }
-    if !options.valid_for(&available) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_tagging_options"));
     }
     Ok(())
 }
@@ -342,6 +352,18 @@ async fn validate_archive_albums(
 ) -> Result<(), ApiError> {
     if !valid_archive_albums_options(options) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
+    }
+    if options.lookup_enabled() {
+        require_available_catalogs(&options.catalogs, &app.catalogs())?;
+        if options.catalogs.is_empty()
+            || options
+                .catalogs
+                .iter()
+                .enumerate()
+                .any(|(index, catalog)| options.catalogs[..index].contains(catalog))
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_tagging_options"));
+        }
     }
     require_directory(app, &options.destination).await
 }

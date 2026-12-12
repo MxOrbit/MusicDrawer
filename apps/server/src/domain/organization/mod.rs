@@ -12,9 +12,10 @@ pub use albums::{
     group_album_targets, valid_group_albums_options,
 };
 pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
+pub(crate) use archive_albums::{ArchiveAlbum, archive_album, archive_albums_target};
 pub use archive_albums::{
     ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
-    album_root_for, archive_albums_target, archive_release_track, valid_archive_albums_options,
+    album_root_for, archive_release_track, valid_archive_albums_options,
 };
 
 pub(crate) const MAX_COMPONENT_BYTES: usize = 255;

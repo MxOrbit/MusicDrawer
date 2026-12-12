@@ -114,7 +114,7 @@
     "album_archive_unsupported": "Il file system non consente di spostare le cartelle degli album in sicurezza",
     "album_archive_pending": "Impossibile verificare l’archiviazione. Verrà ritentata dopo un riavvio",
     "album_archive_failed": "Archiviazione dell’album non riuscita",
-    "album_date_conflict": "I brani hanno date di uscita diverse, l’intero album è stato saltato",
+    "album_date_conflict": "Le date di uscita dell’album non coincidono, l’intero album è stato saltato",
     "refinement_changed": "Il file è cambiato dopo l’apertura nell’editor",
     "duplicate_deleted": "Eliminato come duplicato",
     "fingerprint_unavailable": "Le impronte audio non sono disponibili su questo server",
@@ -472,16 +472,23 @@
     "layouts": {
       "artist_album": "Artista dell’album / Album",
       "artist_album_date": "Artista dell’album / Album (Data)",
+      "album_date_artist": "Album (Data di uscita) - Artista dell’album",
       "album": "Solo album (data di uscita)",
       "custom": "Personalizzato"
     },
     "layoutDescriptions": {
       "artist_album": "Una cartella per artista dell’album, con una sottocartella per ogni album.",
       "artist_album_date": "Una cartella per artista dell’album. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
+      "album_date_artist": "Le cartelle degli album vanno direttamente nella destinazione. Se mancano la data o l’artista dell’album, vengono omesse le parentesi o il separatore corrispondenti.",
       "album": "Le cartelle degli album vanno direttamente nella destinazione. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
       "custom": "Componi il percorso delle cartelle con i tag dell’album {album_artist}, {album} e {date}."
     },
-    "dateHint": "Si usa la data di uscita condivisa dai brani che ce l’hanno. Se nessun brano ha una data, viene omessa dal nome della cartella. Date in conflitto fanno saltare l’intero album.",
+    "lookupReleaseDate": "Cerca online la data di uscita dell’album",
+    "lookupReleaseDateHint": "Solo se manca la data di uscita dell’album. Serve solo a nominare le cartelle.",
+    "catalogOrder": "Le fonti vengono interrogate in ordine finché una conferma l’edizione. La ricerca si ferma appena trova una data.",
+    "rememberSources": "Ricorda fonti e ordine per archiviazione e tagging",
+    "dateHint": "Se non si trova una data, data e parentesi vengono omesse. Se le date di uscita dell’album nei file sono in conflitto, l’intero album viene saltato.",
+    "offlineDateHint": "Si usa solo la data di uscita dell’album presente nei file. Se manca, data e parentesi vengono omesse. Se le date non coincidono, l’intero album viene saltato.",
     "folderTemplate": "Modello per le cartelle degli album",
     "rememberFolderTemplate": "Ricorda il modello per le cartelle degli album",
     "example": "Ad esempio, la cartella dell’album viene spostata in {{path}}. I nomi di file, sottocartelle dei dischi, testi, copertine e libretti restano invariati.",

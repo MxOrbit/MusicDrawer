@@ -33,6 +33,7 @@ fn from_tag(tag: &Tag) -> AlbumTags {
         album_artists: values(ItemKey::AlbumArtist),
         track_artists: values(ItemKey::TrackArtist),
         dates,
+        release_dates: Some(values(ItemKey::ReleaseDate)),
         discs: positions(ItemKey::DiscNumber),
         tracks: positions(ItemKey::TrackNumber),
         compilation: tag.get_strings(ItemKey::FlagCompilation).any(compilation),
@@ -90,6 +91,7 @@ pub(super) fn mp4_tags(ilst: &Ilst) -> AlbumTags {
         album_artists: values(ItemKey::AlbumArtist),
         track_artists: values(ItemKey::TrackArtist),
         dates,
+        release_dates: Some(values(ItemKey::ReleaseDate)),
         discs: positions(*b"disk"),
         tracks: positions(*b"trkn"),
         compilation: ilst
@@ -109,8 +111,9 @@ mod tests {
     use crate::infrastructure::audio::{read_albums, read_with_identity, tests::write_wav};
     use crate::infrastructure::filesystem::identity;
     use anyhow::{Result, ensure};
+    use lofty::TextEncoding;
     use lofty::config::WriteOptions;
-    use lofty::id3::v2::Id3v2Tag;
+    use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, TimestampFrame};
     use lofty::tag::{Accessor, TagExt};
     use std::process::Command;
 
@@ -193,6 +196,43 @@ mod tests {
     }
 
     #[test]
+    fn wav_reads_only_tdrl_as_an_explicit_release_date() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "fixture.wav";
+        let file = root.join(path);
+        write_wav(&file)?;
+
+        let (_, _, tags) = read_albums(&root, path)?;
+        assert_eq!(tags.release_dates, None);
+
+        let timestamp = |id: &'static str, value: &str| -> Result<Frame<'static>> {
+            Ok(Frame::Timestamp(TimestampFrame::new(
+                FrameId::Valid(id.into()),
+                TextEncoding::UTF8,
+                value.parse()?,
+            )))
+        };
+        let mut id3 = Id3v2Tag::new();
+        id3.set_album("The Album".into());
+        id3.insert(timestamp("TDRC", "2001-02-03")?);
+        id3.insert(timestamp("TDOR", "1999-04-05")?);
+        id3.save_to_path(&file, WriteOptions::default())?;
+
+        let (_, _, tags) = read_albums(&root, path)?;
+        assert_eq!(tags.dates, ["2001-02-03"]);
+        assert_eq!(tags.release_dates, Some(vec![]));
+
+        id3.insert(timestamp("TDRL", "2003-06-07")?);
+        id3.save_to_path(&file, WriteOptions::default())?;
+
+        let (_, _, tags) = read_albums(&root, path)?;
+        assert_eq!(tags.dates, ["2003-06-07"]);
+        assert_eq!(tags.release_dates.unwrap(), ["2003-06-07"]);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires ffmpeg with FLAC and AAC encoders"]
     fn reads_repeated_vorbis_comments_and_native_mp4_data_atoms() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -220,6 +260,8 @@ mod tests {
                 for id in [FIRST, SECOND] {
                     comments.push("MUSICBRAINZ_ALBUMID".into(), id.into());
                 }
+                comments.push("DATE".into(), "2001-02-03".into());
+                comments.push("RELEASEDATE".into(), "2003-06-07".into());
                 comments.save_to_path(&file, WriteOptions::default())?;
             } else {
                 let mut ilst = Ilst::new();
@@ -235,6 +277,15 @@ mod tests {
                         ));
                     }
                 }
+                for (key, date) in [
+                    (ItemKey::RecordingDate, "2001-02-03"),
+                    (ItemKey::ReleaseDate, "2003-06-07"),
+                ] {
+                    ilst.insert(lofty::mp4::Atom::new(
+                        AtomIdent::try_from(&key)?.into_owned(),
+                        AtomData::UTF8(date.into()),
+                    ));
+                }
                 ilst.save_to_path(&file, WriteOptions::default())?;
             }
 
@@ -243,6 +294,11 @@ mod tests {
             assert_eq!(media.album.as_deref(), Some("Original/Release"), "{path}");
             assert_eq!(tags.albums, ["Original/Release", "Collection"], "{path}");
             assert_eq!(tags.release_ids, [FIRST, SECOND], "{path}");
+            assert_eq!(
+                tags.release_dates.as_deref().unwrap(),
+                ["2003-06-07"],
+                "{path}"
+            );
             let (cached, identity) = read_with_identity(&root, path)?;
             assert_eq!(identity, observed);
             assert_eq!(cached, media);
@@ -252,7 +308,10 @@ mod tests {
             else {
                 panic!("expected targets for {tags:?}");
             };
-            assert_eq!(primary.path, format!("Library/Original_Release/{path}"));
+            assert_eq!(
+                primary.path,
+                format!("Library/Original_Release (2003-06-07)/{path}")
+            );
             assert_eq!(others[0].path, format!("Library/Collection/{path}"));
         }
         Ok(())

@@ -6,6 +6,8 @@ use crate::domain::tagging::Artwork;
 
 use super::{Providers, http::Service};
 
+mod album_date;
+
 pub(super) const SEARCH_LIMIT: usize = 25;
 pub(super) const MAX_RELEASE_TRACKS: usize = 2_000;
 const MAX_QUERY_CHARS: usize = 512;

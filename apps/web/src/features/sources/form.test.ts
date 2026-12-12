@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { SourceAction } from '../../api/types';
+import type { Catalog } from '../../api/refinement';
+import type { ArchiveAlbumsOptions, SourceAction } from '../../api/types';
 import { makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
 import {
   createSourceForm,
   getSourceFormErrors,
+  needsSourceList,
   sourceToForm,
   toSourceConfig,
 } from './form';
@@ -71,6 +73,30 @@ describe('source form', () => {
     const config = toSourceConfig(form);
     expect(config).toEqual(source.config);
     expect(form.includeExisting).toBe(false);
+  });
+
+  it('keeps the lookup choice and source order of a dated album rule through saving and reopening, and checks them', () => {
+    const available: Catalog[] = ['musicbrainz', 'discogs'];
+    for (const archive_albums of [
+      { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, catalogs: ['discogs', 'musicbrainz'] },
+      { destination: 'Shelf', directory_template: '{album} ({date}) - {album_artist}', lookup_release_date: false },
+    ] satisfies ArchiveAlbumsOptions[]) {
+      const rule = { action: { kind: 'archive_albums' as const, archive_albums }, enabled: true, schedules: [], on_discovery: false, scope: 'incremental' as const };
+      const source = makeSource({ directory: 'Inbox', actions: [rule] });
+      expect(toSourceConfig(sourceToForm(source), tagging, available)).toEqual(source.config);
+    }
+
+    const form = createSourceForm();
+    form.rules.archive_albums = { ...form.rules.archive_albums, editedOptions: true };
+    form.archiveAlbums = { ...form.archiveAlbums, preset: 'album' };
+    expect(toSourceConfig({ ...form, directory: 'Inbox' }, tagging, available).actions?.[0]?.action).toMatchObject({
+      archive_albums: { lookup_release_date: true, catalogs: ['musicbrainz', 'discogs'] },
+    });
+    expect(needsSourceList(form)).toBe(true);
+    const errors = (archiveAlbums: Partial<typeof form.archiveAlbums>) =>
+      getSourceFormErrors({ ...form, archiveAlbums: { ...form.archiveAlbums, ...archiveAlbums } }, tagging, ['musicbrainz']).actions;
+    expect([errors({}), errors({ catalogs: [] }), errors({ catalogs: ['kugou'] }), errors({ lookupReleaseDate: false, catalogs: [] })])
+      .toEqual([[], ['archive_albums'], ['archive_albums'], []]);
   });
 
   it('persists a rule and its independent defaults for a one-time tagging request without enabling automation', () => {

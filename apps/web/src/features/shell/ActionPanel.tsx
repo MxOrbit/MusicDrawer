@@ -68,7 +68,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     if (action === 'rename' && !templatesValid) return;
     if (action === 'tag' && !tagging.isValid) return;
     if (action === 'archive_tracks' && (archive.awaitingPreferences || !isArchiveFormValid(archive.form))) return;
-    if (action === 'archive_albums' && (archiveAlbums.awaitingPreferences || !isArchiveAlbumsFormValid(archiveAlbums.form))) return;
+    if (action === 'archive_albums' && (archiveAlbums.awaitingPreferences || !isArchiveAlbumsFormValid(archiveAlbums.form, archiveAlbums.available))) return;
     createJob.mutate({
       kind: action,
       directory,
@@ -81,7 +81,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
         action === 'archive_tracks' ? toArchiveOptions(archive.form) : undefined,
       ...(action === 'archive_tracks' ? archive.rememberRequest : {}),
       archive_albums:
-        action === 'archive_albums' ? toArchiveAlbumsOptions(archiveAlbums.form) : undefined,
+        action === 'archive_albums' ? toArchiveAlbumsOptions(archiveAlbums.form, archiveAlbums.available) : undefined,
       ...(action === 'archive_albums' ? archiveAlbums.rememberRequest : {}),
       group_albums:
         action === 'group_albums' ? toGroupAlbumsOptions(groupAlbumsForm) : undefined,
@@ -145,7 +145,13 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
             <ArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember} />
           ) : null}
           {action === 'archive_albums' ? (
-            <ArchiveAlbumsFields value={archiveAlbums.form} onChange={archiveAlbums.setForm} showErrors={attempted} remember={archiveAlbums.remember} />
+            <ArchiveAlbumsFields
+              value={archiveAlbums.form}
+              onChange={archiveAlbums.setForm}
+              showErrors={attempted}
+              remember={archiveAlbums.remember}
+              rememberSources={archiveAlbums.sources}
+            />
           ) : null}
           {action === 'group_albums' ? <GroupAlbumsFields value={groupAlbumsForm} onChange={setGroupAlbumsForm} /> : null}
 

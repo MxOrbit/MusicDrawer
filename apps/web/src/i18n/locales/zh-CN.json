@@ -114,7 +114,7 @@
     "album_archive_unsupported": "文件系统不支持安全移动专辑文件夹",
     "album_archive_pending": "无法验证归档结果，将在重启后重试",
     "album_archive_failed": "专辑归档失败",
-    "album_date_conflict": "曲目发行日期不一致，已跳过整张专辑",
+    "album_date_conflict": "专辑发行日期不一致，已跳过整张专辑",
     "refinement_changed": "文件在编辑器中打开后发生了变化",
     "duplicate_deleted": "已作为重复文件删除",
     "fingerprint_unavailable": "此服务器不支持音频指纹",
@@ -463,16 +463,23 @@
     "layouts": {
       "artist_album": "专辑艺人 / 专辑",
       "artist_album_date": "专辑艺人 / 专辑（发行日期）",
+      "album_date_artist": "专辑（发行日期） - 专辑艺术家",
       "album": "仅专辑（发行日期）",
       "custom": "自定义"
     },
     "layoutDescriptions": {
       "artist_album": "每位专辑艺人各有一个文件夹，其下每张专辑各有一个文件夹。",
       "artist_album_date": "按专辑艺人分目录，有发行日期时在专辑名后附上日期。",
+      "album_date_artist": "专辑直接放入目标文件夹。缺少日期或专辑艺术家时，省略对应的括号或分隔符。",
       "album": "专辑直接放入目标文件夹，有发行日期时在专辑名后附上日期。",
       "custom": "根据专辑标签 {album_artist}、{album} 和 {date} 生成文件夹路径。"
     },
-    "dateHint": "只要已填写的发行日期一致，就用这个日期。全部缺失时省略日期和括号。日期不一致时跳过整张专辑。",
+    "lookupReleaseDate": "在线查询专辑发行日期",
+    "lookupReleaseDateHint": "缺少专辑发行日期时才查询。仅用于目录命名。",
+    "catalogOrder": "按顺序查找能确认发行版本的来源，找到日期后停止。",
+    "rememberSources": "记住来源和顺序（与补标签共用）",
+    "dateHint": "查不到日期时省略日期和括号。文件中的专辑发行日期相互冲突时，跳过整张专辑。",
+    "offlineDateHint": "仅使用文件中的专辑发行日期。没有日期时省略日期和括号，日期不一致时跳过整张专辑。",
     "folderTemplate": "专辑文件夹模板",
     "rememberFolderTemplate": "记住专辑文件夹模板",
     "example": "示例：专辑文件夹将移至 {{path}}。其中的文件、分碟文件夹、歌词、封面和专辑手册均保留原名。",
