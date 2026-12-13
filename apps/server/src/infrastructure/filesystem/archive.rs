@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path,
     directory_path, item, lock_move_path, open_directory, open_parent, plan_move, relative_path,
-    reopen_observed, split_path, stat, sync_move_directory, validate_move,
+    reopen, reopen_observed, split_path, stat, sync_move_directory, validate_move,
 };
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
@@ -54,6 +54,35 @@ impl Intent {
 
     pub(crate) fn activity(&self, root: &Path) -> Result<(activity::WriteEvidence, bool)> {
         self.movement.activity_at(root, &self.parent)
+    }
+
+    /// Verify that the entire pair remains unpublished, even when a foreign
+    /// entry has arrived at its planned destination.
+    pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
+        let plan = &self.movement;
+        let (parent, _) = split_path(&plan.path).context("invalid archive source")?;
+        let Some(source) = reopen(root, parent, &plan.ancestors)? else {
+            return Ok(false);
+        };
+        let target = match open_directory(root, &self.parent) {
+            Ok(dir) => Some(dir),
+            Err(error) if denied_path(&error) => None,
+            Err(error) => return Err(error),
+        };
+        for entry in std::iter::once(&plan.audio).chain(&plan.lyrics) {
+            if !entry.identity.matches(&source, &entry.source)? {
+                return Ok(false);
+            }
+            if let Some(target) = &target
+                && stat(target, &entry.destination)?
+                    .as_ref()
+                    .and_then(FileIdentity::of)
+                    .is_some_and(|identity| entry.identity.same_file(&identity))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -412,3 +441,41 @@ pub(crate) fn apply_observed(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn replan_proves_a_foreign_target_without_discarding_a_published_sidecar() -> Result<()> {
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("source"))?;
+    fs::create_dir(root.join("destination"))?;
+    fs::write(root.join("source/audio.wav"), b"audio")?;
+    fs::write(root.join("source/audio.lrc"), b"lyrics")?;
+    let expected = super::identity(&root, "source/audio.wav")?;
+    let Decision::Move(intent) = prepare_target(
+        &root,
+        "source/audio.wav",
+        &Media::default(),
+        "destination",
+        "destination/album/audio.wav",
+        &expected,
+    )?
+    else {
+        anyhow::bail!("expected unpublished audio and LRC");
+    };
+    fs::create_dir(root.join("destination/album"))?;
+    fs::write(root.join("destination/album/audio.wav"), b"foreign audio")?;
+    assert!(intent.still_at_source(&root)?);
+    assert!(intent.activity(&root).is_err());
+    let source_lyric = root.join("source/audio.lrc");
+    let target_lyric = root.join("destination/album/audio.lrc");
+    fs::hard_link(&source_lyric, &target_lyric)?;
+    assert!(!intent.still_at_source(&root)?);
+    fs::remove_file(&source_lyric)?;
+    fs::write(&source_lyric, b"new lyrics")?;
+    assert!(!intent.still_at_source(&root)?);
+    assert_eq!(fs::read(target_lyric)?, b"lyrics");
+    Ok(())
+}

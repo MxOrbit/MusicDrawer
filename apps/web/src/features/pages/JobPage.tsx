@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, SegmentedControl, Text } from '@mantine/core';
-import { IconArrowLeft, IconInfoCircle, IconTag } from '@tabler/icons-react';
+import { IconArrowLeft, IconFolderPlus, IconInfoCircle, IconTag } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
@@ -84,6 +84,8 @@ function JobResults({ job }: { job: Job }) {
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
   const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
+  const mixedTracks = reasonCounts?.album_mixed_releases ?? 0;
+  const mixedDirectories = reasonCounts?.album_mixed_directories ?? 0;
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
 
   // New results arrive with the job's revision, even when no count changes.
@@ -129,6 +131,28 @@ function JobResults({ job }: { job: Job }) {
       <JobStateLine job={job} />
       <JobFailureAlert job={job} />
       <JobQueueDetails jobId={job.id} />
+
+      {job.kind === 'archive_albums' && !active && mixedTracks > 0 && mixedDirectories > 0 ? (
+        <section className={classes.mixedAlbums} aria-label={t('albumPlanning.mixedTitle')}>
+          <div>
+            <Text component="h3" size="sm" fw={600}>{t('albumPlanning.mixedTitle')}</Text>
+            <Text size="sm" c="dimmed">
+              {t('albumPlanning.mixedDirectories', { value: format.number(mixedDirectories) })}
+              {' · '}
+              {t('albumPlanning.mixedTracks', { value: format.number(mixedTracks) })}
+            </Text>
+          </div>
+          <Button
+            variant="light"
+            size="compact-sm"
+            leftSection={<IconFolderPlus size={14} aria-hidden />}
+            classNames={{ root: classes.mixedAction, label: classes.mixedActionLabel }}
+            onClick={() => open({ mode: 'action', kind: 'group_albums', target: { kind: 'mixed_albums', jobId: job.id } })}
+          >
+            {t('albumPlanning.groupMixedTracks')}
+          </Button>
+        </section>
+      ) : null}
 
       {busyTimeouts > 0 && state.reason !== 'file_busy_timeout' ? (
         <div className={classes.notice}>

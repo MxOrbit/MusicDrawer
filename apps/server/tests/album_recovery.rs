@@ -13,6 +13,7 @@ use axum::{
 };
 use lofty::{
     config::WriteOptions,
+    id3::v2::Id3v2Tag,
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
@@ -22,6 +23,7 @@ use musicdrawer::{
         diagnostics::FileErrorStage,
         inventory::FileFilter,
         jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, TagSelection},
+        refinement::RevisionChanged,
         tagging::TagValues,
     },
     http::router,
@@ -218,6 +220,396 @@ async fn completed(store: &Store, id: &str) -> Result<(Job, JobItem)> {
 }
 
 #[test]
+fn restart_confirms_the_published_group_folder_after_registry_write_fails() -> Result<()> {
+    const SOURCE: &str = "Inbox/track.wav";
+    const FOLDER: &str = "Albums/Album - Artist";
+    let library = Library::new()?;
+    let source = library.root.join(SOURCE);
+    let target = library.root.join(FOLDER).join("01 - Song.wav");
+    let original = fs::read(&source)?;
+    let inode = fs::metadata(&source)?.ino();
+    let (id, scope) = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library
+            .sql(
+                "CREATE TRIGGER interrupt_album_registration BEFORE INSERT ON album_directories
+             BEGIN SELECT RAISE(ABORT, 'interrupt verified album registration'); END",
+            )
+            .await?;
+        let id = submit(&library.start(&store)?, group_request(SOURCE)).await?;
+        wait_for(
+            "published audio with deferred registry acknowledgement",
+            async || {
+                Ok((target.is_file() && store.deferred_file(&id, SOURCE).await?).then_some(()))
+            },
+        )
+        .await?;
+        assert_eq!(fs::metadata(&target)?.ino(), inode);
+        assert_eq!(fs::read(&target)?, original);
+        assert_eq!(fs::read(target.with_extension("lrc"))?, LYRICS);
+        assert!(!source.exists());
+        assert!(store.items(&id, 0, 10, None).await?.is_empty());
+        let Some((_, payload)) = store.next_intent(&id, None).await? else {
+            anyhow::bail!("published group lost its intent");
+        };
+        let checkpoint: Value = serde_json::from_str(&payload)?;
+        assert!(checkpoint.to_string().contains(FOLDER));
+        let scope = store.root_key(&id).await?.context("job root scope")?;
+        let mut connection = SqliteConnection::connect(&library.url).await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM album_directories WHERE root_key = $1")
+                .bind(&scope)
+                .fetch_one(&mut connection)
+                .await?;
+        assert_eq!(count, 0);
+        Ok((id, scope))
+    })?;
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library
+            .sql("DROP TRIGGER interrupt_album_registration")
+            .await?;
+        let _app = library.start(&store)?;
+        let (job, item) = completed(&store, &id).await?;
+        assert_eq!((job.updated, job.failed), (1, 0));
+        assert_eq!(fs::metadata(&target)?.ino(), inode);
+        assert_eq!(fs::read(&target)?, original);
+        assert_eq!(fs::read(target.with_extension("lrc"))?, LYRICS);
+        assert_eq!(item.links.len(), 1);
+        let mut connection = SqliteConnection::connect(&library.url).await?;
+        let directories: Vec<String> =
+            sqlx::query_scalar("SELECT directory FROM album_directories WHERE root_key = $1")
+                .bind(&scope)
+                .fetch_all(&mut connection)
+                .await?;
+        assert_eq!(directories, [FOLDER]);
+        Ok(())
+    })
+}
+
+#[test]
+fn restart_rechecks_unstarted_secondaries_and_replays_a_published_copy() -> Result<()> {
+    const SOURCE: &str = "Inbox/track.wav";
+    const PRIMARY: &str = "Albums/Album/01 - Song.wav";
+    const SECONDARY: &str = "Albums/Collection/Song.wav";
+    for (mode, published, reason, stage) in [
+        ("link", false, "album_link_conflict", FileErrorStage::Link),
+        ("copy", false, "album_copy_conflict", FileErrorStage::Copy),
+        ("copy", true, "", FileErrorStage::Copy),
+    ] {
+        let library = Library::new()?;
+        let mut tags = Id3v2Tag::new();
+        tags.set_title("Song".into());
+        tags.set_album("Album\0Collection".into());
+        tags.set_track(1);
+        tags.insert_user_text(
+            "MusicBrainz Album Id".into(),
+            [
+                "00000000-0000-4000-8000-000000000001",
+                "00000000-0000-4000-8000-000000000002",
+            ]
+            .join("\0"),
+        );
+        tags.save_to_path(library.root.join(SOURCE), WriteOptions::default())?;
+        let original = fs::read(library.root.join(SOURCE))?;
+        let primary = library.root.join(PRIMARY);
+        let secondary = library.root.join(SECONDARY);
+        let inode = fs::metadata(library.root.join(SOURCE))?.ino();
+        let (id, copy_inode) = library.run(async {
+            let store = Store::connect(&library.url).await?;
+            library
+                .sql(if published {
+                    "CREATE TRIGGER reject_primary_album_ack BEFORE INSERT ON album_directories
+                     WHEN NEW.release_key = 'mb:00000000-0000-4000-8000-000000000002'
+                     BEGIN SELECT RAISE(ABORT, 'interrupt after the copy'); END"
+                } else {
+                    "CREATE TRIGGER reject_primary_album_ack BEFORE INSERT ON album_directories
+                     BEGIN SELECT RAISE(ABORT, 'interrupt before the secondary'); END"
+                })
+                .await?;
+            let id = submit(
+                &library.start(&store)?,
+                json!({"kind":"group_albums","directory":"Inbox",
+                    "group_albums":{"destination":"Albums","release_mode":mode}}),
+            )
+            .await?;
+            wait_for(
+                "moved primary and unacknowledged album registration",
+                async || {
+                    Ok(
+                        (primary.is_file() && store.deferred_file(&id, SOURCE).await?)
+                            .then_some(()),
+                    )
+                },
+            )
+            .await?;
+            assert_eq!(secondary.exists(), published);
+            let copy_inode = published
+                .then(|| fs::metadata(&secondary).map(|meta| meta.ino()))
+                .transpose()?;
+            assert!(store.next_intent(&id, None).await?.is_some());
+            Ok((id, copy_inode))
+        })?;
+
+        let occupied = secondary.parent().context("secondary folder")?;
+        fs::create_dir_all(occupied)?;
+        let foreign = occupied.join("other track.wav");
+        fs::write(&foreign, &original)?;
+        let mut tags = Id3v2Tag::new();
+        tags.set_title("Other track".into());
+        tags.set_album("Collection".into());
+        tags.insert_user_text(
+            "MusicBrainz Album Id".into(),
+            "00000000-0000-4000-8000-000000000003".into(),
+        );
+        tags.save_to_path(&foreign, WriteOptions::default())?;
+        let foreign_bytes = fs::read(&foreign)?;
+
+        library.run(async {
+            let store = Store::connect(&library.url).await?;
+            library.sql("DROP TRIGGER reject_primary_album_ack").await?;
+            let _app = library.start(&store)?;
+            let (job, item) = completed(&store, &id).await?;
+            assert_eq!(item.actual_path, PRIMARY);
+            let scope = store.root_key(&id).await?.context("job root scope")?;
+            let rows = store
+                .job_files(&scope, &id, &FileFilter::default(), 0, 10)
+                .await?;
+            let details = store
+                .job_file_details(&scope, &id, &rows[0].id)
+                .await?
+                .context("secondary details")?;
+            assert!(item.links.is_empty());
+            if let Some(copy_inode) = copy_inode {
+                assert_eq!((job.updated, job.failed), (1, 0), "{item:?}");
+                assert!(details.file_errors.is_empty());
+                assert_eq!(details.copies, [SECONDARY]);
+                assert_eq!(fs::metadata(&secondary)?.ino(), copy_inode);
+                assert_eq!(fs::read(&secondary)?, original);
+                assert_eq!(fs::read(secondary.with_extension("lrc"))?, LYRICS);
+                assert_eq!(fs::read_dir(occupied)?.count(), 3);
+            } else {
+                assert_eq!((job.updated, job.failed), (0, 1), "{item:?}");
+                assert_eq!(item.reason.as_deref(), Some(reason));
+                assert_eq!(details.file_errors[0].stage, stage);
+                assert!(details.file_errors[0].message.contains("Album folder"));
+                assert!(details.copies.is_empty());
+                assert_eq!(fs::read_dir(occupied)?.count(), 1);
+            }
+            assert_eq!(fs::metadata(&primary)?.ino(), inode);
+            assert_eq!(fs::read(&primary)?, original);
+            assert_eq!(fs::read(primary.with_extension("lrc"))?, LYRICS);
+            assert_eq!(fs::read(&foreign)?, foreign_bytes);
+            assert_eq!(fs::read_dir(library.root.join("Albums"))?.count(), 2);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_does_not_claim_an_identical_external_file_before_copy_starts() -> Result<()> {
+    const SOURCE: &str = "Inbox/track.wav";
+    const PRIMARY: &str = "Albums/Album/01 - Song.wav";
+    const COPY: &str = "Albums/Collection/Song.wav";
+    let library = Library::new()?;
+    let mut tags = Id3v2Tag::new();
+    tags.set_title("Song".into());
+    tags.set_album("Album\0Collection".into());
+    tags.set_track(1);
+    tags.insert_user_text(
+        "MusicBrainz Album Id".into(),
+        [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+        ]
+        .join("\0"),
+    );
+    tags.save_to_path(library.root.join(SOURCE), WriteOptions::default())?;
+    let primary = library.root.join(PRIMARY);
+    let foreign = library.root.join(COPY);
+    let (id, inode) = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library
+            .sql(
+                "CREATE TRIGGER stop_before_copy BEFORE INSERT ON album_directories
+             WHEN NEW.directory = 'Albums/Album'
+             BEGIN SELECT RAISE(ABORT, 'pause primary registration before copying'); END",
+            )
+            .await?;
+        let app = library.start(&store)?;
+        let id = submit(
+            &app,
+            json!({
+                "kind":"group_albums","directory":"Inbox",
+                "group_albums":{"destination":"Albums","release_mode":"copy"}
+            }),
+        )
+        .await?;
+        wait_for("paused primary registration", async || {
+            Ok((primary.is_file() && store.deferred_file(&id, SOURCE).await?).then_some(()))
+        })
+        .await?;
+        assert!(!foreign.parent().unwrap().exists());
+        fs::create_dir(foreign.parent().unwrap())?;
+        fs::copy(&primary, &foreign)?;
+        fs::copy(primary.with_extension("lrc"), foreign.with_extension("lrc"))?;
+        let inode = fs::metadata(&foreign)?.ino();
+        post(
+            &app,
+            &format!("/api/jobs/{id}/cancel"),
+            json!({}),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+        wait_for("cancelled before starting copy", async || {
+            Ok(store
+                .snapshot(&id)
+                .await?
+                .filter(|job| job.status == JobStatus::Cancelled))
+        })
+        .await?;
+        assert!(store.next_intent(&id, None).await?.is_some());
+        Ok((id, inode))
+    })?;
+    library.run(async {
+        library.sql("DROP TRIGGER stop_before_copy").await?;
+        let store = Store::connect(&library.url).await?;
+        let _app = library.start(&store)?;
+        wait_for("primary registration repair", async || {
+            Ok(store.next_intent(&id, None).await?.is_none().then_some(()))
+        })
+        .await?;
+        let scope = store.root_key(&id).await?.context("job root scope")?;
+        let rows = store
+            .job_files(&scope, &id, &FileFilter::default(), 0, 10)
+            .await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result.actual_path, PRIMARY);
+        assert!(rows[0].result.copies.is_empty());
+        assert!(store.inventory_path(&scope, COPY).await?.is_none());
+        assert!(
+            store
+                .album_by_path(&scope, "albums/collection")
+                .await?
+                .is_none()
+        );
+        assert_eq!(fs::metadata(&foreign)?.ino(), inode);
+        assert_eq!(fs::read(&foreign)?, fs::read(&primary)?);
+        assert_eq!(fs::read(foreign.with_extension("lrc"))?, LYRICS);
+        Ok(())
+    })
+}
+
+#[test]
+fn cancelled_group_recovers_a_published_copy_without_creating_missing_copies() -> Result<()> {
+    const PRIMARY: &str = "Albums/Album/01 - Song.wav";
+    const COPY: &str = "Albums/Collection/Song.wav";
+    const COPY_ID: &str = "mb:00000000-0000-4000-8000-000000000002";
+    for in_place in [false, true] {
+        let library = Library::new()?;
+        let source = library.root.join("Inbox/track.wav");
+        let mut tags = Id3v2Tag::new();
+        tags.set_title("Song".into());
+        tags.set_album("Album\0Collection\0Third".into());
+        tags.set_track(1);
+        tags.insert_user_text(
+            "MusicBrainz Album Id".into(),
+            [
+                "00000000-0000-4000-8000-000000000001",
+                "00000000-0000-4000-8000-000000000002",
+                "00000000-0000-4000-8000-000000000003",
+            ]
+            .join("\0"),
+        );
+        tags.save_to_path(&source, WriteOptions::default())?;
+        let original = fs::read(&source)?;
+        let primary_inode = fs::metadata(&source)?.ino();
+        let copy = library.root.join(COPY);
+        let unstarted = library.root.join("Albums/Third");
+        let (id, copy_inode, lyric_inode) = library.run(async {
+            let store = Store::connect(&library.url).await?;
+            let app = library.start(&store)?;
+            if in_place {
+                let first = submit(
+                    &app,
+                    json!({"kind":"group_albums","directory":"Inbox",
+                           "group_albums":{"destination":"Albums","release_mode":"first"}}),
+                )
+                .await?;
+                assert_eq!(completed(&store, &first).await?.1.actual_path, PRIMARY);
+            }
+            library.sql(
+                "CREATE TRIGGER interrupt_copy_inventory BEFORE INSERT ON inventory_files
+                 WHEN NEW.path = 'Albums/Collection/Song.wav'
+                 BEGIN SELECT RAISE(ABORT, 'interrupt published copy inventory acknowledgement'); END",
+            ).await?;
+            let id = submit(
+                &app,
+                json!({"kind":"group_albums",
+                       "directory":if in_place { "Albums/Album" } else { "Inbox" },
+                       "group_albums":{"destination":"Albums","release_mode":"copy"}}),
+            ).await?;
+            let input = if in_place { PRIMARY } else { "Inbox/track.wav" };
+            wait_for("published copy and failed inventory acknowledgement", async || {
+                Ok((copy.is_file() && store.deferred_file(&id, input).await?).then_some(()))
+            }).await?;
+            let copy_inode = fs::metadata(&copy)?.ino();
+            let lyric_inode = fs::metadata(copy.with_extension("lrc"))?.ino();
+            assert!(!unstarted.exists());
+
+            post(&app, &format!("/api/jobs/{id}/cancel"), json!({}), StatusCode::ACCEPTED).await?;
+            wait_for("cancelled job", async || {
+                Ok(store.snapshot(&id).await?.filter(|job| job.status == JobStatus::Cancelled))
+            }).await?;
+            assert!(store.next_intent(&id, None).await?.is_some());
+            assert!(!unstarted.exists());
+            Ok((id, copy_inode, lyric_inode))
+        })?;
+        library.run(async {
+            let store = Store::connect(&library.url).await?;
+            library.sql("DROP TRIGGER interrupt_copy_inventory").await?;
+            let _app = library.start(&store)?;
+            wait_for("terminal copy receipt", async || {
+                Ok(store.next_intent(&id, None).await?.is_none().then_some(()))
+            })
+            .await?;
+            let job = store.snapshot(&id).await?.context("cancelled job")?;
+            assert_eq!(job.status, JobStatus::Cancelled);
+            assert_eq!((job.updated, job.failed), (1, 0));
+            let scope = store.root_key(&id).await?.context("job root scope")?;
+            let rows = store
+                .job_files(&scope, &id, &FileFilter::default(), 0, 10)
+                .await?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].result.actual_path, PRIMARY);
+            assert_eq!(rows[0].result.copies, [COPY]);
+            let copy_record = store
+                .inventory_path(&scope, COPY)
+                .await?
+                .context("published copy in inventory")?;
+            assert_ne!(rows[0].file_id.as_deref(), Some(copy_record.id.as_str()));
+            let registration = store
+                .album_by_key(&scope, "Albums", COPY_ID)
+                .await?
+                .context("secondary copy registry receipt")?;
+            assert_eq!(registration.directory, "Albums/Collection");
+            assert_eq!(
+                fs::metadata(library.root.join(PRIMARY))?.ino(),
+                primary_inode
+            );
+            assert_eq!(fs::symlink_metadata(&copy)?.ino(), copy_inode);
+            assert_eq!(fs::metadata(copy.with_extension("lrc"))?.ino(), lyric_inode);
+            assert_eq!(fs::read(&copy)?, original);
+            assert_eq!(fs::read(copy.with_extension("lrc"))?, LYRICS);
+            assert!(!unstarted.exists());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn restart_acknowledges_published_manual_edits_without_rewriting_the_album_track() -> Result<()> {
     let library = Library::new()?;
     let track = library.group_track()?;
@@ -257,7 +649,11 @@ fn restart_acknowledges_published_manual_edits_without_rewriting_the_album_track
         )
         .await?;
         let inode = wait_for("published tag replacement", async || {
-            let live = tagging::inspect_edit(&library.root, &track.primary)?;
+            let live = match tagging::inspect_edit(&library.root, &track.primary) {
+                Ok(live) => live,
+                Err(error) if error.is::<RevisionChanged>() => return Ok(None),
+                Err(error) => return Err(error),
+            };
             Ok(
                 (live.tags.title.as_deref() == Some("Edited title") && live.tags.artist.is_none())
                     .then_some(fs::metadata(&primary)?.ino()),

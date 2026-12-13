@@ -4,7 +4,7 @@ import { memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { reasonLabel, tagFieldLabel } from '../jobs/labels';
+import { reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
 import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
 import { splitFilePath } from '../library/paths';
 import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
@@ -185,8 +185,9 @@ export function RunZone({ result, kind, block = false }: { result: FileResult; k
   const folderChanged = result.actual_path !== '' && current.directory !== original.directory;
   const folderText = (directory: string) => (directory === '' ? t('directoryPicker.root') : `/${directory}`);
   const tagResultField = (field: string) => (field === 'artwork' ? t('tagging.artwork') : t(`refinement.fields.${field}`));
-  // A reason the badge already gives is not repeated. One that says more, such as no match, adds a line.
-  const showReason = result.reason && result.reason !== REASON_OF_OUTCOME[result.outcome];
+  const reasonLabels = new Set(resultReasons(result)
+    .filter((reason) => reason !== REASON_OF_OUTCOME[result.outcome])
+    .map((reason) => reasonLabel(t, reason)));
 
   return (
     <div className={classes.run} data-block={block || undefined} data-outcome={result.outcome}>
@@ -194,7 +195,7 @@ export function RunZone({ result, kind, block = false }: { result: FileResult; k
       <Badge variant="light" color={OUTCOME_COLORS[result.outcome]} size="sm">
         {outcomeLabel(t, kind, result.outcome)}
       </Badge>
-      {showReason ? <span className={classes.reason}>{reasonLabel(t, result.reason as string)}</span> : null}
+      {[...reasonLabels].map((label) => <span className={classes.reason} key={label}>{label}</span>)}
       {previousName === null ? null : (
         <span className={classes.renamed} title={result.path}>
           <IconArrowBackUp size={14} aria-hidden />

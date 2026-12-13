@@ -1,9 +1,14 @@
 import type { TFunction } from 'i18next';
 import type { ApiError } from '../../api/errors';
-import type { JobKind } from '../../api/types';
+import type { FileResult, JobKind } from '../../api/types';
 
 export function reasonLabel(t: TFunction, code: string): string {
   return t(`reasons.${code}`, { defaultValue: t('reasons.unknown', { code }) });
+}
+
+export function resultReasons(result: FileResult): string[] {
+  const secondary = result.other_reasons ?? [];
+  return [...new Set(result.reason ? [result.reason, ...secondary] : secondary)];
 }
 
 export function tagFieldLabel(t: TFunction, field: string): string {
@@ -76,6 +81,9 @@ const ARCHIVE_ALBUMS_REASONS = [
   'album_incomplete_metadata',
   'missing_tags',
   'album_mixed_releases',
+  'album_disambiguated',
+  'album_merge_required',
+  'album_dependency_cycle',
   'album_date_conflict',
   'album_metadata_ambiguous',
   'album_archive_unsafe',
@@ -90,6 +98,8 @@ const ARCHIVE_ALBUMS_REASONS = [
 ];
 
 const GROUP_ALBUMS_REASONS = [
+  'album_disambiguated',
+  'album_joined',
   'directory_unavailable',
   'missing_tags',
   'album_metadata_ambiguous',

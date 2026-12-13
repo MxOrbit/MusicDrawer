@@ -110,6 +110,10 @@
     "album_partial_selection": "未選取專輯內的所有檔案",
     "album_incomplete_metadata": "專輯標籤不完整",
     "album_mixed_releases": "資料夾包含多個發行版本",
+    "album_disambiguated": "已調整專輯資料夾名稱",
+    "album_joined": "已加入現有專輯",
+    "album_merge_required": "需要合併專輯資料夾，已略過",
+    "album_dependency_cycle": "專輯移動互相依賴，已略過",
     "album_archive_unsafe": "資料夾有不明檔案或連結，或無法安全移動",
     "album_archive_conflict": "專輯歸檔時發生衝突",
     "album_archive_unsupported": "檔案系統無法安全地移動專輯資料夾",
@@ -455,6 +459,29 @@
     "additionalHint": "預設為音樂根目錄。",
     "chooseAdditional": "選擇連結資料夾…",
     "additionalPickerTitle": "選擇要建立曲目連結的資料夾"
+  },
+  "albumPlanning": {
+    "groupPolicy": "同一發行版本的曲目可以加入現有專輯資料夾。如果同名資料夾屬於另一個版本，新資料夾名稱會依序嘗試加入專輯演出者、更精確的發行日期和數字序號。",
+    "archivePolicy": "目標資料夾名稱由範本決定。如果同名資料夾屬於另一個版本，新資料夾名稱會依序嘗試加入專輯演出者、更精確的發行日期和數字序號。若移動需要與現有資料夾合併內容，便會略過來源專輯。",
+    "mixedTitle": "混有多個發行版本的資料夾",
+    "mixedDirectories": "{{value}} 個混合資料夾",
+    "mixedTracks": "{{value}} 首受影響曲目",
+    "groupMixedTracks": "依專輯整理這些曲目",
+    "noAvailableTracks": "沒有可整理的受影響曲目。",
+    "decision": "專輯資料夾處理",
+    "source": "來源專輯資料夾",
+    "proposed": "原擬專輯資料夾",
+    "actual": "實際專輯資料夾",
+    "target": "預定目標資料夾",
+    "retained": "留在原處的內容",
+    "causes": {
+      "different_release": "原擬目標名稱已由另一個發行版本使用。",
+      "occupied": "原擬目標名稱已被佔用。",
+      "same_release": "目標資料夾含有同一發行版本的曲目。",
+      "existing_folder": "目標資料夾已存在。",
+      "retained_entries": "資料夾還有必須留在原處的內容。",
+      "dependency_cycle": "循環中的每個資料夾都需要等待同一個工作中的另一個資料夾先移動。"
+    }
   },
   "archiveAlbums": {
     "destination": "目的地資料夾",

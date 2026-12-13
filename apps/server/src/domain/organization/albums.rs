@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
-use uuid::Uuid;
 
 use crate::domain::media::Media;
 
+use super::release::{ReleaseEvidenceError, ReleaseIdentity, release_evidence};
 use super::{
     MAX_COMPONENT_BYTES, MAX_PATH_BYTES, filename_with_extension, relative_component, sanitize,
     tag, trim_component,
@@ -75,8 +75,9 @@ pub struct AlbumTags {
 #[derive(Debug, PartialEq, Eq)]
 pub struct AlbumPlacement {
     pub path: String,
-    /// Key for reserving a release folder. A user-chosen folder has no release key.
+    /// Key for looking up a release folder. A user-chosen folder has no release key.
     pub release_key: Option<String>,
+    pub release: Option<ReleaseIdentity>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,104 +108,9 @@ pub fn valid_group_albums_options(options: &GroupAlbumsOptions) -> bool {
             })
 }
 
-fn clean(value: &str) -> Option<&str> {
-    let value = value.trim();
-    (!value.is_empty()).then_some(value)
-}
-
 fn unanimous<T: Copy + Eq>(mut values: impl Iterator<Item = T>) -> Option<T> {
     let first = values.next()?;
     values.all(|value| value == first).then_some(first)
-}
-
-// Companion fields can describe the first album alone or supply one value per
-// album. Shorter or longer lists with several values leave their association unclear.
-pub(super) fn detail(values: &[String], index: usize, count: usize) -> Result<Option<&str>, ()> {
-    match values {
-        [] => Ok(None),
-        [value] => Ok((index == 0).then(|| clean(value)).flatten()),
-        values if values.len() == count => Ok(clean(&values[index])),
-        _ if count == 1 => unanimous(values.iter().filter_map(|value| clean(value)))
-            .map(Some)
-            .ok_or(()),
-        _ => Err(()),
-    }
-}
-
-fn release_ids(albums: &[&str], values: &[String]) -> Result<Vec<Uuid>, ()> {
-    let ids: Vec<_> = values
-        .iter()
-        .map(|value| Uuid::try_parse(value.trim()).ok().filter(|id| !id.is_nil()))
-        .collect();
-    if ids.iter().all(Option::is_none) {
-        return Ok(Vec::new());
-    }
-    // Repeated identical IDs on a single-album file don't imply a second release.
-    if albums.len() == 1 {
-        return unanimous(ids.into_iter())
-            .flatten()
-            .map(|id| vec![id])
-            .ok_or(());
-    }
-    if ids.len() != albums.len() {
-        return Err(());
-    }
-    let ids: Vec<_> = ids.into_iter().collect::<Option<_>>().ok_or(())?;
-    let mut names_by_id = HashMap::new();
-    for (&id, &name) in ids.iter().zip(albums) {
-        if names_by_id
-            .insert(id, name)
-            .is_some_and(|previous| previous != name)
-        {
-            return Err(());
-        }
-    }
-    Ok(ids)
-}
-
-pub(super) fn tag_key(album: &str, artist: &str, date: Option<&str>) -> String {
-    let mut digest = blake3::Hasher::new();
-    for value in [album, artist, date.unwrap_or_default()] {
-        digest.update(&(value.len() as u64).to_le_bytes());
-        digest.update(value.as_bytes());
-    }
-    format!("tags:{}", digest.finalize().to_hex())
-}
-
-pub(super) enum ReleaseEvidenceError {
-    MissingAlbum,
-    Ambiguous,
-}
-
-pub(super) fn release_evidence(
-    tags: &AlbumTags,
-) -> Result<(Vec<&str>, Vec<Uuid>), ReleaseEvidenceError> {
-    let albums: Vec<_> = tags.albums.iter().map(|value| clean(value)).collect();
-    if albums.iter().all(Option::is_none) {
-        return Err(ReleaseEvidenceError::MissingAlbum);
-    }
-    let albums: Vec<_> = albums
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or(ReleaseEvidenceError::Ambiguous)?;
-    let ids =
-        release_ids(&albums, &tags.release_ids).map_err(|()| ReleaseEvidenceError::Ambiguous)?;
-    Ok((albums, ids))
-}
-
-pub(super) fn track_artist_fallback(
-    tags: &AlbumTags,
-    album_count: usize,
-) -> Result<Option<&str>, ()> {
-    if album_count != 1 || tags.compilation {
-        return Ok(None);
-    }
-    let mut artists = tags.track_artists.iter().filter_map(|value| clean(value));
-    let first = artists.next();
-    artists
-        .all(|artist| Some(artist) == first)
-        .then_some(first)
-        .ok_or(())
 }
 
 fn proposed_folder(album: &str, artist: Option<&str>, date: Option<&str>) -> String {
@@ -252,7 +158,11 @@ pub(super) fn join(directory: &str, component: &str) -> String {
     }
 }
 
-fn placement(directory: &str, name: &str, release_key: Option<String>) -> Option<AlbumPlacement> {
+fn placement(
+    directory: &str,
+    name: &str,
+    release: Option<ReleaseIdentity>,
+) -> Option<AlbumPlacement> {
     let extension = Path::new(name).extension()?.to_str()?;
     let lyric_name_bytes = name.len() - extension.len() + 3;
     if !relative_component(name)
@@ -265,11 +175,16 @@ fn placement(directory: &str, name: &str, release_key: Option<String>) -> Option
     if path.len() - name.len() + name.len().max(lyric_name_bytes) > MAX_PATH_BYTES {
         return None;
     }
-    Some(AlbumPlacement { path, release_key })
+    let release_key = release.as_ref().map(ReleaseIdentity::key);
+    Some(AlbumPlacement {
+        path,
+        release_key,
+        release,
+    })
 }
 
-/// Resolve paths from embedded release evidence. The caller reserves the actual
-/// album directory by release key before moving, linking or copying the file.
+/// Propose paths and release evidence for the planner to compare with observed
+/// directories before moving, linking or copying the file.
 pub fn group_album_targets(
     path: &str,
     media: &Media,
@@ -280,7 +195,7 @@ pub fn group_album_targets(
         return INVALID_NAME;
     }
     let name = path.rsplit('/').next().unwrap_or_default();
-    let (albums, ids) = match release_evidence(tags) {
+    let releases = match release_evidence(tags) {
         Ok(evidence) => evidence,
         Err(ReleaseEvidenceError::MissingAlbum) => {
             return GroupAlbumsTarget::Missing(vec!["album".into()]);
@@ -296,40 +211,37 @@ pub fn group_album_targets(
     let unnumbered_name = track_filename(name, media, None, None);
     let mut placements = Vec::new();
     let mut keys = HashSet::new();
-    for (index, album) in albums.iter().copied().enumerate() {
+    for (index, evidence) in releases.into_iter().enumerate() {
         if index > 0 && options.release_mode == ReleaseMode::First {
             break;
         }
-        let artist = detail(&tags.album_artists, index, albums.len());
-        let date = detail(&tags.dates, index, albums.len());
-        let (key, artist, date) = if let Some(id) = ids.get(index) {
-            (
-                format!("mb:{id}"),
-                artist.unwrap_or_default(),
-                date.unwrap_or_default(),
-            )
-        } else {
-            let (Ok(mut artist), Ok(date)) = (artist, date) else {
-                return AMBIGUOUS;
-            };
-            if artist.is_none() && index == 0 {
-                artist = track_artist_fallback(tags, albums.len()).unwrap_or_default();
-            }
-            let Some(artist) = artist else {
-                return GroupAlbumsTarget::Missing(vec!["album_artist".into()]);
-            };
-            (tag_key(album, artist, date), Some(artist), date)
-        };
-        if !keys.insert(key.clone()) {
+        if evidence.ambiguous_identity() {
+            return AMBIGUOUS;
+        }
+        let release = evidence.identity;
+        if !release.usable() {
+            return GroupAlbumsTarget::Missing(vec!["album_artist".into()]);
+        }
+        if !keys.insert(release.key()) {
             continue;
         }
-        let directory = join(&options.destination, &proposed_folder(album, artist, date));
+        let artist = release.album_artist().or_else(|| {
+            release
+                .mbid()
+                .is_none()
+                .then(|| release.track_artist())
+                .flatten()
+        });
+        let directory = join(
+            &options.destination,
+            &proposed_folder(release.title(), artist, release.date()),
+        );
         let filename = if index == 0 {
             &primary_name
         } else {
             &unnumbered_name
         };
-        let Some(target) = placement(&directory, filename, Some(key)) else {
+        let Some(target) = placement(&directory, filename, Some(release)) else {
             return INVALID_NAME;
         };
         placements.push(target);
@@ -479,6 +391,9 @@ mod tests {
                 };
                 assert_eq!(alternate.path, "Library/Collection/The Song.FLAC");
                 assert_eq!(alternate.release_key, Some(format!("mb:{second}")));
+                let release = alternate.release.as_ref().unwrap();
+                assert_eq!(release.key(), format!("mb:{second}"));
+                assert_eq!(release, &super::super::release_identities(&tags)[1]);
             }
         }
     }
@@ -523,11 +438,12 @@ mod tests {
     }
 
     #[test]
-    fn fallback_keys_preserve_titles_case_artist_and_date_before_sanitizing() {
+    fn fallback_keys_normalize_spelling_without_using_sanitized_folder_names() {
         let tags = |title: &str, artist: &str, date: &str| AlbumTags {
             albums: vec![title.into()],
             album_artists: vec![artist.into()],
             dates: vec![date.into()],
+            release_dates: Some(vec![date.into()]),
             release_ids: vec!["invalid".into()],
             ..Default::default()
         };
@@ -536,12 +452,10 @@ mod tests {
         let colliding = primary(&tags("A_B", "Artist", "2001"));
         assert_eq!(initial.path, colliding.path);
         assert_ne!(initial.release_key, colliding.release_key);
-        for tags in [
-            tags("a/b", "Artist", "2001"),
-            tags("A/B", "artist", "2001"),
-            tags("A/B", "Artist", "2002"),
-            tags("A/B", "Artist", ""),
-        ] {
+        for tags in [tags("a/b", "Artist", "2001"), tags("A/B", "artist", "2001")] {
+            assert_eq!(initial.release_key, primary(&tags).release_key);
+        }
+        for tags in [tags("A/B", "Artist", "2002"), tags("A/B", "Artist", "")] {
             assert_ne!(initial.release_key, primary(&tags).release_key);
         }
     }
@@ -589,6 +503,7 @@ mod tests {
         assert_ne!(primary.release_key, others[0].release_key);
         assert_eq!(others[1].path, "Extra/Keep Me.FLAC");
         assert_eq!(others[1].release_key, None);
+        assert_eq!(others[1].release, None);
     }
 
     #[test]

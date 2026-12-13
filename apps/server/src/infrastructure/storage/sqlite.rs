@@ -51,6 +51,14 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     .fetch_one(&mut *tx)
     .await?;
     super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
+    let album_metadata: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('album_directories') WHERE name = 'revision')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !album_metadata {
+        super::schema::add_album_directory_metadata(&mut tx).await?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

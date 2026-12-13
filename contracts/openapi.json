@@ -2824,6 +2824,60 @@
   },
   "components": {
     "schemas": {
+      "AlbumAction": {
+        "type": "string",
+        "enum": [
+          "join",
+          "disambiguate",
+          "merge",
+          "cycle"
+        ]
+      },
+      "AlbumCause": {
+        "type": "string",
+        "enum": [
+          "same_release",
+          "different_release",
+          "occupied",
+          "existing_folder",
+          "retained_entries",
+          "dependency_cycle"
+        ]
+      },
+      "AlbumPlan": {
+        "type": "object",
+        "description": "Paths are album directories at planning time, independent of later file moves.",
+        "required": [
+          "source",
+          "proposed",
+          "target",
+          "action",
+          "cause"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AlbumAction"
+          },
+          "cause": {
+            "$ref": "#/components/schemas/AlbumCause"
+          },
+          "proposed": {
+            "type": "string"
+          },
+          "retained": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
       "ArchiveAlbumsOptions": {
         "type": "object",
         "required": [
@@ -3644,6 +3698,12 @@
               }
             ]
           },
+          "other_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "outcome": {
             "$ref": "#/components/schemas/JobOutcome"
           },
@@ -3966,6 +4026,16 @@
           "sources"
         ],
         "properties": {
+          "album_plan": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumPlan"
+              }
+            ]
+          },
           "copies": {
             "type": "array",
             "items": {
@@ -3977,6 +4047,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/FileError"
+            }
+          },
+          "other_album_plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumPlan"
             }
           },
           "sources": {

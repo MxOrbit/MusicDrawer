@@ -36,7 +36,7 @@ function useHeading(request: InspectorRequest): { title: string; subtitle?: stri
         title: t(`actionTitle.${request.kind}`),
         subtitle: target.kind === 'folder' ? t('inspector.targetFolder', { folder: folder(target.directory) })
           : target.kind === 'files' ? t('actions.scope', { count: target.scope.ids.length })
-          : t('inspector.targetMissing', { count: target.count }),
+          : target.kind === 'missing_tags' ? t('inspector.targetMissing', { count: target.count }) : undefined,
       };
     }
   }
@@ -101,7 +101,7 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
         {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
         {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
         {request.mode === 'action' ? (
-          <ActionPanel key={request.kind} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
+          <ActionPanel key={request.target.kind === 'mixed_albums' ? request.target.jobId : request.kind} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
         ) : null}
         {request.mode === 'editor' ? <div className={classes.content}><div className={classes.body}>{editor(request.request, request.scope)}</div></div> : null}
         <div className={classes.footer} ref={setFooter} data-slot />

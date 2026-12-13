@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -15,7 +17,7 @@ use super::{
 };
 use crate::domain::{
     diagnostics::FileErrorStage,
-    organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES},
+    organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES, album_root_for},
 };
 use crate::infrastructure::audio::is_music;
 
@@ -52,7 +54,19 @@ impl Inventory {
     pub fn companions(&self) -> &[(String, FileIdentity)] {
         &self.tree.companions
     }
+
+    /// Entries that must remain at the source, including opaque directories.
+    pub fn retained(&self) -> &[String] {
+        &self.tree.retained
+    }
+
+    pub fn needs_merge(&self) -> bool {
+        !self.retained().is_empty()
+    }
 }
+
+mod destination;
+pub(crate) use destination::{Destination, probe_destination};
 
 #[derive(Debug)]
 pub enum Plan {
@@ -70,6 +84,8 @@ pub struct Intent {
     destination_anchor: String,
     destination_ancestors: Vec<DirectoryId>,
     snapshot: Box<Snapshot>,
+    #[serde(default)]
+    has_member_inventory: bool,
 }
 
 impl Intent {
@@ -421,46 +437,47 @@ struct Tree {
     snapshot: Box<Snapshot>,
     audio: Vec<(String, FileIdentity)>,
     companions: Vec<(String, FileIdentity)>,
+    retained: Vec<String>,
+    branch_stamps: Vec<(String, Stamp)>,
 }
 
 struct Branch {
     directory: PinnedDirectory,
     path: String,
     stamp: Stamp,
-    names: std::vec::IntoIter<String>,
-    has_audio: bool,
+    names: std::vec::IntoIter<OsString>,
     artwork: bool,
+}
+
+fn directory_names(directory: &PinnedDirectory) -> Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for entry in Dir::read_from(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if !matches!(name, b"." | b"..") {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    }
+    Ok(names)
 }
 
 impl Branch {
     fn read(directory: PinnedDirectory, path: String, artwork: bool) -> Result<Self> {
         let stamp = Stamp::read(&directory)?;
-        let mut names = Vec::new();
-        for entry in Dir::read_from(&directory)? {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .to_str()
-                .map_err(|_| Rejected(UNSAFE, "Entry name is not UTF-8"))?;
-            if matches!(name, "." | "..") {
-                continue;
-            }
-            if !valid_name(name) {
-                return Err(anyhow!(Rejected(UNSAFE, "Entry name is invalid")))
-                    .with_context(|| format!("Inspect entry {name:?}"));
-            }
-            names.push(name.to_owned());
-        }
+        let mut names = directory_names(&directory)?;
         names.sort_unstable();
         Ok(Self {
             directory,
             path,
             stamp,
             names: names.into_iter(),
-            has_audio: false,
             artwork,
         })
     }
+}
+
+fn disc_directory(name: &str) -> bool {
+    album_root_for(&relative_path(name, "track")).is_empty()
 }
 
 fn artwork_directory(name: &str) -> bool {
@@ -479,6 +496,14 @@ fn artwork_directory(name: &str) -> bool {
             | "scan"
             | "scans"
     )
+}
+
+fn scan_resolution_directory(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .strip_suffix("dpi")
+        .is_some_and(|resolution| {
+            !resolution.is_empty() && resolution.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 fn extension(path: &str) -> String {
@@ -512,6 +537,15 @@ fn companion(path: &str) -> bool {
 }
 
 fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory) -> Result<Tree> {
+    scan_tree(root, album_path, directory, false)
+}
+
+fn scan_tree(
+    root: &MusicRoot<'_>,
+    album_path: &str,
+    directory: &PinnedDirectory,
+    replay_legacy: bool,
+) -> Result<Tree> {
     let album = AlbumIdentity::read(directory)
         .with_context(|| format!("Read album directory identity {album_path:?}"))?;
     let mut stack = vec![
@@ -520,6 +554,8 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
     ];
     let mut audio = Vec::new();
     let mut companions = Vec::new();
+    let mut retained = Vec::new();
+    let mut branch_stamps = Vec::new();
     let mut contents = blake3::Hasher::new();
     let mut longest_branch = 0;
 
@@ -543,81 +579,73 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
                 )))
                 .with_context(|| format!("Verify enumerated directory {path:?}"));
             }
-            let Some(parent) = stack.last_mut() else {
+            if stack.is_empty() {
                 break branch.stamp;
-            };
-            if !branch.has_audio && !branch.artwork {
-                return Err(anyhow!(Rejected(
-                    UNSAFE,
-                    "Directory contains no audio and is not an artwork directory"
-                )))
-                .with_context(|| format!("Inspect album subdirectory {path:?}"));
             }
-            parent.has_audio |= branch.has_audio;
+            branch_stamps.push((path, branch.stamp));
             branch.stamp.hash(&branch.path, &mut contents);
             continue;
         };
 
-        let path = relative_path(&branch.path, &name);
+        let Some(name) = name
+            .to_str()
+            .filter(|name| valid_name(name) && name.len() <= MAX_COMPONENT_BYTES)
+        else {
+            let display = format!("{name:?}");
+            retained.push(relative_path(
+                album_path,
+                &relative_path(&branch.path, &display),
+            ));
+            continue;
+        };
+        let path = relative_path(&branch.path, name);
         let relative = relative_path(album_path, &path);
         let branch_len = path.len() + 1; // Includes the separator between album and child.
         if !root.fits(album_path, branch_len) {
-            return Err(anyhow!(Rejected(
-                INVALID,
-                "Entry exceeds the filesystem path limit"
-            )))
-            .with_context(|| format!("Inspect album entry {relative:?}"));
+            retained.push(relative);
+            continue;
         }
         longest_branch = longest_branch.max(branch_len);
-        let entry = stat(&branch.directory, &name)
+        let entry = stat(&branch.directory, name)
             .and_then(|entry| {
                 entry
                     .ok_or_else(|| Rejected(CHANGED, "Entry disappeared during enumeration").into())
             })
             .with_context(|| format!("Inspect album entry {relative:?}"))?;
         match FileType::from_raw_mode(entry.st_mode) {
-            FileType::Directory => {
+            FileType::Directory
+                if replay_legacy
+                    || (branch.path.is_empty() && disc_directory(name))
+                    || artwork_directory(name)
+                    || (branch.artwork && scan_resolution_directory(name)) =>
+            {
                 let mut child = branch.directory.duplicate()?;
                 root.volume
-                    .descend(&mut child, &name, &entry)
+                    .descend(&mut child, name, &entry)
                     .with_context(|| format!("Open album subdirectory {relative:?}"))?;
-                let artwork = branch.artwork || artwork_directory(&name);
+                let artwork = branch.artwork || artwork_directory(name);
                 stack.push(
                     Branch::read(child, path, artwork)
                         .with_context(|| format!("Enumerate album subdirectory {relative:?}"))?,
                 );
             }
-            FileType::RegularFile => {
+            FileType::RegularFile
+                if entry.st_nlink == 1
+                    && (((replay_legacy || !branch.artwork) && is_music(Path::new(name)))
+                        || companion(name)) =>
+            {
                 root.volume
-                    .check_entry(&branch.directory, &name, &entry)
+                    .check_entry(&branch.directory, name, &entry)
                     .with_context(|| format!("Check device of album entry {relative:?}"))?;
-                if entry.st_nlink != 1 {
-                    return Err(anyhow!(Rejected(UNSAFE, "Entry has multiple hard links")))
-                        .with_context(|| format!("Inspect album entry {relative:?}"));
-                }
                 Stamp::of(&entry).hash(&path, &mut contents);
                 let identity = FileIdentity::of(&entry).expect("regular file identity");
-                if is_music(Path::new(&name)) {
-                    branch.has_audio = true;
+                if is_music(Path::new(name)) {
                     audio.push((relative, identity));
                 } else {
-                    if !companion(&name) {
-                        return Err(anyhow!(Rejected(
-                            UNSAFE,
-                            "File type is not supported as an album attachment"
-                        )))
-                        .with_context(|| format!("Inspect album entry {relative:?}"));
-                    }
                     companions.push((relative, identity));
                 }
             }
-            _ => {
-                return Err(anyhow!(Rejected(
-                    UNSAFE,
-                    "Entry is a symlink or other non-regular file"
-                )))
-                .with_context(|| format!("Inspect album entry {relative:?}"));
-            }
+            _ => retained.push(relative),
         }
     };
     ensure!(
@@ -628,18 +656,18 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
         .iter()
         .map(|(file, _)| Path::new(file).with_extension(""))
         .collect();
-    for (path, _) in &companions {
-        if extension(path) == "lrc" && !audio_stems.contains(&Path::new(path).with_extension("")) {
-            return Err(anyhow!(Rejected(
-                UNSAFE,
-                "Lyrics file has no corresponding audio"
-            )))
-            .with_context(|| format!("Inspect album attachment {path:?}"));
+    companions.retain(|(path, _)| {
+        let belongs =
+            extension(path) != "lrc" || audio_stems.contains(&Path::new(path).with_extension(""));
+        if !belongs {
+            retained.push(path.clone());
         }
-    }
+        belongs
+    });
 
     audio.sort_unstable_by(|first, second| first.0.cmp(&second.0));
     companions.sort_unstable_by(|first, second| first.0.cmp(&second.0));
+    retained.sort_unstable();
     Ok(Tree {
         snapshot: Box::new(Snapshot {
             album,
@@ -649,6 +677,8 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
         }),
         audio,
         companions,
+        retained,
+        branch_stamps,
     })
 }
 
@@ -756,6 +786,10 @@ pub(crate) fn prepare_observed(
             );
             return Ok(Plan::Unchanged);
         }
+        if let Some(path) = inventory.retained().first() {
+            return Err(anyhow!("Entry {path:?} must stay at the source")
+                .context(Rejected(UNSAFE, "Album needs a per-member merge")));
+        }
         ensure!(
             !dest.ancestors.contains(&album.id())
                 && !target_folder.starts_with(&format!("{source}/")),
@@ -763,7 +797,7 @@ pub(crate) fn prepare_observed(
         );
         for part in parts {
             let path = relative_path(&anchor, part);
-            let Some(entry) = stat(&dest, part)
+            let Some(entry) = destination::exact_component(&dest, &anchor, part)
                 .with_context(|| format!("Inspect destination parent {path:?}"))?
             else {
                 break;
@@ -782,7 +816,7 @@ pub(crate) fn prepare_observed(
         }
         if anchor == target_parent {
             ensure!(
-                stat(&dest, target_name)?.is_none(),
+                destination::exact_component(&dest, target_parent, target_name)?.is_none(),
                 Rejected(OCCUPIED, "Destination already exists")
             );
         }
@@ -793,6 +827,7 @@ pub(crate) fn prepare_observed(
             destination_anchor: anchor,
             destination_ancestors: dest.ancestors,
             snapshot: snapshot.clone(),
+            has_member_inventory: true,
         }))
     };
     Ok(match plan() {
@@ -858,8 +893,12 @@ fn destination_parent(
                 .contains(&intent.snapshot.album.directory),
             Rejected(CONFLICT, "Destination parent is inside the source album")
         );
-        let entry = match stat(&directory, name)
-            .with_context(|| format!("Inspect destination parent {child:?}"))?
+        let entry = match if locked_source.is_some() {
+            destination::exact_component(&directory, &path, name)
+        } else {
+            stat(&directory, name)
+        }
+        .with_context(|| format!("Inspect destination parent {child:?}"))?
         {
             Some(entry) => entry,
             None if locked_source.is_some() => {
@@ -941,12 +980,13 @@ impl<'a> Location<'a> {
         root: &MusicRoot<'_>,
         album: &PinnedDirectory,
         snapshot: &Snapshot,
-    ) -> Result<()> {
+    ) -> Result<Vec<(String, Stamp)>> {
+        let observed = read_tree(root, self.path, album)?;
         ensure!(
-            *read_tree(root, self.path, album)?.snapshot == *snapshot,
+            observed.retained.is_empty() && *observed.snapshot == *snapshot,
             "Album contents changed after preparation"
         );
-        Ok(())
+        Ok(observed.branch_stamps)
     }
 }
 
@@ -982,7 +1022,14 @@ fn published(
         fs::fsync(&source.directory)
             .with_context(|| format!("Sync archive source parent {:?}", source.parent))?;
     }
-    let observed = read_tree(root, target.path, &album);
+    let observed = read_tree(root, target.path, &album).and_then(|observed| {
+        if observed.retained.is_empty() || intent.has_member_inventory {
+            return Ok(observed);
+        }
+        // Previously persisted moves could include any subfolder under an
+        // artwork directory. Verify that tree only at the proven output inode.
+        scan_tree(root, target.path, &album, true)
+    });
     let current = match target.album(root, identity)? {
         Located::Found(album) => album,
         Located::Unavailable(error) => return Ok(conflict(error)),
@@ -995,6 +1042,11 @@ fn published(
         .last()
         .is_some_and(|parent| *parent != target.directory.id());
     let verified = observed.and_then(|observed| {
+        if let Some(path) = observed.retained.first() {
+            return Err(anyhow!(
+                "Published album contains an entry outside the archive checkpoint: {path:?}"
+            ));
+        }
         intent
             .snapshot
             .verify_after_move(&observed.snapshot, parent_changed)?;
@@ -1197,27 +1249,61 @@ pub(crate) fn apply_observed(
     {
         return before_move_error(error);
     }
-    match stat(&target.directory, target.name).with_context(|| {
-        format!(
-            "Check whether archive destination {:?} is occupied",
-            target.path
-        )
-    }) {
-        Ok(Some(_)) => {
+    let branch_stamps = match source.verify(&root, &album, &intent.snapshot) {
+        Ok(stamps) => stamps,
+        Err(error) => return original(CHANGED, FileErrorStage::Verify, error, false),
+    };
+
+    let verify_target = || {
+        let occupied = destination::exact_component(&target.directory, target.parent, target.name)
+            .with_context(|| {
+                format!(
+                    "Check whether archive destination {:?} is occupied",
+                    target.path
+                )
+            })?;
+        ensure!(
+            occupied.is_none(),
+            Rejected(OCCUPIED, "Archive destination already exists")
+        );
+        Ok(())
+    };
+    let target_stamp = match Stamp::read(&target.directory) {
+        Ok(stamp) => stamp,
+        Err(error) => return before_move_error(error),
+    };
+    if let Err(error) = verify_target() {
+        return before_move_error(error);
+    }
+    let album = match source_album()? {
+        Located::Found(album) => album,
+        Located::Unavailable(error) => return Ok(conflict(error)),
+    };
+    if Stamp::read(&album).context(Verify::default())? != intent.snapshot.stamp {
+        return original(
+            CHANGED,
+            FileErrorStage::Verify,
+            anyhow!("Source directory changed after preparation"),
+            false,
+        );
+    }
+    for (path, stamp) in branch_stamps {
+        let stable = root.directory(&path).and_then(|directory| {
+            ensure!(
+                Stamp::read(&directory)? == stamp,
+                "Source subdirectory changed"
+            );
+            Ok(())
+        });
+        if let Err(error) = stable {
             return original(
-                OCCUPIED,
-                FileErrorStage::Move,
-                anyhow!("Archive destination already exists"),
+                CHANGED,
+                FileErrorStage::Verify,
+                error.context(format!("Recheck source subdirectory {path:?}")),
                 false,
             );
         }
-        Ok(None) => (),
-        Err(error) => return before_move_error(error),
     }
-    if let Err(error) = source.verify(&root, &album, &intent.snapshot) {
-        return original(CHANGED, FileErrorStage::Verify, error, false);
-    }
-
     if let Err(error) = root.pinned(target.parent, &target.directory.ancestors) {
         let reason = rejected(&error, CONFLICT);
         return original(
@@ -1230,15 +1316,18 @@ pub(crate) fn apply_observed(
             false,
         );
     }
-    let album = match source_album()? {
-        Located::Found(album) => album,
-        Located::Unavailable(error) => return Ok(conflict(error)),
+    let current_target_stamp = match Stamp::read(&target.directory) {
+        Ok(stamp) => stamp,
+        Err(error) => return before_move_error(error),
     };
-    if Stamp::read(&album).context(Verify::default())? != intent.snapshot.stamp {
+    if current_target_stamp != target_stamp {
+        if let Err(error) = verify_target() {
+            return before_move_error(error);
+        }
         return original(
             CHANGED,
             FileErrorStage::Verify,
-            anyhow!("Source directory changed after preparation"),
+            anyhow!("Destination parent changed during final verification"),
             false,
         );
     }

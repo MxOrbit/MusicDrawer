@@ -189,6 +189,11 @@ async fn job_items(app: &Router, id: &str) -> Result<Vec<FileResult>> {
 }
 
 async fn job_item_details(app: &Router, id: &str, path: &str) -> Result<(String, JobFileDetails)> {
+    let (row_id, details) = job_item_details_json(app, id, path).await?;
+    Ok((row_id, serde_json::from_value(details)?))
+}
+
+async fn job_item_details_json(app: &Router, id: &str, path: &str) -> Result<(String, Value)> {
     let url = format!("/api/jobs/{id}/items");
     let rows: Vec<JobFile> = request(
         app,
@@ -539,14 +544,15 @@ fn restart_acknowledges_directory_rename_and_managed_alias_once() -> Result<()> 
         assert_eq!(store.next_intent(&id, None).await?, None);
         assert_eq!(
             store
-                .existing_album_directory(&root_key, "Grouped", RELEASE_KEY)
+                .album_by_key(&root_key, "Grouped", RELEASE_KEY)
                 .await?,
             None
         );
         assert_eq!(
             store
-                .existing_album_directory(&root_key, "Inbox/Archived", RELEASE_KEY)
+                .album_by_key(&root_key, "Inbox/Archived", RELEASE_KEY)
                 .await?
+                .map(|album| album.directory)
                 .as_deref(),
             Some(ARCHIVED)
         );
@@ -808,13 +814,8 @@ fn restart_reports_changed_attachment_at_the_verified_archive_target() -> Result
             };
             assert_eq!(error.stage, FileErrorStage::Verify);
             assert!(error.message.contains(MULTIDISC), "{error:?}");
+            assert!(error.message.contains(ARCHIVED), "{error:?}");
             assert!(error.message.contains(&foreign), "{error:?}");
-            assert!(
-                error
-                    .message
-                    .contains("not supported as an album attachment"),
-                "{error:?}"
-            );
         }
         assert_eq!(fs::metadata(&target)?.ino(), inode);
         assert_eq!(
@@ -837,7 +838,8 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
     let target = library.root.join(ARCHIVED);
     fs::create_dir_all(target.join("CD1"))?;
     let occupied = target.join("CD1/one.wav");
-    fs::write(&occupied, b"foreign audio at the intended destination")?;
+    write_track(&occupied, "Already present", 1)?;
+    let occupied_bytes = fs::read(&occupied)?;
     let directories = (fs::metadata(&source)?.ino(), fs::metadata(&target)?.ino());
     let app = library.start(&Store::connect(&library.url).await?)?;
     let queued = submit(&app, json!({
@@ -852,8 +854,16 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert_eq!(row.status, ItemStatus::Skipped);
-        assert_eq!(row.reason.as_deref(), Some("destination_exists"));
+        assert_eq!(row.reason.as_deref(), Some("album_merge_required"));
         assert_eq!(row.actual_path, row.path);
+        let (_, details) = job_item_details_json(&app, &job.id, &row.path).await?;
+        assert_eq!(details["file_errors"], json!([]), "{details}");
+        let plan = &details["album_plan"];
+        assert_eq!(plan["source"], MULTIDISC, "{details}");
+        assert_eq!(plan["proposed"], ARCHIVED, "{details}");
+        assert_eq!(plan["target"], ARCHIVED, "{details}");
+        assert_eq!(plan["action"], "merge", "{details}");
+        assert_eq!(plan["cause"], "same_release", "{details}");
     }
     assert_eq!(
         (fs::metadata(&source)?.ino(), fs::metadata(&target)?.ino()),
@@ -861,10 +871,7 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
     );
     assert_eq!(fs::read(library.root.join(DISC_ONE))?, before[0]);
     assert_eq!(fs::read(library.root.join(DISC_TWO))?, before[1]);
-    assert_eq!(
-        fs::read(occupied)?,
-        b"foreign audio at the intended destination"
-    );
+    assert_eq!(fs::read(occupied)?, occupied_bytes);
     assert!(!target.join("Disc 2").exists());
     Ok(())
 }

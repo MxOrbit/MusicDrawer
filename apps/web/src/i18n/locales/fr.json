@@ -110,6 +110,10 @@
     "album_partial_selection": "Certains fichiers de l’album n’ont pas été sélectionnés",
     "album_incomplete_metadata": "Les tags de l’album sont incomplets",
     "album_mixed_releases": "Le dossier contient plusieurs éditions",
+    "album_disambiguated": "Nom du dossier d’album ajusté",
+    "album_joined": "Ajout à un album existant",
+    "album_merge_required": "Ignoré car le dossier d’album doit être fusionné",
+    "album_dependency_cycle": "Ignoré car les déplacements d’albums dépendent les uns des autres",
     "album_archive_unsafe": "Le dossier contient des fichiers ou des liens inconnus, ou ne peut pas être déplacé en toute sécurité",
     "album_archive_conflict": "Conflit lors de l’archivage de l’album",
     "album_archive_unsupported": "Le système de fichiers ne permet pas de déplacer les dossiers d’album en toute sécurité",
@@ -464,6 +468,29 @@
     "additionalHint": "Au départ, la racine de la musique.",
     "chooseAdditional": "Choisir le dossier des liens…",
     "additionalPickerTitle": "Choisir le dossier où créer les liens vers les pistes"
+  },
+  "albumPlanning": {
+    "groupPolicy": "Les pistes peuvent rejoindre un dossier contenant la même édition. Si une autre édition utilise déjà ce nom, le nouveau dossier peut recevoir le nom de l’artiste de l’album, une date de sortie plus précise, puis un numéro.",
+    "archivePolicy": "Le modèle détermine le nom de destination. Si une autre édition utilise déjà ce nom, le nouveau dossier peut recevoir le nom de l’artiste de l’album, une date de sortie plus précise, puis un numéro. Si le déplacement exige une fusion avec le contenu d’un dossier existant, l’album source est ignoré.",
+    "mixedTitle": "Dossiers contenant plusieurs éditions",
+    "mixedDirectories": "Dossiers mixtes {{value}}",
+    "mixedTracks": "Pistes concernées {{value}}",
+    "groupMixedTracks": "Regrouper ces pistes par album",
+    "noAvailableTracks": "Aucune des pistes concernées ne peut être regroupée.",
+    "decision": "Décision sur le dossier de l’album",
+    "source": "Dossier source de l’album",
+    "proposed": "Dossier d’album proposé",
+    "actual": "Dossier d’album effectif",
+    "target": "Dossier d’album prévu",
+    "retained": "Éléments laissés en place",
+    "causes": {
+      "different_release": "Le nom de destination d’origine est déjà utilisé par une autre édition.",
+      "occupied": "Le nom de destination d’origine est déjà pris.",
+      "same_release": "Le dossier de destination contient des pistes de la même édition.",
+      "existing_folder": "Le dossier de destination existe déjà.",
+      "retained_entries": "Le dossier contient d’autres éléments qui doivent rester en place.",
+      "dependency_cycle": "Chaque dossier de la boucle attend le déplacement d’un autre dossier de la même tâche."
+    }
   },
   "archiveAlbums": {
     "destination": "Dossier de destination",

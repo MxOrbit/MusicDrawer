@@ -35,6 +35,9 @@ use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
 use tower::ServiceExt;
 
+#[path = "archive_planning/mod.rs"]
+mod archive_planning;
+
 struct Fixture {
     _temp: Arc<tempfile::TempDir>,
     root: PathBuf,
@@ -89,13 +92,16 @@ impl Fixture {
     }
 
     async fn submit(&self, body: Value) -> Result<(Job, Vec<FileResult>)> {
+        self.finish(&self.enqueue(body).await?.id).await
+    }
+
+    async fn enqueue(&self, body: Value) -> Result<Job> {
         let (status, response) = self.request("POST", "/api/jobs", body).await?;
         ensure!(
             status == StatusCode::ACCEPTED,
             "submit: {status} {response}"
         );
-        self.finish(&serde_json::from_value::<Job>(response)?.id)
-            .await
+        Ok(serde_json::from_value(response)?)
     }
 
     async fn select_files(&self, paths: &[&str]) -> Result<Value> {
@@ -146,6 +152,10 @@ impl Fixture {
     }
 
     async fn details(&self, job: &Job, path: &str) -> Result<JobFileDetails> {
+        Ok(serde_json::from_value(self.details_json(job, path).await?)?)
+    }
+
+    async fn details_json(&self, job: &Job, path: &str) -> Result<Value> {
         let url = format!("/api/jobs/{}/items", job.id);
         let (status, body) = self
             .request("GET", &format!("{url}?include_unchanged=true"), Value::Null)
@@ -163,7 +173,7 @@ impl Fixture {
             status == StatusCode::OK,
             "get item details: {status} {body}"
         );
-        Ok(serde_json::from_value(body)?)
+        Ok(body)
     }
 }
 
@@ -642,6 +652,63 @@ async fn archive_replaces_an_unpublished_plan_after_same_file_edits() -> Result<
 }
 
 #[tokio::test]
+async fn archive_resume_disambiguates_a_saved_target_occupied_by_another_release() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let job = interrupted_archive(&fixture).await?;
+    let source = fixture.root.join(SAVED_TRACK);
+    let source_lyrics = source.with_extension("lrc");
+    let source_id = identity(&source)?;
+    let source_bytes = fs::read(&source)?;
+    let lyrics_id = identity(&source_lyrics)?;
+    let lyrics_bytes = fs::read(&source_lyrics)?;
+    let saved_target = fixture.root.join(SAVED_TARGET);
+    let foreign = saved_target.join("foreign.wav");
+    track(&foreign, "Old Album", 1, OTHER_RELEASE)?;
+    let foreign_id = identity(&foreign)?;
+    let foreign_bytes = fs::read(&foreign)?;
+    let foreign_directory_id = identity(&saved_target)?;
+
+    let (job, rows) = resume_archive(&fixture, &job).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 0, 0),
+        "{rows:?}"
+    );
+    let adjusted_directory = "Library/Album Artist/Old Album (2)";
+    let adjusted = format!("{adjusted_directory}/song.wav");
+    let item = row(&rows, SAVED_TRACK);
+    assert_eq!(item.status, ItemStatus::Updated);
+    assert_eq!(item.reason.as_deref(), Some("album_disambiguated"));
+    assert_eq!(item.actual_path, adjusted);
+    archive_planning::assert_plan(
+        &fixture.details_json(&job, SAVED_TRACK).await?,
+        SAVED_ALBUM,
+        SAVED_TARGET,
+        adjusted_directory,
+        "disambiguate",
+        "different_release",
+    );
+    let archived = fixture.root.join(adjusted);
+    assert_eq!(identity(&archived)?, source_id);
+    assert_eq!(fs::read(&archived)?, source_bytes);
+    assert_eq!(identity(&archived.with_extension("lrc"))?, lyrics_id);
+    assert_eq!(fs::read(archived.with_extension("lrc"))?, lyrics_bytes);
+    assert!(!fixture.root.join(SAVED_ALBUM).exists());
+    assert_eq!(identity(&saved_target)?, foreign_directory_id);
+    assert_eq!(identity(&foreign)?, foreign_id);
+    assert_eq!(fs::read(&foreign)?, foreign_bytes);
+    assert_eq!(fs::read_dir(&saved_target)?.count(), 1);
+    assert!(
+        fixture
+            .store
+            .archive_group_intent(&job.id, SAVED_ALBUM)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn archive_reports_a_changed_published_tree_at_its_verified_destination() -> Result<()> {
     let fixture = Fixture::new().await?;
     let job = interrupted_archive(&fixture).await?;
@@ -1064,21 +1131,15 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
     assert_eq!(rows.len(), 3);
     assert_eq!(
         row(&rows, occupied).reason.as_deref(),
-        Some("destination_exists")
+        Some("album_merge_required")
     );
-    let details = fixture.details(&job, occupied).await?;
-    let [error] = details.file_errors.as_slice() else {
-        anyhow::bail!("expected destination diagnostic: {details:?}");
-    };
-    assert_eq!(error.stage, FileErrorStage::Plan);
-    assert!(error.message.contains("Inbox/Occupied"), "{error:?}");
-    assert!(
-        error.message.contains("Library/Album Artist/Existing"),
-        "{error:?}"
-    );
-    assert!(
-        error.message.contains("Destination already exists"),
-        "{error:?}"
+    archive_planning::assert_plan(
+        &fixture.details_json(&job, occupied).await?,
+        "Inbox/Occupied",
+        "Library/Album Artist/Existing",
+        "Library/Album Artist/Existing",
+        "merge",
+        "existing_folder",
     );
     for path in [first, second] {
         assert_eq!(
@@ -1117,27 +1178,65 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
 }
 
 #[tokio::test]
-async fn item_details_distinguish_unsafe_inventory_from_audio_read_failure() -> Result<()> {
+async fn item_details_distinguish_retained_entries_from_audio_read_failure() -> Result<()> {
     let fixture = Fixture::new().await?;
     let unsafe_track = "Inbox/Unsafe/song.wav";
     let unsafe_entry = "Inbox/Unsafe/cover.jpg";
+    let opaque_entry = "Inbox/Unsafe/memo.bin";
     let corrupt_track = "Inbox/Corrupt/broken.wav";
+    let independent = "Inbox/Independent/ready.wav";
     track(&fixture.root.join(unsafe_track), "Unsafe Album", 1, RELEASE)?;
     symlink("song.wav", fixture.root.join(unsafe_entry))?;
+    fs::write(fixture.root.join(opaque_entry), b"unknown attachment")?;
     fs::create_dir(fixture.root.join("Inbox/Corrupt"))?;
     fs::write(fixture.root.join(corrupt_track), b"not a WAV")?;
+    track(&fixture.root.join(independent), "Ready", 1, OTHER_RELEASE)?;
+    let independent_before = identity(&fixture.root.join(independent))?;
 
     let (job, rows) = fixture.submit(archive("Inbox")).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 1, 1),
+        "{rows:?}"
+    );
+    let moved = row(&rows, independent);
+    assert_eq!(moved.actual_path, "Library/Album Artist/Ready/ready.wav");
+    assert_eq!(
+        identity(&fixture.root.join(&moved.actual_path))?,
+        independent_before
+    );
     let unsafe_row = row(&rows, unsafe_track);
     assert_eq!(unsafe_row.status, ItemStatus::Skipped);
-    assert_eq!(unsafe_row.reason.as_deref(), Some("album_archive_unsafe"));
-    let details = fixture.details(&job, unsafe_track).await?;
-    let [error] = details.file_errors.as_slice() else {
-        anyhow::bail!("expected unsafe inventory diagnostic: {details:?}");
-    };
-    assert_eq!(error.stage, FileErrorStage::Discover);
-    assert!(error.message.contains(unsafe_entry), "{error:?}");
-    assert!(error.message.contains("symlink"), "{error:?}");
+    assert_eq!(unsafe_row.reason.as_deref(), Some("album_merge_required"));
+    let details = fixture.details_json(&job, unsafe_track).await?;
+    archive_planning::assert_plan(
+        &details,
+        "Inbox/Unsafe",
+        "Library/Album Artist/Unsafe Album",
+        "Library/Album Artist/Unsafe Album",
+        "merge",
+        "retained_entries",
+    );
+    assert_eq!(
+        details["album_plan"]["retained"],
+        json!([unsafe_entry, opaque_entry])
+    );
+    assert_eq!(details["file_errors"], json!([]));
+    assert_eq!(
+        fs::read_link(fixture.root.join(unsafe_entry))?,
+        Path::new("song.wav")
+    );
+    assert!(fixture.root.join(unsafe_track).is_file());
+    assert_eq!(
+        fs::read(fixture.root.join(opaque_entry))?,
+        b"unknown attachment"
+    );
+    assert!(
+        !fixture
+            .root
+            .join("Library/Album Artist/Unsafe Album")
+            .exists()
+    );
 
     let corrupt = row(&rows, corrupt_track);
     assert_eq!(corrupt.status, ItemStatus::Failed);

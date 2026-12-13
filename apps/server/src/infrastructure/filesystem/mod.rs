@@ -253,11 +253,6 @@ pub(crate) fn denied_path(error: &anyhow::Error) -> bool {
     )
 }
 
-pub(crate) fn entry_exists(root: &Path, path: &str) -> Result<bool> {
-    let (parent, name) = open_parent(root, path)?;
-    Ok(stat(&parent, name)?.is_some())
-}
-
 pub(crate) fn is_symlink_entry(root: &Path, path: &str) -> bool {
     let Ok((parent, name)) = open_parent(root, path) else {
         return false;

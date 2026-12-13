@@ -51,6 +51,16 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     .fetch_one(&mut *tx)
     .await?;
     super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
+    let album_metadata: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+             WHERE attrelid = 'album_directories'::regclass AND attname = 'revision'
+               AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !album_metadata {
+        super::schema::add_album_directory_metadata(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

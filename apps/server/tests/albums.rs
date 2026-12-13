@@ -21,7 +21,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        diagnostics::{FileErrorStage, JobFileDetails},
+        diagnostics::{AlbumAction, FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         organization::ReleaseMode,
@@ -29,6 +29,7 @@ use musicdrawer::{
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
+use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -36,6 +37,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
     app: Router,
+    store: Store,
 }
 
 impl Fixture {
@@ -47,14 +49,16 @@ impl Fixture {
             fs::create_dir_all(root.join(directory))?;
         }
         let url = format!("sqlite://{}", parent.join("jobs.db").display());
+        let store = Store::connect(&url).await?;
         let app = router(
-            Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+            Application::start(root.clone(), store.clone(), Providers::new()?),
             parent.join("web"),
         );
         Ok(Self {
             _temp: temp,
             root,
             app,
+            store,
         })
     }
 
@@ -240,6 +244,177 @@ async fn group_archive_and_rename_report_real_permission_failures() -> Result<()
         assert_eq!(fs::read(audio.with_extension("lrc"))?, b"[00:01.00]First");
         assert!(!fixture.root.join(destination).exists());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_joins_an_unregistered_folder_with_only_attachments() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    let target = "Albums/Record - Album Artist";
+    fs::create_dir(root.join(target))?;
+    fs::create_dir(root.join(target).join("Unrecognized"))?;
+    fs::write(root.join(target).join("notes.txt"), b"album notes")?;
+    album_track(&root.join("Inbox/one.wav"), "First", 1, 1)?;
+    let (job, rows) = fixture.submit(group("Inbox")).await?;
+    assert_eq!((job.updated, job.skipped, job.failed), (1, 0, 0));
+    assert_eq!(rows[0].actual_path, format!("{target}/1-01 - First.wav"));
+    assert_eq!(
+        fs::read(root.join(target).join("notes.txt"))?,
+        b"album notes"
+    );
+    assert!(root.join(target).join("Unrecognized").is_dir());
+    assert_eq!(fs::read_dir(root.join("Albums"))?.count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_releases_a_stale_registration_without_removing_its_old_directory() -> Result<()> {
+    const RELEASE: &str = "00000000-0000-4000-8000-000000000011";
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    release_track(
+        &root.join("Inbox/one.wav"),
+        album_tags("First", 1, 1),
+        RELEASE,
+    )?;
+    let (job, rows) = fixture.submit(group("Inbox")).await?;
+    let grouped = root.join(&rows[0].actual_path);
+    let old_dir = grouped.parent().context("old directory")?;
+    fs::write(old_dir.join("notes.txt"), b"keep this")?;
+    let outside = root.join("Extras/original.wav");
+    let original = fs::read(&grouped)?;
+    fs::rename(&grouped, &outside)?;
+
+    let mut tags = album_tags("Next", 1, 2);
+    tags.set_album("Corrected Title".into());
+    release_track(&root.join("Inbox/two.wav"), tags, RELEASE)?;
+    let (next, rows) = fixture.submit(group("Inbox")).await?;
+    assert_eq!((next.updated, next.failed), (1, 0));
+    let new_folder = "Albums/Corrected Title - Album Artist";
+    assert_eq!(rows[0].actual_path, format!("{new_folder}/1-02 - Next.wav"));
+    assert_eq!(fs::read(&outside)?, original);
+    assert_eq!(fs::read(old_dir.join("notes.txt"))?, b"keep this");
+    let scope = fixture
+        .store
+        .root_key(&job.id)
+        .await?
+        .context("job root scope")?;
+    let row = fixture
+        .store
+        .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+        .await?
+        .context("confirmed new location")?;
+    assert_eq!(row.directory, new_folder);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_physical_write_does_not_register_an_empty_release_folder() -> Result<()> {
+    const RELEASE: &str = "00000000-0000-4000-8000-000000000011";
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    let target = "Albums/Record - Album Artist";
+    fs::create_dir(root.join(target))?;
+    fs::write(
+        root.join(target).join("1-01 - First.lrc"),
+        b"foreign lyrics",
+    )?;
+    release_track(
+        &root.join("Inbox/one.wav"),
+        album_tags("First", 1, 1),
+        RELEASE,
+    )?;
+    fs::write(root.join("Inbox/one.lrc"), b"source lyrics")?;
+    let (job, rows) = fixture.submit(group("Inbox")).await?;
+    assert_eq!(job.updated, 0, "{rows:?}");
+    assert_eq!(rows[0].actual_path, "Inbox/one.wav");
+    let scope = fixture
+        .store
+        .root_key(&job.id)
+        .await?
+        .context("job root scope")?;
+    assert_eq!(
+        fixture
+            .store
+            .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+            .await?,
+        None,
+    );
+    assert_eq!(fs::read(root.join("Inbox/one.lrc"))?, b"source lyrics");
+    assert_eq!(
+        fs::read(root.join(target).join("1-01 - First.lrc"))?,
+        b"foreign lyrics"
+    );
+
+    fs::remove_file(root.join(target).join("1-01 - First.lrc"))?;
+    let (job, rows) = fixture.submit(group("Inbox")).await?;
+    assert_eq!((job.updated, job.failed), (1, 0));
+    assert_eq!(rows[0].actual_path, format!("{target}/1-01 - First.wav"));
+    assert_eq!(
+        fixture
+            .store
+            .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+            .await?
+            .map(|row| row.directory)
+            .as_deref(),
+        Some(target),
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_group_plan_rechecks_a_new_release_at_its_target() -> Result<()> {
+    const RELEASE: &str = "00000000-0000-4000-8000-000000000011";
+    const FOREIGN: &str = "00000000-0000-4000-8000-000000000022";
+    const SOURCE: &str = "Inbox/one.wav";
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    release_track(&root.join(SOURCE), album_tags("First", 1, 1), RELEASE)?;
+    let original = fs::read(root.join(SOURCE))?;
+    let albums = fs::File::open(root.join("Albums"))?;
+    flock(&albums, FlockOperation::NonBlockingLockExclusive)?;
+    let (status, response) = fixture.request("POST", "/api/jobs", group("Inbox")).await?;
+    ensure!(
+        status == StatusCode::ACCEPTED,
+        "submit: {status} {response}"
+    );
+    let job: Job = serde_json::from_value(response)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fixture.store.deferred_file(&job.id, SOURCE).await? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    let (_, intent) = fixture
+        .store
+        .next_intent(&job.id, None)
+        .await?
+        .context("saved group plan")?;
+    assert!(intent.contains("Albums/Record - Album Artist/1-01 - First.wav"));
+    let foreign_dir = root.join("Albums/Record - Album Artist");
+    fs::create_dir(&foreign_dir)?;
+    let foreign = foreign_dir.join("1-01 - First.wav");
+    release_track(&foreign, album_tags("First", 1, 1), FOREIGN)?;
+    let foreign_bytes = fs::read(&foreign)?;
+    flock(&albums, FlockOperation::Unlock)?;
+
+    let (job, rows) = fixture.finish(&job.id).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 0, 0),
+        "{rows:?}"
+    );
+    let item = row(&rows, SOURCE);
+    assert_eq!(
+        item.actual_path,
+        "Albums/Record - Album Artist (2)/1-01 - First.wav"
+    );
+    assert_eq!(item.reason.as_deref(), Some("album_disambiguated"));
+    assert_eq!(fs::read(root.join(&item.actual_path))?, original);
+    assert_eq!(fs::read(foreign)?, foreign_bytes);
+    assert!(!root.join(SOURCE).exists());
     Ok(())
 }
 
@@ -479,7 +654,9 @@ async fn release_ids_isolate_same_name_albums_and_keep_their_first_folder() -> R
     let foreign_dir = root.join("Albums/Occupied - Album Artist");
     let foreign_file = foreign_dir.join("1-01 - Single.wav");
     fs::create_dir(&foreign_dir)?;
-    write_wav(&foreign_file)?;
+    let mut foreign_tags = album_tags("Single", 1, 1);
+    foreign_tags.set_album("Occupied".into());
+    release_track(&foreign_file, foreign_tags, FIRST_RELEASE)?;
     let foreign_bytes = fs::read(&foreign_file)?;
     let mut tags = album_tags("Single", 1, 1);
     tags.set_album("Occupied".into());
@@ -492,18 +669,29 @@ async fn release_ids_isolate_same_name_albums_and_keep_their_first_folder() -> R
     let occupied_path = Path::new(&row(&rows, "Inbox/c-occupied.wav").actual_path);
     let retained = first_path.parent().context("first release folder")?;
     assert_eq!(retained, Path::new("Albums/Record - Album Artist"));
-    for (path, prefix) in [
-        (other_path, "Record - Album Artist ["),
-        (occupied_path, "Occupied - Album Artist ["),
+    for (path, expected, source) in [
+        (
+            other_path,
+            "Record - Album Artist (2)",
+            "Inbox/b-other-release.wav",
+        ),
+        (
+            occupied_path,
+            "Occupied - Album Artist (2)",
+            "Inbox/c-occupied.wav",
+        ),
     ] {
         let folder = path.parent().context("suffixed release folder")?;
         assert_eq!(folder.parent(), Some(Path::new("Albums")));
         let folder = folder.file_name().and_then(|name| name.to_str()).unwrap();
-        assert!(
-            folder.starts_with(prefix) && folder.ends_with(']'),
-            "{folder}"
-        );
+        assert_eq!(folder, expected);
         assert_eq!(path.file_name().unwrap(), "1-01 - Single.wav");
+        let item = row(&rows, source);
+        assert_eq!(item.reason.as_deref(), Some("album_disambiguated"));
+        let details = fixture.details(&job, source).await?;
+        let plan = details.album_plan.context("disambiguation plan")?;
+        assert_eq!(plan.action, AlbumAction::Disambiguate);
+        assert_eq!(Path::new(&plan.target), path.parent().unwrap());
     }
     assert_eq!(fs::read(root.join(first_path))?, first_bytes);
     assert_eq!(fs::read(root.join(other_path))?, other_bytes);

@@ -1,6 +1,7 @@
 import { Alert, Badge, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { isJobActive, type FileErrorDetail, type FileResult, type Job, type JobFileDetails, type SourceDiagnostic, type SourceOutcome } from '../../api/types';
+import { parentPath } from '../library/paths';
 import { catalogName } from '../tagging/catalogs';
 import { useJobFileDetails } from './queries';
 import { reasonLabel, selectedTagFieldLabel } from './labels';
@@ -43,7 +44,7 @@ export function FileDiagnostics({ jobId, rowKey, result }: { jobId: string; rowK
   }
   // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
   const failed = result.status === 'failed';
-  return <DiagnosticsBody details={details.data} absenceNote={failed ? 'diagnostics.noCause' : null} />;
+  return <DiagnosticsBody details={details.data} result={result} absenceNote={failed ? 'diagnostics.noCause' : null} />;
 }
 
 /** The recorded stage and server message of each error, in the server's own words. */
@@ -88,13 +89,30 @@ export function JobFailureAlert({ job }: { job: Job }) {
   return null;
 }
 
-function DiagnosticsBody({ details, absenceNote }: { details: JobFileDetails; absenceNote: string | null }) {
+function DiagnosticsBody({ details, result, absenceNote }: { details: JobFileDetails; result: FileResult; absenceNote: string | null }) {
   const { t } = useTranslation();
-  if (details.file_errors.length === 0 && details.sources.length === 0) {
+  const albumPlans = distinctAlbumPlans(details);
+  if (albumPlans.length === 0 && details.file_errors.length === 0 && details.sources.length === 0) {
     return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
+  const extraFolders = new Set([...result.links, ...(result.copies ?? []), ...(details.copies ?? [])].map(parentPath));
   return (
     <Stack gap="sm" component="section" aria-label={t('diagnostics.title')}>
+      {albumPlans.map((plan) => {
+        const primary = plan === details.album_plan;
+        const mainMove = primary && (plan.action === 'join' || plan.action === 'disambiguate')
+          && result.actual_path !== '' && (result.status === 'updated' || result.actual_path !== result.path)
+          && (plan.target === '' || result.actual_path.startsWith(`${plan.target}/`));
+        const arrived = mainMove || extraFolders.has(plan.target);
+        return (
+          <AlbumPlanDetails
+            key={plan.target}
+            plan={plan}
+            arrived={arrived}
+            showReason={arrived && (!primary || result.reason !== ALBUM_ACTION_REASON[plan.action])}
+          />
+        );
+      })}
       {details.file_errors.length > 0 ? (
         <Stack gap={4}>
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.fileErrors')}</Text>
@@ -108,6 +126,57 @@ function DiagnosticsBody({ details, absenceNote }: { details: JobFileDetails; ab
             {details.sources.map((source) => <SourceRow key={source.catalog} source={source} />)}
           </ul>
         </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
+type AlbumPlan = NonNullable<JobFileDetails['album_plan']>;
+
+function distinctAlbumPlans(details: JobFileDetails): AlbumPlan[] {
+  const plans = new Map<string, AlbumPlan>();
+  if (details.album_plan) plans.set(details.album_plan.target, details.album_plan);
+  for (const plan of details.other_album_plans ?? []) {
+    if (!plans.has(plan.target)) plans.set(plan.target, plan);
+  }
+  return [...plans.values()];
+}
+
+const ALBUM_ACTION_REASON: Record<AlbumPlan['action'], string> = {
+  disambiguate: 'album_disambiguated',
+  join: 'album_joined',
+  merge: 'album_merge_required',
+  cycle: 'album_dependency_cycle',
+};
+
+function AlbumPlanDetails({ plan, arrived, showReason }: { plan: AlbumPlan; arrived: boolean; showReason: boolean }) {
+  const { t } = useTranslation();
+  const folders = [
+    ['albumPlanning.source', plan.source],
+    ['albumPlanning.proposed', plan.proposed],
+    [arrived ? 'albumPlanning.actual' : 'albumPlanning.target', plan.target],
+  ] as const;
+
+  return (
+    <Stack gap="xs" className={classes.item}>
+      <Text component="h3" size="sm" fw={600} m={0}>{t('albumPlanning.decision')}</Text>
+      {showReason ? <Text size="sm">{reasonLabel(t, ALBUM_ACTION_REASON[plan.action])}</Text> : null}
+      <Text size="sm">{t(`albumPlanning.causes.${plan.cause}`)}</Text>
+      <dl className={classes.albumPaths}>
+        {folders.map(([label, path]) => (
+          <div key={label}>
+            <dt>{t(label)}</dt>
+            <dd dir="auto">{path === '' ? t('directoryPicker.root') : `/${path}`}</dd>
+          </div>
+        ))}
+      </dl>
+      {plan.retained?.length ? (
+        <div>
+          <Text size="xs" c="dimmed">{t('albumPlanning.retained')}</Text>
+          <ul className={classes.retained}>
+            {plan.retained.map((path) => <li key={path} dir="auto">{path}</li>)}
+          </ul>
+        </div>
       ) : null}
     </Stack>
   );

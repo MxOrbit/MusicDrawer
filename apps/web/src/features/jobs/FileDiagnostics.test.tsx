@@ -48,6 +48,72 @@ afterEach(async () => {
 describe('why a job result came out as it did', () => {
   beforeEach(() => window.localStorage.clear());
 
+  it.each(['disambiguate', 'merge'] as const)('shows the proposed and %s destination with the recorded cause', async (action) => {
+    const user = userEvent.setup();
+    const moved = action === 'disambiguate';
+    const source = 'Inbox/Original name';
+    const proposed = 'Albums/Greatest Hits';
+    const target = 'Albums/Greatest Hits - Band';
+    const current = makeFile(1, { path: moved ? `${target}/CD1/a.flac` : `${source}/a.flac` });
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums' })],
+      files: [current],
+      items: { 'job-1': [makeJobFile(1, { current }, {
+        status: moved ? 'updated' : 'skipped',
+        reason: moved ? 'album_disambiguated' : 'album_merge_required',
+        path: `${source}/a.flac`, actual_path: current.path, missing: [],
+      })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [], sources: [], album_plan: {
+        source, proposed, target, action, cause: 'different_release', ...(moved ? {} : { retained: ['notes.txt'] }),
+      } } },
+    });
+
+    const panel = await openRow(user, 'View a.flac');
+    const plan = within(await panel.findByRole('region', { name: 'Why this result' }));
+    expect(plan.getByRole('heading', { name: 'Album folder decision' })).toBeInTheDocument();
+    expect(plan.getByText('The original destination name is already used by a different release.')).toBeInTheDocument();
+    expect(plan.getByText('Source album folder').nextElementSibling).toHaveTextContent(`/${source}`);
+    expect(plan.getByText('Proposed album folder').nextElementSibling).toHaveTextContent(`/${proposed}`);
+    expect(plan.getByText(moved ? 'Actual album folder' : 'Planned album folder').nextElementSibling).toHaveTextContent(`/${target}`);
+    expect(plan.queryByText(moved ? 'Planned album folder' : 'Actual album folder')).not.toBeInTheDocument();
+    if (!moved) expect(plan.getByRole('listitem')).toHaveTextContent('notes.txt');
+  });
+
+  it.each(['details.copies', 'result.copies', 'result.links'] as const)('restores distinct confirmed album plans using %s', async (evidence) => {
+    const albumPlan = { source: 'Inbox', proposed: 'Albums/Main', target: 'Albums/Main', action: 'join', cause: 'same_release' } as const;
+    const other = { source: 'Inbox', proposed: 'Albums/Extra', target: 'Albums/Extra - Band', action: 'disambiguate', cause: 'occupied' } as const;
+    const nested = { ...other, proposed: 'Albums', target: 'Albums' };
+    const current = makeFile(1, { path: `${albumPlan.target}/a.flac` });
+    const copyOrLink = `${other.target}/a.flac`;
+    const failure = 'Could not publish a different requested placement';
+    const failed = evidence !== 'details.copies';
+    renderApp('/jobs/job-1?file=row-1', {
+      jobs: [makeJob({ kind: 'group_albums' })],
+      files: [current],
+      items: { 'job-1': [makeJobFile(1, { current }, {
+        path: 'Inbox/a.flac', actual_path: current.path, status: failed ? 'failed' : 'updated',
+        reason: failed ? 'album_copy_failed' : 'album_joined', other_reasons: ['album_disambiguated'], missing: [],
+        copies: evidence === 'result.copies' ? [copyOrLink] : [],
+        links: evidence === 'result.links' ? [copyOrLink] : [],
+      })] },
+      fileDetails: { 'job-1/row-1': {
+        file_errors: failed ? [{ stage: evidence === 'result.links' ? 'link' : 'copy', message: failure }] : [],
+        sources: [], album_plan: albumPlan, other_album_plans: [albumPlan, other, other, nested],
+        copies: evidence === 'details.copies' ? [copyOrLink] : [],
+      } },
+    });
+
+    const panel = within(await screen.findByRole('complementary', { name: 'Inspector' }));
+    const plan = within(await panel.findByRole('region', { name: 'Why this result' }));
+    expect(plan.getAllByRole('heading', { name: 'Album folder decision' })).toHaveLength(3);
+    expect(plan.getByText(`/${other.target}`, { exact: true }).previousElementSibling).toHaveTextContent('Actual album folder');
+    expect(plan.getByText(`/${other.proposed}`, { exact: true }).previousElementSibling).toHaveTextContent('Proposed album folder');
+    expect(plan.getAllByText('Album folder name adjusted')).toHaveLength(1);
+    const unverified = plan.getByText('Planned album folder');
+    expect(unverified.nextElementSibling).toHaveTextContent(/^\/Albums$/);
+    if (failed) expect(plan.getByText(failure)).toBeInTheDocument();
+  });
+
   it('asks for the details only when the file panel opens and shows the file error and every source', async () => {
     const user = userEvent.setup();
     const { detailRequests } = renderApp('/jobs/job-1', {

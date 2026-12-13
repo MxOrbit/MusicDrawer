@@ -1,15 +1,17 @@
 mod capture;
 mod date;
+pub(super) mod order;
 mod plan;
 
 pub(super) use date::ReleaseDateCache;
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use super::album_planning::FolderPlan;
 use anyhow::{Context, Result, anyhow, ensure};
+use order::{AlbumOrder, Dependency};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
-use unicode_normalization::UnicodeNormalization;
 
 use super::{Application, Operation, diagnostics::error_message, now_millis, queue, root_key};
 use crate::{
@@ -45,7 +47,8 @@ fn archive_reason(reason: &str) -> &str {
 struct SavedAlbum {
     intent: fs::Intent,
     members: Vec<Member>,
-    release_key: String,
+    #[serde(default)]
+    folder: Option<FolderPlan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sources: Vec<SourceLookup>,
     #[serde(default)]
@@ -184,10 +187,6 @@ impl Member {
     }
 }
 
-fn normalized(path: &str) -> String {
-    path.nfkc().flat_map(char::to_lowercase).collect()
-}
-
 fn failure(stage: FileErrorStage, error: anyhow::Error) -> FileError {
     FileError {
         stage,
@@ -217,28 +216,23 @@ impl Application {
                 .fail_job(&job.id, "directory_unavailable", &detail)
                 .await;
         }
-        let mut after = None;
-        while let Some(album) = self
-            .store
-            .next_archive_group(&job.id, after.as_deref())
-            .await?
-        {
-            queue::check_cancelled()?;
-            if !self.store.deferred_file(&job.id, &album).await? {
-                self.work_album_group(job, &album).await?;
+        let groups = self.store.archive_schedule(&job.id).await?;
+        let mut order = AlbumOrder::new(groups);
+        loop {
+            while let Some(album) = order.next() {
+                self.run_ready_album(job, &mut order, album).await?;
             }
-            after = Some(album);
-        }
-        while let Some(due) = self.store.earliest_deferred(&job.id).await? {
+            let Some(due) = self.store.earliest_deferred(&job.id).await? else {
+                break;
+            };
             let delay = due.saturating_sub(now_millis()?).max(0) as u64;
-            queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(delay)))
-                .await?;
+            queue::interruptible(tokio::time::sleep(Duration::from_millis(delay))).await?;
             for album in self
                 .store
                 .next_deferred(&job.id, None, now_millis()?, 128)
                 .await?
             {
-                self.work_album_group(job, &album).await?;
+                self.run_ready_album(job, &mut order, album).await?;
             }
         }
         self.store
@@ -246,7 +240,52 @@ impl Application {
             .await
     }
 
-    async fn work_album_group(&self, job: &Job, album: &str) -> Result<()> {
+    async fn run_ready_album(
+        &self,
+        job: &Job,
+        order: &mut AlbumOrder,
+        album: String,
+    ) -> Result<()> {
+        queue::check_cancelled()?;
+        match Box::pin(self.work_album_group(job, &album, order)).await {
+            Ok(true) => order.finish(&album),
+            Ok(false) => {} // The durable external retry will wake this album.
+            Err(error) => {
+                let dependency = error.downcast::<Dependency>()?;
+                self.store.clear_deferred(&job.id, &album).await?;
+                self.activity.reset_busy(&job.id, &album);
+                for (source, edge) in order.wait(album, dependency) {
+                    let sources = edge.sources.clone();
+                    let plan = edge.cycle_plan(source.clone());
+                    let paths = self.store.archive_group_paths(&job.id, &source).await?;
+                    for path in paths {
+                        let mut item = skipped(&path, "album_dependency_cycle");
+                        if manually_selected(job)
+                            && let Some(input) =
+                                self.store.job_inventory_input(&job.id, &path).await?
+                            && let Some(file) = self
+                                .store
+                                .inventory_file(self.inventory_root_key()?, &input.file.id)
+                                .await?
+                        {
+                            item.actual_path = file.path;
+                        }
+                        plan::attach_sources(&mut item, &sources);
+                        item.details.get_or_insert_with(Box::default).album_plan =
+                            Some(plan.clone());
+                        self.store.put_item(&job.id, &item).await?;
+                        self.telemetry.track(&job.id, &path).finish().await?;
+                    }
+                    self.store.finish_archive_group(&job.id, &source).await?;
+                    self.activity.forget_path(&job.id, &source, true);
+                    order.finish(&source);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn work_album_group(&self, job: &Job, album: &str, order: &AlbumOrder) -> Result<bool> {
         let paths = self.store.archive_group_paths(&job.id, album).await?;
         for path in &paths {
             let track = self.telemetry.track(&job.id, path);
@@ -266,14 +305,14 @@ impl Application {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, album, true).await?;
                 }
-                Box::pin(self.plan_album_group(job, album, None)).await?;
+                Box::pin(self.plan_album_group(job, album, None, order)).await?;
                 payload = self.store.archive_group_intent(&job.id, album).await?;
             }
             if let Some(payload) = payload {
                 track
                     .stage(
                         super::telemetry::Stage::Write,
-                        self.apply_album_group(job, album, &payload, replaying),
+                        Box::pin(self.apply_ordered_album(job, album, &payload, replaying, order)),
                     )
                     .await?;
             }
@@ -283,11 +322,16 @@ impl Application {
         if let Err(error) = result {
             if let Some(wait) = error.downcast_ref::<queue::Deferred>() {
                 if wait.reason == "file_busy" {
-                    return self.defer_external(job, album, &error, Some(&paths)).await;
+                    self.defer_external(job, album, &error, Some(&paths))
+                        .await?;
+                    return Ok(!self.store.deferred_file(&job.id, album).await?);
                 }
-                return self.defer_error(job, album, &error).await;
+                self.defer_error(job, album, &error).await?;
+                return Ok(false);
             }
-            tracing::warn!(job=%job.id, %album, error=%error_message(&error), "album archive interrupted");
+            if !error.is::<Dependency>() {
+                tracing::warn!(job=%job.id, %album, error=%error_message(&error), "album archive interrupted");
+            }
             return Err(error);
         }
         for path in &paths {
@@ -295,7 +339,7 @@ impl Application {
         }
         self.activity.forget_path(&job.id, album, true);
         self.store.clear_deferred(&job.id, album).await?;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn skip_busy_album(
@@ -335,32 +379,12 @@ impl Application {
         Ok(true)
     }
 
-    pub(super) async fn recover_album_intents(&self, job: &Job) -> Result<()> {
-        let mut cursor = None;
-        while let Some(album) = self
-            .store
-            .next_archive_group(&job.id, cursor.as_deref())
-            .await?
-        {
-            if self
-                .store
-                .archive_group_intent(&job.id, &album)
-                .await?
-                .is_some()
-                && !self.store.deferred_file(&job.id, &album).await?
-            {
-                Box::pin(self.work_album_group(job, &album)).await?;
-            }
-            cursor = Some(album);
-        }
-        Ok(())
-    }
-
     async fn plan_album_group(
         &self,
         job: &Job,
         album: &str,
         previous: Option<SavedAlbum>,
+        order: &AlbumOrder,
     ) -> Result<bool> {
         let options = job
             .archive_albums
@@ -457,7 +481,11 @@ impl Application {
             let folder = album.to_owned();
             let selected = claims.keys().cloned().collect::<Vec<_>>();
             let inspection_paths = selected.clone();
-            let inspect_options = options.clone();
+            let registration = self
+                .store
+                .album_by_path(&key, &super::album_planning::normalized(album))
+                .await?
+                .filter(|row| row.directory == album);
             let inspection = spawn_blocking(move || {
                 let mut observed = Vec::new();
                 let result = plan::inspect(
@@ -465,7 +493,7 @@ impl Application {
                     &folder,
                     &selected,
                     &claims,
-                    &inspect_options,
+                    registration,
                     previous.as_ref(),
                     &mut observed,
                 );
@@ -478,13 +506,16 @@ impl Application {
                 .await?;
             reads = observed;
             let planned = match inspected {
-                Ok(inspection) => Box::pin(plan::prepare(self, job, inspection, &options)).await,
+                Ok(inspection) => {
+                    Box::pin(plan::prepare(self, job, inspection, &options, order)).await
+                }
                 Err(error) => Err(error),
             };
             queue::check_cancelled()?;
             match planned {
                 Ok(plan) => plan,
                 Err(error) if error.is::<queue::Deferred>() => return Err(error),
+                Err(error) if error.is::<Dependency>() => Preparation::Wait(error.downcast()?),
                 Err(error) => {
                     let detail = failure(FileErrorStage::Plan, error);
                     Preparation::Done(
@@ -524,45 +555,17 @@ impl Application {
         }
         let items = match prepared {
             Preparation::Done(items) => items,
+            Preparation::Merge(plan) => plan.pending_items(&self.root)?,
+            Preparation::Wait(dependency) => return Err(dependency.into()),
             Preparation::Move(saved) => {
-                let target = saved.intent.target_path();
-                if self
-                    .store
-                    .can_relocate_album_directory(
-                        &root_key(&self.root)?,
-                        album,
-                        &options.destination,
-                        &saved.release_key,
-                        target,
-                        &normalized(target),
-                    )
-                    .await?
-                {
-                    let checkpoint = ArchiveCheckpoint {
-                        plan: *saved,
-                        original_paths,
-                    };
-                    self.store
-                        .save_archive_group_intent(
-                            &job.id,
-                            album,
-                            &serde_json::to_string(&checkpoint)?,
-                        )
-                        .await?;
-                    return Ok(true);
-                }
-                saved
-                    .members
-                    .iter()
-                    .map(|m| {
-                        let mut item = skipped(&m.path, "destination_exists");
-                        item.media = Some(m.media.clone());
-                        plan::attach_sources(&mut item, &saved.sources);
-                        item.with_file_error(FileErrorStage::Plan, error_message(&anyhow!(
-                            "Prepare archive from {album:?} to {target:?}: destination conflicts with an album directory reservation"
-                        )))
-                    })
-                    .collect()
+                let checkpoint = ArchiveCheckpoint {
+                    plan: *saved,
+                    original_paths,
+                };
+                self.store
+                    .save_archive_group_intent(&job.id, album, &serde_json::to_string(&checkpoint)?)
+                    .await?;
+                return Ok(true);
             }
         };
         for mut item in items {
@@ -587,6 +590,18 @@ impl Application {
         album: &str,
         payload: &str,
         replaying: bool,
+    ) -> Result<()> {
+        self.apply_ordered_album(job, album, payload, replaying, &AlbumOrder::default())
+            .await
+    }
+
+    async fn apply_ordered_album(
+        &self,
+        job: &Job,
+        album: &str,
+        payload: &str,
+        replaying: bool,
+        order: &AlbumOrder,
     ) -> Result<()> {
         let ArchiveCheckpoint {
             plan: mut saved,
@@ -683,6 +698,16 @@ impl Application {
                 return Ok(());
             }
         };
+        if !published_only && outcome.result == Outcome::AtSource("destination_exists") {
+            // AtSource pins the original album, even on replay when a newly
+            // occupied target prevents collecting fresh write evidence.
+            self.store
+                .clear_unpublished_album_intent(&job.id, album, payload)
+                .await?;
+            return Err(
+                queue::Deferred::new("waiting_for_task", Duration::from_millis(100)).into(),
+            );
+        }
         if !published_only
             && confirmed_unpublished
             && !saved.replanned
@@ -703,7 +728,7 @@ impl Application {
                 .clear_archive_inventory_scope(&job.id, album)
                 .await?;
             drop(guard);
-            if Box::pin(self.plan_album_group(job, album, Some(saved))).await? {
+            if Box::pin(self.plan_album_group(job, album, Some(saved), order)).await? {
                 return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             return Ok(());
@@ -714,32 +739,15 @@ impl Application {
             Outcome::AtSource(reason) => (false, ItemStatus::Skipped, Some(archive_reason(reason))),
             Outcome::Conflict => (false, ItemStatus::Failed, Some(ARCHIVE_CONFLICT)),
         };
-        let mut details: Vec<_> = outcome
+        let details: Vec<_> = outcome
             .diagnostic
             .map(|(stage, error)| archive_failure(stage, error))
             .into_iter()
             .collect();
-        let options = job
-            .archive_albums
-            .as_ref()
-            .context("missing album archive options")?;
-        let registry_conflict = moved
-            && !self
-                .store
-                .relocate_album_directory(
-                    &key,
-                    album,
-                    &options.destination,
-                    &saved.release_key,
-                    &target,
-                    &normalized(&target),
-                )
-                .await?;
-        if registry_conflict {
-            details.push(archive_failure(
-                FileErrorStage::Verify,
-                anyhow!("The published destination conflicts with an album directory reservation"),
-            ));
+        if outcome.result == Outcome::Moved
+            && let Some(plan) = &saved.folder
+        {
+            self.confirm_folder(plan).await?;
         }
         for detail in &details {
             log_failure(job, album, None, detail);
@@ -771,15 +779,13 @@ impl Application {
             } else {
                 member.path.clone()
             };
-            let (status, reason) = if registry_conflict {
-                (ItemStatus::Failed, Some(ARCHIVE_CONFLICT))
-            } else {
-                (status, reason)
-            };
             let (mut item, id, version) =
                 spawn_blocking(move || member.observe(&root, actual, status, reason)).await?;
             item.path.clone_from(original);
             plan::attach_sources(&mut item, &saved.sources);
+            if let Some(plan) = &saved.folder {
+                plan.annotate(&mut item);
+            }
             if let Some(details) = &item.details {
                 for detail in &details.file_errors {
                     log_failure(job, album, Some(&item.path), detail);

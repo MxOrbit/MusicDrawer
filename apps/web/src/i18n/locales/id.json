@@ -110,6 +110,10 @@
     "album_partial_selection": "Tidak semua file album dipilih",
     "album_incomplete_metadata": "Tag album belum lengkap",
     "album_mixed_releases": "Folder berisi lebih dari satu rilisan",
+    "album_disambiguated": "Nama folder album disesuaikan",
+    "album_joined": "Ditambahkan ke album yang sudah ada",
+    "album_merge_required": "Dilewati karena isi folder album perlu digabungkan",
+    "album_dependency_cycle": "Dilewati karena pemindahan album saling bergantung",
     "album_archive_unsafe": "Folder berisi file atau tautan yang tidak dikenali, atau tidak aman dipindahkan",
     "album_archive_conflict": "Konflik saat mengarsipkan album",
     "album_archive_unsupported": "Sistem file tidak dapat memindahkan folder album dengan aman",
@@ -455,6 +459,29 @@
     "additionalHint": "Awalnya folder induk musik.",
     "chooseAdditional": "Pilih folder tautan…",
     "additionalPickerTitle": "Pilih folder tempat tautan trek dibuat"
+  },
+  "albumPlanning": {
+    "groupPolicy": "Trek dapat ditambahkan ke folder yang sudah ada untuk rilisan yang sama. Jika nama itu dipakai rilisan lain, nama folder baru akan mencoba menambahkan artis album, tanggal rilis yang lebih tepat, lalu nomor.",
+    "archivePolicy": "Templat menentukan nama tujuan. Jika nama itu dipakai rilisan lain, nama folder baru akan mencoba menambahkan artis album, tanggal rilis yang lebih tepat, lalu nomor. Jika pemindahan mengharuskan isi folder tujuan yang sudah ada digabungkan, album sumber dilewati.",
+    "mixedTitle": "Folder dengan beberapa rilisan",
+    "mixedDirectories": "Folder campuran {{value}}",
+    "mixedTracks": "Trek terdampak {{value}}",
+    "groupMixedTracks": "Kelompokkan trek ini menurut album",
+    "noAvailableTracks": "Tidak ada trek terdampak yang tersedia untuk dikelompokkan.",
+    "decision": "Keputusan folder album",
+    "source": "Folder album sumber",
+    "proposed": "Folder album usulan",
+    "actual": "Folder album aktual",
+    "target": "Folder album yang direncanakan",
+    "retained": "Entri yang dibiarkan di tempatnya",
+    "causes": {
+      "different_release": "Nama tujuan awal sudah dipakai rilisan lain.",
+      "occupied": "Nama tujuan awal sudah dipakai.",
+      "same_release": "Folder tujuan berisi trek dari rilisan yang sama.",
+      "existing_folder": "Folder tujuan sudah ada.",
+      "retained_entries": "Folder berisi entri lain yang harus tetap di tempatnya.",
+      "dependency_cycle": "Setiap folder dalam siklus menunggu folder lain di tugas yang sama dipindahkan terlebih dahulu."
+    }
   },
   "archiveAlbums": {
     "destination": "Folder tujuan",

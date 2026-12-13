@@ -25,6 +25,7 @@ import {
   type JobKind,
   type JobOutcome,
   type QueueNode,
+  type ReasonCounts,
   type MediaSummary,
   type RefinementPreview,
   type RefinementRequest,
@@ -36,6 +37,7 @@ import {
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../features/albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
+import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
@@ -221,6 +223,8 @@ export interface FakeApiState {
   cancelQueuedDeletion?: (id: string) => void;
   /** Results of each job. Compact items and full job rows can be mixed. */
   items: Record<string, (FakeItem | JobFile)[]>;
+  /** Additional server aggregates, which have no one-to-one row counterpart. */
+  reasonCounts?: Record<string, ReasonCounts>;
   directories?: Record<string, string[]>;
   /** Files of the library. Without it the library holds every file the other state mentions. */
   files?: FileRecord[];
@@ -297,7 +301,7 @@ function inDirectory(path: string, directory: string | undefined): boolean {
 function matchesOutcome(query: ListQuery, result: FileResult): boolean {
   const outcomes = query.outcomes ?? JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
   if (!outcomes.includes(result.outcome)) return false;
-  return query.reason === undefined || result.reason === query.reason;
+  return query.reason === undefined || resultReasons(result).includes(query.reason);
 }
 
 export function createFakeApi(state: FakeApiState) {
@@ -707,11 +711,11 @@ export function createFakeApi(state: FakeApiState) {
       reasonCountRequests.push(id);
       const counts: Record<string, number> = {};
       for (const { result } of jobRows(id)) {
-        if (result.reason !== null && result.reason !== undefined) {
-          counts[result.reason] = (counts[result.reason] ?? 0) + 1;
+        for (const reason of resultReasons(result)) {
+          counts[reason] = (counts[reason] ?? 0) + 1;
         }
       }
-      return counts;
+      return { ...counts, ...state.reasonCounts?.[id] };
     },
     async listDuplicateGroups(id, query) {
       duplicateRequests.push({ jobId: id, ...query });

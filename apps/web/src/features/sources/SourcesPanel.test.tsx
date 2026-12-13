@@ -93,6 +93,7 @@ describe('folder automation', () => {
       }
       if (name === 'Group into albums') {
         expect(panel.getByRole('textbox', { name: 'Albums folder' })).toHaveValue('Music root');
+        expect(panel.getByText(appI18n.t('albumPlanning.groupPolicy'))).toBeInTheDocument();
       }
     }
     expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
@@ -278,6 +279,7 @@ describe('folder automation', () => {
     const dialog = await clickAdd(user);
     await chooseFolder(user, 'Inbox');
     const albums = await openRule(user, dialog, 'Archive albums');
+    expect(albums.getByText(appI18n.t('albumPlanning.archivePolicy'))).toBeInTheDocument();
     await user.click(albums.getByRole('radio', { name: 'Album (Release date)' }));
     expect(albums.getByRole('checkbox', { name: 'Look up album release dates online' })).toBeChecked();
     expect(albums.queryByRole('checkbox', { name: appI18n.t('archiveAlbums.rememberSources') })).not.toBeInTheDocument();

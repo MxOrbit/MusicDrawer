@@ -4,6 +4,28 @@ use sqlx::{Database, Executor, IntoArguments, Transaction};
 // The initial schema creates this table atomically with the rest of the application tables.
 pub(super) const INITIALIZED_TABLE: &str = "job_inventory_inputs";
 
+// Both backends call this under their existing schema initialization lock.
+pub(super) async fn add_album_directory_metadata<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
+) -> Result<()>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+{
+    sqlx::raw_sql(
+        "ALTER TABLE album_directories ADD COLUMN evidence TEXT;
+         ALTER TABLE album_directories ADD COLUMN normalized_title TEXT;
+         ALTER TABLE album_directories ADD COLUMN revision TEXT NOT NULL DEFAULT '';
+         CREATE INDEX album_directories_by_title
+             ON album_directories (root_key, destination, normalized_title, release_key)
+             WHERE normalized_title IS NOT NULL",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("adding album directory metadata")?;
+    Ok(())
+}
+
 pub(super) async fn initialize<DB: Database>(
     tx: &mut Transaction<'_, DB>,
     initial_schema: &'static str,
@@ -73,7 +95,21 @@ where
         "CREATE TABLE IF NOT EXISTS job_file_details (
             result_id TEXT NOT NULL PRIMARY KEY REFERENCES job_items(id) ON DELETE CASCADE,
             details TEXT NOT NULL
-        )",
+        );
+        CREATE TABLE IF NOT EXISTS job_album_actions (
+            result_id TEXT NOT NULL REFERENCES job_items(id) ON DELETE CASCADE,
+            reason TEXT NOT NULL,
+            PRIMARY KEY (result_id, reason)
+        );
+        CREATE TABLE IF NOT EXISTS album_copy_proofs (
+            job_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            target TEXT NOT NULL,
+            proof TEXT NOT NULL,
+            PRIMARY KEY (job_id, path, target),
+            FOREIGN KEY (job_id, path) REFERENCES file_intents(job_id, path) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS album_copy_targets ON album_copy_proofs (target, job_id, path)",
     )
     .execute(&mut **tx)
     .await

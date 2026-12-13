@@ -1,4 +1,5 @@
 mod activity;
+mod album_planning;
 mod albums;
 mod archive_albums;
 pub(crate) mod diagnostics;
@@ -167,7 +168,6 @@ impl Application {
             return self.find_duplicates(job).boxed().await;
         }
         if job.kind == JobKind::ArchiveAlbums {
-            self.recover_album_intents(job).boxed().await?;
             return self.run_album_archive(job).boxed().await;
         }
         if job.kind == JobKind::Refine {

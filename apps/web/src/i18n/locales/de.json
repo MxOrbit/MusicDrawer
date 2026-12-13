@@ -110,6 +110,10 @@
     "album_partial_selection": "Es wurden nicht alle Dateien des Albums ausgewählt",
     "album_incomplete_metadata": "Album-Tags sind unvollständig",
     "album_mixed_releases": "Der Ordner enthält mehrere Veröffentlichungen",
+    "album_disambiguated": "Name des Albumordners angepasst",
+    "album_joined": "Zum vorhandenen Album hinzugefügt",
+    "album_merge_required": "Übersprungen, weil der Albumordner zusammengeführt werden müsste",
+    "album_dependency_cycle": "Übersprungen, weil die Albumverschiebungen voneinander abhängen",
     "album_archive_unsafe": "Der Ordner enthält unbekannte Dateien oder Verknüpfungen oder lässt sich nicht sicher verschieben",
     "album_archive_conflict": "Konflikt beim Archivieren des Albums",
     "album_archive_unsupported": "Das Dateisystem kann Albumordner nicht sicher verschieben",
@@ -455,6 +459,29 @@
     "additionalHint": "Zunächst der Musik-Hauptordner.",
     "chooseAdditional": "Ordner für Verknüpfungen auswählen…",
     "additionalPickerTitle": "Ordner für Titelverknüpfungen auswählen"
+  },
+  "albumPlanning": {
+    "groupPolicy": "Titel können einem vorhandenen Ordner derselben Veröffentlichung hinzugefügt werden. Nutzt eine andere Veröffentlichung den Namen bereits, erhält der neue Ordner bei Bedarf den Albuminterpreten, ein genaueres Veröffentlichungsdatum und schließlich eine Nummer.",
+    "archivePolicy": "Die Vorlage bestimmt den Zielnamen. Nutzt eine andere Veröffentlichung den Namen bereits, erhält der neue Ordner bei Bedarf den Albuminterpreten, ein genaueres Veröffentlichungsdatum und schließlich eine Nummer. Müssten die Inhalte vorhandener Ordner zusammengeführt werden, wird das Quellalbum übersprungen.",
+    "mixedTitle": "Ordner mit mehreren Veröffentlichungen",
+    "mixedDirectories": "Gemischte Ordner {{value}}",
+    "mixedTracks": "Betroffene Titel {{value}}",
+    "groupMixedTracks": "Diese Titel nach Alben gruppieren",
+    "noAvailableTracks": "Keiner der betroffenen Titel kann gruppiert werden.",
+    "decision": "Entscheidung zum Albumordner",
+    "source": "Quellordner des Albums",
+    "proposed": "Vorgeschlagener Albumordner",
+    "actual": "Tatsächlicher Albumordner",
+    "target": "Geplanter Albumordner",
+    "retained": "Am ursprünglichen Ort belassene Einträge",
+    "causes": {
+      "different_release": "Der ursprüngliche Zielname wird bereits von einer anderen Veröffentlichung verwendet.",
+      "occupied": "Der ursprüngliche Zielname ist bereits belegt.",
+      "same_release": "Der Zielordner enthält Titel derselben Veröffentlichung.",
+      "existing_folder": "Der Zielordner ist bereits vorhanden.",
+      "retained_entries": "Der Ordner enthält weitere Einträge, die an ihrem Ort bleiben müssen.",
+      "dependency_cycle": "Jeder Ordner im Kreis wartet darauf, dass ein anderer Ordner im selben Auftrag zuerst verschoben wird."
+    }
   },
   "archiveAlbums": {
     "destination": "Zielordner",

@@ -4,7 +4,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
-use super::{Deferred, MovedFile, error_message};
+use super::{
+    AlbumDestination, Deferred, FolderPlan, MovedFile, error_message, planning::annotate_secondary,
+};
 use crate::{
     application::{Application, root_key},
     domain::{
@@ -26,6 +28,8 @@ struct LinkTask {
     path: String,
     anchor: Option<String>,
     previous: Option<ManagedLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<AlbumDestination>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +43,8 @@ pub(in crate::application) struct LinkWork {
     remaining: Vec<LinkTask>,
     current: Option<Intent>,
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    album_folders: Vec<FolderPlan>,
 }
 
 impl LinkWork {
@@ -147,12 +153,18 @@ impl Application {
         moved: MovedFile,
         source_path: String,
         version: Option<String>,
+        primary: Option<&FolderPlan>,
     ) -> Result<()> {
         let MovedFile {
             item,
             identity,
             others,
         } = moved;
+        let album_folders = primary
+            .into_iter()
+            .chain(others.iter().filter_map(AlbumDestination::folder_plan))
+            .cloned()
+            .collect();
         let mut tasks = BTreeMap::new();
         let root = self
             .store
@@ -167,6 +179,7 @@ impl Application {
                         path: row.link_path.clone(),
                         previous: Some(row),
                         anchor: None,
+                        destination: None,
                     },
                 );
             }
@@ -178,9 +191,10 @@ impl Application {
                 {
                     let previous = self.store.managed_link(&root, &request.path).await?;
                     entry.insert(LinkTask {
-                        path: request.path,
-                        anchor: Some(request.anchor),
+                        path: request.path.clone(),
+                        anchor: Some(request.anchor.clone()),
                         previous,
+                        destination: Some(request),
                     });
                 }
             }
@@ -207,6 +221,7 @@ impl Application {
             remaining: tasks.into_values().rev().collect(),
             current: None,
             error: None,
+            album_folders,
         };
         self.checkpoint_links(&job.id, &work)
             .await
@@ -248,6 +263,9 @@ impl Application {
         let path = work.item.path.clone();
         let target = work.item.actual_path.clone();
         self.continue_links(job, work).await.map_err(|error| {
+            if error.is::<Deferred>() {
+                return error;
+            }
             let detail = error_message(&error.context(format!(
                 "Reconcile managed links for audio at {target:?}"
             )));
@@ -295,11 +313,25 @@ impl Application {
                 })
                 .await?
             } else {
-                let task = task.clone();
-                let source = work.source_path().to_owned();
-                let target = work.item.actual_path.clone();
-                let identity = work.identity.clone();
-                spawn_blocking(move || prepare(&root, &task, &source, &target, &identity)).await?
+                let checked = if task.previous.is_none()
+                    && let Some(destination) = &task.destination
+                {
+                    destination.check_unstarted(self, &work.album_folders).await
+                } else {
+                    Ok(())
+                };
+                match checked {
+                    Err(error) if error.is::<Deferred>() => return Err(error),
+                    Err(error) => Ok(Progress::Conflict(error)),
+                    Ok(()) => {
+                        let task = task.clone();
+                        let source = work.source_path().to_owned();
+                        let target = work.item.actual_path.clone();
+                        let identity = work.identity.clone();
+                        spawn_blocking(move || prepare(&root, &task, &source, &target, &identity))
+                            .await?
+                    }
+                }
             };
             let failure = match next {
                 Ok(Progress::Advance(intent)) => {
@@ -332,6 +364,14 @@ impl Application {
                         work.item.links.push(task.path.clone());
                         if changed && work.item.status == ItemStatus::Unchanged {
                             work.item.status = ItemStatus::Updated;
+                        }
+                        if let Some(folder) = task
+                            .destination
+                            .as_ref()
+                            .and_then(AlbumDestination::folder_plan)
+                        {
+                            let source = work.source_path().to_owned();
+                            annotate_secondary(folder, &mut work.item, &source);
                         }
                         None
                     } else {

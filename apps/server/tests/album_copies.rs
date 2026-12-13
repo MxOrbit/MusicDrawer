@@ -14,7 +14,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        diagnostics::{FileErrorStage, JobFileDetails},
+        diagnostics::{AlbumAction, FileErrorStage, JobFileDetails},
         inventory::{FileAvailability, FileRecord, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus, JobTrigger},
         organization::ReleaseMode,
@@ -30,6 +30,7 @@ use tower::ServiceExt;
 const SOURCE: &str = "Inbox/input.wav";
 const PRIMARY_DIR: &str = "Albums/Original";
 const PRIMARY: &str = "Albums/Original/2-04 - Song.wav";
+const SECONDARY_DIR: &str = "Albums/Collection";
 const SECONDARY: &str = "Albums/Collection/Song.wav";
 const FIRST_RELEASE: &str = "00000000-0000-4000-8000-000000000001";
 const SECOND_RELEASE: &str = "00000000-0000-4000-8000-000000000002";
@@ -39,6 +40,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
     app: Router,
+    store: Store,
 }
 
 impl Fixture {
@@ -77,7 +79,7 @@ impl Fixture {
         let app = router(
             Application::start(
                 root.clone(),
-                store,
+                store.clone(),
                 Providers::with_endpoints(OFFLINE, OFFLINE, OFFLINE)?,
             ),
             base.join("web"),
@@ -86,7 +88,21 @@ impl Fixture {
             _temp: temp,
             root,
             app,
+            store,
         })
+    }
+
+    async fn registered_folder(&self, job: &Job, release: &str) -> Result<Option<String>> {
+        let scope = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .context("job root scope")?;
+        Ok(self
+            .store
+            .album_by_key(&scope, "Albums", &format!("mb:{release}"))
+            .await?
+            .map(|row| row.directory))
     }
 
     async fn request<T: DeserializeOwned>(
@@ -201,6 +217,20 @@ async fn link_creates_a_relative_symlink_for_the_secondary_release() -> Result<(
     assert!(fs::read_link(&link)?.is_relative());
     assert_eq!(link.canonicalize()?, fixture.root.join(PRIMARY));
     assert!(fixture.details(&job, row).await?.copies.is_empty());
+    assert_eq!(
+        fixture
+            .registered_folder(&job, FIRST_RELEASE)
+            .await?
+            .as_deref(),
+        Some(PRIMARY_DIR),
+    );
+    assert_eq!(fixture.registered_folder(&job, SECOND_RELEASE).await?, None);
+    let link_inode = fs::symlink_metadata(&link)?.ino();
+    let (rerun, rows) = fixture.group("Albums", Some("link")).await?;
+    assert_eq!((rerun.updated, rerun.unchanged, rerun.failed), (0, 1, 0));
+    assert_eq!(only_row(&rows).result.links, [SECONDARY]);
+    assert_eq!(fs::symlink_metadata(&link)?.ino(), link_inode);
+    assert_eq!(fixture.registered_folder(&job, SECOND_RELEASE).await?, None);
     Ok(())
 }
 
@@ -220,6 +250,20 @@ async fn copy_preserves_audio_and_lyrics_and_publishes_a_distinct_inventory_file
     let details = fixture.details(&job, row).await?;
     assert_eq!(details.copies, [SECONDARY]);
     assert!(details.file_errors.is_empty());
+    assert_eq!(
+        fixture
+            .registered_folder(&job, FIRST_RELEASE)
+            .await?
+            .as_deref(),
+        Some(PRIMARY_DIR),
+    );
+    assert_eq!(
+        fixture
+            .registered_folder(&job, SECOND_RELEASE)
+            .await?
+            .as_deref(),
+        Some(SECONDARY_DIR),
+    );
     assert!(!fixture.root.join(SOURCE).exists());
     for file in [&primary, &copy] {
         assert!(fs::symlink_metadata(file)?.is_file(), "{file:?}");
@@ -279,6 +323,202 @@ async fn copy_preserves_audio_and_lyrics_and_publishes_a_distinct_inventory_file
             fs::read_dir(fixture.root.join(path).parent().unwrap())?.count(),
             2
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn regroup_in_first_or_link_mode_leaves_a_registered_independent_copy_in_place() -> Result<()>
+{
+    let fixture = Fixture::new(true).await?;
+    let original = fs::read(fixture.root.join(SOURCE))?;
+    let (grouped, _) = fixture.group("Inbox", Some("copy")).await?;
+    assert_eq!((grouped.updated, grouped.failed), (1, 0));
+    let primary = fixture.root.join(PRIMARY);
+    let secondary = fixture.root.join(SECONDARY);
+    let primary_inode = fs::metadata(&primary)?.ino();
+    let copy_inode = fs::metadata(&secondary)?.ino();
+    let records: Vec<FileRecord> = fixture.get("/api/library/files").await?;
+    let copy = records
+        .iter()
+        .find(|record| record.path == SECONDARY)
+        .unwrap();
+    let other_destination = fixture.root.join("Another Library");
+    fs::create_dir(&other_destination)?;
+
+    for mode in ["first", "link"] {
+        let selected: Job = fixture
+            .request(
+                Method::POST,
+                "/api/jobs",
+                json!({
+                    "kind":"group_albums", "directory":SECONDARY_DIR,
+                    "selection":{"mode":"files","ids":[copy.id]},
+                    "group_albums":{"destination":"Another Library","release_mode":mode}
+                }),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let (job, rows) = fixture.finish(&selected.id).await?;
+        assert_eq!((job.updated, job.unchanged, job.failed), (0, 1, 0));
+        assert_eq!(only_row(&rows).result.actual_path, SECONDARY);
+        assert_eq!(fs::read_dir(&other_destination)?.count(), 0);
+        let (job, rows) = fixture.group("Albums", Some(mode)).await?;
+        assert_eq!(
+            (job.updated, job.unchanged, job.skipped, job.failed),
+            (0, 2, 0, 0),
+            "{mode}: {rows:?}"
+        );
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.result.status, ItemStatus::Unchanged);
+            assert_eq!(row.result.path, row.result.actual_path);
+            assert!(row.result.links.is_empty());
+            assert!(row.result.copies.is_empty());
+            let before = records
+                .iter()
+                .find(|file| file.path == row.result.path)
+                .context("original file record")?;
+            assert_eq!(row.file_id.as_deref(), Some(before.id.as_str()));
+        }
+        assert_eq!(fs::symlink_metadata(&primary)?.ino(), primary_inode);
+        assert_eq!(fs::symlink_metadata(&secondary)?.ino(), copy_inode);
+        assert_eq!(fs::read(&primary)?, original);
+        assert_eq!(fs::read(&secondary)?, original);
+        assert_eq!(fs::read(secondary.with_extension("lrc"))?, LYRICS);
+        assert_eq!(fs::read_dir(fixture.root.join("Albums"))?.count(), 2);
+        assert_eq!(fs::read_dir(fixture.root.join(PRIMARY_DIR))?.count(), 2);
+        assert_eq!(fs::read_dir(fixture.root.join(SECONDARY_DIR))?.count(), 2);
+    }
+    fs::rename(&primary, fixture.root.join("Inbox/relocated.wav"))?;
+    fs::rename(
+        primary.with_extension("lrc"),
+        fixture.root.join("Inbox/relocated.lrc"),
+    )?;
+    let (job, rows) = fixture.group("Albums", Some("first")).await?;
+    assert_eq!((job.updated, job.unchanged, job.failed), (0, 1, 0));
+    assert_eq!(only_row(&rows).result.actual_path, SECONDARY);
+    assert!(!primary.exists());
+    assert_eq!(fs::symlink_metadata(&secondary)?.ino(), copy_inode);
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_uses_the_registered_secondary_release_of_an_independent_copy() -> Result<()> {
+    let fixture = Fixture::new(true).await?;
+    let original = fs::read(fixture.root.join(SOURCE))?;
+    let (grouped, _) = fixture.group("Inbox", Some("copy")).await?;
+    assert_eq!((grouped.updated, grouped.failed), (1, 0));
+    let copy_inode = fs::metadata(fixture.root.join(SECONDARY))?.ino();
+    let records: Vec<FileRecord> = fixture.get("/api/library/files").await?;
+    let copy = records
+        .iter()
+        .find(|record| record.path == SECONDARY)
+        .context("copied file inventory")?;
+    fs::create_dir(fixture.root.join("Saved"))?;
+    let archived: Job = fixture.request(
+        Method::POST,
+        "/api/jobs",
+        json!({
+            "kind":"archive_albums", "directory":SECONDARY_DIR,
+            "archive_albums":{
+                "destination":"Saved", "directory_template":"{album}", "lookup_release_date":false
+            }
+        }),
+        StatusCode::ACCEPTED,
+    ).await?;
+    let (job, rows) = fixture.finish(&archived.id).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 0, 0),
+        "{rows:?}"
+    );
+    let row = only_row(&rows);
+    assert_eq!(row.file_id.as_deref(), Some(copy.id.as_str()));
+    assert_eq!(row.result.actual_path, "Saved/Collection/Song.wav");
+    let target = fixture.root.join(&row.result.actual_path);
+    assert_eq!(fs::symlink_metadata(&target)?.ino(), copy_inode);
+    assert_eq!(fs::read(&target)?, original);
+    assert_eq!(fs::read(target.with_extension("lrc"))?, LYRICS);
+    assert_eq!(fs::read(fixture.root.join(PRIMARY))?, original);
+    assert!(!fixture.root.join("Saved/Original").exists());
+    assert!(!fixture.root.join(SECONDARY_DIR).exists());
+    let scope = fixture
+        .store
+        .root_key(&job.id)
+        .await?
+        .context("archive job root scope")?;
+    let confirmed = fixture
+        .store
+        .album_by_key(&scope, "Saved", &format!("mb:{SECOND_RELEASE}"))
+        .await?
+        .context("secondary registry at archive destination")?;
+    assert_eq!(confirmed.directory, "Saved/Collection");
+    assert!(
+        fixture
+            .store
+            .album_by_key(&scope, "Saved", &format!("mb:{FIRST_RELEASE}"))
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        fixture
+            .registered_folder(&grouped, FIRST_RELEASE)
+            .await?
+            .as_deref(),
+        Some(PRIMARY_DIR)
+    );
+    assert_eq!(
+        fixture.registered_folder(&grouped, SECOND_RELEASE).await?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn homonymous_releases_of_one_track_keep_separate_destinations_on_rerun() -> Result<()> {
+    const OTHER_FOLDER: &str = "Albums/Original (2)";
+    const OTHER_TRACK: &str = "Albums/Original (2)/Song.wav";
+    for mode in ["link", "copy"] {
+        let fixture = Fixture::new(true).await?;
+        let mut tags = Id3v2Tag::new();
+        tags.set_title("Song".into());
+        tags.set_album("Original\0Original".into());
+        tags.set_disk(2);
+        tags.set_track(4);
+        tags.insert_user_text(
+            "MusicBrainz Album Id".into(),
+            format!("{FIRST_RELEASE}\0{SECOND_RELEASE}"),
+        );
+        tags.save_to_path(fixture.root.join(SOURCE), WriteOptions::default())?;
+        let (job, rows) = fixture.group("Inbox", Some(mode)).await?;
+        assert_eq!(
+            (job.updated, job.skipped, job.failed),
+            (1, 0, 0),
+            "{rows:?}"
+        );
+        let row = only_row(&rows);
+        let path = fixture.root.join(OTHER_TRACK);
+        let inode = fs::symlink_metadata(&path)?.ino();
+        assert_eq!(row.result.actual_path, PRIMARY);
+        let plan = fixture
+            .details(&job, row)
+            .await?
+            .album_plan
+            .context("secondary placement plan")?;
+        assert_eq!(plan.action, AlbumAction::Disambiguate);
+        assert_eq!(plan.target, OTHER_FOLDER);
+        assert_eq!(plan.source, "Inbox");
+        assert_eq!(row.result.reason.as_deref(), Some("album_disambiguated"));
+
+        let (rerun, rows) = fixture.group("Albums", Some(mode)).await?;
+        assert_eq!(
+            (rerun.updated, rerun.skipped, rerun.failed),
+            (0, 0, 0),
+            "{rows:?}"
+        );
+        assert_eq!(fs::symlink_metadata(&path)?.ino(), inode);
+        assert_eq!(fs::read_dir(fixture.root.join("Albums"))?.count(), 2);
     }
     Ok(())
 }
@@ -371,5 +611,62 @@ async fn discovery_runs_the_saved_copy_rule_on_the_scanned_file_id() -> Result<(
         .find(|file| file.path == SECONDARY)
         .context("current copy")?;
     assert_ne!(copy.id, file_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_primary_join_and_an_adjusted_secondary_share_one_filterable_result() -> Result<()> {
+    for mode in ["link", "copy"] {
+        let fixture = Fixture::new(true).await?;
+        for (folder, title, id) in [
+            (PRIMARY_DIR, "Original", FIRST_RELEASE),
+            (
+                SECONDARY_DIR,
+                "Collection",
+                "00000000-0000-4000-8000-000000000003",
+            ),
+        ] {
+            let dir = fixture.root.join(folder);
+            fs::create_dir(&dir)?;
+            let occupant = dir.join("Existing.wav");
+            fs::copy(fixture.root.join(SOURCE), &occupant)?;
+            let mut tags = Id3v2Tag::new();
+            tags.set_title("Existing".into());
+            tags.set_album(title.into());
+            tags.insert_user_text("MusicBrainz Album Id".into(), id.into());
+            tags.save_to_path(occupant, WriteOptions::default())?;
+        }
+        let (job, rows) = fixture.group("Inbox", Some(mode)).await?;
+        assert_eq!(
+            (job.updated, job.skipped, job.failed),
+            (1, 0, 0),
+            "{rows:?}"
+        );
+        let row = only_row(&rows);
+        assert_eq!(row.result.reason.as_deref(), Some("album_joined"));
+        assert_eq!(row.result.other_reasons, ["album_disambiguated"]);
+        let details = fixture.details(&job, row).await?;
+        assert_eq!(details.album_plan.unwrap().target, PRIMARY_DIR);
+        assert_eq!(details.other_album_plans.len(), 1);
+        assert_eq!(details.other_album_plans[0].target, "Albums/Collection (2)");
+        let base = format!("/api/jobs/{}", job.id);
+        let counts: Value = fixture.get(&format!("{base}/reason-counts")).await?;
+        for reason in ["album_joined", "album_disambiguated"] {
+            assert_eq!(counts[reason], 1);
+            let filtered: Vec<JobFile> = fixture
+                .get(&format!("{base}/items?reason={reason}"))
+                .await?;
+            assert_eq!(only_row(&filtered).file_id, row.file_id);
+            let selected: Value = fixture
+                .request(
+                    Method::POST,
+                    &format!("{base}/selection"),
+                    json!({"reason":reason}),
+                    StatusCode::OK,
+                )
+                .await?;
+            assert_eq!(selected["ids"], json!([row.file_id]));
+        }
+    }
     Ok(())
 }

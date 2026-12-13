@@ -138,6 +138,17 @@ where
 {
     let file_id: Option<&str> = row.try_get("result_file_id")?;
     let current = file_id.map(|_| decode_record(row)).transpose()?;
+    let reason: Option<String> = row.try_get("reason")?;
+    let album = row
+        .try_get::<Option<&str>, _>("album_details")?
+        .map(serde_json::from_str::<JobFileDetails>)
+        .transpose()?
+        .unwrap_or_default();
+    let other_reasons = album
+        .album_reasons()
+        .filter(|extra| Some(*extra) != reason.as_deref())
+        .map(str::to_owned)
+        .collect();
     Ok(JobFile {
         id: row.try_get("row_id")?,
         file_id: file_id.map(str::to_owned),
@@ -147,15 +158,12 @@ where
             actual_path: row.try_get("actual_path")?,
             status: enum_value(row.try_get("status")?)?,
             outcome: enum_value(row.try_get("outcome")?)?,
-            reason: row.try_get("reason")?,
+            reason,
+            other_reasons,
             missing: serde_json::from_str(row.try_get("missing")?)?,
             updated_fields: serde_json::from_str(row.try_get("updated_fields")?)?,
             links: serde_json::from_str(row.try_get("links")?)?,
-            copies: row
-                .try_get::<Option<&str>, _>("album_details")?
-                .map(serde_json::from_str::<JobFileDetails>)
-                .transpose()?
-                .map_or_else(Vec::new, |details| details.copies),
+            copies: album.copies,
             replaced_file_id: row.try_get("replaced_file_id")?,
             observation: row
                 .try_get::<Option<&str>, _>("observation")?
@@ -515,7 +523,11 @@ macro_rules! list_scope {
                 " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
                   WHERE TRUE",
             );
-            if let Some(reason) = filter.reason.as_deref() {
+            if let Some(reason @ ("album_joined" | "album_disambiguated")) = filter.reason.as_deref() {
+                $query.push(" AND (i.reason = ").push_bind(reason)
+                    .push(" OR EXISTS (SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = ")
+                    .push_bind(reason).push("))");
+            } else if let Some(reason) = filter.reason.as_deref() {
                 $query.push(" AND i.reason = ").push_bind(reason);
             }
             if let Some(status) = filter.status {
@@ -625,6 +637,41 @@ macro_rules! list_scope {
 }
 
 impl Store {
+    /// Fetch the cache for one bounded page of a destination's actual audio.
+    /// The caller verifies every hit against the open file before using it.
+    pub(crate) async fn album_media_cache(
+        &self,
+        root: &str,
+        paths: &[&str],
+    ) -> Result<std::collections::HashMap<String, CachedMedia>> {
+        let mut cached = std::collections::HashMap::new();
+        if paths.is_empty() {
+            return Ok(cached);
+        }
+        with_pool!(&self.pool, pool, {
+            let mut query = QueryBuilder::new(
+                "SELECT id, path, revision, identity, version, media FROM inventory_files
+                 WHERE availability = 'available' AND root_key = ",
+            );
+            query.push_bind(root).push(" AND path IN (");
+            let mut list = query.separated(", ");
+            for path in paths {
+                list.push_bind(*path);
+            }
+            query.push(")");
+            let mut tx = pool.begin().await?;
+            let rows = query.build().fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            for row in rows {
+                let input = decode_input(&row)?;
+                if let Some(entry) = cached_media(row.try_get("media")?, &input.file) {
+                    cached.insert(input.path, entry);
+                }
+            }
+            Ok(cached)
+        })
+    }
+
     pub(crate) async fn inventory_read(
         &self,
         root: &str,
@@ -1468,6 +1515,10 @@ where
             UNION ALL
             SELECT 1 FROM file_intents i JOIN jobs j ON j.id = i.job_id
              WHERE j.root_key = $1 AND i.inventory_target = $2
+            UNION ALL
+            SELECT 1 FROM album_copy_proofs c JOIN jobs j ON j.id = c.job_id
+             JOIN file_intents i ON i.job_id = c.job_id AND i.path = c.path
+             WHERE j.root_key = $1 AND c.target = $2 AND i.inventory_source IS NOT NULL
             UNION ALL
             SELECT 1 FROM archive_album_groups a JOIN jobs j ON j.id = a.job_id
              WHERE j.root_key = $1 AND a.intent IS NOT NULL

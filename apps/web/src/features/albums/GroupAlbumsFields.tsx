@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Radio, Stack, TextInput } from '@mantine/core';
+import { Alert, Button, Checkbox, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { useDidUpdate, useDisclosure } from '@mantine/hooks';
 import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { useRef } from 'react';
@@ -55,6 +55,8 @@ export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
           </div>
         )}
       />
+
+      <Text size="sm" c="dimmed">{t('albumPlanning.groupPolicy')}</Text>
 
       <Radio.Group
         label={t('groupAlbums.releaseMode')}

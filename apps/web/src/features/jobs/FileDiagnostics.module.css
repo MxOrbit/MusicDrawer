@@ -45,3 +45,25 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+
+.albumPaths {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+}
+
+.albumPaths dt {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.albumPaths dd,
+.retained {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.retained {
+  padding-inline-start: var(--mantine-spacing-lg);
+}

@@ -10,6 +10,7 @@ const { source, picks, destination, picksDestination, whole, mixedFiles, complet
 test('archives a complete two-disc album whole and leaves a folder with mixed releases alone', async ({ page, request }) => {
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_albums');
+  await expect(panel.getByText(text('albumPlanning.archivePolicy'), { exact: true })).toBeVisible();
 
   await expect(panel.getByRole('textbox', { name: text('archiveAlbums.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await chooseDestination(panel, page, destination);

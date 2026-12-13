@@ -84,6 +84,7 @@ describe('group into albums', () => {
     const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
 
     await runFromMenu(user, 'Group into albums');
+    expect(screen.getByText(/Tracks can join an existing folder for the same release/)).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: firstChoice })).toBeChecked();
     expect(screen.getByRole('radio', { name: linkChoice })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: copyChoice })).not.toBeChecked();

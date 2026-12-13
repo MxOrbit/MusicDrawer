@@ -28,6 +28,9 @@ test('keeps album and link folders readable in every language on desktop and mob
         await test.step(`${language} at ${width}px`, async () => {
           await page.setViewportSize({ width, height: 940 });
           const panelWidth = await panel.evaluate(element => element.clientWidth);
+          const policy = panel.getByText(text('albumPlanning.groupPolicy'), { exact: true });
+          await expect(policy).toBeVisible();
+          expect(await labelIsWhole(policy)).toBe(true);
           for (const field of ['destination', 'additional']) {
             const hint = panel.getByText(text(`groupAlbums.${field}Hint`), { exact: true });
             const path = panel.getByRole('textbox', { name: text(`groupAlbums.${field}`), exact: true });

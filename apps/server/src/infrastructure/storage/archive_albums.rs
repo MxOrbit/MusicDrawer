@@ -24,6 +24,28 @@ const ADD_PATHS_POSTGRES: &str = "
     ON CONFLICT DO NOTHING";
 
 impl Store {
+    /// The scheduler needs only the folder names. Read each group's audio and
+    /// potentially large recovery payload when it is actually ready to run.
+    pub(crate) async fn archive_schedule(&self, job_id: &str) -> Result<Vec<(String, bool)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let groups = sqlx::query_as(
+                "SELECT g.album_root, EXISTS (
+                    SELECT 1 FROM job_deferred_files d
+                    WHERE d.job_id = g.job_id AND d.path = g.album_root
+                 )
+                 FROM archive_album_groups g JOIN jobs j ON j.id = g.job_id
+                 WHERE g.job_id = $1 AND j.archive_inputs_sealed = 1
+                 ORDER BY (g.intent IS NULL), g.album_root",
+            )
+            .bind(job_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(groups)
+        })
+    }
+
     pub(crate) async fn selected_archive_paths(
         &self,
         job_id: &str,

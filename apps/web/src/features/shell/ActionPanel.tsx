@@ -1,7 +1,9 @@
-import { Alert, Button, Group, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure, useLocalStorage } from '@mantine/hooks';
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
 import type { CreateJobRequest, Job, JobKind } from '../../api/types';
 import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
@@ -34,6 +36,58 @@ interface ActionPanelProps {
 
 /** Starts a job on a folder or on files the user selected, with the options of that kind of job. */
 export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanelProps) {
+  if (target.kind === 'mixed_albums') {
+    return <MixedAlbumsAction jobId={target.jobId} onCancel={onCancel} onCreated={onCreated} />;
+  }
+  return <ActionForm action={action} target={target} onCancel={onCancel} onCreated={onCreated} />;
+}
+
+function MixedAlbumsAction({ jobId, onCancel, onCreated }: Pick<ActionPanelProps, 'onCancel' | 'onCreated'> & { jobId: string }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const selection = useQuery({
+    queryKey: ['mixed-album-selection', jobId],
+    queryFn: async ({ signal }) => (await api.selectJobFiles(jobId, {
+      q: '', conditions: [], reason: 'album_mixed_releases', outcomes: ['skipped'],
+    }, undefined, signal)).ids,
+    gcTime: 0,
+    staleTime: Infinity,
+    retry: false,
+  });
+
+  if (selection.data !== undefined && selection.data.length > 0) {
+    return (
+      <ActionForm
+        action="group_albums"
+        target={{ kind: 'files', scope: { ids: selection.data, hidden: 0, unavailable: 0 } }}
+        onCancel={onCancel}
+        onCreated={onCreated}
+      />
+    );
+  }
+
+  return (
+    <div className={classes.content}>
+      <div className={classes.body}>
+        {selection.isPending ? (
+          <Group gap="xs" role="status"><Loader size="xs" />{t('selection.loadingMatching')}</Group>
+        ) : selection.isError ? (
+          <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{t('selection.failed')}</Text>
+              <Button variant="default" size="compact-sm" onClick={() => void selection.refetch()}>{t('files.retry')}</Button>
+            </Group>
+          </Alert>
+        ) : <Text size="sm" role="status">{t('albumPlanning.noAvailableTracks')}</Text>}
+      </div>
+      <div className={classes.footer}>
+        <Button variant="default" onClick={onCancel}>{t('inspector.close')}</Button>
+      </div>
+    </div>
+  );
+}
+
+function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelProps, 'target'> & { target: Exclude<ActionTarget, { kind: 'mixed_albums' }> }) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);

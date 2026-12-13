@@ -5,7 +5,7 @@ import type { QueueNode } from '../api/types';
 import { ApiError } from '../api/errors';
 import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
-import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
+import { jobView, ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions } from '../features/tagging/options';
 import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, makeQueueNode, makeSource, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
 import { App } from './App';
@@ -144,6 +144,90 @@ describe('library', () => {
 
 describe('job results', () => {
   beforeEach(() => window.localStorage.clear());
+
+  it('opens Group Albums for every affected track without changing filters or the existing selection', async () => {
+    const user = userEvent.setup();
+    const tracks = Array.from({ length: 520 }, (_, index) => makeJobFile(index + 1, {}, { reason: 'album_mixed_releases', missing: [] }));
+    const other = makeJobFile(521, {}, { status: 'updated', reason: 'album_disambiguated', missing: [] });
+    const store = new ViewStore(null);
+    const view = jobView('job-1');
+    store.update(view, {
+      search: 'track-0521', conditions: [{ field: 'artist', value: 'Artist' }], reason: 'album_disambiguated', outcomes: ['updated'],
+      selected: [other.file_id!], selectedOnly: true,
+    });
+    const initialView = store.read(view);
+    const { created, selectionRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums', skipped: tracks.length, updated: 1 })],
+      items: { 'job-1': [...tracks, other] },
+      reasonCounts: { 'job-1': { album_mixed_directories: 19 } },
+    }, store);
+
+    const summary = await screen.findByRole('region', { name: 'Folders with mixed releases' });
+    expect(summary).toHaveTextContent('Mixed folders 19 · Affected tracks 520');
+    const shortcut = within(summary).getByRole('button', { name: 'Group these tracks into albums' });
+    await user.click(shortcut);
+    expect(await within(inspector()).findByText('520 selected files')).toBeInTheDocument();
+    expect(fullSelectionRequests(selectionRequests)).toEqual([{
+      jobId: 'job-1', query: { q: '', conditions: [], reason: 'album_mixed_releases', outcomes: ['skipped'] }, selectedIds: undefined,
+    }]);
+    expect(created).toEqual([]);
+    await user.click(within(inspector()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument();
+    expect(store.read(view)).toEqual(initialView);
+    expect(created).toEqual([]);
+
+    await user.click(shortcut);
+    await user.click(await within(inspector()).findByRole('button', { name: 'Start grouping' }));
+    await waitFor(() => expect(created).toMatchObject([{
+      kind: 'group_albums', directory: '', selection: { mode: 'files', ids: tracks.map((track) => track.file_id) },
+    }]));
+  });
+
+  it.each([
+    ['group_albums', 'album_joined', 'Added to an existing album', 'updated'],
+    ['archive_albums', 'album_disambiguated', 'Album folder name adjusted', 'updated'],
+    ['archive_albums', 'album_merge_required', 'Skipped because the album folder needs a merge', 'skipped'],
+    ['archive_albums', 'album_dependency_cycle', 'Skipped because album moves depend on each other', 'skipped'],
+  ] as const)('filters %s by %s using the normal result filter', async (kind, reason, label, status) => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind })],
+      items: { 'job-1': [
+        makeJobFile(1, {}, { status, reason, missing: [] }),
+        makeJobFile(2, {}, { status, reason: null, missing: [] }),
+      ] },
+    });
+    await screen.findByRole('button', { name: 'View track-0002.flac' });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), reason);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+    const results = screen.getByRole('region', { name: 'Files' });
+    expect(within(results).getByText(label, { ignore: 'option' })).toBeInTheDocument();
+  });
+
+  it('finds the same grouped result by either reason and shows each reason once in the row', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'group_albums', updated: 2 })],
+      items: { 'job-1': [
+        makeJobFile(1, {}, {
+          status: 'updated', reason: 'album_joined', missing: [],
+          other_reasons: ['album_disambiguated', 'album_joined', 'album_disambiguated'],
+        }),
+        makeJobFile(2, {}, { status: 'updated', reason: null, missing: [] }),
+      ] },
+    });
+    const filter = await screen.findByRole('combobox', { name: 'Filter by reason' });
+    for (const reason of ['album_disambiguated', 'album_joined']) {
+      await user.selectOptions(filter, reason);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+      expect(itemRequests.at(-1)?.query.reason).toBe(reason);
+      const row = within((await screen.findByRole('button', { name: 'View track-0001.flac' })).closest('[data-variant]') as HTMLElement);
+      expect(row.getByText('Grouped')).toBeInTheDocument();
+      const primary = row.getByText('Added to an existing album');
+      const secondary = row.getByText('Album folder name adjusted');
+      expect(primary.nextElementSibling).toBe(secondary);
+    }
+  });
 
   it('shows the current file first and what the run recorded beside it', async () => {
     renderApp('/jobs/job-1', {

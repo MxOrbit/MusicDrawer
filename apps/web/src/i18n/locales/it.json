@@ -110,6 +110,10 @@
     "album_partial_selection": "Non sono stati selezionati tutti i file dell’album",
     "album_incomplete_metadata": "I tag dell’album sono incompleti",
     "album_mixed_releases": "La cartella contiene più edizioni",
+    "album_disambiguated": "Nome della cartella dell’album modificato",
+    "album_joined": "Aggiunto a un album esistente",
+    "album_merge_required": "Saltato perché sarebbe necessario unire i contenuti della cartella dell’album",
+    "album_dependency_cycle": "Saltato perché gli spostamenti degli album dipendono l’uno dall’altro",
     "album_archive_unsafe": "La cartella contiene file o collegamenti sconosciuti oppure non si può spostare in sicurezza",
     "album_archive_conflict": "Conflitto durante l’archiviazione dell’album",
     "album_archive_unsupported": "Il file system non consente di spostare le cartelle degli album in sicurezza",
@@ -464,6 +468,29 @@
     "additionalHint": "All’inizio è la radice della musica.",
     "chooseAdditional": "Scegli la cartella dei collegamenti…",
     "additionalPickerTitle": "Scegli la cartella in cui creare i collegamenti ai brani"
+  },
+  "albumPlanning": {
+    "groupPolicy": "I brani possono essere aggiunti a una cartella esistente della stessa edizione. Se il nome è già usato da un’altra edizione, il nome della nuova cartella prova a includere l’artista dell’album, una data di pubblicazione più precisa e infine un numero.",
+    "archivePolicy": "Il modello determina il nome di destinazione. Se il nome è già usato da un’altra edizione, il nome della nuova cartella prova a includere l’artista dell’album, una data di pubblicazione più precisa e infine un numero. Se lo spostamento richiederebbe di unire i contenuti con quelli di una cartella esistente, l’album di origine viene saltato.",
+    "mixedTitle": "Cartelle con più edizioni",
+    "mixedDirectories": "Cartelle miste {{value}}",
+    "mixedTracks": "Brani interessati {{value}}",
+    "groupMixedTracks": "Raggruppa questi brani per album",
+    "noAvailableTracks": "Nessuno dei brani interessati è disponibile per il raggruppamento.",
+    "decision": "Decisione sulla cartella dell’album",
+    "source": "Cartella di origine dell’album",
+    "proposed": "Cartella dell’album proposta",
+    "actual": "Cartella dell’album effettiva",
+    "target": "Cartella dell’album prevista",
+    "retained": "Elementi lasciati al loro posto",
+    "causes": {
+      "different_release": "Il nome di destinazione originale è già in uso per un’altra edizione.",
+      "occupied": "Il nome di destinazione originale è già occupato.",
+      "same_release": "La cartella di destinazione contiene brani della stessa edizione.",
+      "existing_folder": "La cartella di destinazione esiste già.",
+      "retained_entries": "La cartella contiene altri elementi che devono restare al loro posto.",
+      "dependency_cycle": "Ogni cartella del ciclo attende lo spostamento di un’altra cartella della stessa attività."
+    }
   },
   "archiveAlbums": {
     "destination": "Cartella di destinazione",

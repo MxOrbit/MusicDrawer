@@ -675,6 +675,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AlbumAction: "join" | "disambiguate" | "merge" | "cycle";
+        /** @enum {string} */
+        AlbumCause: "same_release" | "different_release" | "occupied" | "existing_folder" | "retained_entries" | "dependency_cycle";
+        /** @description Paths are album directories at planning time, independent of later file moves. */
+        AlbumPlan: {
+            action: components["schemas"]["AlbumAction"];
+            cause: components["schemas"]["AlbumCause"];
+            proposed: string;
+            retained?: string[];
+            source: string;
+            target: string;
+        };
         ArchiveAlbumsOptions: {
             /** @description Catalogs in priority order for album release date lookups. */
             catalogs?: components["schemas"]["Catalog"][];
@@ -863,6 +876,7 @@ export interface components {
             links: string[];
             missing: string[];
             observation?: null | components["schemas"]["InventoryChange"];
+            other_reasons?: string[];
             outcome: components["schemas"]["JobOutcome"];
             path: string;
             reason?: string | null;
@@ -943,9 +957,11 @@ export interface components {
             result: components["schemas"]["FileResult"];
         };
         JobFileDetails: {
+            album_plan?: null | components["schemas"]["AlbumPlan"];
             /** @description Verified independent audio files placed in other release directories. */
             copies?: string[];
             file_errors: components["schemas"]["FileError"][];
+            other_album_plans?: components["schemas"]["AlbumPlan"][];
             sources: components["schemas"]["SourceLookup"][];
         };
         /** @enum {string} */

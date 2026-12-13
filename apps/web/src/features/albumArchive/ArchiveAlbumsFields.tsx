@@ -112,6 +112,8 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
           : t('archiveAlbums.exampleUnavailable')}
       </p>
 
+      <Text size="sm" c="dimmed">{t('albumPlanning.archivePolicy')}</Text>
+
       <DirectoryPicker
         opened={pickerOpened}
         title={t('archiveAlbums.pickerTitle')}

@@ -1,6 +1,7 @@
 mod albums;
 mod archive;
 mod archive_albums;
+mod release;
 
 use std::path::Path;
 
@@ -17,6 +18,8 @@ pub use archive_albums::{
     ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
     album_root_for, archive_release_track, valid_archive_albums_options,
 };
+
+pub use release::{ReleaseIdentity, album_candidate, release_identities};
 
 pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 

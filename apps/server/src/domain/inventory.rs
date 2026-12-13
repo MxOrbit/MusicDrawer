@@ -111,6 +111,8 @@ pub struct FileResult {
     pub status: ItemStatus,
     pub outcome: JobOutcome,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_reasons: Vec<String>,
     pub missing: Vec<String>,
     pub updated_fields: Vec<TagField>,
     pub links: Vec<String>,

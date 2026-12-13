@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
+use super::super::album_planning::{ArchiveSource, FolderPlan, normalized};
+use super::order::{AlbumOrder, Dependency};
 use super::{
     ARCHIVE_CONFLICT, Application, Member, MemberVersion, SavedAlbum, archive_reason, queue,
 };
@@ -12,8 +14,8 @@ use crate::{
         media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack,
-            ArchiveReleaseTrackError, album_root_for, archive_album, archive_albums_target,
-            archive_release_track,
+            ArchiveReleaseTrackError, MAX_PATH_BYTES, album_root_for, archive_album,
+            archive_albums_target, archive_release_track,
         },
     },
     infrastructure::{
@@ -22,13 +24,54 @@ use crate::{
             FileIdentity,
             release_archive::{self as fs, Plan},
         },
+        storage::AlbumDirectory,
     },
 };
 use anyhow::Result;
 
 pub(super) enum Preparation {
     Move(Box<SavedAlbum>),
+    Merge(Box<MergePlan>),
+    Wait(Dependency),
     Done(Vec<JobItem>),
+}
+
+/// A merge operates on the verified members and their paths relative to the
+/// album, never on the directory as a single rename. Keep disc subdirectories.
+pub(super) struct MergePlan {
+    folder: FolderPlan,
+    inventory: fs::Inventory,
+    members: Vec<Member>,
+    sources: Vec<SourceLookup>,
+}
+
+impl MergePlan {
+    pub(super) fn pending_items(self, root: &Path) -> Result<Vec<JobItem>> {
+        let notice = self.folder.merge_notice(self.inventory.retained());
+        let target = root.join(&self.folder.target);
+        let mut items = Vec::with_capacity(self.members.len());
+        for member in self.members {
+            let relative = Path::new(&member.path).strip_prefix(self.inventory.album_root())?;
+            let output = target.join(relative);
+            let mut item = skipped(&member.path, "album_merge_required");
+            item.media = Some(member.media);
+            attach_sources(&mut item, &self.sources);
+            item.details.get_or_insert_with(Box::default).album_plan = Some(notice.clone());
+            if output.as_os_str().len() > MAX_PATH_BYTES {
+                item.reason = Some("invalid_filename".into());
+                item = item.with_file_error(
+                    FileErrorStage::Plan,
+                    error_message(&anyhow::anyhow!(
+                        "Destination for {:?} under {:?} exceeds the filesystem path limit",
+                        member.path,
+                        self.folder.target
+                    )),
+                );
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
 }
 
 pub(super) type TrackRead = (String, Media, discovery::FileObservation);
@@ -75,6 +118,7 @@ pub(super) enum Inspection {
 
 pub(super) struct InspectedAlbum {
     inventory: fs::Inventory,
+    registration: Option<AlbumDirectory>,
     members: Vec<Member>,
     tracks: Vec<ArchiveReleaseTrack>,
     items: Vec<JobItem>,
@@ -86,7 +130,7 @@ pub(super) fn inspect(
     album: &str,
     selected: &[String],
     claims: &BTreeMap<String, (FileIdentity, Option<CachedMedia>)>,
-    options: &ArchiveAlbumsOptions,
+    registration: Option<AlbumDirectory>,
     previous: Option<&SavedAlbum>,
     reads: &mut Vec<TrackRead>,
 ) -> Result<Inspection> {
@@ -219,7 +263,8 @@ pub(super) fn inspect(
                         "Original album member {path:?} could not be verified for replanning"
                     )));
                 }
-                match archive_release_track(path, &cache.albums, options) {
+                let registered_release = registration.as_ref().map(|row| row.release_key.as_str());
+                match archive_release_track(path, &cache.albums, registered_release) {
                     Ok(track) => tracks.push(track),
                     Err(ArchiveReleaseTrackError::Missing(fields)) => {
                         item.reason = Some("missing_tags".into());
@@ -275,6 +320,7 @@ pub(super) fn inspect(
     }
     Ok(Inspection::Ready(Box::new(InspectedAlbum {
         inventory,
+        registration,
         members,
         tracks,
         items,
@@ -287,9 +333,11 @@ pub(super) async fn prepare(
     job: &Job,
     inspection: Inspection,
     options: &ArchiveAlbumsOptions,
+    order: &AlbumOrder,
 ) -> Result<Preparation> {
     let InspectedAlbum {
         inventory,
+        registration,
         members,
         tracks,
         mut items,
@@ -299,6 +347,24 @@ pub(super) async fn prepare(
         Inspection::Ready(album) => *album,
     };
     let mut sources = Vec::new();
+    let mut proof = blake3::Hasher::new();
+    for member in &members {
+        if let Some(version) = &member.version {
+            proof.update(version.physical_identity.as_bytes());
+            if version.physical_identity.ends_with(":-") {
+                proof.update(version.version.as_bytes());
+            }
+            proof.update(&[0]);
+        }
+    }
+    let source = ArchiveSource {
+        path: inventory.album_root(),
+        template: &options.directory_template,
+        order,
+        registration,
+        witness: proof.finalize().to_hex().to_string(),
+    };
+    let mut release = None;
     let target = match archive_album(&tracks, options) {
         Ok(album) => {
             let mut date = None;
@@ -322,15 +388,21 @@ pub(super) async fn prepare(
                 sources = result.sources;
                 queue::check_cancelled()?;
             }
-            archive_albums_target(&album, options, date.as_deref())
+            let mut confirmed = album.release.with_date(date.as_deref());
+            if let Some(prior) = source.confirmed_date(&confirmed)? {
+                confirmed = confirmed.with_date(Some(&prior));
+            }
+            let target = archive_albums_target(&album, options, confirmed.date());
+            release = Some(confirmed);
+            target
         }
         Err(reason) => reason,
     };
     for item in &mut items {
         attach_sources(item, &sources);
     }
-    let (target, release_key) = match target {
-        ArchiveAlbumsTarget::Directory { path, release_key } => (path, release_key),
+    let proposed = match target {
+        ArchiveAlbumsTarget::Directory { path, .. } => path,
         ArchiveAlbumsTarget::DateConflict {
             first: (first, date),
             other: (other, other_date),
@@ -362,6 +434,55 @@ pub(super) async fn prepare(
             return Ok(Preparation::Done(items));
         }
     };
+    let release = release.expect("directory requires an identified album");
+    let folder = match app
+        .archive_folder(&options.destination, &proposed, &release, source)
+        .await
+    {
+        Ok(plan) => plan,
+        Err(error) if error.is::<Dependency>() => {
+            let mut edge = error.downcast::<Dependency>()?;
+            edge.sources = sources;
+            return Ok(Preparation::Wait(edge));
+        }
+        Err(error) if error.is::<Deferred>() => return Err(error),
+        Err(error) => {
+            let detail = error_message(&error);
+            skip_items(&mut items, "directory_unavailable");
+            return Ok(Preparation::Done(
+                items
+                    .into_iter()
+                    .map(|item| item.with_file_error(FileErrorStage::Plan, detail.clone()))
+                    .collect(),
+            ));
+        }
+    };
+    let target = folder.target.clone();
+    if target != inventory.album_root() && (folder.needs_merge() || inventory.needs_merge()) {
+        if Path::new(&normalized(&target)).starts_with(normalized(inventory.album_root())) {
+            skip_items(&mut items, ARCHIVE_CONFLICT);
+            return Ok(Preparation::Done(
+                items
+                    .into_iter()
+                    .map(|item| {
+                        item.with_file_error(
+                            FileErrorStage::Plan,
+                            format!(
+                                "The destination {target:?} is inside the source album {:?}",
+                                inventory.album_root()
+                            ),
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        return Ok(Preparation::Merge(Box::new(MergePlan {
+            folder,
+            inventory,
+            members,
+            sources,
+        })));
+    }
     let root = app.root.clone();
     let destination = options.destination.clone();
     let (prepared, inventory) = tokio::task::spawn_blocking(move || {
@@ -374,7 +495,7 @@ pub(super) async fn prepare(
         Plan::Ready(intent) => Ok(Preparation::Move(Box::new(SavedAlbum {
             intent,
             members,
-            release_key,
+            folder: Some(folder),
             companions: Some(inventory.companions().to_vec()),
             replanned,
             sources,
@@ -385,6 +506,9 @@ pub(super) async fn prepare(
                 item.reason = None;
             }
             Ok(Preparation::Done(items))
+        }
+        Plan::Skipped("destination_exists") => {
+            Err(Deferred::new("waiting_for_task", std::time::Duration::from_millis(100)).into())
         }
         Plan::Skipped(reason) => {
             skip_items(&mut items, archive_reason(reason));

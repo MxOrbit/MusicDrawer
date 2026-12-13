@@ -110,6 +110,10 @@
     "album_partial_selection": "アルバム内のファイルが一部しか選択されていません",
     "album_incomplete_metadata": "アルバムのタグが不足しています",
     "album_mixed_releases": "フォルダーに複数のリリースが混在しています",
+    "album_disambiguated": "アルバムフォルダー名を調整しました",
+    "album_joined": "既存のアルバムに追加しました",
+    "album_merge_required": "アルバムフォルダーの統合が必要なためスキップしました",
+    "album_dependency_cycle": "アルバムの移動が互いに依存しているためスキップしました",
     "album_archive_unsafe": "不明なファイルやリンクが含まれているか、フォルダーを安全に移動できません",
     "album_archive_conflict": "アルバムの整理中に競合が発生しました",
     "album_archive_unsupported": "このファイルシステムではアルバムフォルダーを安全に移動できません",
@@ -455,6 +459,29 @@
     "additionalHint": "初期値は音楽ルートです。",
     "chooseAdditional": "リンク先フォルダーを選択…",
     "additionalPickerTitle": "曲へのリンクを作るフォルダーを選択"
+  },
+  "albumPlanning": {
+    "groupPolicy": "同じリリースの曲は既存のフォルダーに追加できます。別のリリースが同じ名前を使っている場合、新しいフォルダー名にはアルバムアーティスト、より詳しい発売日、連番の順で追加を試みます。",
+    "archivePolicy": "移動先の名前はテンプレートで決まります。別のリリースが同じ名前を使っている場合、新しいフォルダー名にはアルバムアーティスト、より詳しい発売日、連番の順で追加を試みます。既存フォルダーの内容との統合が必要な場合は、移動元のアルバムをスキップします。",
+    "mixedTitle": "複数のリリースが混在するフォルダー",
+    "mixedDirectories": "混在フォルダー {{value}} 件",
+    "mixedTracks": "対象の曲 {{value}} 曲",
+    "groupMixedTracks": "これらの曲をアルバム別に整理",
+    "noAvailableTracks": "整理できる対象曲はありません。",
+    "decision": "アルバムフォルダーの決定",
+    "source": "移動元のアルバムフォルダー",
+    "proposed": "当初案のアルバムフォルダー",
+    "actual": "実際のアルバムフォルダー",
+    "target": "移動予定のアルバムフォルダー",
+    "retained": "元の場所に残した項目",
+    "causes": {
+      "different_release": "当初の移動先名は別のリリースで使用されています。",
+      "occupied": "当初の移動先名はすでに使用されています。",
+      "same_release": "移動先のフォルダーに同じリリースの曲があります。",
+      "existing_folder": "移動先のフォルダーはすでに存在します。",
+      "retained_entries": "フォルダーに、そのまま残す必要がある項目があります。",
+      "dependency_cycle": "循環内の各フォルダーは、同じジョブ内の別のフォルダーが先に移動するのを待っています。"
+    }
   },
   "archiveAlbums": {
     "destination": "移動先フォルダー",

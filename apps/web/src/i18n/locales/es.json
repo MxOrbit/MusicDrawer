@@ -110,6 +110,10 @@
     "album_partial_selection": "No se seleccionaron todos los archivos del álbum",
     "album_incomplete_metadata": "Las etiquetas del álbum están incompletas",
     "album_mixed_releases": "La carpeta contiene más de una edición",
+    "album_disambiguated": "Nombre de la carpeta del álbum ajustado",
+    "album_joined": "Añadida a un álbum existente",
+    "album_merge_required": "Omitida porque habría que combinar el contenido de la carpeta del álbum",
+    "album_dependency_cycle": "Omitida porque los traslados de los álbumes dependen entre sí",
     "album_archive_unsafe": "La carpeta contiene archivos o enlaces desconocidos, o no se puede mover de forma segura",
     "album_archive_conflict": "Conflicto al archivar el álbum",
     "album_archive_unsupported": "El sistema de archivos no permite mover carpetas de álbumes de forma segura",
@@ -464,6 +468,29 @@
     "additionalHint": "Al principio es la raíz de música.",
     "chooseAdditional": "Elegir carpeta para los enlaces…",
     "additionalPickerTitle": "Elegir la carpeta para los enlaces a las pistas"
+  },
+  "albumPlanning": {
+    "groupPolicy": "Las pistas pueden añadirse a una carpeta existente de la misma edición. Si otra edición ya usa ese nombre, se intenta añadir al nombre de la carpeta nueva el artista del álbum, una fecha de publicación más precisa y, por último, un número.",
+    "archivePolicy": "La plantilla determina el nombre de destino. Si otra edición ya lo usa, se intenta añadir al nombre de la carpeta nueva el artista del álbum, una fecha de publicación más precisa y, por último, un número. Si el traslado exige combinar el contenido con el de una carpeta existente, se omite el álbum de origen.",
+    "mixedTitle": "Carpetas con varias ediciones",
+    "mixedDirectories": "Carpetas mixtas {{value}}",
+    "mixedTracks": "Pistas afectadas {{value}}",
+    "groupMixedTracks": "Agrupar estas pistas por álbum",
+    "noAvailableTracks": "No hay pistas afectadas disponibles para agrupar.",
+    "decision": "Decisión sobre la carpeta del álbum",
+    "source": "Carpeta de origen del álbum",
+    "proposed": "Carpeta de álbum propuesta",
+    "actual": "Carpeta de álbum definitiva",
+    "target": "Carpeta de álbum prevista",
+    "retained": "Elementos conservados en su ubicación",
+    "causes": {
+      "different_release": "Otra edición ya usa el nombre de destino original.",
+      "occupied": "El nombre de destino original ya está ocupado.",
+      "same_release": "La carpeta de destino contiene pistas de la misma edición.",
+      "existing_folder": "La carpeta de destino ya existe.",
+      "retained_entries": "La carpeta contiene otros elementos que deben quedarse donde están.",
+      "dependency_cycle": "Cada carpeta del ciclo necesita que se mueva antes otra carpeta de la misma tarea."
+    }
   },
   "archiveAlbums": {
     "destination": "Carpeta de destino",

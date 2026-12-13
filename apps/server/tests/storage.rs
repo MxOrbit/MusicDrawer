@@ -29,7 +29,7 @@ use musicdrawer::{
     },
     infrastructure::{
         filesystem::observe_identity,
-        storage::{InventorySelectionChanged, ManagedLink, Store},
+        storage::{AlbumDirectory, InventorySelectionChanged, ManagedLink, Store},
     },
 };
 use sqlx::{Connection, PgConnection, SqliteConnection, postgres::PgConnectOptions};
@@ -166,6 +166,34 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         );
         tx.rollback().await?;
     });
+    fixture.execute(script).await?;
+    fixture
+        .execute(
+            "INSERT INTO album_directories (root_key, destination, release_key, directory, normalized_path)
+             VALUES ('verified-album-root', 'Legacy', 'release-a', 'Legacy/现场', 'legacy/现场')",
+        )
+        .await?;
+    fixture
+        .execute("CREATE INDEX album_directories_by_title ON unrelated_table (probe)")
+        .await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("a conflicting title index should abort the album metadata upgrade")?;
+    assert!(format!("{rejected:#}").contains("adding album directory metadata"));
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT revision FROM album_directories")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    fixture
+        .execute("DROP INDEX album_directories_by_title")
+        .await?;
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
@@ -2095,246 +2123,170 @@ async fn managed_links_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
-async fn album_directory_contract(url: &str, store: &Store) -> Result<()> {
-    let root = "album-root";
-    let reopened = Store::connect(url).await?;
-    assert_eq!(
-        store
-            .existing_album_directory(root, "Albums", "release-a")
-            .await?,
-        None
-    );
-    let (first, second) = tokio::join!(
-        store.album_directory(
-            root,
-            "Albums",
-            "release-a",
-            "Albums/现场's Live",
-            "albums/现场's live"
-        ),
-        reopened.album_directory(
-            root,
-            "Albums",
-            "release-a",
-            "Albums/现场'S LIVE",
-            "albums/现场's live"
-        ),
-    );
-    let first = first?.context("one directory should be reserved")?;
-    assert_eq!(second?, Some(first.clone()));
-    assert!(["Albums/现场's Live", "Albums/现场'S LIVE"].contains(&first.as_str()));
-
-    let restarted = Store::connect(url).await?;
-    assert_eq!(
-        restarted
-            .existing_album_directory(root, "Albums", "release-a")
-            .await?,
-        Some(first.clone())
-    );
-    assert_eq!(
-        restarted
-            .album_directory(
-                root,
-                "Albums",
-                "release-b",
-                "Albums/现场'S LIVE",
-                "albums/现场's live"
-            )
-            .await?,
-        None
-    );
-    let suffixed = "Albums/现场's Live (release-b)";
-    assert_eq!(
-        restarted
-            .album_directory(
-                root,
-                "Albums",
-                "release-b",
-                suffixed,
-                "albums/现场's live (release-b)"
-            )
-            .await?
-            .as_deref(),
-        Some(suffixed)
-    );
-    assert_eq!(
-        restarted
-            .album_directory(
-                root,
-                "Albums",
-                "release-a",
-                suffixed,
-                "albums/现场's live (release-b)"
-            )
-            .await?,
-        Some(first)
-    );
-    assert_eq!(
-        restarted
-            .album_directory(
-                root,
-                "Compilations",
-                "release-a",
-                "Compilations/Live",
-                "compilations/live"
-            )
-            .await?
-            .as_deref(),
-        Some("Compilations/Live")
-    );
-    assert_eq!(
-        restarted
-            .album_directory(
-                "another-root",
-                "Albums",
-                "release-c",
-                "Albums/现场'S LIVE",
-                "albums/现场's live"
-            )
-            .await?
-            .as_deref(),
-        Some("Albums/现场'S LIVE")
-    );
-    Ok(())
+fn verified_mapping(destination: &str, release_key: &str, directory: &str) -> AlbumDirectory {
+    AlbumDirectory {
+        destination: destination.into(),
+        release_key: release_key.into(),
+        directory: directory.into(),
+        normalized_path: directory.to_lowercase(),
+        evidence: Some(r#"{"date":"2017-03-03","title":"现场"}"#.into()),
+        normalized_title: Some("现场".into()),
+        revision: uuid::Uuid::new_v4().to_string(),
+    }
 }
 
-async fn album_directory_relocation_contract(store: &Store) -> Result<()> {
-    let root = "relocation-root";
-    let release = "release-live";
-    let old = "Albums/Live";
-    let target = "Archive/Artist/Live";
-    let normalized = "archive/artist/live";
-
-    // An ordinary archive neither needs nor creates a grouping reservation.
-    assert!(
-        store
-            .can_relocate_album_directory(root, old, "Archive", release, target, normalized)
-            .await?
-    );
-    assert!(
-        store
-            .relocate_album_directory(root, old, "Archive", release, target, normalized)
-            .await?
-    );
+async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<()> {
+    let root = "verified-album-root";
+    let legacy = store.album_by_path(root, "legacy/现场").await?.unwrap();
     assert_eq!(
-        store
-            .existing_album_directory(root, "Archive", release)
-            .await?,
-        None
-    );
-
-    for (destination, key, directory, normalized_path) in [
-        ("Albums", release, old, "albums/live"),
-        ("Other", release, "Other/Live", "other/live"),
-        ("Blocked", release, "Blocked/Elsewhere", "blocked/elsewhere"),
-        ("Foreign", "foreign-release", "Foreign/Live", "foreign/live"),
-    ] {
-        assert_eq!(
-            store
-                .album_directory(root, destination, key, directory, normalized_path)
-                .await?
-                .as_deref(),
-            Some(directory)
-        );
-    }
-    // A reservation under either unique key blocks preflight and relocation.
-    for (destination, directory, normalized_path) in [
-        ("Blocked", "Blocked/Live", "blocked/live"),
-        ("Foreign", "Foreign/LIVE", "foreign/live"),
-    ] {
-        for prior in [old, "Plain/Live"] {
-            assert!(
-                !store
-                    .can_relocate_album_directory(
-                        root,
-                        prior,
-                        destination,
-                        release,
-                        directory,
-                        normalized_path
-                    )
-                    .await?
-            );
-            assert!(
-                !store
-                    .relocate_album_directory(
-                        root,
-                        prior,
-                        destination,
-                        release,
-                        directory,
-                        normalized_path
-                    )
-                    .await?
-            );
+        legacy,
+        AlbumDirectory {
+            destination: "Legacy".into(),
+            release_key: "release-a".into(),
+            directory: "Legacy/现场".into(),
+            normalized_path: "legacy/现场".into(),
+            evidence: None,
+            normalized_title: None,
+            revision: String::new(),
         }
-    }
-    assert_eq!(
-        store
-            .existing_album_directory(root, "Albums", release)
-            .await?
-            .as_deref(),
-        Some(old)
     );
-    for _ in 0..2 {
-        assert!(
-            store
-                .can_relocate_album_directory(root, old, "Archive", release, target, normalized)
-                .await?
-        );
-        assert!(
-            store
-                .relocate_album_directory(root, old, "Archive", release, target, normalized)
-                .await?
-        );
-    }
-    assert_eq!(
+    assert!(
         store
-            .existing_album_directory(root, "Albums", release)
+            .album_candidates(root, "Legacy", "现场")
+            .await?
+            .is_empty()
+    );
+
+    let elsewhere = verified_mapping("Archive", "release-a", "Archive/Old/现场");
+    let sibling = AlbumDirectory {
+        evidence: Some(r#"{"date":"2017","title":"现场"}"#.into()),
+        ..verified_mapping("Archive", "tags:partial", "Archive/现场 (2)")
+    };
+    let archived = verified_mapping("Archive", "release-a", "Archive/Artist/现场");
+    for mapping in [&elsewhere, &sibling] {
+        assert!(store.confirm_album_directory(root, mapping, &[]).await?);
+    }
+    assert!(
+        store
+            .confirm_album_directory("foreign", &archived, &[])
+            .await?
+    );
+    assert_eq!(
+        store.album_candidates(root, "Archive", "现场").await?,
+        [elsewhere.clone(), sibling.clone()]
+    );
+    assert_eq!(
+        store.album_by_path(root, &archived.normalized_path).await?,
+        None
+    );
+    assert!(
+        !store
+            .confirm_album_directory(root, &archived, std::slice::from_ref(&legacy))
+            .await?
+    );
+    assert_eq!(
+        store.album_by_path(root, "legacy/现场").await?,
+        Some(legacy.clone())
+    );
+    let stale = AlbumDirectory {
+        evidence: None,
+        ..elsewhere.clone()
+    };
+    assert!(!store.release_album_directory(root, &stale).await?);
+    assert!(
+        !store
+            .confirm_album_directory(root, &archived, &[legacy.clone(), stale])
+            .await?
+    );
+    assert_eq!(
+        store.album_by_path(root, "legacy/现场").await?,
+        Some(legacy.clone())
+    );
+
+    let observed = [legacy.clone(), elsewhere.clone()];
+    assert!(
+        store
+            .confirm_album_directory(root, &archived, &observed)
+            .await?
+    );
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.album_by_path(root, "legacy/现场").await?, None);
+    assert_eq!(
+        reopened
+            .album_by_path(root, &elsewhere.normalized_path)
             .await?,
         None
     );
     assert_eq!(
-        store
-            .existing_album_directory(root, "Other", release)
+        reopened.album_by_key(root, "Archive", "release-a").await?,
+        Some(archived.clone())
+    );
+    let reimported = verified_mapping("Legacy", "release-a", "Legacy/现场");
+    assert!(
+        reopened
+            .confirm_album_directory(root, &reimported, &[])
             .await?
-            .as_deref(),
-        Some("Other/Live")
+    );
+    assert!(
+        reopened
+            .confirm_album_directory(root, &archived, &observed)
+            .await?
+    );
+    assert!(!reopened.release_album_directory(root, &legacy).await?);
+    assert_eq!(
+        reopened.album_by_path(root, "legacy/现场").await?,
+        Some(reimported)
     );
     assert_eq!(
-        store
-            .existing_album_directory(root, "Archive", release)
-            .await?
-            .as_deref(),
-        Some(target)
+        reopened
+            .album_by_path("foreign", &archived.normalized_path)
+            .await?,
+        Some(archived.clone())
     );
     assert_eq!(
-        store
-            .album_directory(root, "Albums", "new-release", old, "albums/live")
+        reopened.album_candidates(root, "Archive", "现场").await?,
+        [archived.clone(), sibling]
+    );
+    let refreshed = AlbumDirectory {
+        revision: uuid::Uuid::new_v4().to_string(),
+        ..archived.clone()
+    };
+    assert!(
+        reopened
+            .confirm_album_directory(root, &refreshed, std::slice::from_ref(&archived))
             .await?
-            .as_deref(),
-        Some(old)
+    );
+    assert!(!reopened.release_album_directory(root, &archived).await?);
+    assert!(
+        !reopened
+            .confirm_album_directory(root, &archived, &observed)
+            .await?
+    );
+    assert_eq!(
+        reopened
+            .album_by_path(root, &refreshed.normalized_path)
+            .await?,
+        Some(refreshed)
     );
 
-    let moved_within_destination = "Archive/New Artist/Live";
-    assert!(
-        store
-            .relocate_album_directory(
-                root,
-                target,
-                "Archive",
-                release,
-                moved_within_destination,
-                "archive/new artist/live",
-            )
-            .await?
+    let first = verified_mapping("Archive", "first", "Archive/Shared");
+    let second = verified_mapping("Archive", "second", "Archive/SHARED");
+    let (one, two) = tokio::join!(
+        store.confirm_album_directory(root, &first, &[]),
+        reopened.confirm_album_directory(root, &second, &[]),
     );
+    let one = one?;
+    assert_ne!(one, two?);
+    let winner = if one { first } else { second };
     assert_eq!(
-        store
-            .existing_album_directory(root, "Archive", release)
-            .await?
-            .as_deref(),
-        Some(moved_within_destination)
+        store.album_by_path(root, &winner.normalized_path).await?,
+        Some(winner.clone())
+    );
+    assert!(store.release_album_directory(root, &winner).await?);
+    assert!(!store.release_album_directory(root, &winner).await?);
+    assert_eq!(
+        store.album_by_path(root, &winner.normalized_path).await?,
+        None
     );
     Ok(())
 }
@@ -3630,8 +3582,7 @@ async fn storage_contract() -> Result<()> {
     archive_albums_contract(url, &store).await?;
     duplicate_contract(url, &store, &mut fixture).await?;
     managed_links_contract(url, &store).await?;
-    album_directory_contract(url, &store).await?;
-    album_directory_relocation_contract(&store).await?;
+    verified_album_directory_contract(url, &store).await?;
     item_contract(url, &store, &mut fixture).await?;
     inventory_contract(&store, &mut fixture).await?;
     job_outcome_contract(&store, &mut fixture).await?;
@@ -3686,6 +3637,18 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(cancelled.status, JobStatus::Cancelled);
     assert!(cancelled.failure.is_none());
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_album_directory_upgrade_and_confirmation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join("albums.db").display()
+    );
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    verified_album_directory_contract(&url, &store).await
 }
 
 #[tokio::test]

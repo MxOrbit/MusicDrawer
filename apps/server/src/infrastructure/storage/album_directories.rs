@@ -1,13 +1,38 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
-use super::{Pool, Store, postgres, sqlite};
+use super::{Pool, Store, postgres};
 
-const FIND_DIRECTORY: &str = "SELECT directory FROM album_directories
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct AlbumDirectory {
+    pub destination: String,
+    pub release_key: String,
+    pub directory: String,
+    pub normalized_path: String,
+    /// Serialized release and naming evidence supplied by the planner.
+    pub evidence: Option<String>,
+    pub normalized_title: Option<String>,
+    /// CAS token. Rows created by the old registry have an empty token.
+    pub revision: String,
+}
+
+const ALBUM_BY_KEY: &str = "SELECT destination, release_key, directory, normalized_path,
+    evidence, normalized_title, revision FROM album_directories
     WHERE root_key = $1 AND destination = $2 AND release_key = $3";
-const RESERVE_DIRECTORY: &str = "
-    INSERT INTO album_directories (root_key, destination, release_key, directory, normalized_path)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT DO NOTHING";
+const ALBUM_BY_PATH: &str = "SELECT destination, release_key, directory, normalized_path,
+    evidence, normalized_title, revision FROM album_directories
+    WHERE root_key = $1 AND normalized_path = $2";
+const ALBUM_CANDIDATES: &str = "SELECT destination, release_key, directory, normalized_path,
+    evidence, normalized_title, revision FROM album_directories
+    WHERE root_key = $1 AND destination = $2 AND normalized_title = $3 ORDER BY release_key";
+const CONFIRM_DIRECTORY: &str = "INSERT INTO album_directories
+    (root_key, destination, release_key, directory, normalized_path, evidence, normalized_title, revision)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING";
+const RELEASE_DIRECTORY: &str = "DELETE FROM album_directories
+    WHERE root_key = $1 AND destination = $2 AND release_key = $3
+        AND directory = $4 AND normalized_path = $5
+        AND evidence IS NOT DISTINCT FROM $6 AND normalized_title IS NOT DISTINCT FROM $7
+        AND revision = $8";
 
 macro_rules! lock_album_directories {
     ($store:expr, $tx:expr, $root_key:expr) => {
@@ -20,162 +45,236 @@ macro_rules! lock_album_directories {
     };
 }
 
-macro_rules! relocation_conflict {
-    ($tx:expr, $root:expr, $old:expr, $destination:expr, $release:expr, $target:expr, $normalized:expr) => {
-        sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM album_directories WHERE root_key = $1 AND (
-                    (destination = $3 AND release_key = $4 AND directory <> $2
-                        AND (directory <> $5 OR normalized_path <> $6))
-                    OR (normalized_path = $6 AND NOT (
-                        release_key = $4 AND (directory = $2 OR (destination = $3 AND directory = $5))
-                    ))
-                )
-            )",
-        )
-        .bind($root)
-        .bind($old)
-        .bind($destination)
-        .bind($release)
-        .bind($target)
-        .bind($normalized)
-        .fetch_one($tx)
-        .await?
+macro_rules! album_by_key {
+    ($tx:expr, $root:expr, $destination:expr, $release:expr) => {
+        sqlx::query_as(ALBUM_BY_KEY)
+            .bind($root)
+            .bind($destination)
+            .bind($release)
+            .fetch_optional($tx)
+            .await?
+    };
+}
+
+macro_rules! release_directory {
+    ($tx:expr, $root:expr, $mapping:expr) => {
+        sqlx::query(RELEASE_DIRECTORY)
+            .bind($root)
+            .bind(&$mapping.destination)
+            .bind(&$mapping.release_key)
+            .bind(&$mapping.directory)
+            .bind(&$mapping.normalized_path)
+            .bind($mapping.evidence.as_deref())
+            .bind($mapping.normalized_title.as_deref())
+            .bind(&$mapping.revision)
+            .execute($tx)
+            .await?
+            .rows_affected()
+            == 1
     };
 }
 
 impl Store {
-    pub async fn existing_album_directory(
+    /// Bind the private staging inodes to this input before either rename.
+    /// The parent intent owns the lifetime of every secondary's evidence.
+    pub(crate) async fn save_copy_proof(
         &self,
-        root_key: &str,
-        destination: &str,
-        release_key: &str,
+        job_id: &str,
+        path: &str,
+        target: &str,
+        proof: &str,
+    ) -> Result<()> {
+        begin_write!(&self.pool, pool, tx, {
+            let result = sqlx::query(
+                "INSERT INTO album_copy_proofs (job_id, path, target, proof)
+                 SELECT job_id, path, CAST($3 AS TEXT), CAST($4 AS TEXT)
+                 FROM file_intents WHERE job_id = $1 AND path = $2 AND inventory_source IS NOT NULL
+                 ON CONFLICT (job_id, path, target) DO UPDATE SET proof = excluded.proof",
+            )
+            .bind(job_id)
+            .bind(path)
+            .bind(target)
+            .bind(proof)
+            .execute(&mut *tx)
+            .await?;
+            anyhow::ensure!(result.rows_affected() == 1, "Missing album copy intent");
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub(crate) async fn copy_proof(
+        &self,
+        job_id: &str,
+        path: &str,
+        target: &str,
     ) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let directory = sqlx::query_scalar(FIND_DIRECTORY)
-                .bind(root_key)
-                .bind(destination)
-                .bind(release_key)
-                .fetch_optional(&mut *tx)
-                .await?;
+            let proof = sqlx::query_scalar(
+                "SELECT proof FROM album_copy_proofs WHERE job_id = $1 AND path = $2 AND target = $3",
+            )
+            .bind(job_id)
+            .bind(path)
+            .bind(target)
+            .fetch_optional(&mut *tx)
+            .await?;
             tx.commit().await?;
-            Ok(directory)
+            Ok(proof)
         })
     }
 
-    /// Return the existing reservation or reserve the proposed directory. A
-    /// normalized path already held by a different key leaves no reservation.
-    pub async fn album_directory(
+    pub async fn album_by_key(
         &self,
         root_key: &str,
         destination: &str,
         release_key: &str,
-        proposed: &str,
-        normalized: &str,
-    ) -> Result<Option<String>> {
-        let begin = match &self.pool {
-            Pool::Sqlite(_) => sqlite::WRITE_BEGIN,
-            Pool::Postgres(_) => postgres::WRITE_BEGIN,
-        };
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin_with(begin).await?;
-            lock_album_directories!(self, &mut *tx, root_key);
-            sqlx::query(RESERVE_DIRECTORY)
-                .bind(root_key)
-                .bind(destination)
-                .bind(release_key)
-                .bind(proposed)
-                .bind(normalized)
-                .execute(&mut *tx)
-                .await?;
-            let directory = sqlx::query_scalar(FIND_DIRECTORY)
-                .bind(root_key)
-                .bind(destination)
-                .bind(release_key)
-                .fetch_optional(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(directory)
-        })
-    }
-
-    /// Check registry conflicts before attempting the no-replace filesystem move.
-    pub async fn can_relocate_album_directory(
-        &self,
-        root_key: &str,
-        old_exact: &str,
-        destination: &str,
-        release_key: &str,
-        target: &str,
-        normalized_target: &str,
-    ) -> Result<bool> {
+    ) -> Result<Option<AlbumDirectory>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let conflict: bool = relocation_conflict!(
-                &mut *tx,
-                root_key,
-                old_exact,
-                destination,
-                release_key,
-                target,
-                normalized_target
-            );
+            let row: Option<AlbumDirectoryRow> =
+                album_by_key!(&mut *tx, root_key, destination, release_key);
             tx.commit().await?;
-            Ok(!conflict)
+            Ok(row.map(AlbumDirectory::from))
         })
     }
 
-    /// Update the registry after the caller verifies that the exact old folder moved.
-    /// If no grouping reservation matched the old folder, leave the registry as-is.
-    pub async fn relocate_album_directory(
+    pub async fn album_by_path(
         &self,
         root_key: &str,
-        old_exact: &str,
-        destination: &str,
-        release_key: &str,
-        target: &str,
-        normalized_target: &str,
-    ) -> Result<bool> {
-        let begin = match &self.pool {
-            Pool::Sqlite(_) => sqlite::WRITE_BEGIN,
-            Pool::Postgres(_) => postgres::WRITE_BEGIN,
-        };
+        normalized_full_path: &str,
+    ) -> Result<Option<AlbumDirectory>> {
         with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin_with(begin).await?;
-            lock_album_directories!(self, &mut *tx, root_key);
-            let conflict: bool = relocation_conflict!(
-                &mut *tx,
-                root_key,
-                old_exact,
-                destination,
-                release_key,
-                target,
-                normalized_target
-            );
-            if !conflict && old_exact != target {
-                let removed = sqlx::query(
-                    "DELETE FROM album_directories
-                     WHERE root_key = $1 AND release_key = $2 AND directory = $3",
-                )
+            let mut tx = pool.begin().await?;
+            let row: Option<AlbumDirectoryRow> = sqlx::query_as(ALBUM_BY_PATH)
                 .bind(root_key)
-                .bind(release_key)
-                .bind(old_exact)
-                .execute(&mut *tx)
+                .bind(normalized_full_path)
+                .fetch_optional(&mut *tx)
                 .await?;
-                if removed.rows_affected() != 0 {
-                    sqlx::query(RESERVE_DIRECTORY)
-                        .bind(root_key)
-                        .bind(destination)
-                        .bind(release_key)
-                        .bind(target)
-                        .bind(normalized_target)
-                        .execute(&mut *tx)
-                        .await?;
+            tx.commit().await?;
+            Ok(row.map(AlbumDirectory::from))
+        })
+    }
+
+    /// Find candidates by title for the caller to verify against release evidence and disk.
+    pub async fn album_candidates(
+        &self,
+        root_key: &str,
+        destination: &str,
+        normalized_title: &str,
+    ) -> Result<Vec<AlbumDirectory>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<AlbumDirectoryRow> = sqlx::query_as(ALBUM_CANDIDATES)
+                .bind(root_key)
+                .bind(destination)
+                .bind(normalized_title)
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(rows.into_iter().map(AlbumDirectory::from).collect())
+        })
+    }
+
+    /// Release a mapping after the caller verifies that it is no longer valid.
+    pub async fn release_album_directory(
+        &self,
+        root_key: &str,
+        observed: &AlbumDirectory,
+    ) -> Result<bool> {
+        begin_write!(&self.pool, pool, tx, {
+            lock_album_directories!(self, &mut *tx, root_key);
+            let released = release_directory!(&mut *tx, root_key, observed);
+            tx.commit().await?;
+            Ok(released)
+        })
+    }
+
+    /// Acknowledge a verified output and retire only the exact prior mappings.
+    /// Use a fresh revision for a new output and keep it with the durable intent
+    /// for replay. An identical committed output acknowledges replay without
+    /// touching any prior row, which may since have been reused by another job.
+    pub async fn confirm_album_directory(
+        &self,
+        root_key: &str,
+        output: &AlbumDirectory,
+        previous: &[AlbumDirectory],
+    ) -> Result<bool> {
+        anyhow::ensure!(
+            !output.revision.is_empty(),
+            "missing album directory revision"
+        );
+        begin_write!(&self.pool, pool, tx, {
+            lock_album_directories!(self, &mut *tx, root_key);
+            let existing: Option<AlbumDirectoryRow> =
+                album_by_key!(&mut *tx, root_key, &output.destination, &output.release_key);
+            if let Some(existing) = existing.map(AlbumDirectory::from)
+                && existing.revision == output.revision
+            {
+                tx.commit().await?;
+                return Ok(existing == *output);
+            }
+            for (index, observed) in previous.iter().enumerate() {
+                if !previous[..index].contains(observed)
+                    && !release_directory!(&mut *tx, root_key, observed)
+                {
+                    tx.rollback().await?;
+                    return Ok(false);
                 }
             }
-            tx.commit().await?;
-            Ok(!conflict)
+            let confirmed = sqlx::query(CONFIRM_DIRECTORY)
+                .bind(root_key)
+                .bind(&output.destination)
+                .bind(&output.release_key)
+                .bind(&output.directory)
+                .bind(&output.normalized_path)
+                .bind(output.evidence.as_deref())
+                .bind(output.normalized_title.as_deref())
+                .bind(&output.revision)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                == 1;
+            if confirmed {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            Ok(confirmed)
         })
+    }
+}
+
+type AlbumDirectoryRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
+impl From<AlbumDirectoryRow> for AlbumDirectory {
+    fn from(
+        (
+            destination,
+            release_key,
+            directory,
+            normalized_path,
+            evidence,
+            normalized_title,
+            revision,
+        ): AlbumDirectoryRow,
+    ) -> Self {
+        Self {
+            destination,
+            release_key,
+            directory,
+            normalized_path,
+            evidence,
+            normalized_title,
+            revision,
+        }
     }
 }

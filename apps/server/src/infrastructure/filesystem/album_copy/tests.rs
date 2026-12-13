@@ -39,11 +39,32 @@ impl Fixture {
     }
 
     fn copy_to(&self, anchor: &str, target: &str) -> Result<Outcome> {
-        ensure(&self.root, SOURCE, &self.expected, anchor, target, None)
+        ensure_recorded(
+            &self.root,
+            SOURCE,
+            &self.expected,
+            anchor,
+            target,
+            None,
+            context(None, &mut |_| Ok(())),
+        )
+    }
+
+    fn recorded(&self, receipt: ProofContext<'_>) -> Result<Outcome> {
+        ensure_recorded(
+            &self.root,
+            SOURCE,
+            &self.expected,
+            "Library",
+            TARGET,
+            None,
+            receipt,
+        )
     }
 
     fn copy_with(
         &self,
+        receipt: ProofContext<'_>,
         publish: impl Fn(&PinnedDirectory, &str, &PinnedDirectory, &str) -> rustix::io::Result<()>,
     ) -> Result<Outcome> {
         ensure_with(
@@ -52,9 +73,24 @@ impl Fixture {
             &self.expected,
             "Library",
             TARGET,
-            None,
+            (None, receipt),
             publish,
         )
+    }
+
+    fn reconcile(&self, proof: &CopyProof) -> Result<Outcome> {
+        reconcile(&self.root, SOURCE, &self.expected, "Library", TARGET, proof)
+    }
+}
+
+fn context<'a>(
+    previous: Option<&'a CopyProof>,
+    save: &'a mut dyn FnMut(&CopyProof) -> Result<()>,
+) -> ProofContext<'a> {
+    ProofContext {
+        previous,
+        preexisting_audio: None,
+        save,
     }
 }
 
@@ -67,7 +103,7 @@ fn verified(outcome: Outcome, changed: bool) -> FileIdentity {
             assert_eq!(actual, changed);
             identity
         }
-        Outcome::Conflict(error) => panic!("expected verified copy, got {error:#}"),
+        other => panic!("expected verified copy, got {other:#?}"),
     }
 }
 
@@ -91,7 +127,16 @@ fn rename(
 fn copies_bytes_and_exclusive_lyrics_with_independent_inodes_and_replays() -> Result<()> {
     let f = Fixture::new()?;
     fs::set_permissions(f.root.join(SOURCE), fs::Permissions::from_mode(0o444))?;
-    let result = verified(f.copy()?, true);
+    let mut proof = None;
+    let result = verified(
+        f.recorded(context(None, &mut |saved| {
+            assert!(!f.root.join(TARGET).exists());
+            assert!(!f.root.join(LYRIC_TARGET).exists());
+            proof = Some(serde_json::from_slice(&serde_json::to_vec(saved)?)?);
+            Ok(())
+        }))?,
+        true,
+    );
     assert_eq!(result, identity(&f.root, TARGET)?);
     assert!(!result.same_file(&f.expected));
     for (from, to) in [(SOURCE, TARGET), (LYRIC_SOURCE, LYRIC_TARGET)] {
@@ -101,7 +146,17 @@ fn copies_bytes_and_exclusive_lyrics_with_independent_inodes_and_replays() -> Re
         assert_eq!(target.nlink(), 1);
     }
     assert_eq!(fs::metadata(f.root.join(TARGET))?.mode() & 0o222, 0);
-    assert_eq!(result, verified(f.copy()?, false));
+    let proof = proof.context("saved copy publication proof")?;
+    assert_eq!(
+        result,
+        verified(
+            f.recorded(context(Some(&proof), &mut |_| {
+                panic!("complete proof should replay without another publication")
+            }))?,
+            false
+        )
+    );
+    assert_eq!(result, verified(f.reconcile(&proof)?, false));
     assert_eq!(fs::read_dir(f.root.join(TARGET_DIR))?.count(), 2);
     Ok(())
 }
@@ -109,33 +164,155 @@ fn copies_bytes_and_exclusive_lyrics_with_independent_inodes_and_replays() -> Re
 #[test]
 fn replays_interruption_between_publications_and_preserves_opaque_stage() -> Result<()> {
     let f = Fixture::new()?;
+    let mut proof = None;
     let error = f
-        .copy_with(|from, slot, target, name| {
-            if slot == "lyrics" {
-                assert!(f.root.join(TARGET).is_file());
-                assert!(!f.root.join(LYRIC_TARGET).exists());
-                return Err(Errno::IO);
-            }
-            assert!(!f.root.join(TARGET).exists());
-            assert_eq!(
-                stat(from, slot).unwrap().unwrap().st_size,
-                f.expected.size as i64
-            );
-            rename(from, slot, target, name)
-        })
+        .copy_with(
+            context(None, &mut |saved| {
+                proof = Some(saved.clone());
+                Ok(())
+            }),
+            |from, slot, target, name| {
+                if slot == "lyrics" {
+                    assert!(f.root.join(TARGET).is_file());
+                    assert!(!f.root.join(LYRIC_TARGET).exists());
+                    return Err(Errno::IO);
+                }
+                assert!(!f.root.join(TARGET).exists());
+                assert_eq!(
+                    stat(from, slot).unwrap().unwrap().st_size,
+                    f.expected.size as i64
+                );
+                rename(from, slot, target, name)
+            },
+        )
         .unwrap_err();
     assert_eq!(error.downcast_ref::<Errno>(), Some(&Errno::IO));
     let first = identity(&f.root, TARGET)?;
     let old_stage = f.root.join(TARGET_DIR).join(".musicdrawer-copy-opaque");
     fs::create_dir(&old_stage)?;
     fs::write(old_stage.join("lyrics"), b"untouched")?;
-    assert_eq!(first, verified(f.copy()?, true));
-    assert_eq!(first, verified(f.copy()?, false));
+    let proof = proof.context("proof saved before publishing audio")?;
+    let mut resumed = None;
+    assert_eq!(
+        first,
+        verified(
+            f.recorded(context(Some(&proof), &mut |saved| {
+                assert_eq!(saved.audio, proof.audio);
+                assert!(!f.root.join(LYRIC_TARGET).exists());
+                resumed = Some(saved.clone());
+                Ok(())
+            }))?,
+            true
+        )
+    );
+    let resumed = resumed.context("proof for the newly staged lyric")?;
+    assert_eq!(first, verified(f.reconcile(&resumed)?, false));
     assert_eq!(
         fs::read(f.root.join(LYRIC_TARGET))?,
         fs::read(f.root.join(LYRIC_SOURCE))?
     );
     assert_eq!(fs::read(old_stage.join("lyrics"))?, b"untouched");
+    Ok(())
+}
+
+#[test]
+fn terminal_recovery_acknowledges_only_visible_copies() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut proof = None;
+    f.copy_with(
+        context(None, &mut |saved| {
+            proof = Some(saved.clone());
+            Ok(())
+        }),
+        |from, slot, target, name| {
+            if slot == "lyrics" {
+                return Err(Errno::IO);
+            }
+            rename(from, slot, target, name)
+        },
+    )
+    .unwrap_err();
+    let proof = proof.context("proof before publication")?;
+    let recover = || f.reconcile(&proof);
+    let audio = identity(&f.root, TARGET)?;
+    assert!(matches!(recover()?, Outcome::Incomplete { identity, .. } if identity == audio));
+    assert!(!f.root.join(LYRIC_TARGET).exists());
+    assert_eq!(fs::read_dir(f.root.join(TARGET_DIR))?.count(), 1);
+
+    fs::rename(f.root.join("Library/Alternate"), f.root.join("Detached"))?;
+    assert!(matches!(recover()?, Outcome::Unpublished));
+    assert!(!f.root.join("Library/Alternate").exists());
+    Ok(())
+}
+
+#[test]
+fn checkpoint_failure_stops_publication_and_recovery_refuses_same_byte_foreign_audio() -> Result<()>
+{
+    let f = Fixture::new()?;
+    let mut proof = None;
+    let error = f
+        .recorded(context(None, &mut |saved| {
+            assert!(!f.root.join(TARGET).exists());
+            assert!(!f.root.join(LYRIC_TARGET).exists());
+            proof = Some(saved.clone());
+            anyhow::bail!("copy receipt unavailable");
+        }))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("copy receipt unavailable"));
+    assert_eq!(fs::read_dir(f.root.join(TARGET_DIR))?.count(), 0);
+
+    let proof = proof.context("unpublished staged file proof")?;
+    fs::copy(f.root.join(SOURCE), f.root.join(TARGET))?;
+    let existing = File::open(f.root.join(TARGET))?;
+    let identity = FileIdentity::from_file(&existing)?;
+    let physical = discovery::physical_identity(&existing, &identity)?;
+    conflict(f.reconcile(&proof)?);
+    conflict(f.recorded(ProofContext {
+        previous: Some(&proof),
+        preexisting_audio: Some(&physical),
+        save: &mut |_| panic!("cannot replace a prior proof with a foreign occupant"),
+    })?);
+    assert_eq!(
+        fs::read(f.root.join(TARGET))?,
+        fs::read(f.root.join(SOURCE))?
+    );
+    assert_eq!(
+        fs::metadata(f.root.join(TARGET))?.ino(),
+        existing.metadata()?.ino()
+    );
+    assert!(!f.root.join(LYRIC_TARGET).exists());
+    Ok(())
+}
+
+#[test]
+fn rejects_a_replacement_lyric_even_with_identical_bytes() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut proof = None;
+    let identity = verified(
+        f.recorded(context(None, &mut |saved| {
+            proof = Some(saved.clone());
+            Ok(())
+        }))?,
+        true,
+    );
+    let proof = proof.context("published pair proof")?;
+    let original_lyric = f.root.join("old-lyric");
+    fs::rename(f.root.join(LYRIC_TARGET), &original_lyric)?;
+    fs::copy(&original_lyric, f.root.join(LYRIC_TARGET))?;
+    let replacement = fs::metadata(f.root.join(LYRIC_TARGET))?.ino();
+    assert_ne!(replacement, fs::metadata(&original_lyric)?.ino());
+    assert!(matches!(
+        f.reconcile(&proof)?,
+        Outcome::Incomplete { identity: audio, .. } if audio == identity
+    ));
+    conflict(f.recorded(context(Some(&proof), &mut |_| {
+        panic!("unexpected lyric cannot update the saved proof")
+    }))?);
+    assert_eq!(fs::metadata(f.root.join(LYRIC_TARGET))?.ino(), replacement);
+    assert_eq!(
+        fs::read(f.root.join(LYRIC_TARGET))?,
+        fs::read(original_lyric)?
+    );
     Ok(())
 }
 
@@ -166,7 +343,31 @@ fn reuses_same_bytes_and_rejects_different_bytes_and_hardlinks() -> Result<()> {
     assert_eq!(fs::read(f.root.join(LYRIC_TARGET))?, b"foreign lyric");
     fs::remove_file(f.root.join(LYRIC_TARGET))?;
     let existing = identity(&f.root, TARGET)?;
-    assert_eq!(existing, verified(f.copy()?, true));
+    conflict(f.copy()?);
+    let audio = File::open(f.root.join(TARGET))?;
+    let physical = discovery::physical_identity(&audio, &existing)?;
+    let mut supplied = None;
+    assert_eq!(
+        existing,
+        verified(
+            f.recorded(ProofContext {
+                previous: None,
+                preexisting_audio: Some(&physical),
+                save: &mut |proof| {
+                    supplied = Some(proof.clone());
+                    Ok(())
+                },
+            })?,
+            true
+        )
+    );
+    assert_eq!(
+        existing,
+        verified(
+            f.reconcile(&supplied.context("inventory audio and staged lyric proof")?)?,
+            false
+        )
+    );
     Ok(())
 }
 
@@ -261,13 +462,18 @@ fn rejects_symlink_and_hardlinked_exclusive_source_lyrics() -> Result<()> {
 fn evidence_includes_verified_files_and_created_ancestors_only() -> Result<()> {
     let f = Fixture::new()?;
     let mut evidence = WriteEvidence::copy(&f.root, TARGET)?;
-    let output = ensure(
+    let mut proof = None;
+    let output = ensure_recorded(
         &f.root,
         SOURCE,
         &f.expected,
         "Library",
         TARGET,
         Some(&mut evidence),
+        context(None, &mut |saved| {
+            proof = Some(saved.clone());
+            Ok(())
+        }),
     )?;
     verified(output, true);
     let mut created: Vec<_> = evidence
@@ -282,13 +488,14 @@ fn evidence_includes_verified_files_and_created_ancestors_only() -> Result<()> {
 
     let mut replay = WriteEvidence::copy(&f.root, TARGET)?;
     verified(
-        ensure(
+        ensure_recorded(
             &f.root,
             SOURCE,
             &f.expected,
             "Library",
             TARGET,
             Some(&mut replay),
+            context(proof.as_ref(), &mut |_| Ok(())),
         )?,
         false,
     );
@@ -316,18 +523,21 @@ fn denied_directory_creation_returns_errno_and_does_not_publish() -> Result<()> 
 #[test]
 fn preserves_file_racing_no_replace_and_foreign_stage_entries() -> Result<()> {
     let f = Fixture::new()?;
-    let outcome = f.copy_with(|from, slot, target, name| {
-        fs::write(f.root.join(TARGET), b"foreign audio").unwrap();
-        let fd = rustix::fs::openat(
-            from,
-            "unrelated",
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY,
-            Mode::RUSR,
-        )?;
-        use std::io::Write;
-        File::from(fd).write_all(b"foreign stage file").unwrap();
-        rename(from, slot, target, name)
-    })?;
+    let outcome = f.copy_with(
+        context(None, &mut |_| Ok(())),
+        |from, slot, target, name| {
+            fs::write(f.root.join(TARGET), b"foreign audio").unwrap();
+            let fd = rustix::fs::openat(
+                from,
+                "unrelated",
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY,
+                Mode::RUSR,
+            )?;
+            use std::io::Write;
+            File::from(fd).write_all(b"foreign stage file").unwrap();
+            rename(from, slot, target, name)
+        },
+    )?;
     assert_eq!(
         conflict(outcome).downcast_ref::<Errno>(),
         Some(&Errno::EXIST)

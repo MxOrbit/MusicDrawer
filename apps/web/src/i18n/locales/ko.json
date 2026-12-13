@@ -110,6 +110,10 @@
     "album_partial_selection": "앨범의 일부 파일만 선택됨",
     "album_incomplete_metadata": "앨범 태그가 불완전함",
     "album_mixed_releases": "한 폴더에 여러 발매판이 섞여 있음",
+    "album_disambiguated": "앨범 폴더 이름 조정됨",
+    "album_joined": "기존 앨범에 추가됨",
+    "album_merge_required": "앨범 폴더를 병합해야 하므로 건너뜀",
+    "album_dependency_cycle": "앨범 이동이 서로 의존하므로 건너뜀",
     "album_archive_unsafe": "폴더에 알 수 없는 파일이나 링크가 있거나 안전하게 이동할 수 없음",
     "album_archive_conflict": "앨범 보관 경로 충돌",
     "album_archive_unsupported": "파일 시스템에서 앨범 폴더를 안전하게 이동할 수 없음",
@@ -455,6 +459,29 @@
     "additionalHint": "처음에는 음악 루트입니다.",
     "chooseAdditional": "링크 폴더 선택…",
     "additionalPickerTitle": "트랙 링크를 만들 폴더 선택"
+  },
+  "albumPlanning": {
+    "groupPolicy": "같은 릴리스의 기존 폴더에 트랙을 추가할 수 있습니다. 다른 릴리스가 같은 이름을 쓰고 있으면 새 폴더 이름에 앨범 아티스트, 더 정확한 발매일, 번호를 차례로 붙여 봅니다.",
+    "archivePolicy": "템플릿이 대상 이름을 정합니다. 다른 릴리스가 같은 이름을 쓰고 있으면 새 폴더 이름에 앨범 아티스트, 더 정확한 발매일, 번호를 차례로 붙여 봅니다. 기존 폴더와 내용을 합쳐야 하는 경우 원본 앨범은 건너뜁니다.",
+    "mixedTitle": "여러 릴리스가 섞인 폴더",
+    "mixedDirectories": "혼합 폴더 {{value}}개",
+    "mixedTracks": "영향을 받은 트랙 {{value}}곡",
+    "groupMixedTracks": "이 트랙을 앨범별로 정리",
+    "noAvailableTracks": "정리할 수 있는 대상 트랙이 없습니다.",
+    "decision": "앨범 폴더 결정",
+    "source": "원본 앨범 폴더",
+    "proposed": "제안된 앨범 폴더",
+    "actual": "실제 앨범 폴더",
+    "target": "예정된 앨범 폴더",
+    "retained": "제자리에 남겨 둔 항목",
+    "causes": {
+      "different_release": "원래 대상 이름은 다른 릴리스가 이미 사용 중입니다.",
+      "occupied": "원래 대상 이름은 이미 사용 중입니다.",
+      "same_release": "대상 폴더에 같은 릴리스의 트랙이 있습니다.",
+      "existing_folder": "대상 폴더가 이미 있습니다.",
+      "retained_entries": "폴더에 제자리에 두어야 할 다른 항목이 있습니다.",
+      "dependency_cycle": "순환 관계의 각 폴더는 같은 작업에 속한 다른 폴더가 먼저 이동하기를 기다립니다."
+    }
   },
   "archiveAlbums": {
     "destination": "대상 폴더",

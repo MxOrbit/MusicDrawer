@@ -15,6 +15,7 @@ use crate::domain::{
 };
 
 pub use admission::AdmissionEntry;
+pub use album_directories::AlbumDirectory;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
 pub(crate) use statistics::RequestOutcome;
@@ -598,7 +599,9 @@ impl Store {
             let mut tx = pool.begin().await?;
             let sql = if reason.is_some() {
                 "SELECT i.*, f.media FROM job_items i LEFT JOIN inventory_files f ON f.id = i.file_id
-                 WHERE i.job_id = $1 AND i.reason = $4 ORDER BY i.path LIMIT $2 OFFSET $3"
+                 WHERE i.job_id = $1 AND (i.reason = $4 OR EXISTS (
+                     SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = $4
+                 )) ORDER BY i.path LIMIT $2 OFFSET $3"
             } else {
                 "SELECT i.*, f.media FROM job_items i LEFT JOIN inventory_files f ON f.id = i.file_id
                  WHERE i.job_id = $1 ORDER BY i.path LIMIT $2 OFFSET $3"
@@ -645,17 +648,39 @@ impl Store {
     }
 
     pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
+        use crate::domain::organization::album_root_for;
+        use futures_util::TryStreamExt;
+        use std::collections::HashSet;
+
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let counts: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT reason, COUNT(*) FROM job_items
-                 WHERE job_id = $1 AND reason IS NOT NULL GROUP BY reason",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let mut counts = BTreeMap::new();
+            let mut folders = HashSet::new();
+            {
+                let mut rows = sqlx::query_as::<_, (String, i64, Option<String>)>(
+                    "SELECT reason, COUNT(*), CASE WHEN reason = 'album_mixed_releases'
+                        THEN actual_path END AS mixed_path
+                     FROM job_items WHERE job_id = $1 AND reason IS NOT NULL
+                     GROUP BY reason, mixed_path
+                     UNION ALL
+                     SELECT a.reason, COUNT(*), NULL FROM job_album_actions a
+                     JOIN job_items i ON i.id = a.result_id
+                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM a.reason GROUP BY a.reason",
+                )
+                .bind(id)
+                .fetch(&mut *tx);
+                while let Some((reason, count, path)) = rows.try_next().await? {
+                    *counts.entry(reason).or_insert(0) += count;
+                    if let Some(path) = path {
+                        folders.insert(album_root_for(&path));
+                    }
+                }
+            }
+            if !folders.is_empty() {
+                counts.insert("album_mixed_directories".into(), folders.len() as i64);
+            }
             tx.commit().await?;
-            Ok(counts.into_iter().collect())
+            Ok(counts)
         })
     }
 
@@ -1016,6 +1041,19 @@ where
             .fetch_optional(&mut *conn)
             .await?
         };
+        if details_changed.is_some() {
+            sqlx::query("DELETE FROM job_album_actions WHERE result_id = $1")
+                .bind(&row_id)
+                .execute(&mut *conn)
+                .await?;
+            for reason in details.album_reasons() {
+                sqlx::query("INSERT INTO job_album_actions (result_id, reason) VALUES ($1, $2)")
+                    .bind(&row_id)
+                    .bind(reason)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
         if changed.is_none() && details_changed.is_some() {
             sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                 .bind(job)

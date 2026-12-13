@@ -110,6 +110,10 @@
     "album_partial_selection": "A seleção não inclui todos os arquivos do álbum",
     "album_incomplete_metadata": "As tags do álbum estão incompletas",
     "album_mixed_releases": "A pasta contém mais de uma edição",
+    "album_disambiguated": "Nome da pasta do álbum ajustado",
+    "album_joined": "Adicionado a um álbum existente",
+    "album_merge_required": "Ignorado porque seria preciso combinar o conteúdo da pasta do álbum",
+    "album_dependency_cycle": "Ignorado porque as movimentações dos álbuns dependem umas das outras",
     "album_archive_unsafe": "A pasta contém arquivos ou links desconhecidos ou não pode ser movida com segurança",
     "album_archive_conflict": "Conflito ao arquivar o álbum",
     "album_archive_unsupported": "O sistema de arquivos não permite mover pastas de álbuns com segurança",
@@ -464,6 +468,29 @@
     "additionalHint": "Começa como a raiz de músicas.",
     "chooseAdditional": "Escolher pasta para os links…",
     "additionalPickerTitle": "Escolher a pasta para os links das faixas"
+  },
+  "albumPlanning": {
+    "groupPolicy": "As faixas podem ser adicionadas a uma pasta existente da mesma edição. Se outra edição já usar o nome, o nome da nova pasta tenta incluir o artista do álbum, uma data de lançamento mais precisa e, por fim, um número.",
+    "archivePolicy": "O modelo determina o nome de destino. Se outra edição já usar esse nome, o nome da nova pasta tenta incluir o artista do álbum, uma data de lançamento mais precisa e, por fim, um número. Se for preciso combinar o conteúdo com o de uma pasta existente, o álbum de origem é ignorado.",
+    "mixedTitle": "Pastas com várias edições",
+    "mixedDirectories": "Pastas mistas {{value}}",
+    "mixedTracks": "Faixas afetadas {{value}}",
+    "groupMixedTracks": "Agrupar estas faixas por álbum",
+    "noAvailableTracks": "Nenhuma faixa afetada está disponível para agrupamento.",
+    "decision": "Decisão sobre a pasta do álbum",
+    "source": "Pasta de origem do álbum",
+    "proposed": "Pasta de álbum proposta",
+    "actual": "Pasta de álbum efetiva",
+    "target": "Pasta de álbum planejada",
+    "retained": "Itens mantidos no local original",
+    "causes": {
+      "different_release": "Outra edição já usa o nome de destino original.",
+      "occupied": "O nome de destino original já está em uso.",
+      "same_release": "A pasta de destino contém faixas da mesma edição.",
+      "existing_folder": "A pasta de destino já existe.",
+      "retained_entries": "A pasta contém outros itens que precisam ficar onde estão.",
+      "dependency_cycle": "Cada pasta no ciclo precisa que outra pasta da mesma tarefa seja movida primeiro."
+    }
   },
   "archiveAlbums": {
     "destination": "Pasta de destino",
