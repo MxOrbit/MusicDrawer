@@ -63,10 +63,50 @@ impl Inventory {
     pub fn needs_merge(&self) -> bool {
         !self.retained().is_empty()
     }
+
+    pub(super) fn verified_directories<T>(
+        &self,
+        root: &MusicRoot<'_>,
+        capture: impl Fn(&str, &PinnedDirectory) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let directory = root.directory(&self.album_root)?;
+        ensure!(
+            directory.ancestors[..directory.ancestors.len() - 1] == self.ancestors
+                && AlbumIdentity::read(&directory)? == self.tree.snapshot.album
+                && Stamp::read(&directory)? == self.tree.snapshot.stamp,
+            "Album directory changed since inventory: {:?}",
+            self.album_root
+        );
+        let mut paths = Vec::new();
+        for (path, expected) in &self.tree.branch_stamps {
+            let branch = root.directory(path)?;
+            ensure!(
+                Stamp::read(&branch)? == *expected,
+                "Album subdirectory changed since inventory: {path:?}"
+            );
+            paths.push(capture(path, &branch)?);
+        }
+        paths.push(capture(&self.album_root, &directory)?);
+        Ok(paths)
+    }
 }
 
 mod destination;
 pub(crate) use destination::{Destination, probe_destination};
+
+pub(super) fn lookup_attachment(
+    directory: &PinnedDirectory,
+    parent: &str,
+    proposed: &str,
+) -> Result<Option<(String, Stat)>> {
+    use destination::Component;
+    match destination::lookup_component(directory, parent, proposed)? {
+        Component::Missing => Ok(None),
+        Component::Found(name, entry) => Ok(Some((name, entry))),
+        Component::Occupied(path) => Err(anyhow!("Attachment path is occupied: {path:?}")),
+        Component::Ambiguous(paths) => Err(anyhow!("Ambiguous attachment paths: {paths:?}")),
+    }
+}
 
 #[derive(Debug)]
 pub enum Plan {
@@ -184,7 +224,7 @@ pub(crate) fn apply_error_stage(error: &anyhow::Error) -> FileErrorStage {
 }
 
 /// On Linux, mount IDs distinguish a bind mount from its source, even on the same device.
-struct Volume {
+pub(super) struct Volume {
     device: u64,
     #[cfg(target_os = "linux")]
     mount: u64,
@@ -204,7 +244,12 @@ impl Volume {
     }
 
     #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-    fn check_entry(&self, _dir: &PinnedDirectory, _name: &str, entry: &Stat) -> Result<()> {
+    pub(super) fn check_entry(
+        &self,
+        _dir: &PinnedDirectory,
+        _name: &str,
+        entry: &Stat,
+    ) -> Result<()> {
         ensure!(
             entry.st_dev as u64 == self.device,
             Rejected(CROSS_DEVICE, "Entry is on another device")
@@ -217,7 +262,12 @@ impl Volume {
         Ok(())
     }
 
-    fn descend(&self, dir: &mut PinnedDirectory, name: &str, entry: &Stat) -> Result<()> {
+    pub(super) fn descend(
+        &self,
+        dir: &mut PinnedDirectory,
+        name: &str,
+        entry: &Stat,
+    ) -> Result<()> {
         self.check_entry(dir, name, entry)?;
         ensure!(
             FileType::from_raw_mode(entry.st_mode) == FileType::Directory,
@@ -257,14 +307,14 @@ fn mount_id(dir: &PinnedDirectory, name: &str, flags: AtFlags) -> Result<u64> {
     Ok(found.stx_mnt_id)
 }
 
-struct MusicRoot<'a> {
-    path: &'a Path,
+pub(super) struct MusicRoot<'a> {
+    pub(super) path: &'a Path,
     directory: PinnedDirectory,
-    volume: Volume,
+    pub(super) volume: Volume,
 }
 
 impl<'a> MusicRoot<'a> {
-    fn open(path: &'a Path) -> Result<Self> {
+    pub(super) fn open(path: &'a Path) -> Result<Self> {
         let directory = open_directory(path, "")?;
         let volume = Volume::read(&directory)?;
         Ok(Self {
@@ -274,7 +324,7 @@ impl<'a> MusicRoot<'a> {
         })
     }
 
-    fn directory(&self, path: &str) -> Result<PinnedDirectory> {
+    pub(super) fn directory(&self, path: &str) -> Result<PinnedDirectory> {
         let mut directory = self.directory.duplicate()?;
         let mut current = String::new();
         for name in suffix("", path)? {
@@ -289,7 +339,7 @@ impl<'a> MusicRoot<'a> {
         Ok(directory)
     }
 
-    fn pinned(&self, path: &str, expected: &[DirectoryId]) -> Result<PinnedDirectory> {
+    pub(super) fn pinned(&self, path: &str, expected: &[DirectoryId]) -> Result<PinnedDirectory> {
         // Start at / again to detect replacement of the configured root or its ancestors.
         let directory = Self::open(self.path)?.directory(path)?;
         ensure!(
@@ -302,7 +352,7 @@ impl<'a> MusicRoot<'a> {
         Ok(directory)
     }
 
-    fn fits(&self, path: &str, longest_branch: usize) -> bool {
+    pub(super) fn fits(&self, path: &str, longest_branch: usize) -> bool {
         self.path
             .join(path)
             .as_os_str()
@@ -369,13 +419,13 @@ impl Stamp {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-struct AlbumIdentity {
+pub(super) struct AlbumIdentity {
     directory: DirectoryId,
     birth: Option<(i64, u32)>,
 }
 
 impl AlbumIdentity {
-    fn read(dir: &PinnedDirectory) -> Result<Self> {
+    pub(super) fn read(dir: &PinnedDirectory) -> Result<Self> {
         #[cfg(target_vendor = "apple")]
         let birth = {
             let entry = fs::fstat(dir)?;
@@ -449,7 +499,7 @@ struct Branch {
     artwork: bool,
 }
 
-fn directory_names(directory: &PinnedDirectory) -> Result<Vec<OsString>> {
+pub(super) fn directory_names(directory: &PinnedDirectory) -> Result<Vec<OsString>> {
     let mut names = Vec::new();
     for entry in Dir::read_from(directory)? {
         let entry = entry?;
@@ -476,11 +526,11 @@ impl Branch {
     }
 }
 
-fn disc_directory(name: &str) -> bool {
+pub(super) fn disc_directory(name: &str) -> bool {
     album_root_for(&relative_path(name, "track")).is_empty()
 }
 
-fn artwork_directory(name: &str) -> bool {
+pub(super) fn artwork_directory(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "art"
@@ -498,7 +548,7 @@ fn artwork_directory(name: &str) -> bool {
     )
 }
 
-fn scan_resolution_directory(name: &str) -> bool {
+pub(super) fn scan_resolution_directory(name: &str) -> bool {
     name.to_ascii_lowercase()
         .strip_suffix("dpi")
         .is_some_and(|resolution| {
@@ -506,7 +556,7 @@ fn scan_resolution_directory(name: &str) -> bool {
         })
 }
 
-fn extension(path: &str) -> String {
+pub(super) fn extension(path: &str) -> String {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -514,7 +564,7 @@ fn extension(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn companion(path: &str) -> bool {
+pub(super) fn companion(path: &str) -> bool {
     matches!(
         extension(path).as_str(),
         "lrc"
@@ -541,6 +591,20 @@ fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory
 }
 
 fn scan_tree(
+    root: &MusicRoot<'_>,
+    album_path: &str,
+    directory: &PinnedDirectory,
+    replay_legacy: bool,
+) -> Result<Tree> {
+    let tree = scan_contents(root, album_path, directory, replay_legacy)?;
+    ensure!(
+        !tree.audio.is_empty(),
+        Rejected(UNSAFE, "Album directory contains no audio")
+    );
+    Ok(tree)
+}
+
+fn scan_contents(
     root: &MusicRoot<'_>,
     album_path: &str,
     directory: &PinnedDirectory,
@@ -648,10 +712,6 @@ fn scan_tree(
             _ => retained.push(relative),
         }
     };
-    ensure!(
-        !audio.is_empty(),
-        Rejected(UNSAFE, "Album directory contains no audio")
-    );
     let audio_stems: BTreeSet<_> = audio
         .iter()
         .map(|(file, _)| Path::new(file).with_extension(""))
@@ -690,14 +750,30 @@ pub fn inventory(root: &Path, album_root: &str) -> Result<Inspection> {
 }
 
 pub(crate) fn inventory_observed(root: &Path, album_root: &str) -> Result<Inventory> {
+    ensure!(
+        valid_path(album_root),
+        Rejected(UNSAFE, "Album path is invalid")
+    );
+    inventory_with_root(root, album_root, true)
+}
+
+pub(super) fn inventory_with_root(
+    root: &Path,
+    album_root: &str,
+    require_audio: bool,
+) -> Result<Inventory> {
     let inspect = || {
         ensure!(
-            valid_path(album_root),
+            album_root.is_empty() || valid_path(album_root),
             Rejected(UNSAFE, "Album path is invalid")
         );
         let root = MusicRoot::open(root).context("Open music root")?;
         let directory = root.directory(album_root)?;
-        let tree = read_tree(&root, album_root, &directory)?;
+        let tree = if require_audio {
+            read_tree(&root, album_root, &directory)?
+        } else {
+            scan_contents(&root, album_root, &directory, false)?
+        };
         let current = root.pinned(album_root, &directory.ancestors)?;
         ensure!(
             Stamp::read(&current)? == tree.snapshot.stamp,
@@ -712,7 +788,7 @@ pub(crate) fn inventory_observed(root: &Path, album_root: &str) -> Result<Invent
     inspect().with_context(|| format!("Inventory album {album_root:?}"))
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     split_path(path).is_some()
         && path
             .split('/')

@@ -93,6 +93,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);
   const [attempted, setAttempted] = useState(false);
   const [includeWeak, setIncludeWeak] = useState(false);
+  const [updateCue, setUpdateCue] = useState<boolean>();
   const [templates, setTemplates] = useLocalStorage({
     key: TEMPLATE_STORAGE_KEY,
     defaultValue: DEFAULT_RENAME_OPTIONS,
@@ -103,12 +104,12 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
   const tagging = useTaggingOptions(action === 'tag');
   const archive = useArchiveForm(action === 'archive_tracks');
   const archiveAlbums = useArchiveAlbumsForm(action === 'archive_albums');
-  const [groupAlbumsForm, setGroupAlbumsForm, forgetAdditionalDirectory] = useGroupAlbumsForm();
+  const [groupAlbumsForm, setGroupAlbumsForm, resetGroupDraft] = useGroupAlbumsForm();
   const templateErrors = getTemplateErrors(templates);
   const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
 
   const createJob = useCreateJob((job) => {
-    forgetAdditionalDirectory();
+    resetGroupDraft();
     onCreated(job);
   });
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
@@ -127,7 +128,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
       kind: action,
       directory,
       selection,
-      options: action === 'rename' ? templates : undefined,
+      options: action === 'rename' ? { ...templates, ...(updateCue === undefined ? {} : { update_cue: updateCue }) } : undefined,
       tagging: action === 'tag' ? tagging.value : undefined,
       ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
@@ -179,7 +180,14 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
 
           {action === 'rename' ? (
             <Stack gap="xs">
-              <TemplateFields value={templates} onChange={setTemplates} showErrors={attempted} />
+              <TemplateFields
+                value={{ ...templates, update_cue: updateCue }}
+                onChange={({ update_cue, ...next }) => {
+                  setTemplates(next);
+                  setUpdateCue(update_cue);
+                }}
+                showErrors={attempted}
+              />
               <Button variant="subtle" size="compact-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setTemplates(DEFAULT_RENAME_OPTIONS)}>
                 {t('templates.reset')}
               </Button>

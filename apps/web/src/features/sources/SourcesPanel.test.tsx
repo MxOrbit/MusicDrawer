@@ -72,6 +72,41 @@ describe('folder automation', () => {
     window.localStorage.clear();
   });
 
+  it('saves CUE and attachment policies independently per organizing rule and restores them on edit', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources({ sources: [makeSource()] });
+    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    const cueName = appI18n.t('fileOrganization.updateCue');
+    for (const action of ['Filename rename', 'Archive loose tracks', 'Group into albums', 'Archive albums']) {
+      const fields = await openRule(user, dialog, action);
+      const cue = fields.getByRole('checkbox', { name: cueName });
+      expect(cue).toBeChecked();
+      await user.click(cue);
+      if (action === 'Archive albums' || action === 'Group into albums') {
+        expect(fields.getByRole('radio', { name: appI18n.t('fileOrganization.policy.best') })).toBeChecked();
+        expect(fields.getByText(appI18n.t('fileOrganization.policyHint.best'), { exact: true })).toBeVisible();
+        if (action === 'Archive albums') await user.click(fields.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
+      }
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(sourceRequests[0]).toMatchObject({ method: 'update', config: { actions: [
+      { action: { kind: 'rename', options: { update_cue: false } } },
+      { action: { kind: 'archive_tracks', archive: { update_cue: false } } },
+      { action: { kind: 'group_albums', group_albums: { update_cue: false } } },
+      { action: { kind: 'archive_albums', archive_albums: { update_cue: false, attachment_policy: 'keep_all' } } },
+    ] } });
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    const archive = await openRule(user, reopened, 'Archive albums');
+    expect(archive.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') })).toBeChecked();
+    expect(archive.getByRole('checkbox', { name: cueName })).not.toBeChecked();
+    const group = await openRule(user, reopened, 'Group into albums');
+    expect(group.getByRole('radio', { name: appI18n.t('fileOrganization.policy.best') })).toBeChecked();
+  });
+
   it('saves the default music root with no automation and runs a manual scan independently', async () => {
     const user = userEvent.setup();
     const { sourceRequests, onJobStarted } = renderSources();

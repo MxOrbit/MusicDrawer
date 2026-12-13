@@ -295,6 +295,7 @@ mod tests {
             directory_template: "Tracks/{artist}".into(),
             filename_template: Some("{title} - {artist}".into()),
             include_album_tracks: false,
+            update_cue: false,
         });
         let save_both = || PreferenceUpdate {
             directory_template: Some(true),
@@ -354,6 +355,8 @@ mod tests {
             directory_template: "{date}/{album}".into(),
             lookup_release_date: true,
             catalogs: vec![Catalog::Musicbrainz, Catalog::Netease],
+            update_cue: false,
+            attachment_policy: Default::default(),
         });
         let Pool::Sqlite(pool) = &store.pool else {
             unreachable!();

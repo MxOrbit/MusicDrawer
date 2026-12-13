@@ -1,4 +1,4 @@
-"""Exercise packaged Chromaprint tagging against loopback provider fixtures in CI."""
+"""Exercise packaged Chromaprint tagging and reuse the tagged track to verify cover ranking."""
 
 import base64
 from collections import Counter
@@ -166,7 +166,7 @@ def read_fixture(container, target):
             return file.read()
 
 
-def verify_job(app_origin):
+def run_job(app_origin, payload):
     opener = build_opener(ProxyHandler({}))
 
     def request(path, payload=None):
@@ -184,7 +184,7 @@ def verify_job(app_origin):
                 raise
             sleep(0.2)
 
-    job = request("/api/jobs", {"kind": "tag", "directory": ""})
+    job = request("/api/jobs", payload)
     job_path = "/api/jobs/" + job["id"]
     deadline = monotonic() + 60
     while True:
@@ -195,9 +195,44 @@ def verify_job(app_origin):
         sleep(0.2)
     items = request(job_path + "/items")
     assert len(items) == 1, items
-    item = items[0]
+    return items[0]
+
+
+def verify_job(app_origin):
+    item = run_job(app_origin, {"kind": "tag", "directory": ""})
     assert item["result"]["path"] == "original.wav" and item["result"]["status"] == "updated", item
     assert item["current"]["path"] == "original.wav" and item["file_id"] == item["current"]["id"], item
+
+
+def verify_cover_ranking(container, app_origin, tagged):
+    # The packaged runtime must actually decode both images. The higher-resolution
+    # cover is deliberately smaller in bytes, so a file-size fallback cannot pass.
+    small = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXRFWHRDb21tZW50AHjX9HQIAAAADElEQVR4nGPg5+cHAABeAC5T8sYiAAAAAElFTkSuQmCC"
+    )
+    large = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR4nGPQBQMGCAUADtICHc1ReyMAAAAASUVORK5CYII="
+    )
+    data = BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for directory in ("Incoming", ALBUM):
+            folder = tarfile.TarInfo(directory)
+            folder.type = tarfile.DIRTYPE
+            folder.uid = folder.gid = 10001
+            folder.mode = 0o755
+            archive.addfile(folder)
+    docker("cp", "-a", "-", f"{container}:/music", input=data.getvalue())
+    incoming = Path("/music/Incoming")
+    target = Path("/music") / ALBUM
+    copy_fixture(container, incoming / "track.wav", tagged)
+    copy_fixture(container, incoming / "cover.png", large)
+    copy_fixture(container, target / "cover.png", small)
+    item = run_job(app_origin, {
+        "kind": "archive_albums", "directory": "Incoming",
+        "archive_albums": {"destination": "", "directory_template": "{album}", "lookup_release_date": False},
+    })
+    assert item["result"]["status"] == "updated" and item["current"]["path"] == f"{ALBUM}/track.wav", item
+    assert read_fixture(container, target / "cover.png") == large, "packaged cover decoder did not choose the larger image"
 
 
 def smoke(image, original):
@@ -232,7 +267,9 @@ def smoke(image, original):
             verify_job(f"http://{app_address}")
             assert providers.events[:4] == ["acoustid", "recording", "browse", "release"], providers.events
             assert Counter(providers.events[4:]) == Counter(["art", "lyrics"]), providers.events
-            verify_tags(original_bytes, read_fixture(container, target))
+            tagged = read_fixture(container, target)
+            verify_tags(original_bytes, tagged)
+            verify_cover_ranking(container, f"http://{app_address}", tagged)
         finally:
             providers.shutdown()
             server.join()

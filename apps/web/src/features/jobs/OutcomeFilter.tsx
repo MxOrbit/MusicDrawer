@@ -2,9 +2,9 @@ import { Button, Chip, NativeSelect, Text } from '@mantine/core';
 import { useDebouncedCallback } from '@mantine/hooks';
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { processedCount, type Job, type JobOutcome, type JobOutcomeCount } from '../../api/types';
+import { processedCount, type Job, type JobOutcome, type JobOutcomeCount, type ReasonCounts } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { filterReasonsFor, reasonLabel } from './labels';
+import { ALBUM_ORGANIZATION_REASONS, filterReasonsFor, reasonLabel } from './labels';
 import { applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, sameOutcomes, type OutcomeChoice } from './outcomes';
 import classes from '../pages/Page.module.css';
 import chipClasses from './OutcomeFilter.module.css';
@@ -14,6 +14,7 @@ const TOUCH_TARGET = 32;
 const DOUBLE_CLICK_WINDOW_MS = 500;
 
 type Outcomes = Exclude<OutcomeChoice, null>;
+const COUNTED_REASONS = new Set<string>(ALBUM_ORGANIZATION_REASONS);
 
 /** A mouse selection that waits for a possible second click. It only counts while the `outcomes` prop is still `from`. */
 interface Preview {
@@ -37,6 +38,7 @@ export interface OutcomeFilterProps {
   /** Results per type for the whole job. Unknown until the server answers. */
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
+  reasonCounts?: ReasonCounts;
   hasBusyTimeouts?: boolean;
   onOutcomes: (outcomes: JobOutcome[]) => void;
   onPendingChange: (pending: boolean) => void;
@@ -46,7 +48,7 @@ export interface OutcomeFilterProps {
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -64,9 +66,14 @@ export function OutcomeFilter({ job, outcomes, counts, reason, hasBusyTimeouts, 
     return () => onPendingChange(false);
   }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
-  const reasons = job.kind === 'scan'
+  const offeredReasons = job.kind === 'scan'
     ? hasBusyTimeouts || reason === 'file_busy_timeout' ? ['file_busy_timeout'] : []
     : filterReasonsFor(job.kind);
+  const reasons = [...new Set([
+    ...offeredReasons,
+    ...((reasonCounts?.album_merge_required ?? 0) > 0 ? ['album_merge_required'] : []),
+    ...(reason === '' ? [] : [reason]),
+  ])];
 
   const commit = (from: Outcomes, next: readonly JobOutcome[]) => {
     setPreview(null);
@@ -149,13 +156,21 @@ export function OutcomeFilter({ job, outcomes, counts, reason, hasBusyTimeouts, 
       {reasons.length > 0 ? (
         <NativeSelect
           size="xs"
-          w="12rem"
+          w={job.kind === 'archive_albums' || job.kind === 'group_albums' ? 'min(100%, 20rem)' : '12rem'}
           aria-label={t('outcome.byReason')}
           value={reason}
           onChange={(event) => onReason(event.currentTarget.value)}
           data={[
             { value: '', label: t('outcome.byReason') },
-            ...reasons.map((code) => ({ value: code, label: reasonLabel(t, code) })),
+            ...reasons.map((code) => {
+              const label = reasonLabel(t, code);
+              return {
+                value: code,
+                label: reasonCounts === undefined || !COUNTED_REASONS.has(code)
+                  ? label
+                  : t('fileOrganization.reasonCount', { reason: label, value: format.number(reasonCounts[code] ?? 0) }),
+              };
+            }),
           ]}
         />
       ) : null}

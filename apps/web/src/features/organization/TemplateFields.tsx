@@ -2,10 +2,11 @@ import { Button, Group, Stack, Text, TextInput } from '@mantine/core';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RenameOptions } from '../../api/types';
+import { UpdateCueField } from './CompanionFields';
 import classes from './TemplateFields.module.css';
 import { insertField, TEMPLATE_FIELDS, validateTemplate, type TemplateError, type TemplateField } from './templates';
 
-type TemplateKey = keyof RenameOptions;
+type TemplateKey = 'album_template' | 'loose_template';
 
 interface TemplateFieldsProps {
   value: RenameOptions;
@@ -90,6 +91,7 @@ export function TemplateFields({ value, onChange, showErrors }: TemplateFieldsPr
       </Text>
       {renderField('album_template', t('templates.album'))}
       {renderField('loose_template', t('templates.loose'))}
+      <UpdateCueField value={value.update_cue} onChange={(update_cue) => onChange({ ...value, update_cue })} />
     </Stack>
   );
 }

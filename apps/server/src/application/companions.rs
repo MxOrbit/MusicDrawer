@@ -1,0 +1,274 @@
+//! Each transition is saved by the owning operation before the next filesystem step.
+use std::{collections::BTreeMap, path::Path};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::{activity::Activity, diagnostics::error_message};
+use crate::{
+    domain::{
+        diagnostics::{AttachmentAction, AttachmentResult},
+        organization::AttachmentPolicy,
+    },
+    infrastructure::filesystem::{FileIdentity, activity::MoveBusy, attachments, cue},
+};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct CompanionWork(Vec<Entry>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Entry {
+    path: String,
+    expected: FileIdentity,
+    input: Option<attachments::Input>,
+    step: Step,
+    result: Option<AttachmentResult>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum Step {
+    Input,
+    UnverifiedTarget,
+    Cue(Box<cue::Captured>),
+    PublishCue(Box<cue::Intent>),
+    Ordinary(Box<attachments::Intent>),
+    Done,
+}
+
+pub(super) struct CompanionOptions<'a> {
+    pub source: &'a str,
+    pub target: &'a str,
+    pub paths: &'a BTreeMap<String, String>,
+    pub policy: AttachmentPolicy,
+    pub update_cue: bool,
+}
+
+impl CompanionWork {
+    pub fn capture(root: &Path, files: &[(String, FileIdentity)]) -> Self {
+        Self(
+            files
+                .iter()
+                .filter_map(|(path, identity)| {
+                    let mut entry = Entry {
+                        path: path.clone(),
+                        expected: identity.clone(),
+                        input: None,
+                        step: Step::Input,
+                        result: None,
+                    };
+                    if is_cue(path) {
+                        if let Err(error) = entry.capture_cue(root)
+                            && !error.is::<MoveBusy>()
+                        {
+                            entry.failure(path, error);
+                        }
+                    } else if !attachments::ordinary(path) {
+                        return None;
+                    } else {
+                        match attachments::Input::capture(root, path, identity) {
+                            Ok(input) => entry.input = Some(input),
+                            Err(error) => entry.failure(path, error),
+                        }
+                    }
+                    Some(entry)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn current_path(&self) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|entry| entry.result.is_none())
+            .map(|entry| entry.path.as_str())
+    }
+
+    /// Capture existing destination occupants before the first track moves.
+    /// A file introduced while some tracks are still pending must never become
+    /// a deletion candidate solely because it now has the expected name.
+    pub fn pin_targets(
+        &mut self,
+        root: &Path,
+        source: &str,
+        target: &str,
+        policy: AttachmentPolicy,
+    ) {
+        for entry in &mut self.0 {
+            let Some(input) = &entry.input else { continue };
+            if entry.result.is_some() || !matches!(entry.step, Step::Input) {
+                continue;
+            }
+            let prepared = input.verify(root, &entry.path).and_then(|()| {
+                attachments::prepare(root, source, target, &entry.path, &entry.expected, policy)
+            });
+            match prepared {
+                Ok(intent) => entry.step = Step::Ordinary(Box::new(intent)),
+                Err(error) => {
+                    entry.step = Step::UnverifiedTarget;
+                    entry.failure(target, error);
+                }
+            }
+        }
+    }
+
+    pub fn results(&self) -> Vec<AttachmentResult> {
+        self.0
+            .iter()
+            .filter_map(|entry| entry.result.clone())
+            .collect()
+    }
+
+    pub fn complete(&self) -> bool {
+        self.0.iter().all(|entry| matches!(entry.step, Step::Done))
+    }
+
+    pub fn retry(&mut self) {
+        for entry in &mut self.0 {
+            if !matches!(entry.step, Step::Done) {
+                entry.result = None;
+            }
+        }
+    }
+
+    pub fn advance(
+        &mut self,
+        root: &Path,
+        activity: &Activity,
+        options: &CompanionOptions<'_>,
+    ) -> Result<bool> {
+        let Some(entry) = self.0.iter_mut().find(|entry| entry.result.is_none()) else {
+            return Ok(false);
+        };
+        if let Err(error) = entry.advance(root, activity, options) {
+            if error.is::<MoveBusy>() {
+                return Err(error.context(format!("Attachment is busy: {:?}", entry.path)));
+            }
+            entry.failure(options.target, error);
+        }
+        Ok(true)
+    }
+}
+
+fn is_cue(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+}
+
+impl Entry {
+    fn capture_cue(&mut self, root: &Path) -> Result<()> {
+        let captured = cue::capture(root, &self.path)?;
+        ensure!(
+            captured.identity() == &self.expected,
+            "CUE file changed after discovery: {:?}",
+            self.path
+        );
+        self.step = Step::Cue(Box::new(captured));
+        Ok(())
+    }
+
+    fn failure(&mut self, fallback: &str, error: anyhow::Error) {
+        let target = match &self.step {
+            Step::PublishCue(intent) => intent.target_path(),
+            Step::Ordinary(intent) => intent.target_path(),
+            _ => fallback,
+        };
+        let error = error.context(format!("Process attachment {:?} for {target:?}", self.path));
+        self.result = Some(AttachmentResult {
+            source: self.path.clone(),
+            target: target.to_owned(),
+            action: AttachmentAction::Failed,
+            message: Some(error_message(&error)),
+        });
+    }
+
+    fn advance(
+        &mut self,
+        root: &Path,
+        activity: &Activity,
+        options: &CompanionOptions<'_>,
+    ) -> Result<()> {
+        let mut record = |path: &str, before, after| activity.record_entry(path, before, after);
+        if let Step::Ordinary(intent) = &mut self.step
+            && intent.respect_policy(options.policy)?
+        {
+            return Ok(());
+        }
+        let result = match &self.step {
+            Step::Input if is_cue(&self.path) => return self.capture_cue(root),
+            Step::Input | Step::UnverifiedTarget => {
+                self.input
+                    .as_ref()
+                    .context("Original attachment could not be verified")?
+                    .verify(root, &self.path)?;
+                let mut intent = attachments::prepare(
+                    root,
+                    options.source,
+                    options.target,
+                    &self.path,
+                    &self.expected,
+                    options.policy,
+                )?;
+                if matches!(self.step, Step::UnverifiedTarget) {
+                    intent.preserve_occupant();
+                }
+                self.step = Step::Ordinary(Box::new(intent));
+                return Ok(());
+            }
+            Step::Ordinary(intent) => match attachments::advance(root, intent, &mut record)? {
+                attachments::Step::Checkpoint(next) => {
+                    self.step = Step::Ordinary(next);
+                    return Ok(());
+                }
+                attachments::Step::Done(result) => result,
+            },
+            Step::Cue(captured) => {
+                let relative = Path::new(&self.path)
+                    .strip_prefix(options.source)?
+                    .parent()
+                    .and_then(Path::to_str)
+                    .context("Invalid relative CUE path")?;
+                let target = cue::resolve_parent(root, options.target, relative, &mut record)?;
+                match cue::prepare(root, captured, &target, options.paths, options.update_cue)? {
+                    cue::Preparation::Ready(next) => {
+                        self.step = Step::PublishCue(next);
+                        return Ok(());
+                    }
+                    cue::Preparation::Done(result) => result,
+                }
+            }
+            Step::PublishCue(intent) => {
+                if let Some(revised) =
+                    cue::reconsider(root, intent, options.paths, options.update_cue)?
+                {
+                    self.step = Step::PublishCue(revised);
+                    return Ok(());
+                }
+                let before = intent.activity(root).ok();
+                let step = cue::advance(root, intent, false);
+                if let Some(before) = before
+                    && let Ok(changes) = before.confirmed(root, intent)
+                {
+                    for change in changes {
+                        record(&change.path, change.before, change.after);
+                    }
+                }
+                match step? {
+                    cue::Step::Checkpoint(next) => {
+                        self.step = Step::PublishCue(next);
+                        return Ok(());
+                    }
+                    cue::Step::Pending(result) => {
+                        self.result = Some(result);
+                        return Ok(());
+                    }
+                    cue::Step::Done(result) => result,
+                }
+            }
+            Step::Done => return Ok(()),
+        };
+        self.step = Step::Done;
+        self.result = Some(result);
+        Ok(())
+    }
+}

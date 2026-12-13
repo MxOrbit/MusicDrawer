@@ -129,7 +129,12 @@
     "tags_already_complete": "Die ausgewählten Tags sind bereits vollständig",
     "fields_filled_by_previous_sources": "Frühere Quellen haben die ausgewählten Felder ergänzt",
     "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz",
-    "directory_unavailable": "Der Ordner ist nicht verfügbar."
+    "directory_unavailable": "Der Ordner ist nicht verfügbar.",
+    "album_merged": "Mit einem vorhandenen Album zusammengeführt",
+    "album_collision_kept": "Gleichnamige Titel behalten",
+    "album_partial": "Album teilweise archiviert",
+    "album_attachments_recovered": "Übrige Albumdateien nachträglich verarbeitet",
+    "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden"
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -184,7 +189,7 @@
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt.",
       "archive_tracks": "Standardmäßig werden nur Titel archiviert, deren Album-Tag leer ist. Titel werden anhand ihrer Tags in Ordner verschoben, die zugehörige .lrc-Textdatei wandert mit.",
       "group_albums": "Verschiebt Titel anhand ihrer vorhandenen Album-Tags in Albumordner. Es findet keine Online-Suche statt. Zugehörige .lrc-Dateien werden mitverschoben.",
-      "archive_albums": "Verschiebt ganze Albumordner an ein Ziel und benennt sie anhand der Album-Tags. Verschoben werden nur Ordner mit genau einer vollständigen Veröffentlichung. Disc-Unterordner, Dateinamen, Liedtexte, Cover und Booklets bleiben unverändert."
+      "archive_albums": "Archiviert Ordner, die eine vollständige Veröffentlichung enthalten. Die Album-Tags bestimmen den Namen des Zielordners."
     },
     "directory": "Ordner",
     "sourceDirectory": "Quellordner",
@@ -462,7 +467,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "Titel können einem vorhandenen Ordner derselben Veröffentlichung hinzugefügt werden. Nutzt eine andere Veröffentlichung den Namen bereits, erhält der neue Ordner bei Bedarf den Albuminterpreten, ein genaueres Veröffentlichungsdatum und schließlich eine Nummer.",
-    "archivePolicy": "Die Vorlage bestimmt den Zielnamen. Nutzt eine andere Veröffentlichung den Namen bereits, erhält der neue Ordner bei Bedarf den Albuminterpreten, ein genaueres Veröffentlichungsdatum und schließlich eine Nummer. Müssten die Inhalte vorhandener Ordner zusammengeführt werden, wird das Quellalbum übersprungen.",
+    "archivePolicy": "Die Vorlage bestimmt den Zielnamen. Alben derselben Veröffentlichung werden zusammengeführt. Nutzt eine andere Veröffentlichung denselben Namen, werden nach Bedarf Albuminterpret, genaueres Veröffentlichungsdatum und schließlich eine Nummer ergänzt.",
     "mixedTitle": "Ordner mit mehreren Veröffentlichungen",
     "mixedDirectories": "Gemischte Ordner {{value}}",
     "mixedTracks": "Betroffene Titel {{value}}",
@@ -511,7 +516,7 @@
     "offlineDateHint": "Es wird nur das Albumdatum aus den Dateien verwendet. Fehlt es, entfallen Datum und Klammern. Widersprechen sich die Daten, wird das ganze Album übersprungen.",
     "folderTemplate": "Vorlage für Albumordner",
     "rememberFolderTemplate": "Vorlage für Albumordner merken",
-    "example": "Beispiel: Der Albumordner wird nach {{path}} verschoben. Dateien, Disc-Unterordner, Liedtexte, Cover und Booklets behalten ihre Namen.",
+    "example": "Beispiel für den Zielordner · {{path}}",
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
     "errors": {
       "empty": "Gib eine Vorlage ein.",
@@ -1021,5 +1026,40 @@
     "seek": "Wiedergabeposition",
     "show": "Anzeigen",
     "close": "Wiedergabe beenden"
+  },
+  "fileOrganization": {
+    "updateCue": "CUE-Verweise aktualisieren",
+    "updateCueHint": "Passt CUE-Verweise an verschobene oder umbenannte Titel an. Bei ausgeschalteter Option bleibt der Inhalt der CUE-Dateien unverändert. Verweise können dadurch ungültig werden.",
+    "cueOn": "Ein",
+    "cueOff": "Aus",
+    "attachmentPolicy": "Gleichnamige Begleitdateien",
+    "attachmentScope": "Gilt für erkannte Begleitdateien wie Cover und Booklets. Unbekannte Dateien bleiben am ursprünglichen Ort. Gleichnamige CUE-Dateien werden immer alle behalten.",
+    "policy": {
+      "best": "Beste Datei behalten",
+      "keep_all": "Alle behalten"
+    },
+    "policyHint": {
+      "best": "Löscht die übrigen Kopien gleichnamiger Begleitdateien dauerhaft. Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
+      "keep_all": "Nummeriert Dateien mit unterschiedlichen Inhalten. Von nachweislich inhaltsgleichen Begleitdateien bleibt eine Kopie erhalten."
+    },
+    "audioPolicy": "Gleichnamige Titel werden auch bei identischem Inhalt unter nummerierten Namen behalten. Zugehörige Liedtexte erhalten dieselbe Nummer.",
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Beide Titel wurden behalten. Die Duplikatsuche kann prüfen, ob es sich um dieselbe Aufnahme handelt.",
+    "findDuplicatesHere": "Duplikate in diesem Zielordner suchen…",
+    "partialHint": "Fertige Titel bleiben im Zielordner. Die Pfade und Details unten zeigen, welche Arbeiten offen sind.",
+    "partialArchiveHint": "Fertige Titel bleiben im Zielordner. Starten Sie die Albumarchivierung erneut vom Quellordner aus, mit demselben Ziel und derselben Ordnervorlage, um offene Arbeiten zu wiederholen.",
+    "attachments": "Begleitdateien",
+    "attachmentSource": "Quellpfad",
+    "attachmentTarget": "Zielpfad",
+    "attachmentAction": {
+      "moved": "Verschoben",
+      "renamed": "Unter neuem Namen behalten",
+      "kept_target": "Zieldatei behalten und Quellkopie gelöscht",
+      "replaced_target": "Ersetzt und vorherige Zieldatei gelöscht",
+      "deduplicated": "Identische Kopie gelöscht",
+      "updated": "Aktualisiert",
+      "retained": "Am ursprünglichen Ort behalten",
+      "failed": "Fehlgeschlagen"
+    }
   }
 }

@@ -14,6 +14,14 @@ pub struct JobFileDetails {
     pub album_plan: Option<AlbumPlan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_album_plans: Vec<AlbumPlan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentResult>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collision_kept: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_album: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
 }
 
 impl JobFileDetails {
@@ -30,7 +38,32 @@ impl JobFileDetails {
                 .any(|plan| plan.action == action)
                 .then_some(reason)
         })
+        .chain(self.merged.then_some("album_merged"))
+        .chain(self.collision_kept.then_some("album_collision_kept"))
+        .chain(self.partial_album.then_some("album_partial"))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AttachmentResult {
+    pub source: String,
+    pub target: String,
+    pub action: AttachmentAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentAction {
+    Moved,
+    Renamed,
+    KeptTarget,
+    ReplacedTarget,
+    Deduplicated,
+    Updated,
+    Retained,
+    Failed,
 }
 
 /// Paths are album directories at planning time, independent of later file moves.

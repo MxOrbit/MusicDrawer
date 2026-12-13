@@ -21,6 +21,28 @@ pub use archive_albums::{
 
 pub use release::{ReleaseIdentity, album_candidate, release_identities};
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentPolicy {
+    #[default]
+    Best,
+    KeepAll,
+}
+
+pub(crate) fn update_cue_by_default() -> bool {
+    true
+}
+
 pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 
 // Discovery uses absolute paths, including the root prefix, and the OS limit

@@ -23,6 +23,9 @@ pub struct ArchiveOptions {
     pub filename_template: Option<String>,
     #[serde(default)]
     pub include_album_tracks: bool,
+    /// Keep CUE file references in sync with final paths. Defaults to true.
+    #[serde(default = "super::update_cue_by_default")]
+    pub update_cue: bool,
 }
 
 fn default_directory_template() -> String {

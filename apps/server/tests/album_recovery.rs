@@ -225,7 +225,15 @@ fn restart_confirms_the_published_group_folder_after_registry_write_fails() -> R
     const FOLDER: &str = "Albums/Album - Artist";
     let library = Library::new()?;
     let source = library.root.join(SOURCE);
-    let target = library.root.join(FOLDER).join("01 - Song.wav");
+    let folder = library.root.join(FOLDER);
+    fs::create_dir(&folder)?;
+    let occupied = folder.join("01 - Song.wav");
+    fs::copy(&source, &occupied)?;
+    let occupied_inode = fs::metadata(&occupied)?.ino();
+    let target = folder.join("01 - Song (2).wav");
+    let cue = library.root.join("Inbox/Album.cue");
+    let cue_bytes = b"FILE \"track.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n";
+    fs::write(&cue, cue_bytes)?;
     let original = fs::read(&source)?;
     let inode = fs::metadata(&source)?.ino();
     let (id, scope) = library.run(async {
@@ -248,6 +256,7 @@ fn restart_confirms_the_published_group_folder_after_registry_write_fails() -> R
         assert_eq!(fs::read(&target)?, original);
         assert_eq!(fs::read(target.with_extension("lrc"))?, LYRICS);
         assert!(!source.exists());
+        assert_eq!(fs::read(&cue)?, cue_bytes);
         assert!(store.items(&id, 0, 10, None).await?.is_empty());
         let Some((_, payload)) = store.next_intent(&id, None).await? else {
             anyhow::bail!("published group lost its intent");
@@ -275,7 +284,15 @@ fn restart_confirms_the_published_group_folder_after_registry_write_fails() -> R
         assert_eq!(fs::metadata(&target)?.ino(), inode);
         assert_eq!(fs::read(&target)?, original);
         assert_eq!(fs::read(target.with_extension("lrc"))?, LYRICS);
+        assert_eq!(fs::metadata(&occupied)?.ino(), occupied_inode);
+        assert_eq!(fs::read(&occupied)?, original);
+        assert!(!folder.join("01 - Song (3).wav").exists());
+        assert_eq!(
+            fs::read(folder.join("Album.cue"))?,
+            b"FILE \"01 - Song (2).wav\" WAVE\r\n  TRACK 01 AUDIO\r\n"
+        );
         assert_eq!(item.links.len(), 1);
+        assert_eq!(fs::canonicalize(library.root.join(&item.links[0]))?, target);
         let mut connection = SqliteConnection::connect(&library.url).await?;
         let directories: Vec<String> =
             sqlx::query_scalar("SELECT directory FROM album_directories WHERE root_key = $1")
@@ -283,6 +300,115 @@ fn restart_confirms_the_published_group_folder_after_registry_write_fails() -> R
                 .fetch_all(&mut connection)
                 .await?;
         assert_eq!(directories, [FOLDER]);
+        Ok(())
+    })
+}
+
+#[test]
+fn group_input_evidence_survives_failed_promotion_cancellation_restart_and_history_expiry()
+-> Result<()> {
+    let library = Library::new()?;
+    let album = library.root.join("Albums/Album - Artist");
+    let song = album.join("01 - Song.wav");
+    fs::write(
+        library.root.join("Inbox/list.cue"),
+        b"FILE track.wav WAVE\n",
+    )?;
+    fs::write(library.root.join("Inbox/notes.txt"), b"original note")?;
+    let (id, inode) = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("CREATE TRIGGER fail_promotion BEFORE INSERT ON album_work WHEN NEW.kind='group_albums'
+            BEGIN SELECT RAISE(ABORT, 'failed promotion'); END").await?;
+        let app = library.start(&store)?;
+        let id = submit(&app, group_request("Inbox/track.wav")).await?;
+        wait_for("promotion failed after audio publication", async || {
+            let job = store.snapshot(&id).await?.context("job")?;
+            Ok((job.updated == 1 && job.failure.is_some_and(|failure| failure.message.contains("failed promotion"))).then_some(()))
+        }).await?;
+        post(&app, &format!("/api/jobs/{id}/cancel"), Value::Null, StatusCode::ACCEPTED).await?;
+        wait_for("cancel after failed promotion", async || {
+            Ok((store.snapshot(&id).await?.context("job")?.status == JobStatus::Cancelled).then_some(()))
+        }).await?;
+        let key = store.root_key(&id).await?.context("job root")?;
+        assert!(store.album_work(&key, "group_inputs", "Inbox", "Albums").await?.is_some());
+        assert!(store.next_album_work(&key, "group_albums", None).await?.is_none());
+        library.sql("DROP TRIGGER fail_promotion").await?;
+        Ok((id, fs::metadata(&song)?.ino()))
+    })?;
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        let mut connection = SqliteConnection::connect(&library.url).await?;
+        sqlx::query("DELETE FROM jobs WHERE id = $1")
+            .bind(&id)
+            .execute(&mut connection)
+            .await?;
+        assert!(store.snapshot(&id).await?.is_none());
+        let app = library.start(&store)?;
+        let retry = submit(&app, group_request("Inbox/track.wav")).await?;
+        let (job, item) = completed(&store, &retry).await?;
+        assert_eq!((job.updated, job.failed), (1, 0));
+        assert_eq!(item.reason.as_deref(), Some("album_attachments_recovered"));
+        assert_eq!(fs::metadata(&song)?.ino(), inode);
+        assert_eq!(
+            fs::read(album.join("list.cue"))?,
+            b"FILE \"01 - Song.wav\" WAVE\n"
+        );
+        assert_eq!(fs::read(album.join("notes.txt"))?, b"original note");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_work")
+                .fetch_one(&mut connection)
+                .await?,
+            0
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn group_replays_a_published_sheet_after_losing_its_database_acknowledgement() -> Result<()> {
+    let library = Library::new()?;
+    let cue = library.root.join("Inbox/list.cue");
+    fs::write(&cue, b"FILE \"track.wav\" WAVE\n")?;
+    let album = library.root.join("Albums/Album - Artist");
+    let published = album.join("list.cue");
+    let (id, inode) = library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library
+            .sql(
+                "CREATE TRIGGER lose_cue_ack BEFORE UPDATE ON album_work
+                 WHEN OLD.kind = 'group_albums' AND instr(NEW.payload, '\"Published\"') > 0
+                 BEGIN SELECT RAISE(ABORT, 'interrupt CUE publication'); END",
+            )
+            .await?;
+        let id = submit(&library.start(&store)?, group_request("Inbox/track.wav")).await?;
+        wait_for("publication followed by SQLite rollback", async || {
+            let job = store.snapshot(&id).await?.context("job")?;
+            Ok((published.exists() && job.failure.is_some()).then_some(()))
+        })
+        .await?;
+        assert!(cue.is_file());
+        assert_eq!(fs::read(&published)?, b"FILE \"01 - Song.wav\" WAVE\n");
+        Ok((id, fs::metadata(&published)?.ino()))
+    })?;
+    library.run(async {
+        let store = Store::connect(&library.url).await?;
+        library.sql("DROP TRIGGER lose_cue_ack").await?;
+        let _app = library.start(&store)?;
+        let (job, item) = completed(&store, &id).await?;
+        assert_eq!((job.updated, job.failed), (1, 0));
+        assert_eq!(item.links.len(), 1);
+        assert!(!cue.exists());
+        assert_eq!(fs::metadata(&published)?.ino(), inode);
+        assert_eq!(fs::read(&published)?, b"FILE \"01 - Song.wav\" WAVE\n");
+        assert_eq!(fs::read_dir(&album)?.count(), 3);
+        assert_eq!(fs::read_dir(library.root.join("Inbox"))?.count(), 0);
+        let key = store.root_key(&id).await?.context("root key")?;
+        assert!(
+            store
+                .next_album_work(&key, "group_albums", None)
+                .await?
+                .is_none()
+        );
         Ok(())
     })
 }

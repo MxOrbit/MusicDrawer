@@ -10,7 +10,7 @@ import {
 } from './options';
 import { resolveRemember, useArchivePreferences, type RememberControl } from './preferences';
 
-interface Draft {
+interface Draft extends Pick<ArchiveForm, 'updateCue'> {
   customFolders?: string;
   filenameTemplate?: string;
   rememberFolders?: boolean;
@@ -31,6 +31,7 @@ export function useArchiveForm(enabled: boolean) {
   const savedFilename = preferences.data?.track_filename_template;
   const form: ArchiveForm = {
     ...stored,
+    updateCue: draft.updateCue,
     customFolders: draft.customFolders ?? savedFolders ?? DEFAULT_ARCHIVE_FORM.customFolders,
     filenameTemplate: draft.filenameTemplate ?? savedFilename ?? DEFAULT_ARCHIVE_FORM.filenameTemplate,
   };
@@ -49,6 +50,7 @@ export function useArchiveForm(enabled: boolean) {
     }
     setDraft((current) => ({
       ...current,
+      updateCue: next.updateCue,
       ...(next.customFolders === form.customFolders ? {} : { customFolders: next.customFolders }),
       ...(next.filenameTemplate === form.filenameTemplate ? {} : { filenameTemplate: next.filenameTemplate }),
     }));

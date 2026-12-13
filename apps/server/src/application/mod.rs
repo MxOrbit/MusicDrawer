@@ -2,6 +2,7 @@ mod activity;
 mod album_planning;
 mod albums;
 mod archive_albums;
+mod companions;
 pub(crate) mod diagnostics;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
@@ -11,6 +12,7 @@ mod refinement;
 pub(crate) use refinement::RefinementError;
 mod queue;
 mod relocation;
+mod sidecars;
 mod sources;
 mod tagging;
 pub mod telemetry;
@@ -186,6 +188,12 @@ impl Application {
             .is_some_and(|j| j.status.is_terminal())
         {
             return Ok(());
+        }
+        if matches!(
+            job.kind,
+            JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums
+        ) {
+            self.finish_track_sidecars(job).boxed().await?;
         }
         self.store
             .set_status(&job.id, JobStatus::Completed, None)

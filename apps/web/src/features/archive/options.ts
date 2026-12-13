@@ -16,6 +16,7 @@ export const DEFAULT_ARCHIVE_FOLDER_TEMPLATE = '{artist}';
 
 /** The archive form as the user edits it. The API options are derived from it with toArchiveOptions. */
 export interface ArchiveForm {
+  updateCue?: boolean;
   /** Root-relative destination folder. An empty string is the music root. */
   destination: string;
   layout: FolderLayout;
@@ -122,6 +123,7 @@ export function toArchiveOptions(form: ArchiveForm): ArchiveOptions {
   };
   return {
     destination: form.destination,
+    ...(form.updateCue === undefined ? {} : { update_cue: form.updateCue }),
     directory_template: directoryTemplates[form.layout],
     filename_template: form.renameFiles ? form.filenameTemplate : null,
     include_album_tracks: form.includeAlbumTracks,
@@ -136,6 +138,7 @@ export function toArchiveForm(options: ArchiveOptions): ArchiveForm {
   const filenameTemplate = options.filename_template;
   return {
     destination: options.destination,
+    ...(options.update_cue === undefined ? {} : { updateCue: options.update_cue }),
     layout,
     customFolders: layout === 'custom' ? directoryTemplate : DEFAULT_ARCHIVE_FORM.customFolders,
     renameFiles: filenameTemplate !== null && filenameTemplate !== undefined,

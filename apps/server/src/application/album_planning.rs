@@ -472,6 +472,16 @@ impl Application {
         Ok(())
     }
 
+    /// A previous successful member fixes the destination for the rest of
+    /// this merge. Recheck disk contents even if the registration is unchanged.
+    pub(super) async fn merge_target_valid(&self, plan: &FolderPlan) -> Result<bool> {
+        let naming = evidence(&plan.output)?.context("Missing release evidence for merge")?;
+        let candidate = self
+            .observe_folder(&plan.output.destination, &plan.target, &naming.release)
+            .await?;
+        Ok(matches!(candidate, Candidate::Usable(folder) if folder.path == plan.target))
+    }
+
     async fn probe_album(&self, destination: &str, proposed: &str) -> Result<Destination> {
         let root = self.root.clone();
         let anchor = destination.to_owned();

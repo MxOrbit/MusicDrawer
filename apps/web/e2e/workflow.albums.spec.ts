@@ -31,6 +31,9 @@ test('keeps album and link folders readable in every language on desktop and mob
           const policy = panel.getByText(text('albumPlanning.groupPolicy'), { exact: true });
           await expect(policy).toBeVisible();
           expect(await labelIsWhole(policy)).toBe(true);
+          for (const key of ['updateCue', 'updateCueHint', 'attachmentPolicy', 'policyHint.best', 'policyHint.keep_all', 'audioPolicy']) {
+            expect(await labelIsWhole(panel.getByText(text(`fileOrganization.${key}`), { exact: true })), key).toBe(true);
+          }
           for (const field of ['destination', 'additional']) {
             const hint = panel.getByText(text(`groupAlbums.${field}Hint`), { exact: true });
             const path = panel.getByRole('textbox', { name: text(`groupAlbums.${field}`), exact: true });

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sqlx::{
     ConnectOptions, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -6,6 +6,7 @@ use sqlx::{
 use url::Url;
 
 const INITIAL_SCHEMA: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
+const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/sqlite/0002_album_work.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
@@ -51,6 +52,10 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     .fetch_one(&mut *tx)
     .await?;
     super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
+    sqlx::raw_sql(ALBUM_WORK_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing the album work journal")?;
     let album_metadata: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('album_directories') WHERE name = 'revision')",
     )

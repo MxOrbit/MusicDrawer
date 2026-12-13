@@ -70,7 +70,7 @@ pub fn entry_stamp(root: &Path, path: &str) -> Result<Option<EntryStamp>> {
 }
 
 mod writes;
-pub(crate) use writes::WriteEvidence;
+pub(crate) use writes::{OwnChange, WriteEvidence};
 
 pub enum GuardResult {
     Ready(FileGuard),

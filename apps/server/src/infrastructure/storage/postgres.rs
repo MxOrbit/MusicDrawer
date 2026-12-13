@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sqlx::{
     ConnectOptions, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -6,6 +6,7 @@ use sqlx::{
 use url::Url;
 
 const INITIAL_SCHEMA: &str = include_str!("../../../migrations/postgres/0001_initial.sql");
+const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/postgres/0002_album_work.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
@@ -51,6 +52,10 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     .fetch_one(&mut *tx)
     .await?;
     super::schema::initialize(&mut tx, INITIAL_SCHEMA, initialized).await?;
+    sqlx::raw_sql(ALBUM_WORK_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing the album work journal")?;
     let album_metadata: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
              WHERE attrelid = 'album_directories'::regclass AND attname = 'revision'

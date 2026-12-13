@@ -1,4 +1,4 @@
-import type { GroupAlbumsOptions } from '../../api/types';
+import type { AttachmentPolicy, GroupAlbumsOptions } from '../../api/types';
 
 export const GROUP_ALBUMS_STORAGE_KEY = 'musicdrawer.group-albums-options';
 
@@ -8,6 +8,8 @@ export type ReleaseMode = (typeof RELEASE_MODES)[number];
 
 /** The group-into-albums form as the user edits it. The API options are derived from it with toGroupAlbumsOptions. */
 export interface GroupAlbumsForm {
+  updateCue?: boolean;
+  attachmentPolicy?: AttachmentPolicy;
   /** Root-relative destination folder. An empty string is the music root. */
   destination: string;
   releaseMode: ReleaseMode;
@@ -29,6 +31,8 @@ function isReleaseMode(value: unknown): value is ReleaseMode {
 export function toGroupAlbumsOptions(form: GroupAlbumsForm): GroupAlbumsOptions {
   return {
     destination: form.destination,
+    ...(form.updateCue === undefined ? {} : { update_cue: form.updateCue }),
+    ...(form.attachmentPolicy === undefined ? {} : { attachment_policy: form.attachmentPolicy }),
     release_mode: form.releaseMode,
     additional_directory: form.releaseMode === 'link' ? form.additionalDirectory : null,
   };
@@ -38,6 +42,8 @@ export function toGroupAlbumsOptions(form: GroupAlbumsForm): GroupAlbumsOptions 
 export function toGroupAlbumsForm(options: GroupAlbumsOptions): GroupAlbumsForm {
   return {
     destination: options.destination,
+    ...(options.update_cue === undefined ? {} : { updateCue: options.update_cue }),
+    ...(options.attachment_policy === undefined ? {} : { attachmentPolicy: options.attachment_policy }),
     releaseMode: options.release_mode,
     additionalDirectory: options.release_mode === 'link' ? options.additional_directory ?? null : null,
   };

@@ -319,6 +319,7 @@ macro_rules! delete_intent {
 mod admission;
 mod admission_deletions;
 mod album_directories;
+mod album_work;
 mod archive_albums;
 mod duplicates;
 pub(crate) mod inventory;
@@ -326,6 +327,7 @@ mod managed_links;
 mod preferences;
 mod queue;
 mod refinement;
+mod sidecars;
 mod sources;
 mod statistics;
 mod timeouts;
@@ -982,6 +984,7 @@ where
     .bind(replaced_file_id)
     .fetch_optional(&mut *conn)
     .await?;
+    let existing = previous.is_some();
     let (row_id, path) =
         previous.unwrap_or_else(|| (uuid::Uuid::new_v4().to_string(), item.path.clone()));
     let changed: Option<String> = sqlx::query_scalar(
@@ -1022,39 +1025,19 @@ where
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(details) = item.details.as_deref() {
-        let details_changed: Option<String> = if *details == JobFileDetails::default() {
-            sqlx::query_scalar(
-                "DELETE FROM job_file_details WHERE result_id = $1 RETURNING result_id",
-            )
-            .bind(&row_id)
-            .fetch_optional(&mut *conn)
-            .await?
-        } else {
-            sqlx::query_scalar(
-                "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
-                 ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
-                 WHERE job_file_details.details IS DISTINCT FROM excluded.details
-                 RETURNING result_id",
-            )
-            .bind(&row_id)
-            .bind(serde_json::to_string(details)?)
-            .fetch_optional(&mut *conn)
-            .await?
-        };
-        if details_changed.is_some() {
-            sqlx::query("DELETE FROM job_album_actions WHERE result_id = $1")
-                .bind(&row_id)
-                .execute(&mut *conn)
-                .await?;
-            for reason in details.album_reasons() {
-                sqlx::query("INSERT INTO job_album_actions (result_id, reason) VALUES ($1, $2)")
+        let mut details = details.clone();
+        if existing {
+            let prior: Option<String> =
+                sqlx::query_scalar("SELECT details FROM job_file_details WHERE result_id = $1")
                     .bind(&row_id)
-                    .bind(reason)
-                    .execute(&mut *conn)
+                    .fetch_optional(&mut *conn)
                     .await?;
+            if let Some(prior) = prior {
+                let prior: JobFileDetails = serde_json::from_str(&prior)?;
+                sidecars::merge_attachments(&mut details, &prior.attachments, prior.partial_album);
             }
         }
-        if changed.is_none() && details_changed.is_some() {
+        if write_result_details(conn, &row_id, &details).await? && changed.is_none() {
             sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                 .bind(job)
                 .execute(conn)
@@ -1062,4 +1045,51 @@ where
         }
     }
     Ok(())
+}
+
+async fn write_result_details<C>(
+    conn: &mut C,
+    row_id: &str,
+    details: &JobFileDetails,
+) -> Result<bool>
+where
+    C: sqlx::Connection,
+    for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
+    <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
+    for<'a> &'a str: sqlx::Encode<'a, C::Database> + Type<C::Database>,
+    for<'a> String: sqlx::Encode<'a, C::Database> + Decode<'a, C::Database> + Type<C::Database>,
+    usize: ColumnIndex<<C::Database as sqlx::Database>::Row>,
+{
+    let changed: Option<String> = if *details == JobFileDetails::default() {
+        sqlx::query_scalar("DELETE FROM job_file_details WHERE result_id = $1 RETURNING result_id")
+            .bind(row_id)
+            .fetch_optional(&mut *conn)
+            .await?
+    } else {
+        sqlx::query_scalar(
+            "INSERT INTO job_file_details (result_id, details) VALUES ($1, $2)
+             ON CONFLICT (result_id) DO UPDATE SET details = excluded.details
+             WHERE job_file_details.details IS DISTINCT FROM excluded.details
+             RETURNING result_id",
+        )
+        .bind(row_id)
+        .bind(serde_json::to_string(details)?)
+        .fetch_optional(&mut *conn)
+        .await?
+    };
+    if changed.is_none() {
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM job_album_actions WHERE result_id = $1")
+        .bind(row_id)
+        .execute(&mut *conn)
+        .await?;
+    for reason in details.album_reasons() {
+        sqlx::query("INSERT INTO job_album_actions (result_id, reason) VALUES ($1, $2)")
+            .bind(row_id)
+            .bind(reason)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(true)
 }

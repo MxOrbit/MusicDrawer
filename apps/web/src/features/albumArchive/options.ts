@@ -1,5 +1,5 @@
 import type { Catalog } from '../../api/refinement';
-import type { ArchiveAlbumsOptions } from '../../api/types';
+import type { ArchiveAlbumsOptions, AttachmentPolicy } from '../../api/types';
 import { validateFolderTemplate, type ArchiveTemplateError } from '../archive/options';
 import { defaultTaggingOptions, isCatalogChoiceValid } from '../tagging/options';
 
@@ -23,6 +23,8 @@ export const DEFAULT_ALBUM_FOLDER_TEMPLATE = PRESET_TEMPLATES.artist_album;
 
 /** The archive-albums form as the user edits it. The API options are derived from it with toArchiveAlbumsOptions. */
 export interface ArchiveAlbumsForm {
+  updateCue?: boolean;
+  attachmentPolicy?: AttachmentPolicy;
   /** Root-relative destination folder. An empty string is the music root. */
   destination: string;
   preset: AlbumFolderPreset;
@@ -86,7 +88,12 @@ export function isArchiveAlbumsFormValid(form: ArchiveAlbumsForm, available?: re
 }
 
 export function toArchiveAlbumsOptions(form: ArchiveAlbumsForm, available?: readonly Catalog[]): ArchiveAlbumsOptions {
-  const options = { destination: form.destination, directory_template: albumFolderTemplate(form) };
+  const options = {
+    destination: form.destination,
+    directory_template: albumFolderTemplate(form),
+    ...(form.updateCue === undefined ? {} : { update_cue: form.updateCue }),
+    ...(form.attachmentPolicy === undefined ? {} : { attachment_policy: form.attachmentPolicy }),
+  };
   if (!usesDate(form)) return options;
   return form.lookupReleaseDate
     ? { ...options, lookup_release_date: true, catalogs: archiveCatalogs(form, available) }
@@ -99,6 +106,8 @@ export function toArchiveAlbumsForm(options: ArchiveAlbumsOptions): ArchiveAlbum
   const preset = ALBUM_FOLDER_PRESETS.find((candidate) => candidate !== 'custom' && PRESET_TEMPLATES[candidate] === template);
   return {
     destination: options.destination,
+    ...(options.update_cue === undefined ? {} : { updateCue: options.update_cue }),
+    ...(options.attachment_policy === undefined ? {} : { attachmentPolicy: options.attachment_policy }),
     preset: preset ?? 'custom',
     customTemplate: preset === undefined ? template : DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
     lookupReleaseDate: options.lookup_release_date ?? DEFAULT_ARCHIVE_ALBUMS_FORM.lookupReleaseDate,

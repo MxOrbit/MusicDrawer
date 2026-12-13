@@ -180,7 +180,7 @@ impl Application {
                 Ok(Ok(None)) => continue,
                 Ok(Ok(Some((changed, observation, incomplete)))) => {
                     self.store
-                        .record_album_copy(key, &observation, changed || published_only)
+                        .record_album_output(key, &observation, changed || published_only)
                         .await
                         .with_context(|| format!("Record verified album copy {path:?}"))
                         .map_err(|error| {

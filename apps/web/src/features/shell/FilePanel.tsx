@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import { IconCopy, IconFileOff, IconMusic } from '@tabler/icons-react';
+import { IconCopy, IconFileOff, IconFileText, IconMusic } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +10,7 @@ import type { FileResult, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { RunZone } from '../files/FileRow';
 import { FileDiagnostics } from '../jobs/FileDiagnostics';
+import { isAttachmentRecoveryResult } from '../jobs/labels';
 import { rowPath, rowState, type ListRow } from '../files/model';
 import { splitFilePath } from '../library/paths';
 import { PlayerControls } from '../player/PlayerControls';
@@ -59,7 +60,7 @@ function RunBlock({ jobId, row, result, jobKind, scanPath }: { jobId?: string; r
   return (
     <Stack gap="sm">
       <RunZone result={result} kind={jobKind ?? 'scan'} block />
-      {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} />}
+      {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} archiveAlbums={jobKind === 'archive_albums'} />}
       {jobId !== undefined && canRescanResult(result) && scanPath !== '' ? (
         <ScanFileControl key={row.key} path={scanPath} openKnown={row.fileId === null && result.reason === 'file_busy_timeout'} />
       ) : null}
@@ -72,19 +73,20 @@ export function RecordPanel({ jobId, row, jobKind, onClose }: { jobId?: string; 
   const { t } = useTranslation();
   const path = rowPath(row);
   const state = rowState(row);
+  const attachment = state === 'unidentified' && isAttachmentRecoveryResult(row.result);
   return (
     <div className={classes.content}>
       <div className={classes.body}>
         <Stack gap="md">
           {row.result !== null ? <RunBlock jobId={jobId} row={row} result={row.result} jobKind={jobKind} scanPath={path} /> : null}
           <Group gap="xs">
-            <IconFileOff size={18} aria-hidden />
+            {attachment ? <IconFileText size={18} aria-hidden /> : <IconFileOff size={18} aria-hidden />}
             <Text fw={600} dir="auto">{splitFilePath(path).name}</Text>
           </Group>
           <CopyPath path={path} />
-          <div className={classes.notice}>
+          {attachment ? null : <div className={classes.notice}>
             {state === 'replaced' ? t('inspector.replacedNotice') : state === 'deleted' ? t('inspector.deletedNotice') : t('inspector.unidentifiedNotice')}
-          </div>
+          </div>}
         </Stack>
       </div>
       <div className={classes.footer}>

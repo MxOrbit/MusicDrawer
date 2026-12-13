@@ -484,7 +484,7 @@ const RECORD_COLUMNS: &str =
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
      i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
-     CASE WHEN i.kind = 'group_albums' THEN
+     CASE WHEN i.kind IN ('archive_albums', 'archive_tracks', 'group_albums', 'rename') THEN
          (SELECT details FROM job_file_details WHERE result_id = i.id)
      END AS album_details";
 
@@ -523,7 +523,10 @@ macro_rules! list_scope {
                 " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
                   WHERE TRUE",
             );
-            if let Some(reason @ ("album_joined" | "album_disambiguated")) = filter.reason.as_deref() {
+            if let Some(
+                reason @ ("album_joined" | "album_disambiguated" | "album_merged"
+                | "album_collision_kept" | "album_partial"),
+            ) = filter.reason.as_deref() {
                 $query.push(" AND (i.reason = ").push_bind(reason)
                     .push(" OR EXISTS (SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = ")
                     .push_bind(reason).push("))");

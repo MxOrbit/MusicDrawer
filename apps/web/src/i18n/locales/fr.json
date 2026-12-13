@@ -129,7 +129,12 @@
     "tags_already_complete": "Les tags sélectionnés sont déjà complets",
     "fields_filled_by_previous_sources": "Les sources précédentes ont rempli les champs sélectionnés",
     "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz",
-    "directory_unavailable": "Ce dossier est indisponible."
+    "directory_unavailable": "Ce dossier est indisponible.",
+    "album_merged": "Fusionné dans un album existant",
+    "album_collision_kept": "Titres de même nom conservés",
+    "album_partial": "Album partiellement archivé",
+    "album_attachments_recovered": "Pièces jointes restantes de l’album récupérées",
+    "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album"
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -184,7 +189,7 @@
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés.",
       "archive_tracks": "Par défaut, seules les pistes dont le tag d’album est vide sont archivées. Les pistes sont déplacées dans des dossiers selon leurs tags, et le fichier de paroles .lrc associé les suit.",
       "group_albums": "Déplace les pistes dans des dossiers d’album selon les tags déjà présents dans les fichiers. Aucune recherche en ligne n’est effectuée. Les fichiers .lrc associés suivent leurs pistes.",
-      "archive_albums": "Déplace des dossiers d’album entiers vers une destination et les nomme d’après les tags de l’album. Seuls les dossiers contenant une édition complète sont déplacés. Les noms de fichiers, les sous-dossiers de disques, les paroles, les pochettes et les livrets sont conservés."
+      "archive_albums": "Archive les dossiers qui contiennent une édition complète. Les tags de l’album déterminent le nom du dossier de destination."
     },
     "directory": "Dossier",
     "sourceDirectory": "Dossier source",
@@ -471,7 +476,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "Les pistes peuvent rejoindre un dossier contenant la même édition. Si une autre édition utilise déjà ce nom, le nouveau dossier peut recevoir le nom de l’artiste de l’album, une date de sortie plus précise, puis un numéro.",
-    "archivePolicy": "Le modèle détermine le nom de destination. Si une autre édition utilise déjà ce nom, le nouveau dossier peut recevoir le nom de l’artiste de l’album, une date de sortie plus précise, puis un numéro. Si le déplacement exige une fusion avec le contenu d’un dossier existant, l’album source est ignoré.",
+    "archivePolicy": "Le modèle détermine le nom de destination. Les albums d’une même édition sont fusionnés. Si une autre édition utilise déjà ce nom, on essaie d’ajouter l’artiste de l’album, une date de sortie plus précise, puis un numéro.",
     "mixedTitle": "Dossiers contenant plusieurs éditions",
     "mixedDirectories": "Dossiers mixtes {{value}}",
     "mixedTracks": "Pistes concernées {{value}}",
@@ -520,7 +525,7 @@
     "offlineDateHint": "Seule la date de sortie de l’album présente dans les fichiers est utilisée. Si elle manque, la date et ses parenthèses sont omises. Si elles diffèrent, l’album entier est ignoré.",
     "folderTemplate": "Modèle de chemin du dossier d’album",
     "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier d’album",
-    "example": "Exemple : le dossier d’album est déplacé vers {{path}}. Ses fichiers, dossiers de disques, paroles, pochettes et livrets gardent leur nom.",
+    "example": "Exemple de dossier de destination · {{path}}",
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
     "errors": {
       "empty": "Saisissez un modèle.",
@@ -1047,5 +1052,40 @@
     "seek": "Position de lecture",
     "show": "Afficher",
     "close": "Arrêter la lecture"
+  },
+  "fileOrganization": {
+    "updateCue": "Mettre à jour les références CUE",
+    "updateCueHint": "Met à jour les références CUE quand les pistes sont déplacées ou renommées. Si l’option est désactivée, le contenu des fichiers CUE est conservé et les références risquent de ne plus fonctionner.",
+    "cueOn": "Activé",
+    "cueOff": "Désactivé",
+    "attachmentPolicy": "Pièces jointes de même nom",
+    "attachmentScope": "Concerne les pièces jointes reconnues, comme les pochettes et les livrets. Les fichiers inconnus restent en place et toutes les feuilles CUE de même nom sont conservées.",
+    "policy": {
+      "best": "Garder le meilleur fichier",
+      "keep_all": "Tout garder"
+    },
+    "policyHint": {
+      "best": "Supprime définitivement les autres copies des pièces jointes de même nom. Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
+      "keep_all": "Ajoute un numéro si les contenus diffèrent. Une seule copie est conservée lorsque les contenus des pièces jointes sont confirmés identiques."
+    },
+    "audioPolicy": "Les titres de même nom sont conservés sous des noms numérotés, même si leur contenu est identique. Les paroles associées reçoivent le même numéro.",
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Les deux titres ont été conservés. La recherche de doublons permet de vérifier s’il s’agit du même enregistrement.",
+    "findDuplicatesHere": "Rechercher les doublons dans ce dossier de destination…",
+    "partialHint": "Les titres traités restent à destination. Consultez les chemins et les détails ci-dessous pour les opérations inachevées.",
+    "partialArchiveHint": "Les titres traités restent à destination. Pour réessayer les opérations inachevées, relancez l’archivage des albums depuis le dossier source avec la même destination et le même modèle de dossier.",
+    "attachments": "Pièces jointes",
+    "attachmentSource": "Chemin source",
+    "attachmentTarget": "Chemin de destination",
+    "attachmentAction": {
+      "moved": "Déplacé",
+      "renamed": "Conservé sous un autre nom",
+      "kept_target": "Destination conservée et copie source supprimée",
+      "replaced_target": "Remplacé et ancienne destination supprimée",
+      "deduplicated": "Copie identique supprimée",
+      "updated": "Mis à jour",
+      "retained": "Laissé en place",
+      "failed": "Échec"
+    }
   }
 }

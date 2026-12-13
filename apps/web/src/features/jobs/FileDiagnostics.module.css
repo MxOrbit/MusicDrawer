@@ -67,3 +67,18 @@
 .retained {
   padding-inline-start: var(--mantine-spacing-lg);
 }
+
+.shortcut {
+  align-self: flex-start;
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-block: 4px;
+}
+
+.shortcutLabel {
+  height: auto;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

@@ -1649,23 +1649,23 @@ impl Store {
         .await
     }
 
-    /// A copy gets its own inventory ID. It never redirects pending work
-    /// or moves the original track's source claims to the new path.
-    pub(crate) async fn record_album_copy(
+    /// Record a verified copy or refresh an output after its paired lyric
+    /// arrived. The audio move, if any, already has its own receipt.
+    pub(crate) async fn record_album_output(
         &self,
         root: &str,
         observation: &InventoryObservation,
         created: bool,
     ) -> Result<()> {
         let ObservationChange::Read { version, .. } = &observation.change else {
-            anyhow::bail!("expected a verified album copy");
+            anyhow::bail!("expected a verified album output");
         };
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root);
             let receipt = super::inventory::publish(&mut tx, root, observation).await?;
             ensure!(
                 matches!(receipt, Publish::Applied { .. }),
-                "album copy inventory changed"
+                "album output inventory changed"
             );
             if created {
                 record_own_output!(tx, root, &observation.path, version);
@@ -1758,7 +1758,7 @@ impl Store {
                         .await?;
                     }
                 }
-                if let Some(change) = movement {
+                if let Some(change) = movement.as_ref() {
                     sqlx::query(
                         "INSERT INTO job_move_receipts (root_key, old_path, identity, job_id, actual_path, output_version, output_observation)
                          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -1828,6 +1828,16 @@ impl Store {
                 replaced_id.as_deref(),
                 None
             );
+            if let Some(change) = movement.filter(|change| change.replacement.is_none()) {
+                super::sidecars::record_job_file_move!(
+                    &mut *tx,
+                    id,
+                    &item.path,
+                    change.source,
+                    &item.actual_path,
+                    change.original
+                );
+            }
             if clear_intent {
                 delete_intent!(&mut *tx, id, &item.path);
             } else if published_inventory {

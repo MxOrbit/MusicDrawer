@@ -325,7 +325,8 @@ async fn a_refused_physical_write_does_not_register_an_empty_release_folder() ->
         album_tags("First", 1, 1),
         RELEASE,
     )?;
-    fs::write(root.join("Inbox/one.lrc"), b"source lyrics")?;
+    fs::write(root.join("Inbox/notes.txt"), b"source lyrics")?;
+    symlink("notes.txt", root.join("Inbox/one.lrc"))?;
     let (job, rows) = fixture.submit(group("Inbox")).await?;
     assert_eq!(job.updated, 0, "{rows:?}");
     assert_eq!(rows[0].actual_path, "Inbox/one.wav");
@@ -348,6 +349,8 @@ async fn a_refused_physical_write_does_not_register_an_empty_release_folder() ->
     );
 
     fs::remove_file(root.join(target).join("1-01 - First.lrc"))?;
+    fs::remove_file(root.join("Inbox/one.lrc"))?;
+    fs::rename(root.join("Inbox/notes.txt"), root.join("Inbox/one.lrc"))?;
     let (job, rows) = fixture.submit(group("Inbox")).await?;
     assert_eq!((job.updated, job.failed), (1, 0));
     assert_eq!(rows[0].actual_path, format!("{target}/1-01 - First.wav"));
@@ -575,7 +578,7 @@ async fn whole_directory_groups_without_links_and_exposes_missing_tags_for_taggi
 }
 
 #[tokio::test]
-async fn explicit_partial_album_preserves_disc_positions_and_retries_collision() -> Result<()> {
+async fn explicit_partial_album_preserves_disc_positions_and_numbers_collision() -> Result<()> {
     let fixture = Fixture::new().await?;
     let root = &fixture.root;
     fs::create_dir(root.join("Inbox/Strays"))?;
@@ -616,23 +619,52 @@ async fn explicit_partial_album_preserves_disc_positions_and_retries_collision()
     assert_ne!(occupied, newcomer_bytes);
     let mut collision = group("Inbox");
     collision["selection"] = fixture.select_files(&["Inbox/collision.wav"]).await?;
-    let (job, rows) = fixture.submit(collision.clone()).await?;
-    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
+    let (job, rows) = fixture.submit(collision).await?;
+    assert_eq!((job.updated, job.skipped, job.failed), (1, 0, 0));
     let item = row(&rows, "Inbox/collision.wav");
-    assert_eq!(item.reason.as_deref(), Some("destination_exists"));
-    assert_eq!(item.actual_path, item.path);
-    assert_eq!(fs::read(&newcomer)?, newcomer_bytes);
+    let numbered = second.with_file_name("2-03 - Second (2).wav");
+    assert_eq!(Path::new(&item.actual_path), numbered);
+    assert!(fixture.details(&job, &item.path).await?.collision_kept);
+    assert_eq!(fs::read(root.join(&numbered))?, newcomer_bytes);
     assert_eq!(fs::read(root.join(second))?, occupied);
+    assert!(!newcomer.exists());
 
     fs::remove_file(root.join(second))?;
-    let (retry, rows) = fixture.submit(collision).await?;
-    assert_eq!((retry.updated, retry.failed), (1, 0));
-    assert_eq!(
-        Path::new(&row(&rows, "Inbox/collision.wav").actual_path),
-        second
-    );
-    assert_eq!(fs::read(root.join(second))?, newcomer_bytes);
-    assert!(!newcomer.exists());
+    let (retry, rows) = fixture.submit(group("Albums")).await?;
+    assert_eq!((retry.updated, retry.unchanged, retry.failed), (0, 2, 0));
+    assert!(rows.iter().all(|item| item.path == item.actual_path));
+    assert_eq!(fs::read(root.join(&numbered))?, newcomer_bytes);
+    assert!(!root.join(second).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn identical_tracks_keep_both_lyrics_and_skip_a_reserved_number() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let root = &fixture.root;
+    let album = root.join("Albums/Record - Album Artist");
+    fs::create_dir(&album)?;
+    let original = album.join("1-01 - First.wav");
+    album_track(&original, "First", 1, 1)?;
+    let bytes = fs::read(&original)?;
+    fs::write(original.with_extension("lrc"), b"original lyric")?;
+    fs::write(album.join("1-01 - First (2).LrC"), b"occupied")?;
+    fs::write(root.join("Inbox/incoming.wav"), &bytes)?;
+    fs::write(root.join("Inbox/incoming.lrc"), b"new lyric")?;
+    let (job, rows) = fixture.submit(group("Inbox")).await?;
+    assert_eq!((job.updated, job.failed, job.skipped), (1, 0, 0));
+    let result = row(&rows, "Inbox/incoming.wav");
+    assert!(fixture.details(&job, &result.path).await?.collision_kept);
+    let numbered = album.join("1-01 - First (3).wav");
+    assert_eq!(root.join(&result.actual_path), numbered);
+    assert_eq!(fs::read(&numbered)?, bytes);
+    assert_eq!(fs::read(numbered.with_extension("lrc"))?, b"new lyric");
+    assert_eq!(fs::read(&original)?, bytes);
+    assert_eq!(fs::read(original.with_extension("lrc"))?, b"original lyric");
+    assert_eq!(fs::read(album.join("1-01 - First (2).LrC"))?, b"occupied");
+    let (repeat, _) = fixture.submit(group("Albums")).await?;
+    assert_eq!((repeat.unchanged, repeat.updated, repeat.failed), (2, 0, 0));
+    assert_eq!(fs::read_dir(album)?.count(), 5);
     Ok(())
 }
 

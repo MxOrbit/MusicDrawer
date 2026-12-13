@@ -129,7 +129,12 @@
     "tags_already_complete": "所選標籤已經齊全",
     "fields_filled_by_previous_sources": "前面的來源已補齊所選欄位",
     "musicbrainz_fields_only": "其餘欄位只能從 MusicBrainz 取得",
-    "directory_unavailable": "無法存取此資料夾。"
+    "directory_unavailable": "無法存取此資料夾。",
+    "album_merged": "已合併至現有專輯",
+    "album_collision_kept": "已保留同名曲目",
+    "album_partial": "專輯部分封存",
+    "album_attachments_recovered": "已復原剩餘專輯附件",
+    "album_attachment_failed": "無法處理專輯附件"
   },
   "errors": {
     "directory_unavailable": "無法存取此資料夾。",
@@ -184,7 +189,7 @@
       "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。",
       "archive_tracks": "預設只歸檔「專輯」標籤為空的曲目。曲目依標籤移入對應資料夾，同名 .lrc 歌詞檔一併移動。",
       "group_albums": "依檔案內現有的專輯標籤將曲目移入對應的專輯資料夾，不會在線上查詢。配對的 .lrc 檔案也會一併移動。",
-      "archive_albums": "依專輯標籤命名整個專輯資料夾並移至目的地。只會移動含有單一完整發行版本的資料夾。碟片子資料夾、檔名、歌詞、封面和專輯小冊皆維持原樣。"
+      "archive_albums": "封存只包含一個完整發行版本的資料夾。目的地資料夾會依專輯標籤命名。"
     },
     "directory": "資料夾",
     "sourceDirectory": "來源資料夾",
@@ -462,7 +467,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "同一發行版本的曲目可以加入現有專輯資料夾。如果同名資料夾屬於另一個版本，新資料夾名稱會依序嘗試加入專輯演出者、更精確的發行日期和數字序號。",
-    "archivePolicy": "目標資料夾名稱由範本決定。如果同名資料夾屬於另一個版本，新資料夾名稱會依序嘗試加入專輯演出者、更精確的發行日期和數字序號。若移動需要與現有資料夾合併內容，便會略過來源專輯。",
+    "archivePolicy": "範本決定目的地名稱。同一發行版本的專輯會合併。若名稱已被不同版本使用，會依序嘗試加入專輯演出者、更精確的發行日期及數字序號。",
     "mixedTitle": "混有多個發行版本的資料夾",
     "mixedDirectories": "{{value}} 個混合資料夾",
     "mixedTracks": "{{value}} 首受影響曲目",
@@ -511,7 +516,7 @@
     "offlineDateHint": "僅使用檔案中的專輯發行日期。沒有日期時省略日期和括號，日期不一致時跳過整張專輯。",
     "folderTemplate": "專輯資料夾範本",
     "rememberFolderTemplate": "記住專輯資料夾範本",
-    "example": "例如，專輯資料夾會移至 {{path}}。其中的檔案、碟片資料夾、歌詞、封面和專輯小冊皆保留原名。",
+    "example": "目標資料夾範例 · {{path}}",
     "exampleUnavailable": "請修正範本以查看範例。",
     "errors": {
       "empty": "請輸入範本。",
@@ -1021,5 +1026,40 @@
     "seek": "播放位置",
     "show": "顯示",
     "close": "停止播放"
+  },
+  "fileOrganization": {
+    "updateCue": "同步更新 CUE 參照",
+    "updateCueHint": "隨曲目移動或重新命名更新 CUE 參照。關閉後會保留 CUE 原始內容，參照可能失效。",
+    "cueOn": "開啟",
+    "cueOff": "關閉",
+    "attachmentPolicy": "同名附件處理方式",
+    "attachmentScope": "適用於封面、內頁等可辨識的附件。未知檔案留在原處，同名 CUE 檔案全部保留。",
+    "policy": {
+      "best": "自動擇優保留",
+      "keep_all": "全部保留"
+    },
+    "policyHint": {
+      "best": "永久刪除未保留的同名附件。圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
+      "keep_all": "內容不同時加上序號。經驗證內容完全相同的附件只保留一份。"
+    },
+    "audioPolicy": "同名曲目會加上序號保留，即使內容完全相同。隨附歌詞使用相同序號。",
+    "reasonCount": "{{reason}}（{{value}}）",
+    "collisionHint": "兩首曲目都已保留。可搜尋重複音樂來確認是否為相同錄音。",
+    "findDuplicatesHere": "在此目的地資料夾搜尋重複音樂…",
+    "partialHint": "已處理的曲目留在目的地。請查看下方路徑與詳細資料以瞭解未完成的部分。",
+    "partialArchiveHint": "已處理的曲目留在目的地。若要重試未完成的作業，請在來源資料夾再次執行「封存專輯」，並使用相同的目的地和資料夾範本。",
+    "attachments": "附件",
+    "attachmentSource": "來源路徑",
+    "attachmentTarget": "目的地路徑",
+    "attachmentAction": {
+      "moved": "已移動",
+      "renamed": "已重新命名並保留",
+      "kept_target": "已保留目的地並刪除來源副本",
+      "replaced_target": "已取代並刪除原目的地檔案",
+      "deduplicated": "已刪除相同副本",
+      "updated": "已更新",
+      "retained": "已留在原處",
+      "failed": "失敗"
+    }
   }
 }

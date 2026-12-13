@@ -5,6 +5,7 @@ import { TemplateInput } from '../archive/ArchiveFields';
 import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { useCatalogs } from '../refinement/queries';
+import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useFolderLabel } from '../shell/labels';
 import { CatalogOrderField } from '../tagging/CatalogOrderField';
 import classes from './ArchiveAlbumsFields.module.css';
@@ -112,7 +113,13 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
           : t('archiveAlbums.exampleUnavailable')}
       </p>
 
-      <Text size="sm" c="dimmed">{t('albumPlanning.archivePolicy')}</Text>
+      <Stack gap={4}>
+        <Text size="sm" c="dimmed">{t('albumPlanning.archivePolicy')}</Text>
+        <Text size="sm" c="dimmed">{t('fileOrganization.audioPolicy')}</Text>
+      </Stack>
+
+      <AttachmentPolicyField value={value.attachmentPolicy} onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })} />
+      <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
 
       <DirectoryPicker
         opened={pickerOpened}

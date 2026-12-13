@@ -10,8 +10,12 @@ async-stream = "0.3"
 axum = "0.8"
 base64 = "0.22"
 blake3 = "1"
+crc32fast = "1"
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 httpdate = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "png", "tiff", "webp"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libc = "0.2"
 lofty = "0.24"
@@ -32,6 +36,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 # Keep ARMv5TE portable across toolchains with different C atomic helpers.
 [target.'cfg(all(target_os = "linux", target_env = "gnu", target_has_atomic = "64"))'.dependencies]

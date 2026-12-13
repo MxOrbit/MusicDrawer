@@ -129,7 +129,12 @@
     "tags_already_complete": "As tags selecionadas já estão completas",
     "fields_filled_by_previous_sources": "As fontes anteriores já preencheram os campos selecionados",
     "musicbrainz_fields_only": "Os campos restantes só podem vir do MusicBrainz",
-    "directory_unavailable": "A pasta está indisponível."
+    "directory_unavailable": "A pasta está indisponível.",
+    "album_merged": "Mesclado com um álbum existente",
+    "album_collision_kept": "Faixas com o mesmo nome mantidas",
+    "album_partial": "Álbum arquivado parcialmente",
+    "album_attachments_recovered": "Anexos restantes do álbum recuperados",
+    "album_attachment_failed": "Não foi possível processar o anexo do álbum"
   },
   "errors": {
     "directory_unavailable": "A pasta está indisponível.",
@@ -184,7 +189,7 @@
       "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes.",
       "archive_tracks": "Por padrão, só são arquivadas as faixas com a tag de álbum vazia. As faixas vão para pastas com base nas tags, e o arquivo de letra .lrc correspondente acompanha cada uma.",
       "group_albums": "Move as faixas para pastas de álbuns com base nas tags já presentes nos arquivos. Nenhuma consulta é feita on-line. Os arquivos .lrc acompanham as respectivas faixas.",
-      "archive_albums": "Move pastas inteiras de álbuns para o destino e usa as tags dos álbuns para nomeá-las. Só move pastas que contêm uma única edição completa. As subpastas de discos, os nomes dos arquivos, as letras, as capas e os encartes são preservados."
+      "archive_albums": "Arquiva pastas que contêm uma edição completa. As tags do álbum definem o nome da pasta de destino."
     },
     "directory": "Pasta",
     "sourceDirectory": "Pasta de origem",
@@ -471,7 +476,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "As faixas podem ser adicionadas a uma pasta existente da mesma edição. Se outra edição já usar o nome, o nome da nova pasta tenta incluir o artista do álbum, uma data de lançamento mais precisa e, por fim, um número.",
-    "archivePolicy": "O modelo determina o nome de destino. Se outra edição já usar esse nome, o nome da nova pasta tenta incluir o artista do álbum, uma data de lançamento mais precisa e, por fim, um número. Se for preciso combinar o conteúdo com o de uma pasta existente, o álbum de origem é ignorado.",
+    "archivePolicy": "O modelo define o nome de destino. Álbuns da mesma edição são mesclados. Se outra edição usar o mesmo nome, o sistema tenta acrescentar o artista do álbum, uma data de lançamento mais precisa e, por fim, um número.",
     "mixedTitle": "Pastas com várias edições",
     "mixedDirectories": "Pastas mistas {{value}}",
     "mixedTracks": "Faixas afetadas {{value}}",
@@ -520,7 +525,7 @@
     "offlineDateHint": "Usa apenas a data de lançamento do álbum que está nos arquivos. Se faltar, a data e os parênteses são omitidos. Se forem diferentes, o álbum inteiro é ignorado.",
     "folderTemplate": "Modelo de pasta do álbum",
     "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
-    "example": "Exemplo: a pasta do álbum é movida para {{path}}. Os arquivos, as pastas de discos, as letras, as capas e os encartes mantêm seus nomes.",
+    "example": "Exemplo de pasta de destino · {{path}}",
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
     "errors": {
       "empty": "Digite um modelo.",
@@ -1047,5 +1052,40 @@
     "seek": "Posição de reprodução",
     "show": "Mostrar",
     "close": "Parar a reprodução"
+  },
+  "fileOrganization": {
+    "updateCue": "Atualizar referências CUE",
+    "updateCueHint": "Atualiza as referências CUE quando as faixas são movidas ou renomeadas. Ao desativar a opção, o conteúdo dos arquivos CUE é preservado e as referências podem deixar de funcionar.",
+    "cueOn": "Ativado",
+    "cueOff": "Desativado",
+    "attachmentPolicy": "Anexos com o mesmo nome",
+    "attachmentScope": "Aplica-se a anexos reconhecidos, como capas e encartes. Arquivos desconhecidos ficam como estão e todas as folhas CUE com o mesmo nome são mantidas.",
+    "policy": {
+      "best": "Manter o melhor",
+      "keep_all": "Manter todos"
+    },
+    "policyHint": {
+      "best": "Exclui permanentemente as outras cópias de anexos com o mesmo nome. As imagens são comparadas pela possibilidade de abertura, quantidade de pixels e tamanho do arquivo. Para os demais anexos, vence o maior arquivo. Em caso de empate, o arquivo de destino é mantido.",
+      "keep_all": "Acrescenta um número quando os conteúdos diferem. Apenas uma cópia de anexos com conteúdo comprovadamente idêntico é mantida."
+    },
+    "audioPolicy": "Faixas com o mesmo nome são mantidas com nomes numerados, mesmo com conteúdo idêntico. As letras associadas recebem o mesmo número.",
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "As duas faixas foram mantidas. A busca de duplicatas pode verificar se são a mesma gravação.",
+    "findDuplicatesHere": "Buscar duplicatas nesta pasta de destino…",
+    "partialHint": "As faixas processadas ficam no destino. Consulte os caminhos e detalhes abaixo para ver o que falta.",
+    "partialArchiveHint": "As faixas processadas ficam no destino. Para tentar concluir as operações pendentes, execute o arquivamento de álbuns na pasta de origem com o mesmo destino e modelo de pasta.",
+    "attachments": "Anexos",
+    "attachmentSource": "Caminho de origem",
+    "attachmentTarget": "Caminho de destino",
+    "attachmentAction": {
+      "moved": "Movido",
+      "renamed": "Mantido com novo nome",
+      "kept_target": "Destino mantido e cópia de origem excluída",
+      "replaced_target": "Substituído e destino anterior excluído",
+      "deduplicated": "Cópia idêntica excluída",
+      "updated": "Atualizado",
+      "retained": "Mantido no local original",
+      "failed": "Falhou"
+    }
   }
 }

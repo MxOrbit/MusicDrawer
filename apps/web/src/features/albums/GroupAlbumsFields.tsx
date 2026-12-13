@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useFolderLabel } from '../shell/labels';
 import classes from './GroupAlbumsFields.module.css';
 import { RELEASE_MODES, type GroupAlbumsForm, type ReleaseMode } from './options';
@@ -56,7 +57,10 @@ export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
         )}
       />
 
-      <Text size="sm" c="dimmed">{t('albumPlanning.groupPolicy')}</Text>
+      <Stack gap={4}>
+        <Text size="sm" c="dimmed">{t('albumPlanning.groupPolicy')}</Text>
+        <Text size="sm" c="dimmed">{t('fileOrganization.audioPolicy')}</Text>
+      </Stack>
 
       <Radio.Group
         label={t('groupAlbums.releaseMode')}
@@ -121,6 +125,9 @@ export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
           )}
         </Stack>
       ) : null}
+
+      <AttachmentPolicyField value={value.attachmentPolicy} onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })} />
+      <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
 
       <DirectoryPicker
         opened={destinationPickerOpened}

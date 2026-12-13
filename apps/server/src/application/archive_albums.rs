@@ -1,5 +1,6 @@
 mod capture;
 mod date;
+mod merge;
 pub(super) mod order;
 mod plan;
 
@@ -69,7 +70,7 @@ fn manually_selected(job: &Job) -> bool {
     job.origin.is_none() && job.selection.is_some()
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Member {
     path: String,
     identity: FileIdentity,
@@ -78,7 +79,7 @@ struct Member {
     version: Option<MemberVersion>,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct MemberVersion {
     physical_identity: String,
     version: String,
@@ -235,6 +236,7 @@ impl Application {
                 self.run_ready_album(job, &mut order, album).await?;
             }
         }
+        self.retry_album_companions(job).await?;
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await
@@ -352,6 +354,9 @@ impl Application {
         queue::check_cancelled()?;
         let checkpoint = self.store.archive_group_intent(&job.id, album).await?;
         if let Some(payload) = checkpoint.as_deref() {
+            if let Some(merge) = merge::Checkpoint::decode(payload)? {
+                return self.timeout_merge(job, album, &merge).await;
+            }
             let saved: SavedAlbum = serde_json::from_str(payload)?;
             ensure!(
                 saved.intent.source_path() == album,
@@ -555,7 +560,22 @@ impl Application {
         }
         let items = match prepared {
             Preparation::Done(items) => items,
-            Preparation::Merge(plan) => plan.pending_items(&self.root)?,
+            Preparation::Merge(plan) => {
+                let inspected: Vec<_> = plan.members.iter().map(|m| m.path.clone()).collect();
+                match self
+                    .prepare_merge(job, *plan, original_paths.clone())
+                    .await?
+                {
+                    Ok(()) => return Ok(true),
+                    Err(error) => inspected
+                        .into_iter()
+                        .map(|path| {
+                            JobItem::failed(path, "album_archive_failed")
+                                .with_file_error(FileErrorStage::Plan, error_message(&error))
+                        })
+                        .collect(),
+                }
+            }
             Preparation::Wait(dependency) => return Err(dependency.into()),
             Preparation::Move(saved) => {
                 let checkpoint = ArchiveCheckpoint {
@@ -603,6 +623,9 @@ impl Application {
         replaying: bool,
         order: &AlbumOrder,
     ) -> Result<()> {
+        if let Some(merge) = merge::Checkpoint::decode(payload)? {
+            return Box::pin(self.apply_merge(job, album, merge, payload)).await;
+        }
         let ArchiveCheckpoint {
             plan: mut saved,
             original_paths,

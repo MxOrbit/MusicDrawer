@@ -4,7 +4,7 @@ import { memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
+import { isAttachmentRecoveryResult, reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
 import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
 import { splitFilePath } from '../library/paths';
 import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
@@ -74,12 +74,13 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   );
 
   if (tombstone) {
+    const attachment = state === 'unidentified' && isAttachmentRecoveryResult(row.result);
     return (
       <div className={classes.row} data-variant={variant} data-tombstone data-state={state} data-flash={flash || undefined}>
-        {checkbox}
+        {attachment ? null : checkbox}
         <div className={classes.main}>
           <span className={classes.tombstoneName}>
-            <IconFileOff size={16} aria-hidden />
+            {attachment ? <IconFileText size={16} aria-hidden /> : <IconFileOff size={16} aria-hidden />}
             <UnstyledButton
               className={classes.name}
               data-view-key={row.key}

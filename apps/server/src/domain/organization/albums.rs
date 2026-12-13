@@ -36,6 +36,12 @@ pub struct GroupAlbumsOptions {
     /// An existing root-relative folder for extra links in Link mode. Empty selects the root.
     #[serde(default)]
     pub additional_directory: Option<String>,
+    /// Keep CUE file references in sync with final paths. Defaults to true.
+    #[serde(default = "super::update_cue_by_default")]
+    pub update_cue: bool,
+    /// Best permanently removes lower-ranked ordinary attachments after verification.
+    #[serde(default)]
+    pub attachment_policy: super::AttachmentPolicy,
 }
 
 fn deserialize_release_mode<'de, D: Deserializer<'de>>(

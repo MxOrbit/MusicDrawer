@@ -11,6 +11,10 @@ export function resultReasons(result: FileResult): string[] {
   return [...new Set(result.reason ? [result.reason, ...secondary] : secondary)];
 }
 
+export function isAttachmentRecoveryResult(result: FileResult | null): boolean {
+  return result?.reason === 'album_attachments_recovered' || result?.reason === 'album_attachment_failed';
+}
+
 export function tagFieldLabel(t: TFunction, field: string): string {
   return t(`tagFields.${field}`, { defaultValue: field });
 }
@@ -74,6 +78,11 @@ const ALBUM_COPY_REASONS = [
   'album_copy_failed',
 ];
 
+export const ALBUM_ORGANIZATION_REASONS = [
+  'album_merged', 'album_collision_kept', 'album_partial', 'album_disambiguated',
+  'album_attachments_recovered', 'album_attachment_failed',
+] as const;
+
 const ARCHIVE_ALBUMS_REASONS = [
   ...ALBUM_LINK_REASONS,
   'directory_unavailable',
@@ -81,8 +90,7 @@ const ARCHIVE_ALBUMS_REASONS = [
   'album_incomplete_metadata',
   'missing_tags',
   'album_mixed_releases',
-  'album_disambiguated',
-  'album_merge_required',
+  ...ALBUM_ORGANIZATION_REASONS,
   'album_dependency_cycle',
   'album_date_conflict',
   'album_metadata_ambiguous',
@@ -98,7 +106,7 @@ const ARCHIVE_ALBUMS_REASONS = [
 ];
 
 const GROUP_ALBUMS_REASONS = [
-  'album_disambiguated',
+  ...ALBUM_ORGANIZATION_REASONS,
   'album_joined',
   'directory_unavailable',
   'missing_tags',

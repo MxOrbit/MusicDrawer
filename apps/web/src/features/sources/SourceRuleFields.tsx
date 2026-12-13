@@ -103,7 +103,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
             variant="subtle"
             size="compact-sm"
             style={{ alignSelf: 'flex-start' }}
-            onClick={() => updateOptions({ rename: DEFAULT_RENAME_OPTIONS })}
+            onClick={() => updateOptions({ rename: { ...DEFAULT_RENAME_OPTIONS, update_cue: form.rename.update_cue } })}
           >
             {t('templates.reset')}
           </Button>

@@ -129,7 +129,12 @@
     "tags_already_complete": "Tag yang dipilih sudah lengkap",
     "fields_filled_by_previous_sources": "Sumber sebelumnya sudah mengisi kolom yang dipilih",
     "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz",
-    "directory_unavailable": "Folder tidak tersedia."
+    "directory_unavailable": "Folder tidak tersedia.",
+    "album_merged": "Digabungkan ke album yang sudah ada",
+    "album_collision_kept": "Trek dengan nama yang sama dipertahankan",
+    "album_partial": "Album diarsipkan sebagian",
+    "album_attachments_recovered": "Sisa lampiran album dipulihkan",
+    "album_attachment_failed": "Lampiran album tidak dapat diproses"
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -184,7 +189,7 @@
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi.",
       "archive_tracks": "Secara bawaan, hanya trek dengan tag album kosong yang diarsipkan. Trek dipindahkan ke folder berdasarkan tagnya, dan file lirik .lrc pasangannya ikut dipindahkan.",
       "group_albums": "Memindahkan trek ke folder album berdasarkan tag album yang sudah ada di file. Tidak ada pencarian online. File .lrc ikut dipindahkan bersama trek pasangannya.",
-      "archive_albums": "Memindahkan folder album secara utuh ke folder tujuan dan menamainya berdasarkan tag album. Hanya folder yang berisi satu rilisan lengkap yang dipindahkan. Subfolder cakram, nama file, lirik, sampul, dan buklet tetap seperti semula."
+      "archive_albums": "Mengarsipkan folder yang berisi satu rilisan lengkap. Tag album menentukan nama folder tujuan."
     },
     "directory": "Folder",
     "sourceDirectory": "Folder sumber",
@@ -462,7 +467,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "Trek dapat ditambahkan ke folder yang sudah ada untuk rilisan yang sama. Jika nama itu dipakai rilisan lain, nama folder baru akan mencoba menambahkan artis album, tanggal rilis yang lebih tepat, lalu nomor.",
-    "archivePolicy": "Templat menentukan nama tujuan. Jika nama itu dipakai rilisan lain, nama folder baru akan mencoba menambahkan artis album, tanggal rilis yang lebih tepat, lalu nomor. Jika pemindahan mengharuskan isi folder tujuan yang sudah ada digabungkan, album sumber dilewati.",
+    "archivePolicy": "Templat menentukan nama tujuan. Album dari rilisan yang sama digabungkan. Jika rilisan lain memakai nama yang sama, nama artis album, tanggal rilis yang lebih tepat, lalu nomor akan dicoba secara berurutan.",
     "mixedTitle": "Folder dengan beberapa rilisan",
     "mixedDirectories": "Folder campuran {{value}}",
     "mixedTracks": "Trek terdampak {{value}}",
@@ -511,7 +516,7 @@
     "offlineDateHint": "Hanya tanggal rilis album di file yang dipakai. Jika tidak ada, tanggal dan tanda kurung dihilangkan. Jika tidak konsisten, seluruh album dilewati.",
     "folderTemplate": "Templat folder album",
     "rememberFolderTemplate": "Ingat templat folder album",
-    "example": "Contoh: folder album dipindahkan ke {{path}}. Nama file, folder cakram, lirik, sampul, dan buklet tetap sama.",
+    "example": "Contoh folder tujuan · {{path}}",
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
     "errors": {
       "empty": "Masukkan templat.",
@@ -1021,5 +1026,40 @@
     "seek": "Posisi pemutaran",
     "show": "Tampilkan",
     "close": "Hentikan pemutaran"
+  },
+  "fileOrganization": {
+    "updateCue": "Perbarui referensi CUE",
+    "updateCueHint": "Memperbarui referensi CUE saat trek dipindahkan atau diubah namanya. Jika dinonaktifkan, isi CUE tetap sama dan referensinya mungkin tidak berfungsi lagi.",
+    "cueOn": "Aktif",
+    "cueOff": "Nonaktif",
+    "attachmentPolicy": "Lampiran dengan nama yang sama",
+    "attachmentScope": "Berlaku untuk lampiran yang dikenali, seperti sampul dan buklet. Berkas yang tidak dikenali tetap di tempatnya dan semua lembar CUE bernama sama dipertahankan.",
+    "policy": {
+      "best": "Pertahankan yang terbaik",
+      "keep_all": "Pertahankan semua"
+    },
+    "policyHint": {
+      "best": "Menghapus salinan lain dari lampiran bernama sama secara permanen. Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
+      "keep_all": "Menambahkan nomor ketika isinya berbeda. Lampiran yang isinya terbukti identik disimpan satu salinan saja."
+    },
+    "audioPolicy": "Trek bernama sama tetap disimpan dengan nama bernomor, meskipun isinya identik. Berkas lirik pasangannya mendapat nomor yang sama.",
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Kedua trek dipertahankan. Pencarian duplikat dapat memeriksa apakah keduanya merupakan rekaman yang sama.",
+    "findDuplicatesHere": "Cari duplikat di folder tujuan ini…",
+    "partialHint": "Trek yang sudah diproses tetap di tujuan. Lihat jalur dan detail di bawah untuk pekerjaan yang belum selesai.",
+    "partialArchiveHint": "Trek yang sudah diproses tetap di tujuan. Untuk mencoba lagi pekerjaan yang belum selesai, jalankan pengarsipan album dari folder sumber dengan tujuan dan templat folder yang sama.",
+    "attachments": "Lampiran",
+    "attachmentSource": "Jalur sumber",
+    "attachmentTarget": "Jalur tujuan",
+    "attachmentAction": {
+      "moved": "Dipindahkan",
+      "renamed": "Dipertahankan dengan nama baru",
+      "kept_target": "Tujuan dipertahankan dan salinan sumber dihapus",
+      "replaced_target": "Diganti dan berkas tujuan sebelumnya dihapus",
+      "deduplicated": "Salinan identik dihapus",
+      "updated": "Diperbarui",
+      "retained": "Dibiarkan di tempat semula",
+      "failed": "Gagal"
+    }
   }
 }

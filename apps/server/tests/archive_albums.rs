@@ -38,6 +38,9 @@ use tower::ServiceExt;
 #[path = "archive_planning/mod.rs"]
 mod archive_planning;
 
+#[path = "archive_merge/merge.rs"]
+mod archive_merge;
+
 struct Fixture {
     _temp: Arc<tempfile::TempDir>,
     root: PathBuf,
@@ -494,6 +497,14 @@ async fn release_date_fixture() -> Result<(Fixture, Arc<Mutex<Vec<String>>>)> {
     ))
 }
 
+fn assert_reason(item: &FileResult, reason: &str) {
+    assert!(
+        item.reason.as_deref() == Some(reason)
+            || item.other_reasons.iter().any(|other| other == reason),
+        "missing {reason}: {item:?}"
+    );
+}
+
 fn row<'a>(rows: &'a [FileResult], path: &str) -> &'a FileResult {
     rows.iter()
         .find(|item| item.path == path)
@@ -742,7 +753,11 @@ async fn explicit_full_release_moves_directory_and_sidecars_then_repeats_in_plac
     let root = &fixture.root;
     multi_disc(root)?;
     let source = root.join("Inbox/Searching");
-    let attachments: [(&str, &[u8]); 4] = [
+    let attachments: [(&str, &[u8]); 5] = [
+        (
+            "Record.cue",
+            b"FILE \"CD1/Original one.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n",
+        ),
         ("cover.jpg", b"cover bytes"),
         ("folder.png", b"alternate cover bytes"),
         ("booklet.pdf", b"%PDF-1.4\nbooklet bytes"),
@@ -767,6 +782,8 @@ async fn explicit_full_release_moves_directory_and_sidecars_then_repeats_in_plac
         .context("durable archive album options")?;
     assert_eq!(options.destination, "Library");
     assert_eq!(options.directory_template, "{album_artist}/{album}");
+    assert!(options.update_cue);
+    assert_eq!(serde_json::to_value(options.attachment_policy)?, "best");
     assert_eq!(
         (job.updated, job.skipped, job.failed),
         (2, 0, 0),
@@ -1103,7 +1120,7 @@ async fn disc_scope_and_explicit_partial_selection_skip_and_allow_a_complete_nei
 }
 
 #[tokio::test]
-async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
+async fn empty_destination_receives_audio_and_mixed_release_is_preserved() -> Result<()> {
     let fixture = Fixture::new().await?;
     let root = &fixture.root;
     let occupied = "Inbox/Occupied/song.wav";
@@ -1125,14 +1142,14 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
     let (job, rows) = fixture.submit(archive("Inbox")).await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (0, 3, 0),
+        (1, 2, 0),
         "{rows:?}"
     );
     assert_eq!(rows.len(), 3);
-    assert_eq!(
-        row(&rows, occupied).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    let moved = row(&rows, occupied);
+    assert_reason(moved, "album_merged");
+    assert_eq!(moved.actual_path, "Library/Album Artist/Existing/song.wav");
+    assert_eq!(fs::read(root.join(&moved.actual_path))?, bytes[0]);
     archive_planning::assert_plan(
         &fixture.details_json(&job, occupied).await?,
         "Inbox/Occupied",
@@ -1148,32 +1165,13 @@ async fn occupied_destination_and_mixed_release_are_preserved() -> Result<()> {
         );
         assert!(fixture.details(&job, path).await?.file_errors.is_empty());
     }
-    for (path, content) in paths.into_iter().zip(bytes) {
+    for (path, content) in paths.into_iter().zip(bytes).skip(1) {
         assert_eq!(row(&rows, path).actual_path, path);
         assert_eq!(fs::read(root.join(path))?, content);
     }
     assert_eq!(identity(&target)?, occupied_identity);
-    assert_eq!(fs::read_dir(&target)?.count(), 0);
-    assert!(!root.join("Library/Album Artist/Same Album Labels").exists());
-
-    fs::remove_dir(&target)?;
-    let source_identity = identity(&root.join("Inbox/Occupied"))?;
-    let (retry, rows) = fixture.submit(archive("Inbox")).await?;
-    assert_eq!(
-        (retry.updated, retry.skipped, retry.failed),
-        (1, 2, 0),
-        "{rows:?}"
-    );
-    assert_eq!(row(&rows, occupied).status, ItemStatus::Updated);
-    assert!(
-        fixture
-            .details(&retry, occupied)
-            .await?
-            .file_errors
-            .is_empty()
-    );
-    assert_eq!(identity(&target)?, source_identity);
     assert!(!root.join("Inbox/Occupied").exists());
+    assert!(!root.join("Library/Album Artist/Same Album Labels").exists());
     Ok(())
 }
 
@@ -1196,7 +1194,7 @@ async fn item_details_distinguish_retained_entries_from_audio_read_failure() -> 
     let (job, rows) = fixture.submit(archive("Inbox")).await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (1, 1, 1),
+        (2, 0, 1),
         "{rows:?}"
     );
     let moved = row(&rows, independent);
@@ -1206,8 +1204,8 @@ async fn item_details_distinguish_retained_entries_from_audio_read_failure() -> 
         independent_before
     );
     let unsafe_row = row(&rows, unsafe_track);
-    assert_eq!(unsafe_row.status, ItemStatus::Skipped);
-    assert_eq!(unsafe_row.reason.as_deref(), Some("album_merge_required"));
+    assert_eq!(unsafe_row.status, ItemStatus::Updated);
+    assert_reason(unsafe_row, "album_merged");
     let details = fixture.details_json(&job, unsafe_track).await?;
     archive_planning::assert_plan(
         &details,
@@ -1226,16 +1224,15 @@ async fn item_details_distinguish_retained_entries_from_audio_read_failure() -> 
         fs::read_link(fixture.root.join(unsafe_entry))?,
         Path::new("song.wav")
     );
-    assert!(fixture.root.join(unsafe_track).is_file());
+    assert!(!fixture.root.join(unsafe_track).exists());
+    assert_eq!(
+        unsafe_row.actual_path,
+        "Library/Album Artist/Unsafe Album/song.wav"
+    );
+    assert!(fixture.root.join(&unsafe_row.actual_path).is_file());
     assert_eq!(
         fs::read(fixture.root.join(opaque_entry))?,
         b"unknown attachment"
-    );
-    assert!(
-        !fixture
-            .root
-            .join("Library/Album Artist/Unsafe Album")
-            .exists()
     );
 
     let corrupt = row(&rows, corrupt_track);
@@ -1296,15 +1293,21 @@ async fn missing_album_tags_feed_a_followup_tag_job() -> Result<()> {
     let fixture = Fixture::new().await?;
     let missing = "Inbox/No Tags/untagged.wav";
     write_wav(&fixture.root.join(missing))?;
-    let skipped = "Inbox/Blocked/second.wav";
-    track(&fixture.root.join(skipped), "Blocked", 1, RELEASE)?;
+    let mergeable = "Inbox/Blocked/second.wav";
+    track(&fixture.root.join(mergeable), "Blocked", 1, RELEASE)?;
     fs::create_dir_all(fixture.root.join("Library/Album Artist/Blocked"))?;
 
     let (job, rows) = fixture.submit(archive("Inbox")).await?;
     assert_eq!(
-        (job.missing_tags, job.skipped, job.failed),
-        (1, 2, 0),
+        (job.missing_tags, job.updated, job.skipped, job.failed),
+        (1, 1, 1, 0),
         "{rows:?}"
+    );
+    let merged = row(&rows, mergeable);
+    assert_reason(merged, "album_merged");
+    assert_eq!(
+        merged.actual_path,
+        "Library/Album Artist/Blocked/second.wav"
     );
     let item = row(&rows, missing);
     assert_eq!(item.reason.as_deref(), Some("missing_tags"));

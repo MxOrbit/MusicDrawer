@@ -156,6 +156,23 @@ impl Activity {
         let Ok(changes) = evidence.confirmed(root, replacement) else {
             return;
         };
+        self.record_changes(&changes);
+    }
+
+    pub(super) fn record_entry(
+        &self,
+        path: &str,
+        before: Option<activity::EntryStamp>,
+        after: Option<activity::EntryStamp>,
+    ) {
+        self.record_changes(&[activity::OwnChange {
+            path: path.into(),
+            before,
+            after,
+        }]);
+    }
+
+    fn record_changes(&self, changes: &[activity::OwnChange]) {
         {
             let mut recent = self.watch_changes.lock().expect("watch activity");
             let now = Instant::now();
@@ -172,7 +189,7 @@ impl Activity {
         let mut waiting = self.waiting.lock().expect("activity observations");
         for paths in waiting.values_mut() {
             for state in paths.values_mut() {
-                for change in &changes {
+                for change in changes {
                     state.record_own_change(
                         &change.path,
                         change.before.as_ref(),

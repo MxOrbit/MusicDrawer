@@ -70,6 +70,38 @@ const fullSelectionRequests = (requests: readonly SelectionRequest[]) => request
 describe('library', () => {
   beforeEach(() => window.localStorage.clear());
 
+  it.each([
+    ['Filename rename', 'rename', 'options', 'Start renaming'],
+    ['Archive loose tracks', 'archive_tracks', 'archive', 'Start archiving'],
+    ['Group into albums', 'group_albums', 'group_albums', 'Start grouping'],
+    ['Archive albums', 'archive_albums', 'archive_albums', 'Start archiving albums'],
+  ] as const)('submits the CUE setting from %s and records it in job details', async (label, kind, key, submit) => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/?dir=Inbox', { directories: { '': ['Inbox'] } });
+    await runMenu(user, label);
+    const body = within(inspector());
+    const cue = body.getByRole('checkbox', { name: 'Update CUE references' });
+    expect(cue).toBeChecked();
+    await user.click(cue);
+    const albumJob = kind === 'group_albums' || kind === 'archive_albums';
+    if (albumJob) {
+      expect(body.getByRole('radio', { name: 'Keep the best' })).toBeChecked();
+      await user.click(body.getByRole('radio', { name: 'Keep all' }));
+    }
+    await user.click(body.getByRole('button', { name: submit }));
+    await waitFor(() => expect(created).toMatchObject([{
+      kind, directory: 'Inbox', [key]: { update_cue: false, ...(albumJob ? { attachment_policy: 'keep_all' } : {}) },
+    }]));
+    act(() => {
+      window.history.pushState(null, '', '/jobs/job-1');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await user.click(await screen.findByRole('button', { name: 'Details' }));
+    const details = within(inspector());
+    expect((await details.findByText('Update CUE references')).nextElementSibling).toHaveTextContent('Off');
+    if (albumJob) expect(details.getByText('Same-name attachments').nextElementSibling).toHaveTextContent('Keep all');
+  });
+
   it('lists the files of the current folder and counts the matches', async () => {
     renderApp('/', { files: library(3) });
     expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();

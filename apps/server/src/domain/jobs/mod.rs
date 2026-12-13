@@ -102,6 +102,9 @@ pub enum ItemStatus {
 pub struct RenameOptions {
     pub album_template: String,
     pub loose_template: String,
+    /// Keep CUE file references in sync with final names. Defaults to true.
+    #[serde(default = "crate::domain::organization::update_cue_by_default")]
+    pub update_cue: bool,
 }
 
 impl Default for RenameOptions {
@@ -109,6 +112,7 @@ impl Default for RenameOptions {
         Self {
             album_template: "{track} - {title}".into(),
             loose_template: "{artist} - {title}".into(),
+            update_cue: true,
         }
     }
 }

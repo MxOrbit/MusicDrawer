@@ -28,6 +28,7 @@ export type RenameOptions = NonNullable<Job['options']>;
 export type ArchiveOptions = NonNullable<Job['archive']>;
 export type GroupAlbumsOptions = components['schemas']['GroupAlbumsOptions'];
 export type ArchiveAlbumsOptions = components['schemas']['ArchiveAlbumsOptions'];
+export type AttachmentPolicy = NonNullable<GroupAlbumsOptions['attachment_policy']>;
 export type DuplicateOptions = components['schemas']['DuplicateOptions'];
 export type DuplicateGroup = components['schemas']['DuplicateGroup'];
 export type DuplicateFile = components['schemas']['DuplicateFile'];

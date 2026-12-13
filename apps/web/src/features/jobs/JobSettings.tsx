@@ -23,6 +23,12 @@ export function JobSettings({ job }: { job: Job }) {
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const albumFolders = job.kind === 'archive_albums' && job.archive_albums ? toArchiveAlbumsForm(job.archive_albums) : null;
+  const fileOptions = job.kind === 'rename' ? job.options
+    : job.kind === 'archive_tracks' ? job.archive
+    : job.kind === 'group_albums' ? job.group_albums
+    : job.kind === 'archive_albums' ? job.archive_albums : undefined;
+  const albumOptions = job.kind === 'group_albums' ? job.group_albums
+    : job.kind === 'archive_albums' ? job.archive_albums : undefined;
 
   return (
   <dl className={classes.facts}>
@@ -129,6 +135,18 @@ export function JobSettings({ job }: { job: Job }) {
           </div>
         ) : null}
       </>
+    ) : null}
+    {fileOptions ? (
+      <div>
+        <dt>{t('fileOrganization.updateCue')}</dt>
+        <dd>{t(fileOptions.update_cue === false ? 'fileOrganization.cueOff' : 'fileOrganization.cueOn')}</dd>
+      </div>
+    ) : null}
+    {albumOptions ? (
+      <div>
+        <dt>{t('fileOrganization.attachmentPolicy')}</dt>
+        <dd>{t(`fileOrganization.policy.${albumOptions.attachment_policy ?? 'best'}`)}</dd>
+      </div>
     ) : null}
     {job.kind === 'find_duplicates' ? (
       <div>

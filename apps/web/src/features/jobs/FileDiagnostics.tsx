@@ -2,9 +2,10 @@ import { Alert, Badge, Button, Group, Loader, Stack, Text } from '@mantine/core'
 import { useTranslation } from 'react-i18next';
 import { isJobActive, type FileErrorDetail, type FileResult, type Job, type JobFileDetails, type SourceDiagnostic, type SourceOutcome } from '../../api/types';
 import { parentPath } from '../library/paths';
+import { useShell } from '../shell/ShellContext';
 import { catalogName } from '../tagging/catalogs';
 import { useJobFileDetails } from './queries';
-import { reasonLabel, selectedTagFieldLabel } from './labels';
+import { reasonLabel, resultReasons, selectedTagFieldLabel } from './labels';
 import classes from './FileDiagnostics.module.css';
 
 const SOURCE_COLORS: Record<SourceOutcome, string> = {
@@ -25,7 +26,7 @@ const REASON_OF_OUTCOME: Partial<Record<SourceOutcome, string[]>> = {
  * Why one result of a job came out as it did. It asks the server when the panel opens and shows the
  * errors the file gave and what each source answered. The messages are the server's own words.
  */
-export function FileDiagnostics({ jobId, rowKey, result }: { jobId: string; rowKey: string; result: FileResult }) {
+export function FileDiagnostics({ jobId, rowKey, result, archiveAlbums }: { jobId: string; rowKey: string; result: FileResult; archiveAlbums: boolean }) {
   const { t } = useTranslation();
   const details = useJobFileDetails(jobId, rowKey);
 
@@ -44,7 +45,7 @@ export function FileDiagnostics({ jobId, rowKey, result }: { jobId: string; rowK
   }
   // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
   const failed = result.status === 'failed';
-  return <DiagnosticsBody details={details.data} result={result} absenceNote={failed ? 'diagnostics.noCause' : null} />;
+  return <DiagnosticsBody details={details.data} result={result} archiveAlbums={archiveAlbums} absenceNote={failed ? 'diagnostics.noCause' : null} />;
 }
 
 /** The recorded stage and server message of each error, in the server's own words. */
@@ -89,18 +90,32 @@ export function JobFailureAlert({ job }: { job: Job }) {
   return null;
 }
 
-function DiagnosticsBody({ details, result, absenceNote }: { details: JobFileDetails; result: FileResult; absenceNote: string | null }) {
+function DiagnosticsBody({ details, result, archiveAlbums, absenceNote }: {
+  details: JobFileDetails;
+  result: FileResult;
+  archiveAlbums: boolean;
+  absenceNote: string | null;
+}) {
   const { t } = useTranslation();
   const albumPlans = distinctAlbumPlans(details);
-  if (albumPlans.length === 0 && details.file_errors.length === 0 && details.sources.length === 0) {
+  const reasons = resultReasons(result);
+  const attachments = details.attachments ?? [];
+  const partial = details.partial_album || reasons.includes('album_partial');
+  const kept = details.collision_kept || reasons.includes('album_collision_kept');
+  if (albumPlans.length === 0 && attachments.length === 0 && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
     return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
+  const primary = details.album_plan;
+  const target = result.actual_path !== '' && result.actual_path !== result.path
+    ? primary && (primary.target === '' || result.actual_path.startsWith(`${primary.target}/`))
+      ? primary.target : parentPath(result.actual_path)
+    : null;
   const extraFolders = new Set([...result.links, ...(result.copies ?? []), ...(details.copies ?? [])].map(parentPath));
   return (
     <Stack gap="sm" component="section" aria-label={t('diagnostics.title')}>
       {albumPlans.map((plan) => {
         const primary = plan === details.album_plan;
-        const mainMove = primary && (plan.action === 'join' || plan.action === 'disambiguate')
+        const mainMove = primary && (plan.action === 'join' || plan.action === 'disambiguate' || plan.action === 'merge')
           && result.actual_path !== '' && (result.status === 'updated' || result.actual_path !== result.path)
           && (plan.target === '' || result.actual_path.startsWith(`${plan.target}/`));
         const arrived = mainMove || extraFolders.has(plan.target);
@@ -109,10 +124,15 @@ function DiagnosticsBody({ details, result, absenceNote }: { details: JobFileDet
             key={plan.target}
             plan={plan}
             arrived={arrived}
-            showReason={arrived && (!primary || result.reason !== ALBUM_ACTION_REASON[plan.action])}
+            showReason={arrived && (!primary || !reasons.includes(ALBUM_ACTION_REASON[plan.action]))}
           />
         );
       })}
+      {kept ? <CollisionNote directory={target} /> : null}
+      {partial ? (
+        <Text size="sm">{t(archiveAlbums ? 'fileOrganization.partialArchiveHint' : 'fileOrganization.partialHint')}</Text>
+      ) : null}
+      {attachments.length > 0 ? <AttachmentDetails attachments={attachments} /> : null}
       {details.file_errors.length > 0 ? (
         <Stack gap={4}>
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.fileErrors')}</Text>
@@ -131,6 +151,57 @@ function DiagnosticsBody({ details, result, absenceNote }: { details: JobFileDet
   );
 }
 
+function CollisionNote({ directory }: { directory: string | null }) {
+  const { t } = useTranslation();
+  const { open } = useShell();
+  return (
+    <Stack gap={6}>
+      <Text size="sm">{t('fileOrganization.collisionHint')}</Text>
+      {directory === null ? null : (
+        <Button
+          classNames={{ root: classes.shortcut, label: classes.shortcutLabel }}
+          size="compact-sm"
+          variant="light"
+          onClick={() => open({ mode: 'action', kind: 'find_duplicates', target: { kind: 'folder', directory } })}
+        >
+          {t('fileOrganization.findDuplicatesHere')}
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
+function AttachmentDetails({ attachments }: { attachments: NonNullable<JobFileDetails['attachments']> }) {
+  const { t } = useTranslation();
+  return (
+    <Stack gap={4} component="section" aria-label={t('fileOrganization.attachments')}>
+      <Text component="h3" size="sm" fw={600} m={0}>{t('fileOrganization.attachments')}</Text>
+      <ul className={classes.list}>
+        {attachments.map(({ source, target, action, message }, index) => (
+          <li key={`${source}:${target}:${action}:${index}`} className={classes.item}>
+            <span className={classes.name}>{t(`fileOrganization.attachmentAction.${action}`, { defaultValue: action })}</span>
+            <dl className={classes.albumPaths}>
+              {source === '' ? null : (
+                <div>
+                  <dt>{t('fileOrganization.attachmentSource')}</dt>
+                  <dd dir="auto" translate="no">{source}</dd>
+                </div>
+              )}
+              {target === '' || target === source ? null : (
+                <div>
+                  <dt>{t('fileOrganization.attachmentTarget')}</dt>
+                  <dd dir="auto" translate="no">{target}</dd>
+                </div>
+              )}
+            </dl>
+            {message ? <pre className={classes.message} dir="auto" translate="no">{message}</pre> : null}
+          </li>
+        ))}
+      </ul>
+    </Stack>
+  );
+}
+
 type AlbumPlan = NonNullable<JobFileDetails['album_plan']>;
 
 function distinctAlbumPlans(details: JobFileDetails): AlbumPlan[] {
@@ -145,7 +216,7 @@ function distinctAlbumPlans(details: JobFileDetails): AlbumPlan[] {
 const ALBUM_ACTION_REASON: Record<AlbumPlan['action'], string> = {
   disambiguate: 'album_disambiguated',
   join: 'album_joined',
-  merge: 'album_merge_required',
+  merge: 'album_merged',
   cycle: 'album_dependency_cycle',
 };
 

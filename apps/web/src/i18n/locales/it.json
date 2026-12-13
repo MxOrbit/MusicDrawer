@@ -129,7 +129,12 @@
     "tags_already_complete": "I tag selezionati sono già completi",
     "fields_filled_by_previous_sources": "Le fonti precedenti hanno compilato i campi selezionati",
     "musicbrainz_fields_only": "I campi rimanenti possono arrivare solo da MusicBrainz",
-    "directory_unavailable": "La cartella non è disponibile."
+    "directory_unavailable": "La cartella non è disponibile.",
+    "album_merged": "Unito a un album esistente",
+    "album_collision_kept": "Brani con lo stesso nome conservati",
+    "album_partial": "Album archiviato parzialmente",
+    "album_attachments_recovered": "Allegati rimanenti dell’album recuperati",
+    "album_attachment_failed": "Impossibile elaborare l’allegato dell’album"
   },
   "errors": {
     "directory_unavailable": "La cartella non è disponibile.",
@@ -184,7 +189,7 @@
       "tag": "Cerca online i tag di ogni file audio nella cartella e nelle sottocartelle e salva quelli trovati. Per impostazione predefinita compila solo i tag mancanti.",
       "archive_tracks": "Per impostazione predefinita, vengono archiviati solo i brani con il tag album vuoto. I brani vengono spostati in cartelle in base ai tag e il file dei testi .lrc associato li segue.",
       "group_albums": "Sposta i brani nelle cartelle degli album usando i tag già presenti nei file, senza ricerche online. Gli eventuali file .lrc vengono spostati insieme ai brani.",
-      "archive_albums": "Sposta intere cartelle di album nella destinazione e le rinomina in base ai tag dell’album. Sposta solo le cartelle che contengono una singola edizione completa. Sottocartelle dei dischi, nomi dei file, testi, copertine e libretti restano invariati."
+      "archive_albums": "Archivia le cartelle che contengono un’edizione completa. I tag dell’album determinano il nome della cartella di destinazione."
     },
     "directory": "Cartella",
     "sourceDirectory": "Cartella di origine",
@@ -471,7 +476,7 @@
   },
   "albumPlanning": {
     "groupPolicy": "I brani possono essere aggiunti a una cartella esistente della stessa edizione. Se il nome è già usato da un’altra edizione, il nome della nuova cartella prova a includere l’artista dell’album, una data di pubblicazione più precisa e infine un numero.",
-    "archivePolicy": "Il modello determina il nome di destinazione. Se il nome è già usato da un’altra edizione, il nome della nuova cartella prova a includere l’artista dell’album, una data di pubblicazione più precisa e infine un numero. Se lo spostamento richiederebbe di unire i contenuti con quelli di una cartella esistente, l’album di origine viene saltato.",
+    "archivePolicy": "Il modello determina il nome di destinazione. Gli album della stessa edizione vengono uniti. Se un’altra edizione usa lo stesso nome, si prova ad aggiungere l’artista dell’album, una data di pubblicazione più precisa e poi un numero.",
     "mixedTitle": "Cartelle con più edizioni",
     "mixedDirectories": "Cartelle miste {{value}}",
     "mixedTracks": "Brani interessati {{value}}",
@@ -520,7 +525,7 @@
     "offlineDateHint": "Si usa solo la data di uscita dell’album presente nei file. Se manca, data e parentesi vengono omesse. Se le date non coincidono, l’intero album viene saltato.",
     "folderTemplate": "Modello per le cartelle degli album",
     "rememberFolderTemplate": "Ricorda il modello per le cartelle degli album",
-    "example": "Ad esempio, la cartella dell’album viene spostata in {{path}}. I nomi di file, sottocartelle dei dischi, testi, copertine e libretti restano invariati.",
+    "example": "Esempio di cartella di destinazione · {{path}}",
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
     "errors": {
       "empty": "Inserisci un modello.",
@@ -1047,5 +1052,40 @@
     "seek": "Posizione di riproduzione",
     "show": "Mostra",
     "close": "Interrompi la riproduzione"
+  },
+  "fileOrganization": {
+    "updateCue": "Aggiorna i riferimenti CUE",
+    "updateCueHint": "Aggiorna i riferimenti CUE quando i brani vengono spostati o rinominati. Disattivando l’opzione, il contenuto dei file CUE rimane invariato e i riferimenti potrebbero non funzionare.",
+    "cueOn": "Attivo",
+    "cueOff": "Disattivo",
+    "attachmentPolicy": "Allegati con lo stesso nome",
+    "attachmentScope": "Si applica agli allegati riconosciuti, come copertine e libretti. I file sconosciuti rimangono al loro posto e tutti i fogli CUE con lo stesso nome vengono conservati.",
+    "policy": {
+      "best": "Conserva il migliore",
+      "keep_all": "Conserva tutti"
+    },
+    "policyHint": {
+      "best": "Elimina definitivamente le altre copie degli allegati con lo stesso nome. Per le immagini si confrontano la possibilità di aprirle, il numero di pixel e la dimensione. Per gli altri allegati si conserva il file più grande. A parità di condizioni si conserva il file di destinazione.",
+      "keep_all": "Aggiunge un numero quando i contenuti sono diversi. Degli allegati con contenuto verificato come identico resta una sola copia."
+    },
+    "audioPolicy": "I brani con lo stesso nome vengono conservati con nomi numerati, anche se il contenuto è identico. I testi associati ricevono lo stesso numero.",
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Entrambi i brani sono stati conservati. La ricerca dei duplicati può verificare se sono la stessa registrazione.",
+    "findDuplicatesHere": "Cerca duplicati in questa cartella di destinazione…",
+    "partialHint": "I brani completati restano a destinazione. Consulta i percorsi e i dettagli per vedere le operazioni incomplete.",
+    "partialArchiveHint": "I brani completati restano a destinazione. Per riprovare le operazioni incomplete, esegui di nuovo l’archiviazione degli album dalla cartella di origine con la stessa destinazione e lo stesso modello.",
+    "attachments": "Allegati",
+    "attachmentSource": "Percorso di origine",
+    "attachmentTarget": "Percorso di destinazione",
+    "attachmentAction": {
+      "moved": "Spostato",
+      "renamed": "Conservato con un nuovo nome",
+      "kept_target": "Destinazione conservata e copia di origine eliminata",
+      "replaced_target": "Sostituito e destinazione precedente eliminata",
+      "deduplicated": "Copia identica eliminata",
+      "updated": "Aggiornato",
+      "retained": "Lasciato al suo posto",
+      "failed": "Non riuscito"
+    }
   }
 }

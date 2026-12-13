@@ -15,7 +15,7 @@ import {
 } from './options';
 
 /** What the user changed in this form. Nothing reaches the server until a job is submitted. */
-interface Draft {
+interface Draft extends Pick<ArchiveAlbumsForm, 'updateCue' | 'attachmentPolicy'> {
   customTemplate?: string;
   remember?: boolean;
   catalogs?: Catalog[];
@@ -38,6 +38,8 @@ export function useArchiveAlbumsForm(enabled: boolean) {
   const savedSources = sourcePreferences.data?.catalogs ?? undefined;
   const form: ArchiveAlbumsForm = {
     ...stored,
+    updateCue: draft.updateCue,
+    attachmentPolicy: draft.attachmentPolicy,
     customTemplate: draft.customTemplate ?? saved ?? DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
     catalogs: draft.catalogs ?? savedSources ?? DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
   };
@@ -51,6 +53,8 @@ export function useArchiveAlbumsForm(enabled: boolean) {
     }
     setDraft((current) => ({
       ...current,
+      updateCue: next.updateCue,
+      attachmentPolicy: next.attachmentPolicy,
       ...(next.customTemplate === form.customTemplate ? {} : { customTemplate: next.customTemplate }),
       ...(next.catalogs === form.catalogs || next.catalogs === null ? {} : { catalogs: next.catalogs }),
     }));

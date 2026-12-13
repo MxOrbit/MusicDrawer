@@ -31,6 +31,12 @@ pub struct ArchiveAlbumsOptions {
     /// Catalogs in priority order for album release date lookups.
     #[serde(default = "default_catalogs")]
     pub catalogs: Vec<Catalog>,
+    /// Keep CUE file references in sync with final paths. Defaults to true.
+    #[serde(default = "super::update_cue_by_default")]
+    pub update_cue: bool,
+    /// Best permanently removes lower-ranked ordinary attachments after verification.
+    #[serde(default)]
+    pub attachment_policy: super::AttachmentPolicy,
 }
 
 const ALBUM_DATE_ARTIST: &str = "{album} ({date}) - {album_artist}";
@@ -460,6 +466,8 @@ mod tests {
                     destination: "Archive".into(),
                     release_mode: ReleaseMode::First,
                     additional_directory: None,
+                    update_cue: true,
+                    attachment_policy: Default::default(),
                 },
             ) else {
                 panic!("expected grouping target")

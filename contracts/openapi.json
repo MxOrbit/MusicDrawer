@@ -2884,6 +2884,10 @@
           "destination"
         ],
         "properties": {
+          "attachment_policy": {
+            "$ref": "#/components/schemas/AttachmentPolicy",
+            "description": "Best permanently removes lower-ranked ordinary attachments after verification."
+          },
           "catalogs": {
             "type": "array",
             "items": {
@@ -2903,6 +2907,10 @@
           "lookup_release_date": {
             "type": "boolean",
             "description": "Look up a missing album release date for folder naming only. Defaults to true."
+          },
+          "update_cue": {
+            "type": "boolean",
+            "description": "Keep CUE file references in sync with final paths. Defaults to true."
           }
         },
         "additionalProperties": false
@@ -2930,6 +2938,10 @@
           },
           "include_album_tracks": {
             "type": "boolean"
+          },
+          "update_cue": {
+            "type": "boolean",
+            "description": "Keep CUE file references in sync with final paths. Defaults to true."
           }
         },
         "additionalProperties": false
@@ -2959,6 +2971,51 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AttachmentAction": {
+        "type": "string",
+        "enum": [
+          "moved",
+          "renamed",
+          "kept_target",
+          "replaced_target",
+          "deduplicated",
+          "updated",
+          "retained",
+          "failed"
+        ]
+      },
+      "AttachmentPolicy": {
+        "type": "string",
+        "enum": [
+          "best",
+          "keep_all"
+        ]
+      },
+      "AttachmentResult": {
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AttachmentAction"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
           }
         }
       },
@@ -3795,6 +3852,10 @@
             ],
             "description": "An existing root-relative folder for extra links in Link mode. Empty selects the root."
           },
+          "attachment_policy": {
+            "$ref": "#/components/schemas/AttachmentPolicy",
+            "description": "Best permanently removes lower-ranked ordinary attachments after verification."
+          },
           "destination": {
             "type": "string",
             "description": "An existing directory relative to the music root. Empty selects the root."
@@ -3806,6 +3867,10 @@
               }
             ],
             "default": "first"
+          },
+          "update_cue": {
+            "type": "boolean",
+            "description": "Keep CUE file references in sync with final paths. Defaults to true."
           }
         },
         "additionalProperties": false
@@ -4036,6 +4101,15 @@
               }
             ]
           },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachmentResult"
+            }
+          },
+          "collision_kept": {
+            "type": "boolean"
+          },
           "copies": {
             "type": "array",
             "items": {
@@ -4049,11 +4123,17 @@
               "$ref": "#/components/schemas/FileError"
             }
           },
+          "merged": {
+            "type": "boolean"
+          },
           "other_album_plans": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AlbumPlan"
             }
+          },
+          "partial_album": {
+            "type": "boolean"
           },
           "sources": {
             "type": "array",
@@ -4983,6 +5063,10 @@
           },
           "loose_template": {
             "type": "string"
+          },
+          "update_cue": {
+            "type": "boolean",
+            "description": "Keep CUE file references in sync with final names. Defaults to true."
           }
         },
         "additionalProperties": false

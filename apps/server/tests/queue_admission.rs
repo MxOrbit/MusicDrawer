@@ -233,6 +233,42 @@ async fn explicit_root_target_blocks_other_target_and_descendant_source() -> Res
 }
 
 #[tokio::test]
+async fn selected_rename_waits_for_the_destination_covering_its_disc_cue() -> Result<()> {
+    let f = Fixture::new(Search::Reply).await?;
+    let held = "Previous/held.wav";
+    let selected = "Record/a.wav";
+    f.wav(held, TITLE, Some("Artist"), Some(DATE))?;
+    f.wav(selected, TITLE, Some("Artist"), Some(DATE))?;
+    let file = scan_file_id(&f, selected).await?;
+    let disc = f.root.join("Record/CD2");
+    fs::create_dir(&disc)?;
+    let sheet = disc.join("list.cue");
+    fs::write(&sheet, "FILE ../a.wav WAVE\n")?;
+    let lock = lock_audio(&f.root.join(held))?;
+    let first = f.submit(track_archive("Previous", "Record/CD2")).await?;
+    f.wait_reason(&first, held, "file_busy").await?;
+    let rename = f
+        .submit(json!({
+            "kind":"rename","selection":{"mode":"files","ids":[file]},
+            "options":fixture::rename_options("{title}")
+        }))
+        .await?;
+    assert_conflict(
+        &f.wait_blockers(&rename, &[&first]).await?,
+        "Record",
+        "Record/CD2",
+    );
+    assert_eq!(fs::read_to_string(&sheet)?, "FILE ../a.wav WAVE\n");
+    assert!(f.root.join(selected).is_file());
+    f.cancel(&first).await?;
+    f.finished(&first, JobStatus::Cancelled).await?;
+    assert_eq!(f.finished(&rename, JobStatus::Completed).await?.updated, 1);
+    assert!(fs::read_to_string(&sheet)?.contains("../Song.wav"));
+    flock(lock, FlockOperation::Unlock)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn group_link_directory_blocks_its_readers_but_explicit_files_default_is_not_root()
 -> Result<()> {
     let f = Fixture::new(Search::Reply).await?;

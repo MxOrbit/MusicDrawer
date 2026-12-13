@@ -187,6 +187,7 @@ function JobResults({ job }: { job: Job }) {
               outcomes={outcomes}
               counts={outcomeCounts}
               reason={state.reason}
+              reasonCounts={reasonCounts}
               hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
               onPendingChange={setOutcomePending}

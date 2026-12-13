@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path,
-    directory_path, item, lock_move_path, open_directory, open_parent, plan_move, relative_path,
-    reopen, reopen_observed, split_path, stat, sync_move_directory, validate_move,
+    directory_path, item, lock_move_path, merge_audio, open_directory, open_parent, plan_move,
+    relative_path, reopen, reopen_observed, split_path, stat, sync_move_directory, validate_move,
 };
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
@@ -26,13 +26,13 @@ const ARCHIVE: Reasons = Reasons {
 
 pub type Decision = super::Decision<Intent>;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Intent {
-    movement: super::Intent,
+    pub(super) movement: super::Intent,
     /// Deepest existing destination directory at prepare time.
     anchor: String,
     ancestors: Vec<DirectoryId>,
-    parent: String,
+    pub(super) parent: String,
 }
 
 impl Intent {
@@ -84,6 +84,29 @@ impl Intent {
         }
         Ok(true)
     }
+
+    pub(super) fn audio_published(&self, root: &Path) -> Result<bool> {
+        let target_path = self.target_path();
+        let (target, name) = match open_parent(root, &target_path) {
+            Ok(parent) => parent,
+            Err(error) if denied_path(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let Some(entry) = stat(&target, name)? else {
+            return Ok(false);
+        };
+        let movement = &self.movement;
+        if !target.ancestors.starts_with(&self.ancestors)
+            || FileIdentity::of(&entry).as_ref() != Some(&movement.audio.identity)
+        {
+            return Ok(false);
+        }
+        let (parent, name) = split_path(&movement.path).context("invalid archive source")?;
+        Ok(match reopen(root, parent, &movement.ancestors)? {
+            Some(source) => !movement.audio.identity.matches(&source, name)?,
+            None => entry.st_nlink == 1,
+        })
+    }
 }
 
 pub(super) fn suffix<'a>(anchor: &str, parent: &'a str) -> Result<impl Iterator<Item = &'a str>> {
@@ -119,9 +142,15 @@ pub fn prepare(
     options: &ArchiveOptions,
     expected: &FileIdentity,
 ) -> Result<Decision> {
-    prepare_move(root, path, media, &options.destination, expected, || {
-        archive_target(path, media, options)
-    })
+    prepare_move(
+        root,
+        path,
+        media,
+        &options.destination,
+        expected,
+        false,
+        || archive_target(path, media, options),
+    )
 }
 
 /// Plans a physical audio/LRC move to a pre-rendered root-relative path.
@@ -133,9 +162,34 @@ pub fn prepare_target(
     target_path: &str,
     expected: &FileIdentity,
 ) -> Result<Decision> {
-    prepare_move(root, path, media, destination_anchor, expected, || {
-        ArchiveTarget::Path(target_path.to_owned())
-    })
+    prepare_move(
+        root,
+        path,
+        media,
+        destination_anchor,
+        expected,
+        false,
+        || ArchiveTarget::Path(target_path.to_owned()),
+    )
+}
+
+pub(super) fn prepare_merge(
+    root: &Path,
+    path: &str,
+    media: &Media,
+    destination_anchor: &str,
+    target_path: &str,
+    expected: &FileIdentity,
+) -> Result<Decision> {
+    prepare_move(
+        root,
+        path,
+        media,
+        destination_anchor,
+        expected,
+        true,
+        || ArchiveTarget::Path(target_path.to_owned()),
+    )
 }
 
 fn prepare_move(
@@ -144,6 +198,7 @@ fn prepare_move(
     media: &Media,
     destination_anchor: &str,
     expected: &FileIdentity,
+    merge: bool,
     target: impl FnOnce() -> ArchiveTarget,
 ) -> Result<Decision> {
     let done = |actual: &str, status, reason| {
@@ -245,11 +300,27 @@ fn prepare_move(
             };
         }
     };
-    for component in parts {
-        let next = relative_path(&anchor, component);
-        match dest.descend(OsStr::new(component)) {
+    let mut parent_parts = parts;
+    let mut resolved_parent = anchor.clone();
+    while let Some(component) = parent_parts.next() {
+        let actual = if merge {
+            match merge_audio::component(&dest, &anchor, component)? {
+                Ok(name) => name,
+                Err(error) => return conflict(path, error),
+            }
+        } else {
+            component.to_owned()
+        };
+        let next = relative_path(&anchor, &actual);
+        resolved_parent = next.clone();
+        match dest.descend(OsStr::new(&actual)) {
             Ok(()) => anchor = next,
-            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => break,
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
+                for part in parent_parts {
+                    resolved_parent = relative_path(&resolved_parent, part);
+                }
+                break;
+            }
             Err(error) => {
                 let denied = denied_path(&error);
                 let error = error.context(format!("Open archive destination directory {next:?}"));
@@ -261,6 +332,7 @@ fn prepare_move(
             }
         }
     }
+    let parent = resolved_parent.as_str();
     let target = (anchor == parent).then_some(&dest);
     if target.is_some_and(|dir| dir.id() == directory.id()) && name == source {
         return done(path, ItemStatus::Unchanged, None);
@@ -273,7 +345,20 @@ fn prepare_move(
         destination: name.into(),
         identity: expected.clone(),
     };
-    let decision = plan_move(path, media, &directory, target, parent, audio)?;
+    let decision = if merge {
+        let max_name = MAX_PATH_BYTES.saturating_sub(root.join(parent).as_os_str().len() + 1);
+        merge_audio::plan_move(
+            path,
+            media,
+            &directory,
+            target,
+            audio,
+            max_name,
+            destination_anchor,
+        )?
+    } else {
+        plan_move(path, media, &directory, target, parent, audio)?
+    };
     if let super::Decision::Move(plan) = &decision
         && plan
             .lyrics
@@ -348,6 +433,21 @@ pub(crate) fn apply_observed(
         if let Err(error) = reopen_observed(root, &anchor, &target.ancestors)? {
             return Ok(conflict(error));
         }
+        if plan.merge.is_some() {
+            match merge_audio::component(&target, &anchor, part)? {
+                Ok(actual) if actual == part => (),
+                Ok(actual) => {
+                    return Ok(done(ItemStatus::Skipped, "destination_exists").with_file_error(
+                        FileErrorStage::Verify,
+                        format!("Archive directory {part:?} now matches on-disk entry {actual:?} in {anchor:?}"),
+                    ));
+                }
+                Err(error) => {
+                    return Ok(done(ItemStatus::Skipped, "destination_exists")
+                        .with_file_error(FileErrorStage::Verify, error_message(&error)));
+                }
+            }
+        }
         let next = relative_path(&anchor, part);
         // Also sync a recovered mkdir whose parent may not have reached disk.
         let created = if let Some(source) = source_for_mkdir {
@@ -373,7 +473,9 @@ pub(crate) fn apply_observed(
         } else {
             None
         };
-        sync_move_directory(&target, &anchor)?;
+        if !published_only || plan.merge.is_none() {
+            sync_move_directory(&target, &anchor)?;
+        }
         match target.descend(OsStr::new(part)) {
             Ok(()) => {
                 if let Some((before, entry)) = created
@@ -410,17 +512,39 @@ pub(crate) fn apply_observed(
                 .matches(&target, &plan.audio.destination)
                 .with_context(|| format!("Verify audio at archive destination {dest_path:?}"))?
             {
+                let target_error = match &plan.merge {
+                    Some(merge) => {
+                        match merge.verify_without_source(root, &intent.parent, &target, plan)? {
+                            Ok(()) => {
+                                return Ok(item(
+                                    &plan.path,
+                                    &dest_path,
+                                    ItemStatus::Updated,
+                                    None,
+                                    &plan.media,
+                                ));
+                            }
+                            Err(error) => Some(error),
+                        }
+                    }
+                    None => None,
+                };
                 let error = error.context(format!(
                     "Audio is at {dest_path:?}; archive source directory could not be reopened"
                 ));
-                return Ok(item(
+                let mut pending = item(
                     &plan.path,
                     &dest_path,
                     ItemStatus::Failed,
                     Some(ARCHIVE.incomplete),
                     &plan.media,
                 )
-                .with_file_error(FileErrorStage::Verify, error_message(&error)));
+                .with_file_error(FileErrorStage::Verify, error_message(&error));
+                if let Some(error) = target_error {
+                    pending =
+                        pending.with_file_error(FileErrorStage::Verify, error_message(&error));
+                }
+                return Ok(pending);
             }
             return Ok(conflict(error));
         }

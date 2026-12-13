@@ -22,7 +22,7 @@ use crate::{
     },
     infrastructure::{
         discovery,
-        filesystem::{self, Decision, FileIdentity, activity::MoveBusy, archive},
+        filesystem::{self, FileIdentity, activity::MoveBusy, archive, merge_audio},
     },
 };
 
@@ -49,6 +49,10 @@ impl GroupPlan {
                     .still_at_source(root)
                     .is_ok_and(|at_source| at_source))
             .then(|| intent.source_path().to_owned()),
+            GroupFile::Merge(intent) => intent
+                .still_at_source(root)
+                .is_ok_and(|at_source| at_source)
+                .then(|| intent.source_path().to_owned()),
             GroupFile::InPlace(_) => None,
         }
     }
@@ -56,6 +60,7 @@ impl GroupPlan {
     pub(super) fn affected_paths(&self) -> Vec<String> {
         let mut paths = match &self.physical {
             GroupFile::Move(intent) => intent.affected_paths(),
+            GroupFile::Merge(intent) => intent.affected_paths(),
             GroupFile::InPlace(item) => vec![item.actual_path.clone()],
         };
         paths.extend(self.others.iter().map(|request| request.path.clone()));
@@ -66,6 +71,7 @@ impl GroupPlan {
 #[derive(Serialize, Deserialize)]
 enum GroupFile {
     Move(Box<archive::Intent>),
+    Merge(Box<merge_audio::Intent>),
     InPlace(Box<JobItem>),
 }
 
@@ -226,7 +232,7 @@ impl Application {
                     .await;
             }
         };
-        let primary = match self
+        let mut primary = match self
             .plan_album_destination(&options.destination, primary, &[])
             .await
         {
@@ -332,15 +338,19 @@ impl Application {
         let expected = identity.clone();
         let target = primary.path.clone();
         let decision = spawn_blocking(move || {
-            archive::prepare_target(&root, &source, &media, &anchor, &target, &expected)
+            merge_audio::prepare(&root, &source, &media, &anchor, &target, &expected)
         })
         .await?;
         let physical = match decision {
-            Ok(Decision::Move(intent)) => GroupFile::Move(Box::new(intent)),
-            Ok(Decision::Done(item)) if item.status == ItemStatus::Unchanged => {
+            Ok(merge_audio::Plan::Ready(intent)) => {
+                primary.path = intent.target_path();
+                GroupFile::Merge(intent)
+            }
+            Ok(merge_audio::Plan::Done(item)) if item.status == ItemStatus::Unchanged => {
+                primary.path = item.actual_path.clone();
                 GroupFile::InPlace(Box::new(item))
             }
-            Ok(Decision::Done(mut item)) => {
+            Ok(merge_audio::Plan::Done(mut item)) => {
                 if let Some(folder) = primary.folder_plan() {
                     folder.annotate(&mut item);
                 }
@@ -349,7 +359,7 @@ impl Application {
                     .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                     .await;
             }
-            Err(error) if error.is::<discovery::ReadChanged>() => {
+            Err(error) if error.is::<discovery::ReadChanged>() || error.is::<MoveBusy>() => {
                 return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             Err(error) => {
@@ -444,6 +454,7 @@ impl Application {
             Operation::Archive(intent) => intent.source_path(),
             Operation::Group(group) => match &group.physical {
                 GroupFile::Move(intent) => intent.source_path(),
+                GroupFile::Merge(intent) => intent.source_path(),
                 GroupFile::InPlace(item) => &item.actual_path,
             },
             _ => anyhow::bail!("expected a file move"),
@@ -454,6 +465,7 @@ impl Application {
             Operation::Archive(intent) => Some(intent.target_path()),
             Operation::Group(group) => match &group.physical {
                 GroupFile::Move(intent) => Some(intent.target_path()),
+                GroupFile::Merge(intent) => Some(intent.target_path()),
                 GroupFile::InPlace(_) => None,
             },
             _ => None,
@@ -466,29 +478,43 @@ impl Application {
             && matches!(&operation, Operation::Group(group)
                 if matches!(group.physical, GroupFile::InPlace(_)) && !group.others.is_empty());
         let root = self.root.clone();
-        let (mut operation, mut evidence, group_move_unpublished) = spawn_blocking(move || {
-            let (evidence, group_move_unpublished) = match &operation {
-                Operation::Rename(intent) => (intent.activity(&root).ok(), false),
-                Operation::Archive(intent) => (intent.activity(&root).ok(), false),
+        let (mut operation, mut evidence, confirmed_unpublished) = spawn_blocking(move || {
+            let (evidence, unpublished) = match &operation {
+                Operation::Rename(intent) => {
+                    let evidence = intent.activity(&root).ok();
+                    let unpublished = evidence.is_some();
+                    (evidence, unpublished)
+                }
+                Operation::Archive(intent) => {
+                    let evidence = intent.activity(&root).ok();
+                    let unpublished = evidence.is_some();
+                    (evidence, unpublished)
+                }
                 Operation::Group(group) => match &group.physical {
                     GroupFile::Move(intent) => {
                         let evidence = intent.activity(&root).ok();
-                        let unpublished = evidence.is_none()
-                            && intent
+                        let unpublished = evidence.is_some()
+                            || intent
                                 .still_at_source(&root)
                                 .is_ok_and(|at_source| at_source);
+                        (evidence, unpublished)
+                    }
+                    GroupFile::Merge(intent) => {
+                        let evidence = intent.activity(&root).ok();
+                        let unpublished = intent
+                            .still_at_source(&root)
+                            .is_ok_and(|at_source| at_source);
                         (evidence, unpublished)
                     }
                     GroupFile::InPlace(_) => (None, false),
                 },
                 _ => (None, false),
             };
-            (operation, evidence, group_move_unpublished)
+            (operation, evidence, unpublished)
         })
         .await
         .context("joining move activity observation")?;
         let published_only = job.status.is_terminal();
-        let confirmed_unpublished = evidence.is_some() || group_move_unpublished;
         if !published_only && confirmed_unpublished {
             let ready = match self.check_commit_grace(job, &source_path, false).await {
                 Ok(()) if evidence.as_ref().is_some_and(|(_, stale)| *stale) => {
@@ -524,6 +550,18 @@ impl Application {
                     .await?;
             }
         }
+        if !published_only
+            && confirmed_unpublished
+            && let Some(target) = &target_path
+        {
+            let group_identity = match &operation {
+                Operation::Group(group) => Some(&group.identity),
+                _ => None,
+            };
+            self.capture_track_sidecars(job, &source_path, target, group_identity)
+                .await?;
+            super::queue::check_cancelled()?;
+        }
         if let Some(target) = &target_path {
             self.store
                 .mark_file_inventory_scope(&job.id, &path, &source_path, target)
@@ -535,6 +573,9 @@ impl Application {
         }
         let root = self.root.clone();
         let activity = self.activity.clone();
+        let store = self.store.clone();
+        let job_id = job.id.clone();
+        let input = path.clone();
         let observed = spawn_blocking(move || {
             let mut primary = None;
             let moved = match operation {
@@ -577,6 +618,32 @@ impl Application {
                             published_only,
                             evidence.as_mut().map(|(evidence, _)| evidence),
                         )?,
+                        GroupFile::Merge(intent) => {
+                            let evidence = evidence.as_mut().map(|(evidence, _)| evidence);
+                            let mut item = if published_only {
+                                merge_audio::reconcile(&root, &intent, evidence)?
+                            } else {
+                                merge_audio::apply(&root, &intent, evidence, &mut |next| {
+                                    let saved = GroupPlan {
+                                        physical: GroupFile::Merge(Box::new(next.clone())),
+                                        identity: group.identity.clone(),
+                                        primary: primary.clone(),
+                                        checked: group.checked,
+                                        others: group.others.clone(),
+                                    };
+                                    let payload = serde_json::to_string(&saved)?;
+                                    tokio::runtime::Handle::current()
+                                        .block_on(store.save_intent(&job_id, &input, &payload))
+                                })?
+                            };
+                            if intent.renamed()
+                                && item.status == ItemStatus::Updated
+                                && item.actual_path == intent.target_path()
+                            {
+                                item.details.get_or_insert_with(Box::default).collision_kept = true;
+                            }
+                            item
+                        }
                     };
                     MovedFile {
                         item,
@@ -598,7 +665,7 @@ impl Application {
         .await
         .context("joining file move")
         .and_then(|r| r);
-        let (mut moved, version, mut primary) = match observed {
+        let (mut moved, version, primary) = match observed {
             Ok(result) => result,
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
                 return self.store.clear_file_inventory_scope(&job.id, &path).await;
@@ -641,22 +708,30 @@ impl Application {
             && moved.item.status == ItemStatus::Skipped
             && moved.item.reason.as_deref() == Some("destination_exists")
             && moved.item.actual_path == source_path
-            && let Some(placement) = primary.as_mut()
-            && matches!(placement.recheck(self, &mut Vec::new()).await, Ok(false))
+            && primary.is_some()
         {
-            // The no-replace adapter proved the pair is still at the source.
-            // A genuine same-folder filename collision is a final outcome.
             self.store.clear_intent(&job.id, &path).await?;
             return Err(replan().into());
         }
         if let Some(primary) = &primary
             && let Some(folder) = primary.folder_plan()
         {
-            if moved.item.status == ItemStatus::Unchanged
-                || (moved.item.status == ItemStatus::Updated
-                    && moved.item.actual_path == primary.path
-                    && version.is_some())
-            {
+            let published = moved.item.status == ItemStatus::Updated
+                && moved.item.actual_path == primary.path
+                && version.is_some();
+            if published {
+                self.pin_group_output(job, &source_path, &primary.path)
+                    .await
+                    .map_err(|error| {
+                        let detail =
+                            error_message(&error.context(format!(
+                                "Save the group destination for {:?}",
+                                primary.path
+                            )));
+                        Deferred::reconciliation(FileErrorStage::Verify, detail)
+                    })?;
+            }
+            if moved.item.status == ItemStatus::Unchanged || published {
                 self.confirm_folder(folder).await.map_err(|error| {
                     let detail = error_message(&error.context(format!(
                         "Confirm album directory for {:?}",

@@ -49,6 +49,10 @@ pub(crate) struct Scope {
     access: Access,
     // Compare normalized components, but show the actual path in the UI.
     paths: Vec<(PathBuf, String)>,
+    // A CUE sheet may be in a disc subdirectory or beside the album.
+    // Compare its scope with other shared sheets and with whole directories,
+    // but not with unrelated individual audio reads.
+    companion_folders: Vec<(PathBuf, String)>,
 }
 
 pub(crate) fn normalized_path(path: &str) -> PathBuf {
@@ -72,29 +76,38 @@ impl Scope {
         let mut scope = Self {
             access,
             paths: Vec::new(),
+            companion_folders: Vec::new(),
         };
         match paths {
-            None => scope.add(&job.directory),
+            None => scope.add_directory(&job.directory),
             Some(selected) => {
                 for path in selected {
                     if job.kind == JobKind::ArchiveAlbums {
-                        scope.add(&album_root_for(path));
+                        scope.add_directory(&album_root_for(path));
                     } else {
                         scope.add_file(path);
+                        if matches!(job.kind, JobKind::ArchiveTracks | JobKind::GroupAlbums)
+                            || (job.kind == JobKind::Rename && job.options.update_cue)
+                        {
+                            let folder = album_root_for(path);
+                            scope
+                                .companion_folders
+                                .push((normalized_path(&folder), folder));
+                        }
                     }
                 }
             }
         }
         if let Some(options) = &job.archive {
-            scope.add(&options.destination);
+            scope.add_directory(&options.destination);
         }
         if let Some(options) = &job.archive_albums {
-            scope.add(&options.destination);
+            scope.add_directory(&options.destination);
         }
         if let Some(options) = &job.group_albums {
-            scope.add(&options.destination);
+            scope.add_directory(&options.destination);
             if let Some(extra) = &options.additional_directory {
-                scope.add(extra);
+                scope.add_directory(extra);
             }
         }
         scope.compact();
@@ -105,6 +118,7 @@ impl Scope {
         let mut scope = Self {
             access: Access::Move,
             paths: Vec::new(),
+            companion_folders: Vec::new(),
         };
         for path in paths {
             scope.add_file(path);
@@ -136,10 +150,17 @@ impl Scope {
             .push((normalized_path(&sidecar.to_string_lossy()), path.to_owned()));
     }
 
+    fn add_directory(&mut self, path: &str) {
+        let entry = (normalized_path(path), path.to_owned());
+        self.paths.push(entry.clone());
+        self.companion_folders.push(entry);
+    }
+
     fn compact(&mut self) {
-        self.paths.sort_unstable();
-        self.paths
-            .dedup_by(|next, prev| next.0.starts_with(&prev.0));
+        for paths in [&mut self.paths, &mut self.companion_folders] {
+            paths.sort_unstable();
+            paths.dedup_by(|next, prev| next.0.starts_with(&prev.0));
+        }
     }
 
     /// Components in a subtree are contiguous in Path's ordering. Advance
@@ -151,20 +172,28 @@ impl Scope {
         {
             return None;
         }
-        let mut left = self.paths.iter().peekable();
-        let mut right = earlier.paths.iter().peekable();
-        while let (Some((a, path)), Some((b, previous))) = (left.peek(), right.peek()) {
-            if a.starts_with(b) || b.starts_with(a) {
-                return Some((path.clone(), previous.clone()));
-            }
-            if a < b {
-                left.next();
-            } else {
-                right.next();
-            }
-        }
-        None
+        overlap(&self.paths, &earlier.paths)
+            .or_else(|| overlap(&self.companion_folders, &earlier.companion_folders))
     }
+}
+
+fn overlap(
+    current: &[(PathBuf, String)],
+    previous: &[(PathBuf, String)],
+) -> Option<(String, String)> {
+    let mut left = current.iter().peekable();
+    let mut right = previous.iter().peekable();
+    while let (Some((a, path)), Some((b, previous))) = (left.peek(), right.peek()) {
+        if a.starts_with(b) || b.starts_with(a) {
+            return Some((path.clone(), previous.clone()));
+        }
+        if a < b {
+            left.next();
+        } else {
+            right.next();
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -172,6 +201,31 @@ mod tests {
     use super::*;
     use crate::application::queued;
     use anyhow::Result;
+
+    #[test]
+    fn selected_rename_waits_for_an_archive_target_that_can_contain_its_cue() -> Result<()> {
+        let mut archive = queued(JobKind::ArchiveTracks, "Previous".into())?;
+        archive.archive = Some(serde_json::from_str(r#"{"destination":"Record/CD2"}"#)?);
+        let earlier = Scope::for_job(&archive, false, None);
+        let mut rename = queued(JobKind::Rename, "Record".into())?;
+        let selection = ["Record/a.wav".to_owned()];
+        let later = Scope::for_job(&rename, false, Some(&selection));
+        assert_eq!(
+            later.conflict(&earlier),
+            Some(("Record".into(), "Record/CD2".into()))
+        );
+        assert_eq!(
+            earlier.conflict(&later),
+            Some(("Record/CD2".into(), "Record".into()))
+        );
+        rename.options.update_cue = false;
+        assert!(
+            Scope::for_job(&rename, false, Some(&selection))
+                .conflict(&earlier)
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn two_large_selections_find_a_shared_lyric_without_expanding_to_the_library() -> Result<()> {

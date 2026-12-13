@@ -79,7 +79,7 @@ describe('archive albums', () => {
     await runFromMenu(user, 'Archive albums');
     expect(screen.getByLabelText('Album artist / Album')).toBeChecked();
     expect(screen.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
-    expect(screen.getByText('Example: the album folder is moved to /Example Artist/Example Album. Its files, disc folders, lyrics, covers and booklets keep their names.')).toBeInTheDocument();
+    expect(screen.getByText('Example destination folder · /Example Artist/Example Album')).toBeInTheDocument();
 
     await chooseDestination(user, null, 'Shelf');
     await user.click(screen.getByRole('radio', { name: 'Album (Release date)' }));

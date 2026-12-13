@@ -14,8 +14,8 @@ use crate::{
         media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack,
-            ArchiveReleaseTrackError, MAX_PATH_BYTES, album_root_for, archive_album,
-            archive_albums_target, archive_release_track,
+            ArchiveReleaseTrackError, album_root_for, archive_album, archive_albums_target,
+            archive_release_track,
         },
     },
     infrastructure::{
@@ -39,39 +39,10 @@ pub(super) enum Preparation {
 /// A merge operates on the verified members and their paths relative to the
 /// album, never on the directory as a single rename. Keep disc subdirectories.
 pub(super) struct MergePlan {
-    folder: FolderPlan,
-    inventory: fs::Inventory,
-    members: Vec<Member>,
-    sources: Vec<SourceLookup>,
-}
-
-impl MergePlan {
-    pub(super) fn pending_items(self, root: &Path) -> Result<Vec<JobItem>> {
-        let notice = self.folder.merge_notice(self.inventory.retained());
-        let target = root.join(&self.folder.target);
-        let mut items = Vec::with_capacity(self.members.len());
-        for member in self.members {
-            let relative = Path::new(&member.path).strip_prefix(self.inventory.album_root())?;
-            let output = target.join(relative);
-            let mut item = skipped(&member.path, "album_merge_required");
-            item.media = Some(member.media);
-            attach_sources(&mut item, &self.sources);
-            item.details.get_or_insert_with(Box::default).album_plan = Some(notice.clone());
-            if output.as_os_str().len() > MAX_PATH_BYTES {
-                item.reason = Some("invalid_filename".into());
-                item = item.with_file_error(
-                    FileErrorStage::Plan,
-                    error_message(&anyhow::anyhow!(
-                        "Destination for {:?} under {:?} exceeds the filesystem path limit",
-                        member.path,
-                        self.folder.target
-                    )),
-                );
-            }
-            items.push(item);
-        }
-        Ok(items)
-    }
+    pub folder: FolderPlan,
+    pub inventory: fs::Inventory,
+    pub members: Vec<Member>,
+    pub sources: Vec<SourceLookup>,
 }
 
 pub(super) type TrackRead = (String, Media, discovery::FileObservation);

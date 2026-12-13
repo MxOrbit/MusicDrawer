@@ -40,6 +40,9 @@ use sqlx::{Connection, SqliteConnection};
 use tokio::{runtime::Builder, time::Instant};
 use tower::ServiceExt;
 
+#[path = "archive_merge/recovery.rs"]
+mod archive_merge;
+
 const RELEASE_ID: &str = "87654321-1234-4abc-8abc-123456789012";
 const RELEASE_KEY: &str = "mb:87654321-1234-4abc-8abc-123456789012";
 const MULTIDISC: &str = "Inbox/Imports/Unsorted Release";
@@ -827,7 +830,8 @@ fn restart_reports_changed_attachment_at_the_verified_archive_target() -> Result
 }
 
 #[tokio::test]
-async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
+async fn occupied_archive_destination_merges_discs_without_replacing_the_target_directory()
+-> Result<()> {
     let library = Library::new()?;
     library.seed_multidisc()?;
     let source = library.root.join(MULTIDISC);
@@ -840,7 +844,7 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
     let occupied = target.join("CD1/one.wav");
     write_track(&occupied, "Already present", 1)?;
     let occupied_bytes = fs::read(&occupied)?;
-    let directories = (fs::metadata(&source)?.ino(), fs::metadata(&target)?.ino());
+    let target_inode = fs::metadata(&target)?.ino();
     let app = library.start(&Store::connect(&library.url).await?)?;
     let queued = submit(&app, json!({
         "kind":"archive_albums", "directory":"Inbox/Imports", "archive_albums":archive_options(),
@@ -848,15 +852,22 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
     let (job, rows) = completed(&app, &queued.id).await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (0, 2, 0),
+        (2, 0, 0),
         "{rows:?}"
     );
     assert_eq!(rows.len(), 2);
-    for row in rows {
-        assert_eq!(row.status, ItemStatus::Skipped);
-        assert_eq!(row.reason.as_deref(), Some("album_merge_required"));
-        assert_eq!(row.actual_path, row.path);
-        let (_, details) = job_item_details_json(&app, &job.id, &row.path).await?;
+    for (path, actual, bytes) in [
+        (DISC_ONE, "CD1/one (2).wav", &before[0]),
+        (DISC_TWO, "Disc 2/two.wav", &before[1]),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.path == path)
+            .context("disc result")?;
+        assert_eq!(row.status, ItemStatus::Updated);
+        assert_eq!(row.actual_path, format!("{ARCHIVED}/{actual}"));
+        assert!(archive_merge::has_reason(row, "album_merged"), "{row:?}");
+        let (_, details) = job_item_details_json(&app, &job.id, path).await?;
         assert_eq!(details["file_errors"], json!([]), "{details}");
         let plan = &details["album_plan"];
         assert_eq!(plan["source"], MULTIDISC, "{details}");
@@ -864,15 +875,11 @@ async fn occupied_archive_destination_keeps_both_directories() -> Result<()> {
         assert_eq!(plan["target"], ARCHIVED, "{details}");
         assert_eq!(plan["action"], "merge", "{details}");
         assert_eq!(plan["cause"], "same_release", "{details}");
+        assert_eq!(&fs::read(target.join(actual))?, bytes);
     }
-    assert_eq!(
-        (fs::metadata(&source)?.ino(), fs::metadata(&target)?.ino()),
-        directories
-    );
-    assert_eq!(fs::read(library.root.join(DISC_ONE))?, before[0]);
-    assert_eq!(fs::read(library.root.join(DISC_TWO))?, before[1]);
+    assert!(!source.exists());
+    assert_eq!(fs::metadata(&target)?.ino(), target_inode);
     assert_eq!(fs::read(occupied)?, occupied_bytes);
-    assert!(!target.join("Disc 2").exists());
     Ok(())
 }
 

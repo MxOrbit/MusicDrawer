@@ -689,6 +689,8 @@ export interface components {
             target: string;
         };
         ArchiveAlbumsOptions: {
+            /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
+            attachment_policy?: components["schemas"]["AttachmentPolicy"];
             /** @description Catalogs in priority order for album release date lookups. */
             catalogs?: components["schemas"]["Catalog"][];
             /** @description An existing directory relative to the music root. Empty selects the root. */
@@ -700,6 +702,8 @@ export interface components {
             directory_template: string;
             /** @description Look up a missing album release date for folder naming only. Defaults to true. */
             lookup_release_date?: boolean;
+            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
+            update_cue?: boolean;
         };
         ArchiveOptions: {
             /** @description An existing directory relative to the music root. Empty selects the root. */
@@ -709,11 +713,23 @@ export interface components {
             /** @description A single filename stem template. Omit to retain the original filename. */
             filename_template?: string | null;
             include_album_tracks?: boolean;
+            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
+            update_cue?: boolean;
         };
         ArchivePreferences: {
             album_directory_template: string | null;
             track_directory_template: string | null;
             track_filename_template: string | null;
+        };
+        /** @enum {string} */
+        AttachmentAction: "moved" | "renamed" | "kept_target" | "replaced_target" | "deduplicated" | "updated" | "retained" | "failed";
+        /** @enum {string} */
+        AttachmentPolicy: "best" | "keep_all";
+        AttachmentResult: {
+            action: components["schemas"]["AttachmentAction"];
+            message?: string | null;
+            source: string;
+            target: string;
         };
         BrowseQuery: {
             album?: string | null;
@@ -898,10 +914,14 @@ export interface components {
         GroupAlbumsOptions: {
             /** @description An existing root-relative folder for extra links in Link mode. Empty selects the root. */
             additional_directory?: string | null;
+            /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
+            attachment_policy?: components["schemas"]["AttachmentPolicy"];
             /** @description An existing directory relative to the music root. Empty selects the root. */
             destination: string;
             /** @default first */
             release_mode: components["schemas"]["ReleaseMode"];
+            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
+            update_cue?: boolean;
         };
         /** @enum {string} */
         InventoryChange: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable";
@@ -958,10 +978,14 @@ export interface components {
         };
         JobFileDetails: {
             album_plan?: null | components["schemas"]["AlbumPlan"];
+            attachments?: components["schemas"]["AttachmentResult"][];
+            collision_kept?: boolean;
             /** @description Verified independent audio files placed in other release directories. */
             copies?: string[];
             file_errors: components["schemas"]["FileError"][];
+            merged?: boolean;
             other_album_plans?: components["schemas"]["AlbumPlan"][];
+            partial_album?: boolean;
             sources: components["schemas"]["SourceLookup"][];
         };
         /** @enum {string} */
@@ -1195,6 +1219,8 @@ export interface components {
         RenameOptions: {
             album_template: string;
             loose_template: string;
+            /** @description Keep CUE file references in sync with final names. Defaults to true. */
+            update_cue?: boolean;
         };
         ResultTotals: {
             /** Format: int64 */

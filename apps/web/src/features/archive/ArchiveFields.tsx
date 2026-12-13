@@ -3,6 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { UpdateCueField } from '../organization/CompanionFields';
 import { useFolderLabel } from '../shell/labels';
 import { insertField } from '../organization/templates';
 import classes from './ArchiveFields.module.css';
@@ -173,6 +174,8 @@ export function ArchiveFields({ value, onChange, showErrors, remember }: Archive
         checked={value.includeAlbumTracks}
         onChange={(event) => onChange({ ...value, includeAlbumTracks: event.currentTarget.checked })}
       />
+
+      <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
 
       <p className={classes.example}>
         {errors.folders !== null || errors.filename !== null

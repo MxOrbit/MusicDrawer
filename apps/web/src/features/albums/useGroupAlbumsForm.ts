@@ -9,8 +9,7 @@ import {
 } from './options';
 
 /**
- * Remembers the destination and release mode across jobs. The extra link folder is kept
- * only while the form is open, so a later job starts with it off again.
+ * Remembers the destination and release mode. The extra link folder, CUE and attachment options belong to one job.
  */
 export function useGroupAlbumsForm() {
   const [stored, setStored] = useLocalStorage({
@@ -20,18 +19,20 @@ export function useGroupAlbumsForm() {
     deserialize: parseStoredGroupAlbumsForm,
     getInitialValueInEffect: false,
   });
-  const [additionalDirectory, setAdditionalDirectory] = useState(DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory);
+  const [draft, setDraft] = useState<Pick<GroupAlbumsForm, 'additionalDirectory' | 'attachmentPolicy' | 'updateCue'>>({
+    additionalDirectory: DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory,
+  });
 
-  const form: GroupAlbumsForm = { ...stored, additionalDirectory };
+  const form: GroupAlbumsForm = { ...stored, ...draft };
 
   function setForm(next: GroupAlbumsForm) {
     setStored(next);
-    setAdditionalDirectory(next.additionalDirectory);
+    setDraft({ additionalDirectory: next.additionalDirectory, attachmentPolicy: next.attachmentPolicy, updateCue: next.updateCue });
   }
 
-  function forgetAdditionalDirectory() {
-    setAdditionalDirectory(DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory);
+  function resetDraft() {
+    setDraft({ additionalDirectory: DEFAULT_GROUP_ALBUMS_FORM.additionalDirectory });
   }
 
-  return [form, setForm, forgetAdditionalDirectory] as const;
+  return [form, setForm, resetDraft] as const;
 }

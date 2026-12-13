@@ -5,7 +5,9 @@ use std::{env, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
-        diagnostics::{FileError, FileErrorStage, JobFileDetails},
+        diagnostics::{
+            AttachmentAction, AttachmentResult, FileError, FileErrorStage, JobFileDetails,
+        },
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicateState,
@@ -19,7 +21,9 @@ use musicdrawer::{
             WatchBatch,
         },
         media::Media,
-        organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, ReleaseMode},
+        organization::{
+            ArchiveAlbumsOptions, ArchiveOptions, AttachmentPolicy, GroupAlbumsOptions, ReleaseMode,
+        },
         refinement::Catalog,
         sources::{
             DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, SourceRule,
@@ -185,6 +189,14 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         let mut tx = conn.begin().await?;
         assert!(
             sqlx::query("SELECT revision FROM album_directories")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT payload FROM album_work")
                 .execute(&mut *tx)
                 .await
                 .is_err()
@@ -1304,6 +1316,7 @@ async fn archive_contract(url: &str, store: &Store) -> Result<()> {
         directory_template: "{album_artist}/{album}".into(),
         filename_template: Some("{track} - {title}".into()),
         include_album_tracks: true,
+        update_cue: false,
     });
     archive.selection = Some(TagSelection::Paths {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
@@ -1333,6 +1346,8 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
         destination: "Albums/现场's Records".into(),
         release_mode: ReleaseMode::Link,
         additional_directory: Some("Compilations/精选".into()),
+        update_cue: false,
+        attachment_policy: AttachmentPolicy::KeepAll,
     });
     group.selection = Some(TagSelection::Paths {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
@@ -1364,6 +1379,8 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
         directory_template: "{date}/{album}".into(),
         lookup_release_date: false,
         catalogs: vec![Catalog::Netease, Catalog::Musicbrainz],
+        update_cue: false,
+        attachment_policy: AttachmentPolicy::KeepAll,
     });
     archive.selection = Some(TagSelection::Paths {
         paths: vec!["root.flac".into(), "Album/CD1/a.flac".into()],
@@ -3596,6 +3613,440 @@ async fn storage_contract() -> Result<()> {
     statistics::contract(url, &store).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
     job_failure_contract(url, &store).await?;
+    album_work_contract(url, &store, &mut fixture).await?;
+    album_result_contract(&store).await?;
+    Ok(())
+}
+
+async fn album_work_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    let root = "album-work-root";
+    let kind = "archive_merge";
+    let first_source = "Incoming/Album";
+    let first_target = "Archive/Album";
+    let id = "album-work-original-job";
+    store.create_scoped(&job(id, 1), root).await?;
+
+    // A competing folder must leave the original pre-move evidence available.
+    assert!(
+        store
+            .save_album_work(
+                root,
+                "group_inputs",
+                first_source,
+                "Archive",
+                None,
+                "original"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .save_album_work(
+                root,
+                "group_albums",
+                first_source,
+                first_target,
+                None,
+                "other"
+            )
+            .await?
+    );
+    assert!(
+        !store
+            .promote_group_inputs(
+                root,
+                first_source,
+                "Archive",
+                "original",
+                first_target,
+                "pending"
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .album_work(root, "group_inputs", first_source, "Archive")
+            .await?
+            .as_deref(),
+        Some("original")
+    );
+    assert!(
+        store
+            .finish_album_work(root, "group_albums", first_source, first_target, "other")
+            .await?
+    );
+    assert!(
+        !store
+            .promote_group_inputs(
+                root,
+                first_source,
+                "Archive",
+                "stale",
+                first_target,
+                "pending"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .promote_group_inputs(
+                root,
+                first_source,
+                "Archive",
+                "original",
+                first_target,
+                "pending"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .album_work(root, "group_inputs", first_source, "Archive")
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .finish_album_work(root, "group_albums", first_source, first_target, "pending")
+            .await?
+    );
+
+    let (first, second) = tokio::join!(
+        store.save_album_work(root, kind, first_source, first_target, None, "a"),
+        store.save_album_work(root, kind, first_source, first_target, None, "b"),
+    );
+    let (first, second) = (first?, second?);
+    assert_ne!(first, second);
+    let previous = if first { "a" } else { "b" };
+    let other = if first { "b" } else { "a" };
+    assert!(
+        !store
+            .save_album_work(root, kind, first_source, first_target, Some(other), "lost")
+            .await?
+    );
+    let (first, second) = tokio::join!(
+        store.save_album_work(root, kind, first_source, first_target, Some(previous), "c"),
+        store.save_album_work(root, kind, first_source, first_target, Some(previous), "d"),
+    );
+    let (first, second) = (first?, second?);
+    assert_ne!(first, second);
+    let checkpoint = if first { "c" } else { "d" };
+    assert!(
+        !store
+            .finish_album_work(root, kind, first_source, first_target, previous)
+            .await?
+    );
+    assert!(
+        store
+            .save_album_work(
+                root,
+                kind,
+                first_source,
+                "Archive/Album (2)",
+                None,
+                "second target"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .save_album_work(
+                root,
+                kind,
+                "More/Album",
+                first_target,
+                None,
+                "second source"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .save_album_work(
+                root,
+                "other kind",
+                first_source,
+                first_target,
+                None,
+                "isolated kind"
+            )
+            .await?
+    );
+    assert!(
+        store
+            .save_album_work(
+                "other root",
+                kind,
+                first_source,
+                first_target,
+                None,
+                "isolated root"
+            )
+            .await?
+    );
+    let long = "long-component/".repeat(211) + "Album";
+    assert!(
+        store
+            .save_album_work(root, "long paths", &long, &long, None, "long")
+            .await?
+    );
+    assert_eq!(
+        store
+            .album_work(root, "long paths", &long, &long)
+            .await?
+            .as_deref(),
+        Some("long")
+    );
+
+    let music = tempfile::tempdir()?;
+    std::fs::write(
+        music.path().join("input.wav"),
+        b"synthetic identity fixture",
+    )?;
+    let identity = observe_identity(&music.path().canonicalize()?, "input.wav")?.identity;
+    let original = "Before/old.wav";
+    let source = "Through/input.wav";
+    let target = "After/renamed.wav";
+    assert!(!store.has_job_sidecars(id, "").await?);
+    assert!(store.save_job_sidecars(id, "", "[]").await?);
+    assert!(store.save_job_sidecars(id, "Through", "[cue]").await?);
+    assert!(
+        !store
+            .save_job_sidecars(id, "Through", "replacement snapshot")
+            .await?
+    );
+    assert!(store.has_job_sidecars(id, "Through").await?);
+    assert!(!store.has_job_sidecars(id, "through").await?);
+    assert!(
+        store
+            .save_job_sidecar_checkpoint(id, "Through", None, "staged")
+            .await?
+    );
+    assert!(
+        !store
+            .save_job_sidecar_checkpoint(id, "Through", None, "lost")
+            .await?
+    );
+    assert!(
+        store
+            .save_job_sidecar_checkpoint(id, "Through", Some("staged"), "published")
+            .await?
+    );
+    assert!(
+        !store
+            .save_job_sidecar_checkpoint(id, "unseen", None, "lost")
+            .await?
+    );
+
+    let moved = JobItem {
+        actual_path: target.into(),
+        status: ItemStatus::Updated,
+        reason: None,
+        missing: Vec::new(),
+        ..item(original)
+    };
+    store.save_intent(id, original, "body").await?;
+    store
+        .complete_inventory_move(id, &moved, (source, &identity), None, None, true)
+        .await?;
+    let wrong_move = JobItem {
+        actual_path: "After/different.wav".into(),
+        ..moved.clone()
+    };
+    assert!(
+        store
+            .complete_inventory_move(id, &wrong_move, (source, &identity), None, None, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.items(id, 0, 1, None).await?,
+        std::slice::from_ref(&moved)
+    );
+    let (receipt_target, replacement) = store
+        .file_transition(root, source, &identity)
+        .await?
+        .unwrap();
+    assert_eq!(receipt_target, target);
+    assert!(replacement.is_none());
+    assert_eq!(
+        store.file_intent(id, original).await?.as_deref(),
+        Some("body")
+    );
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(
+        reopened.job_file_moves(id).await?,
+        [(
+            original.into(),
+            source.into(),
+            target.into(),
+            identity.clone()
+        )]
+    );
+    reopened
+        .complete_inventory_move(id, &moved, (source, &identity), None, None, false)
+        .await?;
+    assert_eq!(
+        reopened.job_sidecars(id, "Through").await?,
+        Some(("[cue]".into(), Some("published".into())))
+    );
+    assert_eq!(
+        reopened.next_job_sidecars(id, None).await?,
+        Some(("".into(), "[]".into(), None))
+    );
+    assert_eq!(
+        reopened.next_job_sidecars(id, Some("")).await?.unwrap().0,
+        "Through"
+    );
+    assert_eq!(reopened.next_job_sidecars(id, Some("Through")).await?, None);
+
+    fixture
+        .execute("DELETE FROM jobs WHERE id = 'album-work-original-job'")
+        .await?;
+    assert!(reopened.job_file_moves(id).await?.is_empty());
+    assert!(reopened.next_job_sidecars(id, None).await?.is_none());
+    let mut after = None;
+    for (source, target, payload) in [
+        (first_source, first_target, checkpoint),
+        (first_source, "Archive/Album (2)", "second target"),
+        ("More/Album", first_target, "second source"),
+    ] {
+        assert_eq!(
+            reopened.next_album_work(root, kind, after).await?,
+            Some((source.into(), target.into(), payload.into()))
+        );
+        assert!(
+            reopened
+                .finish_album_work(root, kind, source, target, payload)
+                .await?
+        );
+        after = Some((source, target));
+    }
+    assert_eq!(reopened.next_album_work(root, kind, after).await?, None);
+    assert!(
+        !reopened
+            .finish_album_work(root, kind, first_source, first_target, checkpoint)
+            .await?
+    );
+    assert_eq!(
+        reopened
+            .album_work(root, "other kind", first_source, first_target)
+            .await?
+            .as_deref(),
+        Some("isolated kind")
+    );
+    assert_eq!(
+        reopened
+            .album_work("other root", kind, first_source, first_target)
+            .await?
+            .as_deref(),
+        Some("isolated root")
+    );
+    Ok(())
+}
+
+async fn album_result_contract(store: &Store) -> Result<()> {
+    use ItemStatus::{Failed, Skipped, Updated};
+
+    let root = "album-result-root";
+    let id = "album-result-job";
+    let archive = Job {
+        kind: JobKind::ArchiveAlbums,
+        ..job(id, 1)
+    };
+    store.create_scoped(&archive, root).await?;
+    let mut expected_ids = Vec::new();
+    let attachment = AttachmentResult {
+        source: "Album/cover.jpg".into(),
+        target: "Archive/cover.jpg".into(),
+        action: AttachmentAction::Failed,
+        message: Some("album attachment permission denied".into()),
+    };
+    for (path, status, reason) in [
+        ("Album/a.wav", Updated, Some("album_collision_kept")),
+        ("Album/b.wav", Failed, Some("archive_failed")),
+        ("Album/c.wav", Skipped, Some("source_changed")),
+    ] {
+        let file_id = published_id(
+            store
+                .observe_file(
+                    root,
+                    &read_observation(path, None, path, "version", Media::default()),
+                )
+                .await?,
+        );
+        expected_ids.push(file_id.clone());
+        let result = JobItem {
+            status,
+            reason: reason.map(str::to_owned),
+            missing: Vec::new(),
+            details: Some(Box::new(JobFileDetails {
+                merged: status == Updated,
+                collision_kept: true,
+                ..Default::default()
+            })),
+            ..item(path)
+        };
+        store.put_file_item(id, Some(&file_id), &result).await?;
+        store
+            .add_job_attachments(id, path, std::slice::from_ref(&attachment), true)
+            .await?;
+        let revision = store.job_revision(id).await?;
+        store
+            .add_job_attachments(id, path, std::slice::from_ref(&attachment), false)
+            .await?;
+        assert_eq!(store.job_revision(id).await?, revision);
+        store.put_file_item(id, Some(&file_id), &result).await?;
+        assert_eq!(store.job_revision(id).await?, revision);
+    }
+    let counts = store.reason_counts(id).await?;
+    assert_eq!(counts["album_merged"], 1);
+    let merged = FileFilter {
+        reason: Some("album_merged".into()),
+        ..FileFilter::default()
+    };
+    let merged_rows = store.job_files(root, id, &merged, 0, 10).await?;
+    assert_eq!(merged_rows.len(), 1);
+    assert_eq!(merged_rows[0].result.status, Updated);
+    assert_eq!(
+        store.matching_file_ids(root, Some(id), &merged).await?,
+        expected_ids[..1]
+    );
+    for reason in ["album_collision_kept", "album_partial"] {
+        assert_eq!(counts[reason], 3);
+        assert_eq!(store.items(id, 0, 10, Some(reason)).await?.len(), 3);
+        let mut filter = FileFilter {
+            reason: Some(reason.into()),
+            ..FileFilter::default()
+        };
+        assert_eq!(
+            store.matching_file_ids(root, Some(id), &filter).await?,
+            expected_ids
+        );
+        for status in [Updated, Failed, Skipped] {
+            filter.status = Some(status);
+            let files = store.job_files(root, id, &filter, 0, 1).await?;
+            assert_eq!(files.len(), 1);
+            let file = &files[0];
+            assert_eq!(file.result.status, status);
+            assert!(
+                file.result.reason.as_deref() == Some(reason)
+                    || file
+                        .result
+                        .other_reasons
+                        .iter()
+                        .any(|entry| entry == reason)
+            );
+            let details = store.job_file_details(root, id, &file.id).await?.unwrap();
+            assert!(details.partial_album);
+            assert_eq!(
+                details.attachments.as_slice(),
+                std::slice::from_ref(&attachment)
+            );
+        }
+    }
+    store.set_status(id, JobStatus::Completed, None).await?;
     Ok(())
 }
 
@@ -3652,6 +4103,16 @@ async fn sqlite_album_directory_upgrade_and_confirmation() -> Result<()> {
 }
 
 #[tokio::test]
+async fn sqlite_album_work_upgrade_and_recovery() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("work.db").display());
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    album_work_contract(&url, &store, &mut fixture).await?;
+    album_result_contract(&store).await
+}
+
+#[tokio::test]
 async fn sqlite_default_creation_and_memory() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let url = format!("sqlite://{}", tmp.path().join("new.db").display());
@@ -3659,6 +4120,18 @@ async fn sqlite_default_creation_and_memory() -> Result<()> {
         let store = Store::connect(url).await?;
         store.create(&job("job", 1)).await?;
         assert_eq!(store.get("job").await?.unwrap().id, "job");
+        assert!(
+            store
+                .save_album_work("root", "merge", "source", "target", None, "checkpoint")
+                .await?
+        );
+        assert_eq!(
+            store
+                .album_work("root", "merge", "source", "target")
+                .await?
+                .as_deref(),
+            Some("checkpoint")
+        );
     }
     Ok(())
 }

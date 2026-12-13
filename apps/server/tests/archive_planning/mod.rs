@@ -52,7 +52,7 @@ fn group_into(source: &str, destination: &str) -> Value {
 }
 
 #[tokio::test]
-async fn same_release_with_revised_labels_plans_merge_and_preserves_attachments() -> Result<()> {
+async fn same_release_with_revised_labels_merges_and_preserves_existing_entries() -> Result<()> {
     let fixture = Fixture::new().await?;
     let source = "Inbox/New/song.wav";
     let existing = "Library/Record/old.wav";
@@ -70,14 +70,11 @@ async fn same_release_with_revised_labels_plans_merge_and_preserves_attachments(
         .await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (0, 1, 0),
+        (1, 0, 0),
         "{rows:?}"
     );
-    assert_eq!(
-        row(&rows, source).reason.as_deref(),
-        Some("album_merge_required")
-    );
-    assert_eq!(row(&rows, source).actual_path, source);
+    assert_reason(row(&rows, source), "album_merged");
+    assert_eq!(row(&rows, source).actual_path, "Library/Record/song.wav");
     assert_plan(
         &fixture.details_json(&job, source).await?,
         "Inbox/New",
@@ -88,17 +85,18 @@ async fn same_release_with_revised_labels_plans_merge_and_preserves_attachments(
     );
     assert_eq!(
         [
-            identity(&fixture.root.join(source))?,
+            identity(&fixture.root.join("Library/Record/song.wav"))?,
             identity(&fixture.root.join(existing))?
         ],
         before
     );
     assert_eq!(fs::read(&unknown)?, b"leave unknown content in place");
+    assert!(!fixture.root.join("Inbox/New").exists());
     Ok(())
 }
 
 #[tokio::test]
-async fn target_with_only_unknown_content_plans_merge() -> Result<()> {
+async fn target_with_only_unknown_content_receives_audio_without_following_links() -> Result<()> {
     let fixture = Fixture::new().await?;
     let source = "Inbox/New/song.wav";
     track(&fixture.root.join(source), "Record", 1, RELEASE)?;
@@ -119,13 +117,10 @@ async fn target_with_only_unknown_content_plans_merge() -> Result<()> {
         .await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (0, 1, 0),
+        (1, 0, 0),
         "{rows:?}"
     );
-    assert_eq!(
-        row(&rows, source).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    assert_reason(row(&rows, source), "album_merged");
     assert_plan(
         &fixture.details_json(&job, source).await?,
         "Inbox/New",
@@ -135,7 +130,8 @@ async fn target_with_only_unknown_content_plans_merge() -> Result<()> {
         "retained_entries",
     );
     assert_eq!(identity(&target)?, target_id);
-    assert_eq!(fs::read(fixture.root.join(source))?, source_bytes);
+    assert_eq!(fs::read(target.join("song.wav"))?, source_bytes);
+    assert!(!fixture.root.join(source).exists());
     assert_eq!(fs::read(target.join("extra/unknown.bin"))?, b"foreign");
     assert_eq!(fs::read(target.join("cover.jpg"))?, b"an attachment");
     assert_eq!(
@@ -143,7 +139,6 @@ async fn target_with_only_unknown_content_plans_merge() -> Result<()> {
         Path::new(foreign_link)
     );
     assert_eq!(fs::read(outside)?, outside_bytes);
-    assert!(!target.join("song.wav").exists());
     Ok(())
 }
 
@@ -174,13 +169,10 @@ async fn normalized_labels_and_partial_date_can_match_one_embedded_id() -> Resul
         .await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (0, 1, 0),
+        (1, 0, 0),
         "{rows:?}"
     );
-    assert_eq!(
-        row(&rows, source).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    assert_reason(row(&rows, source), "album_merged");
     assert_plan(
         &fixture.details_json(&job, source).await?,
         "Inbox/Release",
@@ -429,10 +421,8 @@ async fn template_chooses_actual_conflict_while_grouping_reuses_valid_registrati
         ))
         .await?;
     let dest = "Grouped/Record - Album Artist";
-    assert_eq!(
-        row(&rows, source).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    assert_reason(row(&rows, source), "album_merged");
+    assert_eq!(row(&rows, source).actual_path, format!("{dest}/song.wav"));
     assert_plan(
         &fixture.details_json(&planned, source).await?,
         "Inbox/Incoming",
@@ -443,6 +433,7 @@ async fn template_chooses_actual_conflict_while_grouping_reuses_valid_registrati
     );
     assert_eq!(identity(&registered)?, registered_before);
 
+    track(&fixture.root.join(source), "Record", 3, RELEASE)?;
     let (moved, rows) = fixture.submit(archive_into("Inbox", "", "{album}")).await?;
     assert_eq!(
         (moved.updated, moved.skipped, moved.failed),
@@ -451,7 +442,7 @@ async fn template_chooses_actual_conflict_while_grouping_reuses_valid_registrati
     );
     assert_eq!(row(&rows, source).actual_path, "Record/song.wav");
     assert_eq!(identity(&registered)?, registered_before);
-    assert_eq!(fs::read_dir(registered.parent().unwrap())?.count(), 2);
+    assert_eq!(fs::read_dir(registered.parent().unwrap())?.count(), 3);
     Ok(())
 }
 
@@ -626,7 +617,7 @@ async fn archive_chain_releases_its_targets_before_moving_upstream() -> Result<(
 }
 
 #[tokio::test]
-async fn completed_in_place_dependency_releases_waiter_to_plan_merge() -> Result<()> {
+async fn completed_in_place_dependency_releases_waiter_to_merge() -> Result<()> {
     let fixture = Fixture::new().await?;
     let upstream = "Inbox/A/a.wav";
     let stationary = "Inbox/B/b.wav";
@@ -637,15 +628,13 @@ async fn completed_in_place_dependency_releases_waiter_to_plan_merge() -> Result
         .submit(archive_into("Inbox", "Inbox", "{album}"))
         .await?;
     assert_eq!(
-        (job.unchanged, job.skipped, job.failed),
-        (1, 1, 0),
+        (job.updated, job.unchanged, job.skipped, job.failed),
+        (1, 1, 0, 0),
         "{rows:?}"
     );
     assert_eq!(row(&rows, stationary).status, ItemStatus::Unchanged);
-    assert_eq!(
-        row(&rows, upstream).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    assert_reason(row(&rows, upstream), "album_merged");
+    assert_eq!(row(&rows, upstream).actual_path, "Inbox/B/a.wav");
     assert_plan(
         &fixture.details_json(&job, upstream).await?,
         "Inbox/A",
@@ -682,7 +671,7 @@ async fn two_cycle_skips_only_its_members_and_releases_downstream_waiter() -> Re
         .await?;
     assert_eq!(
         (job.updated, job.skipped, job.failed),
-        (1, 3, 0),
+        (2, 2, 0),
         "{rows:?}"
     );
     for (source, album, target) in [(a, "Inbox/A", "Inbox/B"), (b, "Inbox/B", "Inbox/A")] {
@@ -706,10 +695,8 @@ async fn two_cycle_skips_only_its_members_and_releases_downstream_waiter() -> Re
         ],
         cycle_before
     );
-    assert_eq!(
-        row(&rows, downstream).reason.as_deref(),
-        Some("album_merge_required")
-    );
+    assert_reason(row(&rows, downstream), "album_merged");
+    assert_eq!(row(&rows, downstream).actual_path, "Inbox/A/d.wav");
     assert_plan(
         &fixture.details_json(&job, downstream).await?,
         "Inbox/Downstream",
@@ -792,7 +779,7 @@ async fn unreadable_target_reports_real_error_without_treating_it_as_empty() -> 
         item.status,
         ItemStatus::Skipped | ItemStatus::Failed
     ));
-    assert_ne!(item.reason.as_deref(), Some("album_merge_required"));
+    assert_ne!(item.reason.as_deref(), Some("album_merged"));
     let details = fixture.details(&job, source).await?;
     let [error] = details.file_errors.as_slice() else {
         anyhow::bail!("missing target diagnostic: {details:?}");

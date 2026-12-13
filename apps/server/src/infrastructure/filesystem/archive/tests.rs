@@ -14,6 +14,7 @@ fn options() -> ArchiveOptions {
         directory_template: "artist/loose".into(),
         filename_template: None,
         include_album_tracks: false,
+        update_cue: true,
     }
 }
 

@@ -125,6 +125,8 @@ mod tests {
             destination: "Library".into(),
             release_mode: ReleaseMode::Link,
             additional_directory: Some(String::new()),
+            update_cue: true,
+            attachment_policy: Default::default(),
         }
     }
 

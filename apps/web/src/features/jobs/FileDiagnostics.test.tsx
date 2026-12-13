@@ -48,9 +48,13 @@ afterEach(async () => {
 describe('why a job result came out as it did', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it.each(['disambiguate', 'merge'] as const)('shows the proposed and %s destination with the recorded cause', async (action) => {
+  it.each([
+    ['disambiguate', 'updated', 'album_disambiguated', 'different_release', 'The original destination name is already used by a different release.'],
+    ['merge', 'updated', 'album_merged', 'same_release', 'The destination contains tracks from the same release.'],
+    ['merge', 'skipped', 'album_merge_required', 'same_release', 'The destination contains tracks from the same release.'],
+  ] as const)('shows the %s destination with the recorded cause (%s)', async (action, status, reason, cause, explanation) => {
     const user = userEvent.setup();
-    const moved = action === 'disambiguate';
+    const moved = status === 'updated';
     const source = 'Inbox/Original name';
     const proposed = 'Albums/Greatest Hits';
     const target = 'Albums/Greatest Hits - Band';
@@ -59,24 +63,92 @@ describe('why a job result came out as it did', () => {
       jobs: [makeJob({ kind: 'archive_albums' })],
       files: [current],
       items: { 'job-1': [makeJobFile(1, { current }, {
-        status: moved ? 'updated' : 'skipped',
-        reason: moved ? 'album_disambiguated' : 'album_merge_required',
+        status,
+        reason,
         path: `${source}/a.flac`, actual_path: current.path, missing: [],
       })] },
       fileDetails: { 'job-1/row-1': { file_errors: [], sources: [], album_plan: {
-        source, proposed, target, action, cause: 'different_release', ...(moved ? {} : { retained: ['notes.txt'] }),
+        source, proposed, target, action, cause, ...(moved ? {} : { retained: ['notes.txt'] }),
       } } },
     });
 
     const panel = await openRow(user, 'View a.flac');
     const plan = within(await panel.findByRole('region', { name: 'Why this result' }));
     expect(plan.getByRole('heading', { name: 'Album folder decision' })).toBeInTheDocument();
-    expect(plan.getByText('The original destination name is already used by a different release.')).toBeInTheDocument();
+    expect(plan.getByText(explanation)).toBeInTheDocument();
     expect(plan.getByText('Source album folder').nextElementSibling).toHaveTextContent(`/${source}`);
     expect(plan.getByText('Proposed album folder').nextElementSibling).toHaveTextContent(`/${proposed}`);
     expect(plan.getByText(moved ? 'Actual album folder' : 'Planned album folder').nextElementSibling).toHaveTextContent(`/${target}`);
     expect(plan.queryByText(moved ? 'Planned album folder' : 'Actual album folder')).not.toBeInTheDocument();
     if (!moved) expect(plan.getByRole('listitem')).toHaveTextContent('notes.txt');
+  });
+
+  it('shows overlapping merge, partial archive and collision outcomes and opens duplicate settings for the album', async () => {
+    const user = userEvent.setup();
+    const source = 'Inbox/Record';
+    const target = 'Library/Record';
+    const current = makeFile(1, { path: `${target}/CD1/Track (2).flac` });
+    const { created } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums' })],
+      items: { 'job-1': [
+        makeJobFile(1, { current }, {
+          path: `${source}/CD1/Track.flac`, actual_path: current.path,
+          status: 'updated', reason: 'album_merged', other_reasons: ['album_collision_kept', 'album_partial'],
+        }),
+        makeJobFile(2, {}, { status: 'updated', reason: 'album_merged' }),
+      ] },
+      fileDetails: { 'job-1/row-1': {
+        file_errors: [], sources: [], collision_kept: true, partial_album: true,
+        album_plan: { source, proposed: target, target, action: 'merge', cause: 'same_release' },
+        attachments: [
+          { source: `${source}/CD1/Track.lrc`, target: `${target}/CD1/Track (2).lrc`, action: 'renamed' },
+          { source: `${source}/cover.jpg`, target: `${target}/cover.jpg`, action: 'failed', message: 'Permission denied (os error 13)' },
+        ],
+      } },
+    });
+    const reason = await screen.findByRole('combobox', { name: 'Filter by reason' });
+    expect(await within(reason).findByRole('option', { name: 'Merged into an existing album (2)' })).toBeInTheDocument();
+    expect(within(reason).getByRole('option', { name: 'Same-name tracks kept (1)' })).toBeInTheDocument();
+    expect(within(reason).getByRole('option', { name: 'Album partially archived (1)' })).toBeInTheDocument();
+    await user.selectOptions(reason, 'album_collision_kept');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+
+    const panel = await openRow(user, 'View Track (2).flac');
+    const attachments = within(await panel.findByRole('region', { name: 'Attachments' }));
+    expect(attachments.getByText('Kept under a new name')).toBeInTheDocument();
+    expect(attachments.getByText(`${target}/CD1/Track (2).lrc`)).toBeInTheDocument();
+    expect(attachments.getByText(`${source}/cover.jpg`)).toBeInTheDocument();
+    expect(attachments.getByText('Permission denied (os error 13)')).toBeInTheDocument();
+    expect(panel.getByText(/run Archive albums from the source folder/)).toBeInTheDocument();
+
+    await user.click(panel.getByRole('button', { name: 'Find duplicates in this target folder…' }));
+    expect(panel.getByRole('textbox', { name: 'Folder' })).toHaveValue(`/${target}`);
+    expect(created).toEqual([]);
+    await user.click(panel.getByRole('button', { name: 'Start duplicate scan' }));
+    await waitFor(() => expect(created).toMatchObject([{ kind: 'find_duplicates', directory: target, duplicates: { include_weak: false } }]));
+  });
+
+  it.each([
+    ['updated', 'album_attachments_recovered', 'Remaining album attachments recovered', 'moved'],
+    ['failed', 'album_attachment_failed', 'Album attachment could not be processed', 'failed'],
+  ] as const)('displays a standalone attachment recovery record (%s)', async (status, reason, label, action) => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums' })],
+      items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, {
+        path: 'Inbox/Record', actual_path: status === 'updated' ? 'Library/Record' : '', reason, status,
+      })] },
+      fileDetails: { 'job-1/row-1': {
+        file_errors: [], sources: [],
+        attachments: [{ source: 'Inbox/Record/booklet.pdf', target: 'Library/Record/booklet.pdf', action }],
+      } },
+    });
+    const panel = await openRow(user, 'Show what the job recorded for Record');
+    expect(panel.getByText(label)).toBeInTheDocument();
+    expect(panel.queryByText(/The job could not identify this file/)).not.toBeInTheDocument();
+    const attachments = within(await panel.findByRole('region', { name: 'Attachments' }));
+    expect(attachments.getByText('Inbox/Record/booklet.pdf')).toBeInTheDocument();
+    expect(attachments.getByText('Library/Record/booklet.pdf')).toBeInTheDocument();
   });
 
   it.each(['details.copies', 'result.copies', 'result.links'] as const)('restores distinct confirmed album plans using %s', async (evidence) => {
