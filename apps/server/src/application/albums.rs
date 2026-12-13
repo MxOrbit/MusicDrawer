@@ -45,6 +45,16 @@ pub(super) struct GroupPlan {
 }
 
 impl GroupPlan {
+    pub(super) fn unpublished_source(&self, root: &Path) -> Option<String> {
+        match &self.physical {
+            GroupFile::Move(intent) => intent
+                .activity(root)
+                .ok()
+                .map(|_| intent.source_path().to_owned()),
+            GroupFile::InPlace(_) => None,
+        }
+    }
+
     pub(super) fn affected_paths(&self) -> Vec<String> {
         let mut paths = match &self.physical {
             GroupFile::Move(intent) => intent.affected_paths(),
@@ -385,10 +395,10 @@ impl Application {
         &self,
         job: &Job,
         item: JobItem,
+        source_path: String,
         identity: FileIdentity,
         version: Option<String>,
     ) -> Result<()> {
-        let source_path = item.path.clone();
         self.follow_move(
             job,
             MovedFile {

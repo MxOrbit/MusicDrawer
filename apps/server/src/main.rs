@@ -10,7 +10,7 @@ use musicdrawer::{
         storage::Store,
     },
 };
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, time::Duration};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -33,6 +33,14 @@ async fn main() -> Result<()> {
     anyhow::ensure!(root.is_dir(), "MUSIC_ROOT must be a directory");
     let retention_days =
         history_retention_days(&service_origin("JOB_HISTORY_RETENTION_DAYS", "30")?)?;
+    let busy_minutes = service_origin("FILE_BUSY_TIMEOUT_MINUTES", "30")?
+        .parse::<u64>()
+        .context("FILE_BUSY_TIMEOUT_MINUTES must be a non-negative integer")?;
+    let busy_timeout = Duration::from_secs(
+        busy_minutes
+            .checked_mul(60)
+            .context("FILE_BUSY_TIMEOUT_MINUTES is too large")?,
+    );
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = TcpListener::bind(&address).await?;
     let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://musicdrawer.db".into());
@@ -67,7 +75,7 @@ async fn main() -> Result<()> {
             "AcoustID disabled because both ACOUSTID_API_KEY and ACOUSTID_USER_KEY are required"
         ),
     }
-    let app = Application::start(root, store, providers);
+    let app = Application::start_with_file_busy_timeout(root, store, providers, busy_timeout);
     app.spawn_history_cleanup(retention_days);
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)

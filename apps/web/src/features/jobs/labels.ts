@@ -152,5 +152,5 @@ const REASONS_BY_KIND: Record<JobKind, string[]> = {
 };
 
 export function filterReasonsFor(kind: JobKind): string[] {
-  return REASONS_BY_KIND[kind];
+  return [...REASONS_BY_KIND[kind], 'file_busy_timeout'];
 }

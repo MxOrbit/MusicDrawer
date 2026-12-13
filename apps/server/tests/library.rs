@@ -42,12 +42,21 @@ struct Library {
 
 impl Library {
     async fn new() -> Result<Self> {
+        Self::with_file_busy_timeout(Duration::from_secs(30 * 60)).await
+    }
+
+    async fn with_file_busy_timeout(timeout: Duration) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?.join("music");
         fs::create_dir(&root)?;
         let store = Store::connect("sqlite::memory:").await?;
         let app = router(
-            Application::start(root.clone(), store.clone(), Providers::new()?),
+            Application::start_with_file_busy_timeout(
+                root.clone(),
+                store.clone(),
+                Providers::new()?,
+                timeout,
+            ),
             root.join("web"),
         );
         Ok(Self {
@@ -111,32 +120,66 @@ impl Library {
         Ok(serde_json::from_value(result)?)
     }
 
-    async fn scan(&self, directory: &str) -> Result<String> {
+    async fn start_read_job(&self, kind: &str, directory: &str) -> Result<String> {
         let (status, job) = self
             .send(
                 Method::POST,
                 "/api/jobs",
-                Some(json!({"kind": "scan", "directory": directory})),
+                Some(json!({"kind": kind, "directory": directory})),
             )
             .await?;
         assert_eq!(status, StatusCode::ACCEPTED, "{job}");
-        let id = job["id"].as_str().context("missing job ID")?.to_owned();
-        tokio::time::timeout(Duration::from_secs(90), async {
+        Ok(job["id"].as_str().context("missing job ID")?.to_owned())
+    }
+
+    async fn wait_for_status(&self, id: &str, target: &str, timeout: Duration) -> Result<()> {
+        tokio::time::timeout(timeout, async {
             loop {
                 let (status, snapshot) = self.get(&format!("/api/jobs/{id}")).await?;
                 assert_eq!(status, StatusCode::OK, "{snapshot}");
                 match snapshot["status"].as_str() {
-                    Some("completed") => return Ok::<_, anyhow::Error>(()),
+                    Some(status) if status == target => return Ok::<_, anyhow::Error>(()),
                     Some("queued" | "running") => {
                         tokio::time::sleep(Duration::from_millis(20)).await
                     }
-                    _ => anyhow::bail!("scan did not complete: {snapshot}"),
+                    _ => anyhow::bail!("job did not reach {target}: {snapshot}"),
                 }
             }
         })
         .await
-        .context("timed out waiting for scan")??;
+        .with_context(|| format!("timed out waiting for job to reach {target}"))?
+    }
+
+    async fn scan(&self, directory: &str) -> Result<String> {
+        let id = self.start_read_job("scan", directory).await?;
+        self.wait_for_status(&id, "completed", Duration::from_secs(90))
+            .await?;
         Ok(id)
+    }
+
+    async fn stats(&self, id: &str) -> Result<Value> {
+        let (status, result) = self.get(&format!("/api/jobs/{id}/stats")).await?;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        Ok(result)
+    }
+
+    async fn wait_for_locked_read(&self, id: &str, path: &str, ready: &str) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let stats = self.stats(id).await?;
+                let rows = self.items(id, "include_unchanged=true").await?;
+                if stats["file_waiting"]["paths"] == json!([path])
+                    && rows.iter().any(|row| row.result.path == ready)
+                {
+                    assert_eq!(stats["file_waiting"]["count"], 1);
+                    assert!(!rows.iter().any(|row| row.result.path == path));
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .context("expected a parked read while a later sibling finished")?
     }
 
     async fn records(&self, query: &str) -> Result<Vec<FileRecord>> {
@@ -419,13 +462,8 @@ async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records
             Some(json!({"path": path})),
         )
         .await;
-    let batch = library.scan("").await;
     flock(&lock, FlockOperation::Unlock)?;
     assert_eq!(busy?, (StatusCode::CONFLICT, json!({"code": "file_busy"})));
-    let batch = batch?;
-    let rows = library.items(&batch, "reason=file_busy").await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].result.status, ItemStatus::Skipped);
     assert_eq!(
         library.records("").await?.as_slice(),
         std::slice::from_ref(&original)
@@ -441,8 +479,146 @@ async fn single_file_scan_checks_paths_and_preserves_busy_and_unreadable_records
     let (status, jobs) = library.get("/api/jobs").await?;
     assert_eq!(status, StatusCode::OK);
     let jobs: Vec<Job> = serde_json::from_value(jobs)?;
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].id, batch);
+    assert!(jobs.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_read_jobs_park_a_locked_file_and_process_a_later_sibling() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::with_file_busy_timeout(Duration::ZERO).await?;
+    let locked = "A-locked.wav";
+    let ready = "Z-ready.wav";
+    library.wav(locked, Some("Same recording"))?;
+    fs::copy(library.root.join(locked), library.root.join(ready))?;
+    let lock = fs::File::open(library.root.join(locked))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let scan = library.start_read_job("scan", "").await?;
+    let duplicates = library.start_read_job("find_duplicates", "").await?;
+    tokio::try_join!(
+        library.wait_for_locked_read(&scan, locked, ready),
+        library.wait_for_locked_read(&duplicates, locked, ready),
+    )?;
+    // With 0 configured, polling must still find the file parked after
+    // several attempts, without publishing any skip.
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    for id in [&scan, &duplicates] {
+        assert_eq!(library.stats(id).await?["file_waiting"]["count"], 1);
+        assert_eq!(library.items(id, "include_unchanged=true").await?.len(), 1);
+    }
+    flock(&lock, FlockOperation::Unlock)?;
+    for id in [&scan, &duplicates] {
+        library
+            .wait_for_status(id, "completed", Duration::from_secs(5))
+            .await?;
+        let rows = library.items(id, "include_unchanged=true").await?;
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.result.path.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from([locked, ready])
+        );
+        assert!(
+            rows.iter().all(|row| {
+                matches!(
+                    row.result.status,
+                    ItemStatus::Updated | ItemStatus::Unchanged
+                )
+            }),
+            "{rows:?}"
+        );
+        let stats = library.stats(id).await?;
+        assert_eq!(stats["file_waiting"]["count"], 0);
+        assert!(stats["stages"]["file_wait_ms"].as_i64().unwrap_or(0) >= 500);
+    }
+    let (code, groups) = library
+        .get(&format!("/api/jobs/{duplicates}/duplicates"))
+        .await?;
+    assert_eq!(code, StatusCode::OK, "{groups}");
+    let groups = groups.as_array().context("expected duplicate groups")?;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0]["files"]
+            .as_array()
+            .context("expected duplicate files")?
+            .len(),
+        2
+    );
+    assert_eq!(library.records("").await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_read_jobs_skip_continuously_locked_files_on_timeout_and_can_retry() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::with_file_busy_timeout(Duration::from_millis(500)).await?;
+    let locked = "A-locked.wav";
+    library.wav(locked, Some("Retained title"))?;
+    let original = library
+        .scan_file(locked)
+        .await?
+        .file
+        .context("file missing")?;
+    let lock = fs::File::open(library.root.join(locked))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let scan = library.start_read_job("scan", "").await?;
+    let duplicates = library.start_read_job("find_duplicates", "").await?;
+    for id in [&scan, &duplicates] {
+        library
+            .wait_for_status(id, "completed", Duration::from_secs(5))
+            .await?;
+        let rows = library.items(id, "reason=file_busy_timeout").await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result.path, locked);
+        assert_eq!(rows[0].result.status, ItemStatus::Skipped);
+        assert_eq!(rows[0].file_id.as_deref(), Some(original.id.as_str()));
+        let stats = library.stats(id).await?;
+        assert_eq!(stats["file_waiting"]["count"], 0);
+        assert!(stats["stages"]["file_wait_ms"].as_i64().unwrap_or(0) >= 450);
+    }
+    assert_eq!(library.records("").await?, [original]);
+    flock(&lock, FlockOperation::Unlock)?;
+    let retry = library.scan("").await?;
+    assert_eq!(
+        library.items(&retry, "include_unchanged=true").await?[0]
+            .result
+            .status,
+        ItemStatus::Unchanged
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_read_jobs_cancel_while_waiting_without_publishing_a_skip() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::with_file_busy_timeout(Duration::ZERO).await?;
+    let locked = "A-locked.wav";
+    let ready = "Z-ready.wav";
+    library.wav(locked, None)?;
+    library.wav(ready, None)?;
+    let lock = fs::File::open(library.root.join(locked))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let scan = library.start_read_job("scan", "").await?;
+    let duplicates = library.start_read_job("find_duplicates", "").await?;
+    tokio::try_join!(
+        library.wait_for_locked_read(&scan, locked, ready),
+        library.wait_for_locked_read(&duplicates, locked, ready),
+    )?;
+    for id in [&scan, &duplicates] {
+        let (code, response) = library
+            .send(Method::POST, &format!("/api/jobs/{id}/cancel"), None)
+            .await?;
+        assert!(code.is_success(), "{code}: {response}");
+        library
+            .wait_for_status(id, "cancelled", Duration::from_secs(5))
+            .await?;
+        assert_eq!(library.stats(id).await?["file_waiting"]["count"], 0);
+        assert_eq!(library.items(id, "include_unchanged=true").await?.len(), 1);
+    }
+    flock(&lock, FlockOperation::Unlock)?;
     Ok(())
 }
 
@@ -898,8 +1074,19 @@ async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<(
         library.root.join("target.wav"),
     )?;
 
+    for path in ["source.wav", "target.wav"] {
+        let quick = library
+            .send(
+                Method::POST,
+                "/api/library/scan-file",
+                Some(json!({"path": path})),
+            )
+            .await?;
+        assert_eq!(quick, (StatusCode::CONFLICT, json!({"code": "file_busy"})));
+    }
     let scan = library.scan("").await?;
     assert_eq!(library.records("").await?, active);
+    assert_eq!(library.stats(&scan).await?["stages"]["file_wait_ms"], 0);
     let busy = library.items(&scan, "reason=file_busy").await?;
     assert_eq!(busy.len(), 2);
     assert!(

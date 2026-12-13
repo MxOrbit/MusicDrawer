@@ -32,6 +32,9 @@ use musicdrawer::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "sources/hot_lyrics.rs"]
+mod hot_lyrics;
+
 fn app(root: &Path, store: Store) -> Result<Router> {
     Ok(router(
         Application::start(root.to_owned(), store, Providers::new()?),
@@ -547,7 +550,8 @@ async fn watch_waits_for_all_writes_and_freezes_one_batch() -> Result<()> {
     let root = temp.path().canonicalize()?;
     fs::create_dir(root.join("Inbox"))?;
     write_wav(&root.join("Inbox/preexisting.wav"), None)?;
-    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let store = Store::connect("sqlite::memory:").await?;
+    let app = app(&root, store.clone())?;
     let source = create_source(
         &app,
         json!({"directory":"Inbox","watch":true,"watch_quiet_seconds":2,"grace_seconds":0,
@@ -573,6 +577,10 @@ async fn watch_waits_for_all_writes_and_freezes_one_batch() -> Result<()> {
         Some(waiting.id.as_str())
     );
     let first = waiting.watch_batch.context("waiting metadata")?;
+    assert_eq!(
+        store.watch_batch_paths(&waiting.id).await?,
+        ["Inbox/growing.wav"]
+    );
     assert_eq!(first.file_count, 1);
     assert!(items(&app, &waiting).await?.is_empty());
 
@@ -598,6 +606,7 @@ async fn watch_waits_for_all_writes_and_freezes_one_batch() -> Result<()> {
     assert_eq!(batch.first_event_at, first.first_event_at);
     assert!(batch.last_event_at > first.last_event_at + 2_000);
     assert_eq!(batch.file_count, 2);
+    assert!(finished.trigger_count > 1);
     let rows = items(&app, &finished).await?;
     assert_eq!(
         rows.iter()
@@ -1189,7 +1198,8 @@ async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Re
 
 #[tokio::test]
 async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() -> Result<()> {
-    use musicdrawer::domain::jobs::JobKind;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
 
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -1197,11 +1207,22 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
     let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
-    let fixtures = Router::new().fallback(|uri: Uri| async {
-        if uri.path() == "/ws/2/recording" {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fixtures = Router::new().fallback({
+        let started = started.clone();
+        let release = release.clone();
+        move |uri: Uri| {
+            let started = started.clone();
+            let release = release.clone();
+            async move {
+                if uri.path() == "/ws/2/recording" {
+                    started.notify_one();
+                    release.notified().await;
+                }
+                tag_metadata(uri).await
+            }
         }
-        tag_metadata(uri).await
     });
     let server = tokio::spawn(async { axum::serve(listener, fixtures).await });
     let app = router(
@@ -1216,20 +1237,24 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
         "directory":"Inbox",
         "grace_seconds":0,
         "actions":[
-            {"enabled":true, "on_discovery":true, "action":{"kind":"tag","tagging":{"fields":["album"]}}},
             {"enabled":true, "on_discovery":true, "action":{"kind":"rename","options":{
                 "loose_template":"{album} - {title}",
                 "album_template":"{album} - {title}"
-            }}}
+            }}},
+            {"enabled":true, "on_discovery":true, "action":{"kind":"tag","tagging":{"fields":["album"]}}}
         ]
     })).await?;
     let before = "Inbox/song.wav";
     let after = "Inbox/Fixture Album - Revised externally.wav";
     write_wav(&root.join(before), Some("Revised externally"))?;
     scan(&app, source["id"].as_str().unwrap()).await?;
+    tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
     let runs = jobs(&app).await?;
     let tag = runs.iter().find(|job| job.kind == JobKind::Tag).unwrap();
     let rename = runs.iter().find(|job| job.kind == JobKind::Rename).unwrap();
+    assert_eq!(tag.status, JobStatus::Running);
+    assert_eq!(rename.status, JobStatus::Queued);
+    release.notify_one();
     let tagged = finish(&app, &tag.id).await?;
     let renamed = finish(&app, &rename.id).await?;
     assert_eq!(tagged.updated, 1, "{:?}", items(&app, &tagged).await?);
@@ -1241,6 +1266,69 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
     assert!(!root.join(before).exists());
     assert!(root.join(after).is_file());
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn earlier_rename_reports_missing_fields_even_with_a_later_tag_claim() -> Result<()> {
+    use musicdrawer::infrastructure::monitor;
+    use rustix::fs::{FlockOperation, flock};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Inbox"))?;
+    let path = "Inbox/Missing.wav";
+    write_wav(&root.join(path), Some("Song"))?;
+    let version = monitor::version(&root, path)?;
+    let file = fs::File::open(root.join(path))?;
+    flock(&file, FlockOperation::LockExclusive)?;
+    let store = Store::connect("sqlite::memory:").await?;
+    let app = app(&root, store.clone())?;
+    let source = create_source(
+        &app,
+        json!({
+            "directory":"Inbox","grace_seconds":0,"actions":[
+                {"action":{"kind":"rename","options":{
+                    "album_template":"{track} - {title}","loose_template":"{track} - {title}"
+                }}},
+                {"action":{"kind":"tag","tagging":{"fields":["title"]}}}
+            ]
+        }),
+    )
+    .await?;
+    let id = source["id"].as_str().unwrap();
+    let run = |kind: &str| format!("/api/sources/{id}/run/{kind}");
+    let (status, rename) = request(&app, "POST", &run("rename"), Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{rename}");
+    let rename: Job = serde_json::from_value(rename)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !store.deferred_file(&rename.id, path).await? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    let (status, tag) = request(&app, "POST", &run("tag"), Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{tag}");
+    let tag: Job = serde_json::from_value(tag)?;
+    let key = store.root_key(&tag.id).await?.unwrap();
+    assert_eq!(
+        store
+            .claim_source_page(&tag, &key, &[(path.to_owned(), version)])
+            .await?,
+        [path]
+    );
+    store.seal_automation(&tag.id).await?;
+    assert_eq!(
+        store.snapshot(&tag.id).await?.unwrap().status,
+        JobStatus::Queued
+    );
+    flock(&file, FlockOperation::Unlock)?;
+    let renamed = finish(&app, &rename.id).await?;
+    assert_eq!(renamed.missing_tags, 1);
+    assert_eq!(items(&app, &renamed).await?[0].result.missing, ["track"]);
+    assert_eq!(finish(&app, &tag.id).await?.unchanged, 1);
+    assert!(root.join(path).is_file());
     Ok(())
 }
 

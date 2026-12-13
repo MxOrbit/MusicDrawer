@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -9,12 +8,17 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
     application::{
-        Application, diagnostics::error_message, queue, relocation::verified_read, root_key,
+        Application,
+        diagnostics::error_message,
+        library_scan::{ReadWaits, ReadWork},
+        queue,
+        relocation::verified_read,
+        root_key,
     },
     domain::{
         diagnostics::{FileError, FileErrorStage},
         duplicates::matching::{self, Candidate},
-        inventory::{CachedMedia, Publish},
+        inventory::{CachedMedia, InventoryObservation, ObservationChange, Publish},
         jobs::{ItemStatus, Job, JobItem, TagSelection},
         sources::contains_path,
     },
@@ -23,6 +27,7 @@ use crate::{
         discovery,
         filesystem::{
             self, FileIdentity,
+            activity::{GuardResult, try_guard},
             duplicate_delete::{self, Evidence},
         },
     },
@@ -99,6 +104,11 @@ fn read_candidate(
         } else {
             *directory_input = Some(actual.clone());
         }
+        let guard = match try_guard(root, path, Some(&actual.identity))? {
+            GuardResult::Ready(guard) => guard,
+            GuardResult::Busy => return Err(discovery::ScanReadBusy.into()),
+            GuardResult::Changed => return Err(discovery::ReadChanged.into()),
+        };
         let result = verified_read(root, path, &actual.identity, |before| {
             let scanned = inspect(root, path, weak, cached.map(|cached| (before, cached)))?;
             if actual.identity != scanned.identity {
@@ -106,13 +116,14 @@ fn read_candidate(
             }
             Ok(scanned)
         })?;
+        anyhow::ensure!(guard.recheck()?, discovery::ReadChanged);
         Ok(Ok(result))
     };
     read().unwrap_or_else(|error| {
         if error.is::<discovery::ReadChanged>() || error.is::<discovery::ScanReadBusy>() {
             let error = error.context(format!("verify duplicate candidate {path:?}"));
             Err((
-                "file_busy",
+                "external_busy",
                 Some((FileErrorStage::Verify, error_message(&error))),
             ))
         } else if expected.is_none() && filesystem::is_symlink_entry(root, path) {
@@ -220,38 +231,60 @@ impl Application {
         let mut candidates = Vec::new();
         let mut inodes = HashSet::new();
         let mut evidence = HashMap::new();
-        while let Some(entry) = queue::interruptible(rx.recv()).await? {
-            let (original, walk_error) = match entry {
-                Ok(path) => (path, None),
-                Err(error) => (error.path, Some(error.detail)),
+        let mut waits = ReadWaits::new(self.queue.file_busy_timeout);
+        while let Some(work) = waits.next(&mut rx).await? {
+            let (original, walk_error, mut since, mut directory_input) = match work {
+                ReadWork::New(Ok(path)) => (path, None, None, None),
+                ReadWork::New(Err(error)) => (error.path, Some(error.detail), None, None),
+                ReadWork::Retry(since, (path, identity)) => (path, None, Some(since), identity),
             };
+            let track = self.telemetry.track(&job.id, &original);
             if !self.source_path_owned(job, &original).await? {
+                if since.is_some() {
+                    track.finish().await?;
+                }
                 continue;
             }
-            let track = self.telemetry.track(&job.id, &original);
-            track.start().await?;
+            if since.is_none() {
+                track.start().await?;
+            }
             let scoped = job.selection.is_some() || job.origin.is_some();
             let mut attempt = 0;
-            let mut directory_input: Option<filesystem::FileObservation> = None;
-            let (path, before, result, file_id, _lease) = loop {
+            let (path, before, mut result, mut file_id) = loop {
                 attempt += 1;
                 queue::check_cancelled()?;
                 let (resolved, selection_error) = if scoped && walk_error.is_none() {
-                    match self.resolve_job_path(job, &original).await? {
-                        Ok(input)
+                    match self.resolve_job_path(job, &original).await {
+                        Ok(Ok(input))
                             if contains_path(&job.directory, &input.path)
                                 && self.source_path_owned(job, &input.path).await? =>
                         {
                             (Some(input), None)
                         }
-                        Ok(_) => (
+                        Ok(Ok(_)) => (
                             None,
                             Some((
                                 FileErrorStage::Verify,
                                 "The file moved outside the duplicate scan scope".into(),
                             )),
                         ),
-                        Err(error) => (None, Some((error.stage, error.message))),
+                        Ok(Err(error)) => (None, Some((error.stage, error.message))),
+                        Err(error)
+                            if error
+                                .downcast_ref::<queue::Deferred>()
+                                .is_some_and(|deferred| deferred.reason == "file_busy") =>
+                        {
+                            // Source resolution can see a lock before it has
+                            // verified which file the claim still names.
+                            let reason =
+                                if self.store.inventory_path_pending(&key, &original).await? {
+                                    "file_busy"
+                                } else {
+                                    "external_busy"
+                                };
+                            break (original.clone(), None, Err((reason, None)), None);
+                        }
+                        Err(error) => return Err(error),
                     }
                 } else {
                     (None, None)
@@ -259,12 +292,10 @@ impl Application {
                 let path = resolved
                     .as_ref()
                     .map_or_else(|| original.clone(), |input| input.path.clone());
-                let lease = self
-                    .queue
-                    .wait_reserve(&job.id, &original, &[&original, &path])
-                    .await?;
                 let (before, cached) = self.store.inventory_read(&key, &path).await?;
-                let mut result = if let Some(detail) = &walk_error {
+                let mut result = if self.store.inventory_path_pending(&key, &path).await? {
+                    Err(("file_busy", None))
+                } else if let Some(detail) = &walk_error {
                     Err((
                         "discovery_failed",
                         Some((FileErrorStage::Discover, detail.clone())),
@@ -294,34 +325,82 @@ impl Application {
                 };
                 queue::check_cancelled()?;
                 let mut file_id = None;
-                if let Ok((scanned, observed)) = &mut result
-                    && scanned.metadata_read
-                {
-                    match self
-                        .register_file_read(
-                            &job.id,
-                            &original,
-                            &path,
-                            before.clone(),
-                            observed.clone(),
-                            scanned.candidate.file.media.clone(),
-                        )
-                        .await?
-                    {
-                        Publish::Applied { file_id: id, .. } => {
-                            scanned.candidate.file.file_id = id.clone();
-                            file_id = id;
+                if let Ok((scanned, observed)) = &mut result {
+                    // Keep inventory publication atomic with respect to app writes.
+                    // A concurrent read can still win the inventory CAS.
+                    let _writer = queue::interruptible(self.mutation.lock()).await?;
+                    if self.store.inventory_path_pending(&key, &path).await? {
+                        result = Err(("file_busy", None));
+                    } else {
+                        let root = self.root.clone();
+                        let name = path.clone();
+                        let identity = scanned.identity.clone();
+                        let check = queue::interruptible(spawn_blocking(move || {
+                            discovery::observe_file(&root, &name, &identity)
+                        }))
+                        .await??;
+                        match check {
+                            Ok(current) if current == *observed => {
+                                if scanned.metadata_read {
+                                    queue::check_cancelled()?;
+                                    let publish = self
+                                        .store
+                                        .observe_job_file(
+                                            &key,
+                                            &job.id,
+                                            &original,
+                                            &InventoryObservation {
+                                                path: path.clone(),
+                                                expected: before.clone(),
+                                                change: ObservationChange::Read {
+                                                    identity: observed.identity.clone(),
+                                                    version: observed.version.clone(),
+                                                    media: scanned.candidate.file.media.clone(),
+                                                },
+                                            },
+                                        )
+                                        .await?;
+                                    match publish {
+                                        Publish::Applied { file_id: id, .. } => {
+                                            scanned.candidate.file.file_id = id.clone();
+                                            file_id = id;
+                                        }
+                                        Publish::Stale if attempt < READ_ATTEMPTS => {
+                                            if since.take().is_some() {
+                                                track.end_file_wait().await?;
+                                            }
+                                            continue;
+                                        }
+                                        Publish::Stale => result = Err(("file_busy", None)),
+                                    }
+                                }
+                            }
+                            Ok(_) => result = Err(("external_busy", None)),
+                            Err(error) if error.is::<discovery::ReadChanged>() => {
+                                result = Err(("external_busy", None));
+                            }
+                            Err(error) => {
+                                result = Err((
+                                    "read_failed",
+                                    Some((FileErrorStage::Verify, error_message(&error))),
+                                ));
+                            }
                         }
-                        Publish::Stale => result = Err(("file_busy", None)),
                     }
                 }
-                if matches!(result, Err(("file_busy", _))) && attempt < READ_ATTEMPTS {
-                    drop(lease);
-                    queue::interruptible(tokio::time::sleep(Duration::from_millis(25))).await?;
+                break (path, before, result, file_id);
+            };
+            if let Err(("external_busy", diagnostic)) = &mut result {
+                queue::check_cancelled()?;
+                if waits
+                    .park(&track, since, (original.clone(), directory_input))
+                    .await?
+                {
                     continue;
                 }
-                break (path, before, result, file_id, lease);
-            };
+                file_id = self.retryable_read_id(&path, before.as_ref()).await?;
+                result = Err(("file_busy_timeout", diagnostic.take()));
+            }
             let item = match result {
                 Ok((scanned, _)) if !inodes.insert(scanned.identity.inode_key()) => {
                     let mut item = JobItem::failed(path, "duplicate_link_skipped");
@@ -374,7 +453,10 @@ impl Application {
                     let mut failed = JobItem::failed(path, reason);
                     if matches!(
                         reason,
-                        "duplicate_link_skipped" | "source_file_changed" | "file_busy"
+                        "duplicate_link_skipped"
+                            | "source_file_changed"
+                            | "file_busy"
+                            | "file_busy_timeout"
                     ) {
                         failed.status = ItemStatus::Skipped;
                         failed.actual_path.clear();

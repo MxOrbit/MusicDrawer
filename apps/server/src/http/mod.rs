@@ -7,6 +7,7 @@ mod viewer;
 use crate::{
     application::{Application, queued},
     domain::{
+        admission::QueueNode,
         diagnostics::JobFileDetails,
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
@@ -457,6 +458,25 @@ async fn resolve_selection(
     }
 }
 
+#[utoipa::path(get, path="/api/queue", responses((status=200, body=Vec<QueueNode>)))]
+async fn queue(State(app): State<Application>) -> Result<Json<Vec<QueueNode>>, ApiError> {
+    app.queue_snapshot().await.map(Json).map_err(internal)
+}
+
+#[utoipa::path(post, path="/api/queue/{id}/cancel", params(("id"=String, Path)), responses(
+    (status=204, description="Cancelled a queued duplicate deletion"),
+    (status=409, body=ErrorBody)))]
+async fn cancel_deletion(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    if app.cancel_deletion(&id).await.map_err(internal)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::CONFLICT, "job_already_finished"))
+    }
+}
+
 #[utoipa::path(get, path="/api/jobs", params(JobsQuery), responses(
     (status=200, body=Vec<Job>), (status=400, body=ErrorBody)))]
 async fn jobs(
@@ -659,6 +679,8 @@ async fn resume(
         tagging_preferences,
         archive_preferences,
         create_job,
+        queue,
+        cancel_deletion,
         jobs,
         job,
         items,
@@ -750,6 +772,8 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/directories", get(directories))
         .route("/tagging/preferences", get(tagging_preferences))
         .route("/archive/preferences", get(archive_preferences))
+        .route("/queue", get(queue))
+        .route("/queue/{id}/cancel", axum::routing::post(cancel_deletion))
         .route("/jobs", get(jobs).post(create_job))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))

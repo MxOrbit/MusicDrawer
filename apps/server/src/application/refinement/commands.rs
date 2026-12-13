@@ -54,6 +54,8 @@ struct PreviewPlan {
 
 #[derive(Serialize, Deserialize)]
 struct Confirmation {
+    #[serde(default)]
+    single_edit: bool,
     common_patch: Option<TagPatch>,
     targets: Vec<Target>,
 }
@@ -169,6 +171,7 @@ impl Application {
         request: RefinementRequest,
     ) -> Result<RefinementPreview> {
         let key = root_key(&self.root)?;
+        let single_edit = matches!(&request, RefinementRequest::SingleFile { .. });
         let PreviewPlan {
             candidates,
             common_patch,
@@ -250,6 +253,7 @@ impl Application {
             let confirmation = Uuid::new_v4().to_string();
             let now = jiff::Timestamp::now().as_millisecond();
             let payload = Confirmation {
+                single_edit,
                 common_patch: common_patch.as_deref().cloned(),
                 targets,
             };
@@ -318,6 +322,7 @@ impl Application {
             Some(id) => id,
             None => {
                 let Confirmation {
+                    single_edit,
                     common_patch,
                     targets,
                 } = serde_json::from_str(&payload)?;
@@ -334,6 +339,7 @@ impl Application {
                         &inputs,
                         &serde_json::to_string(&common_patch)?,
                         now,
+                        single_edit,
                     )
                     .await?
                     .ok_or(RefinementError::ConfirmationUnavailable)?

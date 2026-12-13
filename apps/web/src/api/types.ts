@@ -1,6 +1,8 @@
 import type { components } from './schema';
 
 export type Job = components['schemas']['Job'];
+export type QueueNode = components['schemas']['QueueNode'];
+export type QueueBlocker = components['schemas']['QueueBlocker'];
 export type JobTrigger = components['schemas']['JobTrigger'];
 export type WatchBatch = components['schemas']['WatchBatch'];
 export type JobOrigin = NonNullable<Job['origin']>;

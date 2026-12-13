@@ -1,8 +1,11 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
+use tokio::{sync::oneshot, task::spawn_blocking};
 
 use super::DuplicateError;
 use crate::{
@@ -14,10 +17,19 @@ use crate::{
         jobs::Job,
     },
     infrastructure::{
-        filesystem::duplicate_delete::{self as disk, Evidence, Intent, Step},
+        filesystem::{
+            activity::{self, Scope},
+            duplicate_delete::{self as disk, Evidence, Intent, Step},
+        },
         storage::ManagedLink,
     },
 };
+
+#[derive(Serialize, Deserialize)]
+struct DeleteRequest {
+    paths: Vec<String>,
+    token: String,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Removal {
@@ -154,6 +166,7 @@ impl Application {
         let _guard = self.mutation.lock().await;
         let (_, mut group, _) = self.open_duplicate_group(job, id).await?;
         group.state = DuplicateState::Kept;
+        group.deletion_timed_out = false;
         if !self
             .store
             .begin_duplicate_action(&job.id, id, &group, None)
@@ -171,65 +184,246 @@ impl Application {
         paths: Vec<String>,
         token: String,
     ) -> Result<DuplicateGroup> {
+        let (root, group, evidence) = self.open_duplicate_group(job, id).await?;
+        Selection::from_scan(&group, &evidence, &paths)?;
+        let operands = group
+            .files
+            .into_iter()
+            .map(|file| file.path)
+            .collect::<Vec<_>>();
+        let request = serde_json::to_string(&DeleteRequest { paths, token })?;
+        let operation = uuid::Uuid::new_v4().to_string();
+        let (sender, reply) = oneshot::channel();
         let app = self.clone();
-        let job = job.clone();
-        let id = id.to_owned();
-        // An HTTP disconnect must not release the mutation guard while a
-        // blocking filesystem step is still running.
+        let job = job.id.clone();
+        let group = id.to_owned();
+        // The dispatcher owns the confirmation even if the client disconnects.
         tokio::spawn(async move {
-            let (_, candidates, _) = app.open_duplicate_group(&job, &id).await?;
-            let names: Vec<_> = candidates
-                .files
-                .iter()
-                .flat_map(|file| {
-                    let lyric = std::path::Path::new(&file.path).with_extension("lrc");
-                    [file.path.clone(), lyric.to_string_lossy().into_owned()]
-                })
-                .collect();
-            let scope: Vec<_> = names.iter().map(String::as_str).collect();
-            let _lease = app.queue.wait_reserve(&job.id, &id, &scope).await?;
-            let _guard = app.mutation.lock().await;
-            let DeletionPlan {
-                mut group,
-                selection,
-                preview,
-                disk_token,
-                files,
-                links,
-            } = app.deletion_plan(&job, &id, &paths).await?;
-            if token != preview.token {
-                return Err(DuplicateError::Conflict.into());
-            }
-            let root = app.root.clone();
-            let intent = spawn_blocking(move || {
-                disk::prepare(&root, &selection.selected, &selection.kept, &disk_token)
-                    .context("recheck confirmed duplicate deletion")
-            })
-            .await??
-            .ok_or(DuplicateError::Conflict)?;
-            let removal = Removal {
-                intent,
-                audio: preview.audio,
-                files,
-                links,
-            };
-            group.state = DuplicateState::Deleting;
-            if !app
+            app.queue
+                .delete_replies
+                .lock()
+                .unwrap()
+                .insert(operation.clone(), sender);
+            match app
                 .store
-                .begin_duplicate_action(
-                    &job.id,
-                    &id,
-                    &group,
-                    Some(&serde_json::to_string(&removal)?),
-                )
-                .await?
+                .enqueue_deletion(&operation, &root, &job, &group, &operands, &request)
+                .await
             {
-                return Err(DuplicateError::Conflict.into());
+                Ok(true) => app.wake.notify_one(),
+                Ok(false) => app.answer_deletion(&operation, Err(DuplicateError::Conflict.into())),
+                Err(error) => app.answer_deletion(&operation, Err(error)),
             }
-            app.wake.notify_one();
-            app.apply_duplicate_removal(&job.id, group, removal).await
+        });
+        reply.await.context("duplicate deletion worker stopped")?
+    }
+
+    fn answer_deletion(&self, operation: &str, result: Result<DuplicateGroup>) {
+        if let Some(reply) = self.queue.delete_replies.lock().unwrap().remove(operation) {
+            let _ = reply.send(result);
+        }
+    }
+
+    pub(crate) async fn cancel_deletion(&self, operation: &str) -> Result<bool> {
+        let cancelled = self.store.cancel_deletion(operation).await?;
+        if cancelled {
+            self.answer_deletion(operation, Err(DuplicateError::Cancelled.into()));
+            self.wake.notify_one();
+        }
+        Ok(cancelled)
+    }
+
+    pub(in crate::application) async fn run_duplicate_request(&self, operation: &str) {
+        let result = self.execute_deletion(operation).await;
+        self.activity.forget_job(operation);
+        if matches!(
+            result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<DuplicateError>()),
+            Some(DuplicateError::Cancelled | DuplicateError::BusyTimeout)
+        ) {
+            // These transitions already removed the queue row atomically.
+            self.answer_deletion(operation, result);
+            return;
+        }
+        let released = self.store.release_deletion(operation).await;
+        self.answer_deletion(operation, result);
+        if let Err(error) = &released {
+            tracing::warn!(operation, %error, "could not release duplicate queue entry");
+        }
+        // An unacknowledged mutation retains its place until the repair pass
+        // verifies the last checkpoint. It consumes no file or write permit.
+        if !matches!(released, Ok(true)) {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn execute_deletion(&self, operation: &str) -> Result<DuplicateGroup> {
+        loop {
+            let error = match self.claim_and_delete(operation).await {
+                Err(error) if error.is::<activity::MoveBusy>() => error,
+                result => return result,
+            };
+            // Another process can take a lock after preview, even between
+            // staging and unlink. Let go of the writer and re-open the saved
+            // checkpoint on the next turn, including after a process restart.
+            let locked = error
+                .downcast_ref::<disk::LockedOperands>()
+                .context("missing busy deletion operands")?;
+            let elapsed = self
+                .activity
+                .busy_for(operation, operation, &locked.0, Instant::now());
+            let limit = self.queue.file_busy_timeout;
+            if !limit.is_zero() && elapsed >= limit {
+                let payload = self
+                    .store
+                    .deletion_checkpoint(operation)
+                    .await?
+                    .ok_or(error)?;
+                let saved: Removal = serde_json::from_str(&payload)?;
+                let root = self.root.clone();
+                let intent = saved.intent;
+                let (unpublished, intent) =
+                    spawn_blocking(move || (intent.unpublished(&root), intent)).await?;
+                if unpublished?
+                    && self
+                        .store
+                        .timeout_deletion(operation, Some(&payload))
+                        .await?
+                {
+                    let root = self.root.clone();
+                    if let Err(error) =
+                        spawn_blocking(move || intent.discard_reservation(&root)).await?
+                    {
+                        tracing::warn!(operation, %error, "could not remove unused deletion workspace");
+                    }
+                    return Err(DuplicateError::BusyTimeout.into());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    async fn claim_and_delete(&self, operation: &str) -> Result<DuplicateGroup> {
+        // The scan itself is historical. Wait on the selected files and
+        // keepers under the new operation ID, with its own cancellation point.
+        let names = loop {
+            let (paths, started) = self
+                .store
+                .deletion_paths(operation)
+                .await?
+                .ok_or(DuplicateError::Cancelled)?;
+            let root = self.root.clone();
+            let (names, busy) = spawn_blocking(move || {
+                let mut busy = BTreeSet::new();
+                let mut names = Vec::with_capacity(paths.len() * 2);
+                for path in paths {
+                    // Missing or changed operands are handled by the original
+                    // preview validation below, never accepted by this probe.
+                    if !started
+                        && let Ok(snapshot) = activity::snapshot(&root, Scope::Track(&path))
+                        && snapshot.unavailable()
+                    {
+                        busy.extend(snapshot.blockers());
+                    }
+                    let lyric = std::path::Path::new(&path).with_extension("lrc");
+                    names.push(path);
+                    names.push(lyric.to_string_lossy().into_owned());
+                }
+                (names, busy)
+            })
+            .await?;
+            if busy.is_empty() {
+                if !started {
+                    self.activity.reset_busy(operation, operation);
+                }
+                break names;
+            }
+            let elapsed = self
+                .activity
+                .busy_for(operation, operation, &busy, Instant::now());
+            let limit = self.queue.file_busy_timeout;
+            if !limit.is_zero() && elapsed >= limit {
+                ensure!(
+                    self.store.timeout_deletion(operation, None).await?,
+                    DuplicateError::Cancelled
+                );
+                return Err(DuplicateError::BusyTimeout.into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        let scope: Vec<_> = names.iter().map(String::as_str).collect();
+        let _lease = self
+            .queue
+            .wait_reserve(operation, operation, &scope)
+            .await?;
+        let (job_id, group_id, serialized) = self
+            .store
+            .claim_deletion(operation)
+            .await?
+            .ok_or(DuplicateError::Cancelled)?;
+        let job = self
+            .store
+            .snapshot(&job_id)
+            .await?
+            .ok_or(DuplicateError::NotFound)?;
+        let _guard = self.mutation.lock().await;
+        if let Some(payload) = self.store.deletion_checkpoint(operation).await? {
+            let (group, _) = self
+                .store
+                .duplicate_group(&job_id, &group_id)
+                .await?
+                .ok_or(DuplicateError::NotFound)?;
+            return self
+                .apply_duplicate_removal(&job_id, group, serde_json::from_str(&payload)?)
+                .await;
+        }
+        self.delete_confirmed(&job, &group_id, serde_json::from_str(&serialized)?)
+            .await
+    }
+
+    async fn delete_confirmed(
+        &self,
+        job: &Job,
+        id: &str,
+        request: DeleteRequest,
+    ) -> Result<DuplicateGroup> {
+        let DeleteRequest { paths, token } = request;
+        let DeletionPlan {
+            mut group,
+            selection,
+            preview,
+            disk_token,
+            files,
+            links,
+        } = self.deletion_plan(job, id, &paths).await?;
+        if token != preview.token {
+            return Err(DuplicateError::Conflict.into());
+        }
+        let root = self.root.clone();
+        let intent = spawn_blocking(move || {
+            disk::prepare(&root, &selection.selected, &selection.kept, &disk_token)
+                .context("recheck confirmed duplicate deletion")
         })
-        .await?
+        .await??
+        .ok_or(DuplicateError::Conflict)?;
+        let removal = Removal {
+            intent,
+            audio: preview.audio,
+            files,
+            links,
+        };
+        group.state = DuplicateState::Deleting;
+        group.deletion_timed_out = false;
+        if !self
+            .store
+            .begin_duplicate_action(&job.id, id, &group, Some(&serde_json::to_string(&removal)?))
+            .await?
+        {
+            return Err(DuplicateError::Conflict.into());
+        }
+        self.wake.notify_one();
+        self.apply_duplicate_removal(&job.id, group, removal).await
     }
 
     async fn apply_duplicate_removal(
@@ -256,6 +450,7 @@ impl Application {
             removal.intent = old;
             let step = match step {
                 Ok(step) => step,
+                Err(error) if error.is::<activity::MoveBusy>() => return Err(error),
                 Err(error) => {
                     return self
                         .record_pending_duplicate_removal(job, group, &removal, error)

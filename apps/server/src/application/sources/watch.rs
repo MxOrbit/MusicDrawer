@@ -15,6 +15,7 @@ use crate::{
             links, open_directory,
         },
         monitor::{self, EventWindow, Monitor, WatchEvent},
+        storage::Store,
     },
 };
 use anyhow::{Result, ensure};
@@ -24,15 +25,67 @@ use tokio::{
 };
 
 struct Collecting {
-    id: String,
     last: Instant,
-    quiet: Duration,
-    entries: BTreeMap<String, Option<EntryStamp>>,
+    batches: BTreeMap<String, Duration>,
+    entries: BTreeMap<String, ObservedEntry>,
+}
+
+#[derive(Clone)]
+struct ObservedEntry {
+    stamp: Option<EntryStamp>,
+    candidates: Vec<(String, bool)>,
 }
 
 impl Collecting {
-    fn deadline(&self) -> Instant {
-        self.last + self.quiet
+    fn deadline(&self) -> Option<Instant> {
+        self.batches.values().min().map(|quiet| self.last + *quiet)
+    }
+
+    fn observe(&mut self, id: String, quiet: u32, last: Instant) {
+        self.last = if self.batches.is_empty() {
+            last
+        } else {
+            self.last.max(last)
+        };
+        self.batches
+            .insert(id, Duration::from_secs(u64::from(quiet)));
+    }
+
+    fn ready(&self, now: Instant) -> Vec<String> {
+        self.batches
+            .iter()
+            .filter(|(_, quiet)| self.last + **quiet <= now)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    async fn restore(store: &Store, root: &Path, source: &Source) -> Result<Self> {
+        let mut collecting = Self {
+            batches: BTreeMap::new(),
+            last: Instant::now(),
+            entries: BTreeMap::new(),
+        };
+        let mut paths = Vec::new();
+        for (id, quiet) in store.waiting_watch_batches(source).await? {
+            paths.extend(store.watch_batch_paths(&id).await?);
+            collecting.observe(id, quiet, Instant::now());
+        }
+        if !paths.is_empty() {
+            let root = root.to_owned();
+            collecting.entries = spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|path| {
+                        let stamp = entry_stamp(&root, &path).ok()?;
+                        let audio = is_music(Path::new(&path));
+                        let candidates = vec![(path.clone(), audio)];
+                        Some((path, ObservedEntry { stamp, candidates }))
+                    })
+                    .collect()
+            })
+            .await?;
+        }
+        Ok(collecting)
     }
 }
 
@@ -62,25 +115,24 @@ impl Application {
         Ok(tokio::spawn(async move {
             let _registration = registration;
             let result: Result<()> = async {
-                let mut batch = None::<Collecting>;
+                let mut batch = Collecting::restore(&app.store, &app.root, &source).await?;
                 let mut retry_at = None;
                 if reconcile {
-                    batch = app.submit_watch_events(&source, vec![WatchEvent {
+                    app.submit_watch_events(&source, vec![WatchEvent {
                         source_id: source.id.clone(),
                         path: None,
                         candidates: Vec::new(),
                         window: EventWindow::now(),
-                    }], None).await?;
+                    }], &mut batch).await?;
                 }
                 loop {
-                    let deadline = batch.as_ref().map(Collecting::deadline);
-                    let poll_at = retry_at.or(deadline);
+                    let poll_at = retry_at.or_else(|| batch.deadline());
                     tokio::select! {
                         biased;
                         hints = events.recv() => {
                             let Some(hints) = hints else { anyhow::bail!("watch channel closed"); };
                             app.check_attachment(&source, &ancestors).await?;
-                            batch = app.submit_watch_events(&source, hints, batch).await?;
+                            app.submit_watch_events(&source, hints, &mut batch).await?;
                             retry_at = None;
                         }
                         _ = sleep_until(poll_at.unwrap_or_else(Instant::now)), if poll_at.is_some() => {
@@ -89,36 +141,35 @@ impl Application {
                                 retry_at = Some(Instant::now() + Duration::from_millis(50));
                                 continue;
                             }
-                            let current_batch = batch.take().expect("timer requires a batch");
-                            if !app.store.snapshot(&current_batch.id).await?
-                                .is_some_and(|job| job.status == JobStatus::WaitingForWrites)
-                            {
-                                retry_at = None;
+                            retry_at = None;
+                            let pending = app.store.waiting_watch_batches(&source).await?;
+                            batch.batches = pending.into_iter()
+                                .map(|(id, quiet)| (id, Duration::from_secs(u64::from(quiet))))
+                                .collect();
+                            if batch.batches.is_empty() {
+                                batch.entries.clear();
                                 continue;
                             }
                             app.check_attachment(&source, &ancestors).await?;
-                            let late_writes = app.check_quiet_entries(&source, &current_batch).await?;
-                            batch = app.submit_watch_events(&source, late_writes, Some(current_batch)).await?;
-                            if batch.as_ref().is_some_and(|pending| pending.deadline() > Instant::now()) {
-                                retry_at = None;
-                                continue;
-                            }
-                            let Some(id) = batch.as_ref().map(|batch| &batch.id) else {
-                                return Ok(());
-                            };
-                            let Some(current) = app.store.source(&source.id).await?
-                                .filter(|source| source.config.watch_enabled()) else { return Ok(()); };
-                            if app.store.seal_watch_batch(&current, id).await? {
-                                app.wake.notify_one();
-                            } else if app.store.snapshot(id).await?
-                                .is_some_and(|job| job.status == JobStatus::WaitingForWrites)
-                            {
-                                // A settings edit raced sealing. The time already observed is still valid.
+                            let late_writes = app.check_quiet_entries(&source, &batch).await?;
+                            app.submit_watch_events(&source, late_writes, &mut batch).await?;
+                            if events.has_buffered_events() {
                                 retry_at = Some(Instant::now() + Duration::from_millis(50));
                                 continue;
                             }
-                            batch = None;
-                            retry_at = None;
+                            let Some(current) = app.store.source(&source.id).await?
+                                .filter(|source| source.config.watch_enabled()) else { return Ok(()); };
+                            for id in batch.ready(Instant::now()) {
+                                if !app.store.seal_watch_batch(&current, &id).await? {
+                                    retry_at = Some(Instant::now() + Duration::from_millis(50));
+                                    break;
+                                }
+                                batch.batches.remove(&id);
+                                app.wake.notify_one();
+                            }
+                            if batch.batches.is_empty() {
+                                batch.entries.clear();
+                            }
                         }
                     }
                 }
@@ -129,6 +180,7 @@ impl Application {
             if let Err(error) = app.store.interrupt_watch_batch(&source.id).await {
                 tracing::warn!(source=%source.id,%error,"could not interrupt pending watch batch");
             }
+            app.wake.notify_one();
         }))
     }
 
@@ -153,9 +205,9 @@ impl Application {
                 .into_iter()
                 .filter_map(|(path, previous)| {
                     let current = entry_stamp(&root, &path).ok()?;
-                    (current != previous).then(|| WatchEvent {
+                    (current != previous.stamp).then(|| WatchEvent {
                         source_id: id.clone(),
-                        candidates: Vec::new(),
+                        candidates: previous.candidates,
                         path: Some(path),
                         window,
                     })
@@ -177,10 +229,10 @@ impl Application {
         &self,
         registration: &Source,
         events: Vec<WatchEvent>,
-        active: Option<Collecting>,
-    ) -> Result<Option<Collecting>> {
+        active: &mut Collecting,
+    ) -> Result<()> {
         if events.is_empty() {
-            return Ok(active);
+            return Ok(());
         }
         let directory = &registration.config.directory;
         let exclusions: Vec<_> = self
@@ -216,17 +268,27 @@ impl Application {
                     continue;
                 }
                 tracing::trace!(source = %registration.id, %path, "collecting watch change");
-                if let Some(stamp) = stamp {
-                    entries.insert(path.clone(), stamp);
+                for (candidate, counted) in &event.candidates {
+                    if owned(candidate) {
+                        *paths.entry(candidate.clone()).or_insert(false) |= *counted;
+                    }
                 }
-                paths.extend(event.candidates.into_iter().filter(|(path, _)| owned(path)));
+                if let Some(stamp) = stamp {
+                    entries.insert(
+                        path.clone(),
+                        ObservedEntry {
+                            stamp,
+                            candidates: event.candidates,
+                        },
+                    );
+                }
             } else {
                 paths.insert(directory.clone(), false);
             }
             window.get_or_insert(event.window).merge(event.window);
         }
         let Some(window) = window else {
-            return Ok(active);
+            return Ok(());
         };
         let paths: Vec<_> = paths.into_iter().collect();
 
@@ -249,23 +311,13 @@ impl Application {
                 .collect_watch_batch(&source, &job, &paths, window.first_at, window.last_at)
                 .await?
             {
-                let mut batch =
-                    active
-                        .filter(|batch| batch.id == id)
-                        .unwrap_or_else(|| Collecting {
-                            quiet: Duration::from_secs(u64::from(
-                                source.config.watch_quiet_seconds,
-                            )),
-                            last: window.last,
-                            entries: BTreeMap::new(),
-                            id,
-                        });
-                batch.last = batch.last.max(window.last);
-                batch.entries.extend(entries);
-                return Ok(Some(batch));
+                active.observe(id, source.config.watch_quiet_seconds, window.last);
+                active.entries.extend(entries);
+                self.wake.notify_one();
+                return Ok(());
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     async fn inspect_watch_event(
@@ -355,7 +407,25 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::sources::SourceConfig, infrastructure::storage::Store};
+    use crate::{
+        application::queued,
+        domain::{
+            jobs::{Job, JobKind},
+            sources::SourceConfig,
+        },
+    };
+
+    fn waiting_job(source: &Source, at: i64) -> Result<Job> {
+        let mut job = source_job(source, &SourceAction::Scan, Trigger::Watch)?;
+        job.status = JobStatus::WaitingForWrites;
+        job.origin.as_mut().unwrap().batch_id = Some(job.id.clone());
+        job.watch_batch = Some(WatchBatch {
+            first_event_at: at,
+            last_event_at: at,
+            file_count: 0,
+        });
+        Ok(job)
+    }
 
     #[test]
     fn continuous_writes_extend_the_same_monotonic_interval() {
@@ -369,13 +439,101 @@ mod tests {
             ));
         }
         let batch = Collecting {
-            id: "scan".into(),
             last: window.last,
-            quiet,
+            batches: BTreeMap::from([("scan".into(), quiet)]),
             entries: BTreeMap::new(),
         };
-        assert_eq!(batch.deadline(), start + Duration::from_secs(22));
+        assert_eq!(batch.deadline(), Some(start + Duration::from_secs(22)));
         assert_eq!((window.first_at, window.last_at), (1_000, 2_000));
+    }
+
+    #[tokio::test]
+    async fn split_batches_keep_their_inputs_and_wait_for_scope_wide_quiet() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let temp = tempfile::tempdir()?;
+        let mut source = Source {
+            id: "source".into(),
+            root_key: "music".into(),
+            revision: 1,
+            config: SourceConfig {
+                watch: true,
+                ..Default::default()
+            },
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let mut batch = Collecting::restore(&store, temp.path(), &source).await?;
+        let start = Instant::now();
+        let first = waiting_job(&source, 0)?;
+        let first_id = store
+            .collect_watch_batch(
+                &source,
+                &first,
+                &[("gone.wav".into(), true), ("album".into(), false)],
+                0,
+                0,
+            )
+            .await?
+            .unwrap();
+        batch.observe(first_id.clone(), 10, start);
+        let writer = queued(JobKind::Rename, "album".into())?;
+        store.create_scoped(&writer, &source.root_key).await?;
+        let second = waiting_job(&source, 7_000)?;
+        let second_id = store
+            .collect_watch_batch(
+                &source,
+                &second,
+                &[("new.wav".into(), true), ("new.wav".into(), false)],
+                7_000,
+                7_000,
+            )
+            .await?
+            .unwrap();
+        assert_eq!(second_id, second.id);
+        assert_eq!(first_id, first.id);
+        batch.observe(second_id.clone(), 10, start + Duration::from_secs(7));
+        assert!(store.request_cancel(&writer.id).await?);
+        assert!(batch.ready(start + Duration::from_secs(16)).is_empty());
+        assert_eq!(batch.ready(start + Duration::from_secs(17)).len(), 2);
+        assert_eq!(
+            store.watch_batch_paths(&first_id).await?,
+            ["album", "gone.wav"]
+        );
+        assert_eq!(store.watch_batch_paths(&second_id).await?, ["new.wav"]);
+        let queue = store.admission_queue().await?;
+        assert_eq!(queue.len(), 2);
+        for (entry, at) in queue.iter().zip([0, 7_000]) {
+            assert_eq!(entry.job.status, JobStatus::WaitingForWrites);
+            assert_eq!(entry.job.trigger_count, 1);
+            assert_eq!(
+                entry.job.watch_batch,
+                Some(WatchBatch {
+                    first_event_at: at,
+                    last_event_at: 7_000,
+                    file_count: 1
+                })
+            );
+        }
+
+        source.config.watch_quiet_seconds = 3;
+        assert!(store.update_source(&source).await?);
+        source.revision += 1;
+        let revised = waiting_job(&source, 8_000)?;
+        let revised_id = store
+            .collect_watch_batch(
+                &source,
+                &revised,
+                &[("third.wav".into(), true)],
+                8_000,
+                8_000,
+            )
+            .await?
+            .unwrap();
+        assert_eq!(revised_id, revised.id);
+        batch.observe(revised_id.clone(), 3, start + Duration::from_secs(8));
+        assert_eq!(batch.ready(start + Duration::from_secs(11)), [revised_id]);
+        assert_eq!(batch.ready(start + Duration::from_secs(18)).len(), 3);
+        assert_eq!(store.waiting_watch_batches(&source).await?.len(), 3);
+        Ok(())
     }
 
     #[tokio::test]
@@ -393,19 +551,8 @@ mod tests {
             },
         };
         assert!(store.create_folder_automation(&source).await?);
-        let waiting_job = |at| -> Result<_> {
-            let mut job = source_job(&source, &SourceAction::Scan, Trigger::Watch)?;
-            job.status = JobStatus::WaitingForWrites;
-            job.origin.as_mut().unwrap().batch_id = Some(job.id.clone());
-            job.watch_batch = Some(WatchBatch {
-                first_event_at: at,
-                last_event_at: at,
-                file_count: 0,
-            });
-            Ok(job)
-        };
-        let first = waiting_job(1_000)?;
-        let other = waiting_job(5_000)?;
+        let first = waiting_job(&source, 1_000)?;
+        let other = waiting_job(&source, 5_000)?;
         assert_eq!(
             store
                 .collect_watch_batch(&source, &first, &[("a.wav".into(), true)], 1_000, 1_000)
@@ -433,11 +580,12 @@ mod tests {
 
         let store = Store::connect(&url).await?;
         store.recover_queue(&source.root_key, 100_000).await?;
-        let interrupted = store.snapshot(&first.id).await?.unwrap();
-        assert_eq!(interrupted.status, JobStatus::Interrupted);
-        assert!(!interrupted.can_resume);
+        let restored = store.snapshot(&first.id).await?.unwrap();
+        assert_eq!(restored.status, JobStatus::WaitingForWrites);
+        assert_eq!(restored.trigger_count, 2);
+        assert!(!restored.can_resume);
         assert_eq!(
-            interrupted.watch_batch,
+            restored.watch_batch,
             Some(WatchBatch {
                 first_event_at: 1_000,
                 last_event_at: 9_000,
@@ -445,7 +593,15 @@ mod tests {
             })
         );
         assert!(store.pending_ids().await?.is_empty());
-        assert!(!store.seal_watch_batch(&source, &first.id).await?);
+        let now = Instant::now();
+        let restored = Collecting::restore(&store, temp.path(), &source).await?;
+        assert!(restored.ready(now + Duration::from_secs(9)).is_empty());
+        assert_eq!(
+            restored.ready(restored.deadline().unwrap()),
+            std::slice::from_ref(&first.id)
+        );
+        assert!(store.seal_watch_batch(&source, &first.id).await?);
+        let position = store.admission_queue().await?[0].position;
 
         assert_eq!(
             store
@@ -457,11 +613,30 @@ mod tests {
                     101_000
                 )
                 .await?,
-            Some(other.id.clone()),
+            Some(first.id.clone()),
         );
-        assert!(store.seal_watch_batch(&source, &other.id).await?);
-        assert_eq!(store.pending_ids().await?, std::slice::from_ref(&other.id));
-        assert_eq!(store.watch_batch_paths(&other.id).await?, ["new.wav"]);
+        assert!(!store.claim_dispatch(&first.id, position).await?);
+        assert!(store.seal_watch_batch(&source, &first.id).await?);
+        assert_eq!(store.pending_ids().await?, std::slice::from_ref(&first.id));
+        assert_eq!(
+            store.watch_batch_paths(&first.id).await?,
+            ["a.wav", "album", "new.wav"]
+        );
+        assert!(store.claim_dispatch(&first.id, position).await?);
+        assert_eq!(
+            store
+                .collect_watch_batch(
+                    &source,
+                    &other,
+                    &[("later.wav".into(), true)],
+                    112_000,
+                    112_000
+                )
+                .await?,
+            Some(other.id.clone())
+        );
+        assert_eq!(store.watch_batch_paths(&other.id).await?, ["later.wav"]);
+        assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 3);
         Ok(())
     }
 }

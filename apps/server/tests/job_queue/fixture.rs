@@ -30,7 +30,7 @@ use musicdrawer::{
     infrastructure::{providers::Providers, storage::Store},
 };
 use rustix::fs::{FlockOperation, flock};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
@@ -47,7 +47,7 @@ pub const RETRY_AFTER: u64 = 3;
 pub enum Search {
     Reply,
     Pause,
-    Cooldown,
+    Cooldown(u64),
 }
 
 pub struct Catalog {
@@ -78,10 +78,10 @@ impl Catalog {
                                 match mode {
                                     Search::Reply => {}
                                     Search::Pause => gate.acquire().await.unwrap().forget(),
-                                    Search::Cooldown => {
+                                    Search::Cooldown(seconds) => {
                                         return (
                                             StatusCode::TOO_MANY_REQUESTS,
-                                            [(header::RETRY_AFTER, RETRY_AFTER.to_string())],
+                                            [(header::RETRY_AFTER, seconds.to_string())],
                                         ).into_response();
                                     }
                                 }
@@ -130,7 +130,7 @@ impl Drop for Catalog {
 }
 
 pub struct Fixture {
-    _temp: tempfile::TempDir,
+    pub _temp: Arc<tempfile::TempDir>,
     pub root: PathBuf,
     pub store: Store,
     pub sql: SqlitePool,
@@ -138,12 +138,31 @@ pub struct Fixture {
     router: Router,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct QueueNode {
+    pub id: String,
+    pub job_id: String,
+    pub status: JobStatus,
+    pub blockers: Vec<QueueBlocker>,
+    pub file_waiting: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QueueBlocker {
+    pub id: String,
+    pub path: String,
+    pub blocking_path: String,
+}
+
 impl Fixture {
     pub async fn new(mode: Search) -> Result<Self> {
-        let temp = tempfile::tempdir()?;
+        Self::open(Arc::new(tempfile::tempdir()?), mode).await
+    }
+
+    pub async fn open(temp: Arc<tempfile::TempDir>, mode: Search) -> Result<Self> {
         let base = temp.path().canonicalize()?;
         let root = base.join("Music");
-        fs::create_dir(&root)?;
+        fs::create_dir_all(&root)?;
         let db = format!("sqlite://{}", base.join("queue.db").display());
         let store = Store::connect(&db).await?;
         let sql = SqlitePoolOptions::new()
@@ -249,6 +268,52 @@ impl Fixture {
 
     pub async fn stats(&self, job: &Job) -> Result<JobStatistics> {
         self.get(&format!("/api/jobs/{}/stats", job.id)).await
+    }
+
+    pub async fn wait_blockers(&self, job: &Job, expected: &[&Job]) -> Result<QueueNode> {
+        let node = self.wait_queue_node(job, expected).await?;
+        assert_eq!(self.stats(job).await?.started_at, None);
+        assert!(self.items(job).await?.is_empty());
+        Ok(node)
+    }
+
+    pub async fn wait_queue_node(&self, job: &Job, expected: &[&Job]) -> Result<QueueNode> {
+        let node = eventually(
+            &format!(
+                "{} to be blocked by {:?}",
+                job.id,
+                expected.iter().map(|job| &job.id).collect::<Vec<_>>()
+            ),
+            || async {
+                let nodes: Vec<QueueNode> = self.get("/api/queue").await?;
+                let Some(index) = nodes.iter().position(|node| node.job_id == job.id) else {
+                    let status = self.status(job).await?.status;
+                    ensure!(!status.is_terminal(), "{} finished as {status:?}", job.id);
+                    return Ok(None);
+                };
+                ensure!(
+                    nodes[index].status == JobStatus::Queued,
+                    "{} started before the expected blocker cleared: {:?}",
+                    job.id,
+                    nodes[index]
+                );
+                let actual = &nodes[index].blockers;
+                if actual.len() != expected.len()
+                    || !expected.iter().all(|job| {
+                        nodes[..index].iter().any(|node| {
+                            node.job_id == job.id
+                                && actual.iter().any(|blocker| blocker.id == node.id)
+                        })
+                    })
+                {
+                    return Ok(None);
+                }
+                Ok(nodes.into_iter().nth(index))
+            },
+        )
+        .await?;
+        assert_eq!(self.status(job).await?.status, JobStatus::Queued);
+        Ok(node)
     }
 
     pub async fn finished(&self, job: &Job, status: JobStatus) -> Result<Job> {

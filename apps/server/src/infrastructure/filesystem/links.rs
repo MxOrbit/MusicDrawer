@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use rustix::fd::OwnedFd;
-use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -616,7 +616,7 @@ fn advance_with(
         };
     // Repository file moves and tag writes also lock the affected directories.
     let lock = |dir: &PinnedDirectory, parent: &str| {
-        fs::flock(dir, FlockOperation::LockExclusive).with_context(|| {
+        super::activity::lock_move_directory(dir).with_context(|| {
             format!(
                 "Lock directory {:?} for link {path:?}",
                 directory_path(parent)

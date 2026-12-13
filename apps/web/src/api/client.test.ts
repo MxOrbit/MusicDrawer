@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeFile, makeJob, makeJobFile, makeSource } from '../test/fakeApi';
+import { makeFile, makeJob, makeJobFile, makeQueueNode, makeSource } from '../test/fakeApi';
 import { createApi, MAX_PAGE } from './client';
 import { ApiError } from './errors';
 
@@ -16,6 +16,22 @@ function jsonResponse(body: unknown, status = 200) {
 describe('job control endpoints', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('reads the ordered queue and cancels a deletion without asking for a response body', async () => {
+    const api = createApi('http://localhost');
+    const job = makeJob({ kind: 'find_duplicates' });
+    const queue = [makeQueueNode(job, { id: 'delete-1', deletion: true, status: 'queued' })];
+    const fetchStub = stubFetch(jsonResponse(queue));
+    expect(await api.getQueue()).toEqual(queue);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/queue' });
+
+    fetchStub.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(api.cancelQueuedDeletion('delete-1')).resolves.toBeUndefined();
+    expect(fetchStub.mock.calls[1]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/queue/delete-1/cancel' });
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'job_already_finished' }, 409));
+    await expect(api.cancelQueuedDeletion('delete-1')).rejects.toMatchObject({ status: 409, code: 'job_already_finished' });
   });
 
   it('fetches stats and returns the cancellation snapshot from a 202 response', async () => {
@@ -90,6 +106,19 @@ describe('file listing and selection', () => {
     const reviewed = fetchStub.mock.calls[1]?.[0] as Request;
     expect(new URL(reviewed.url).pathname).toBe('/api/jobs/job-1/selection');
     expect(await reviewed.json()).toEqual({ reason: 'missing_tags', outcomes: 'no_data', selected_ids: ['file-1', 'file-9'] });
+  });
+
+  it('sends the duplicate timeout filter before paging and omits it for the ordinary list', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse([]));
+    const query = { match_level: 'strict', offset: 20, limit: 20 } as const;
+    await api.listDuplicateGroups('job-1', { ...query, timed_out: true });
+    expect(params(fetchStub.mock.calls[0]?.[0] as Request)).toEqual({
+      match_level: 'strict', timed_out: 'true', offset: '20', limit: '20',
+    });
+
+    await api.listDuplicateGroups('job-1', query);
+    expect(params(fetchStub.mock.calls[1]?.[0] as Request)).not.toHaveProperty('timed_out');
   });
 
   it('looks files up by ID in pages of at most 500 and keeps the answers in order', async () => {

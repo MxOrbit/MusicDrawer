@@ -1,19 +1,24 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
-use tokio::{sync::mpsc, task::spawn_blocking};
+use tokio::{
+    sync::mpsc,
+    task::spawn_blocking,
+    time::{Instant, sleep_until},
+};
 
 use super::{
     Application,
     diagnostics::error_message,
     queue::{check_cancelled, interruptible},
     root_key,
-    telemetry::Stage,
+    telemetry::{Stage, Track},
 };
 use crate::{
     domain::{
@@ -36,6 +41,83 @@ use crate::{
 
 const PAGE_SIZE: u32 = 128;
 const RECHECK_ATTEMPTS: usize = 3;
+const READ_POLL: Duration = Duration::from_millis(250);
+
+pub(super) enum ReadWork<E, T> {
+    New(E),
+    Retry(Instant, T),
+}
+
+/// Park external waits outside the active read loop. Only retry state is
+/// retained, so a locked file never holds a reader, reservation, or writer.
+pub(super) struct ReadWaits<T> {
+    retries: BTreeMap<(Instant, u64), (Instant, T)>,
+    sequence: u64,
+    input_open: bool,
+    timeout: Duration,
+}
+
+impl<T> ReadWaits<T> {
+    pub(super) fn new(timeout: Duration) -> Self {
+        Self {
+            retries: BTreeMap::new(),
+            sequence: 0,
+            input_open: true,
+            timeout,
+        }
+    }
+
+    pub(super) async fn park(
+        &mut self,
+        track: &Track,
+        since: Option<Instant>,
+        input: T,
+    ) -> Result<bool> {
+        let now = Instant::now();
+        let since = match since {
+            Some(since) => since,
+            None => {
+                track.begin_file_wait().await?;
+                now
+            }
+        };
+        let remaining = self.timeout.saturating_sub(now.duration_since(since));
+        let delay = if self.timeout.is_zero() {
+            READ_POLL
+        } else if remaining.is_zero() {
+            return Ok(false);
+        } else {
+            remaining.min(READ_POLL)
+        };
+        self.sequence += 1;
+        self.retries
+            .insert((now + delay, self.sequence), (since, input));
+        Ok(true)
+    }
+
+    pub(super) async fn next<E>(
+        &mut self,
+        incoming: &mut mpsc::Receiver<E>,
+    ) -> Result<Option<ReadWork<E, T>>> {
+        while self.input_open || !self.retries.is_empty() {
+            let due = self.retries.first_key_value().map(|((at, _), _)| *at);
+            tokio::select! {
+                entry = interruptible(incoming.recv()), if self.input_open => {
+                    match entry? {
+                        Some(entry) => return Ok(Some(ReadWork::New(entry))),
+                        None => self.input_open = false,
+                    }
+                }
+                retry = interruptible(async { sleep_until(due.expect("has pending read")).await }), if due.is_some() => {
+                    retry?;
+                    let (_, (since, input)) = self.retries.pop_first().expect("has pending read");
+                    return Ok(Some(ReadWork::Retry(since, input)));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
 
 struct Scan<'a> {
     app: &'a Application,
@@ -91,6 +173,7 @@ enum FileProgress {
     Done,
     Held,
     Moved(String),
+    ExternalBusy,
     Retry(Option<anyhow::Error>),
 }
 
@@ -182,6 +265,11 @@ impl Application {
             FileScanError::Invalid
         );
         let key = self.inventory_root_key()?;
+        anyhow::ensure!(
+            !self.store.inventory_path_pending(key, &path).await?
+                && !self.store.deletion_in_progress(key, &path).await?,
+            FileScanError::Busy
+        );
         let music_root = self.root.clone();
         let expected_key = key.to_owned();
         let scanned = path.clone();
@@ -205,9 +293,13 @@ impl Application {
                 Err(error) if error.is::<ReadChanged>() => continue,
                 result => result?,
             };
-            let _mutation = self.mutation.lock().await;
+            // Serialize when the writer is idle. An unrelated writer must
+            // not delay a quick scan. The rooted proof and transactional
+            // source/target fences still protect publication in that case.
+            let _mutation = self.mutation.try_lock().ok();
             anyhow::ensure!(
-                !self.store.inventory_path_pending(key, &path).await?,
+                !self.store.inventory_path_pending(key, &path).await?
+                    && !self.store.deletion_in_progress(key, &path).await?,
                 FileScanError::Busy
             );
             let movement = match &read {
@@ -222,6 +314,16 @@ impl Application {
                 }
                 FileScanRead::Audio(_, None) => None,
             };
+            if let Some(found) = &movement {
+                anyhow::ensure!(
+                    !self
+                        .store
+                        .inventory_path_pending(key, &found.source)
+                        .await?
+                        && !self.store.deletion_in_progress(key, &found.source).await?,
+                    FileScanError::Busy
+                );
+            }
             let reader = root.clone();
             let selected = path.clone();
             let Some(change) =
@@ -237,6 +339,10 @@ impl Application {
             if let Some(result) = self.store.record_file_scan(key, &observation).await? {
                 return Ok(result);
             }
+            anyhow::ensure!(
+                !self.store.inventory_path_pending(key, &path).await?,
+                FileScanError::Busy
+            );
         }
         Err(FileScanError::Changed.into())
     }
@@ -278,6 +384,36 @@ impl Application {
             exclusions: self.source_exclusions(job, &key).await?,
         };
         scan.run(candidates).boxed().await
+    }
+
+    /// A timed-out read can reference an already known file without
+    /// publishing metadata or attaching a replacement to its old ID.
+    pub(super) async fn retryable_read_id(
+        &self,
+        path: &str,
+        expected: Option<&FileVersion>,
+    ) -> Result<Option<String>> {
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+        let root = self.root.clone();
+        let path = path.to_owned();
+        let expected = expected.clone();
+        interruptible(spawn_blocking(move || {
+            let scan = ScanRoot::open(&root).ok()?;
+            let ScanPath::Audio(stamp) = scan.exact(&path).ok()? else {
+                return None;
+            };
+            if stamp.physical_identity() != expected.identity
+                || (expected.identity.ends_with(":-")
+                    && scan.observe(&path, &stamp).ok()?.version != expected.version)
+            {
+                return None;
+            }
+            Some(expected.id)
+        }))
+        .await?
+        .context("joining timed-out file identity check")
     }
 
     async fn scan_move_from(
@@ -346,11 +482,23 @@ impl Scan<'_> {
             ..Coverage::default()
         };
         let mut held = BTreeSet::new();
-        while let Some(event) = interruptible(rx.recv()).await? {
+        let mut waits = ReadWaits::new(self.app.queue.file_busy_timeout);
+        while let Some(work) = waits.next(&mut rx).await? {
+            let event = match work {
+                ReadWork::New(event) => event,
+                ReadWork::Retry(since, path) => {
+                    self.reconcile_file(path, &mut held, true, &mut waits, Some(since))
+                        .boxed()
+                        .await?;
+                    continue;
+                }
+            };
             match event {
                 ScanEvent::Audio(path) => {
                     if coverage.observed.insert(path.clone()) {
-                        self.reconcile_file(path, &mut held, true).boxed().await?;
+                        self.reconcile_file(path, &mut held, true, &mut waits, None)
+                            .boxed()
+                            .await?;
                     }
                 }
                 ScanEvent::Covered(path, stamp) => {
@@ -384,7 +532,14 @@ impl Scan<'_> {
         // Only replacements were held, so unrelated files could stream. Any
         // remaining paths need a fresh read before the absence sweep.
         while let Some(path) = held.pop_first() {
-            self.reconcile_file(path, &mut held, false).boxed().await?;
+            self.reconcile_file(path, &mut held, false, &mut waits, None)
+                .boxed()
+                .await?;
+        }
+        while let Some(ReadWork::Retry(since, path)) = waits.next(&mut rx).await? {
+            self.reconcile_file(path, &mut held, false, &mut waits, Some(since))
+                .boxed()
+                .await?;
         }
         check_cancelled()?;
         self.sweep(&coverage, targeted).boxed().await
@@ -395,26 +550,69 @@ impl Scan<'_> {
         mut path: String,
         held: &mut BTreeSet<String>,
         defer_replacement: bool,
+        waits: &mut ReadWaits<String>,
+        mut since: Option<Instant>,
     ) -> Result<()> {
         loop {
-            match self.file(&path, defer_replacement).boxed().await? {
+            let track = self.app.telemetry.track(&self.job.id, &path);
+            if since.is_none() {
+                track.start().await?;
+            }
+            match self
+                .file(&path, defer_replacement, &track, &mut since)
+                .boxed()
+                .await?
+            {
+                FileProgress::ExternalBusy => {
+                    if !waits.park(&track, since, path.clone()).await? {
+                        let expected = self.app.store.inventory_path(self.key, &path).await?;
+                        let file_id = self.app.retryable_read_id(&path, expected.as_ref()).await?;
+                        self.put_skipped_read(&path, "file_busy_timeout", file_id.as_deref())
+                            .await?;
+                        track.finish().await?;
+                    }
+                    return Ok(());
+                }
                 FileProgress::Held => {
+                    if since.is_some() {
+                        track.end_file_wait().await?;
+                    }
                     held.insert(path);
                     return Ok(());
                 }
-                FileProgress::Moved(source) if held.remove(&source) => path = source,
-                _ => return Ok(()),
+                FileProgress::Moved(source) if held.remove(&source) => {
+                    track.finish().await?;
+                    path = source;
+                    since = None;
+                }
+                _ => {
+                    track.finish().await?;
+                    return Ok(());
+                }
             }
         }
     }
 
-    async fn file(&self, path: &str, defer_replacement: bool) -> Result<FileProgress> {
-        let track = self.app.telemetry.track(&self.job.id, path);
-        track.start().await?;
+    async fn file(
+        &self,
+        path: &str,
+        defer_replacement: bool,
+        track: &Track,
+        since: &mut Option<Instant>,
+    ) -> Result<FileProgress> {
         let mut last_verification_error = None;
         for _ in 0..RECHECK_ATTEMPTS {
             check_cancelled()?;
             let (expected, cached) = self.app.store.inventory_read(self.key, path).await?;
+            if self
+                .app
+                .store
+                .inventory_path_pending(self.key, path)
+                .await?
+            {
+                self.put_busy(path).await?;
+                return Ok(FileProgress::Done);
+            }
             let old_identity = expected
                 .as_ref()
                 .filter(|old| defer_replacement && !old.identity.ends_with(":-"))
@@ -465,18 +663,17 @@ impl Scan<'_> {
                 .await?
             {
                 FileProgress::Retry(error) => {
+                    if error.is_none() && since.take().is_some() {
+                        track.end_file_wait().await?;
+                    }
                     last_verification_error = error;
                     continue;
                 }
-                FileProgress::Held => return Ok(FileProgress::Held),
-                result => {
-                    track.finish().await?;
-                    return Ok(result);
-                }
+                result => return Ok(result),
             }
         }
         match last_verification_error {
-            Some(error) if !error.is::<ReadChanged>() => {
+            Some(error) => {
                 self.put_read_problem(
                     path,
                     "read_failed",
@@ -490,7 +687,6 @@ impl Scan<'_> {
             }
             _ => self.put_busy(path).await?,
         }
-        track.finish().await?;
         Ok(FileProgress::Done)
     }
 
@@ -501,6 +697,10 @@ impl Scan<'_> {
         read: FileRead,
         defer_replacement: bool,
     ) -> Result<FileProgress> {
+        if matches!(&read, FileRead::Failed(_, error) if error.is::<ScanReadBusy>() || error.is::<ReadChanged>())
+        {
+            return Ok(FileProgress::ExternalBusy);
+        }
         // An application move or atomic tag exchange holds this lock until its
         // receipt and inventory update have committed. Compare-and-swap also
         // rules out another observation that committed during our media read.
@@ -546,18 +746,11 @@ impl Scan<'_> {
                 .await??;
                 let (observed, movement) = match verified {
                     Ok(verified) => verified,
-                    Err(error) => return Ok(FileProgress::Retry(Some(error))),
+                    Err(error) => return Ok(retry_read(error)),
                 };
                 let version = observed.version.clone();
                 let (change, item) = scan_result(path, observed, *media, movement);
                 (change, item, Some(version), None)
-            }
-            FileRead::Failed(_, error) if error.is::<ScanReadBusy>() => {
-                self.put_busy(path).await?;
-                return Ok(FileProgress::Done);
-            }
-            FileRead::Failed(_, error) if error.is::<ReadChanged>() => {
-                return Ok(FileProgress::Retry(Some(error)));
             }
             FileRead::Failed(before, error) => {
                 let identity = before.as_ref().map(AudioStamp::physical_identity);
@@ -574,7 +767,7 @@ impl Scan<'_> {
                 }))
                 .await??;
                 if let Err(error) = verified {
-                    return Ok(FileProgress::Retry(Some(error)));
+                    return Ok(retry_read(error));
                 }
                 let detail = error_message(&error);
                 (
@@ -669,15 +862,23 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// Leave the identity and first-scan eligibility intact while a writer
-    /// holds the file guard or a durable checkpoint owns the path.
     async fn put_busy(&self, path: &str) -> Result<()> {
+        self.put_skipped_read(path, "file_busy", None).await
+    }
+
+    /// A skipped read leaves identity and first-scan eligibility intact.
+    async fn put_skipped_read(
+        &self,
+        path: &str,
+        reason: &str,
+        file_id: Option<&str>,
+    ) -> Result<()> {
         check_cancelled()?;
         let mut item = base_item(path, "", ItemStatus::Skipped);
-        item.reason = Some("file_busy".into());
+        item.reason = Some(reason.into());
         self.app
             .store
-            .put_file_item(&self.job.id, None, &item)
+            .put_file_item(&self.job.id, file_id, &item)
             .await
     }
 
@@ -840,6 +1041,14 @@ fn read_audio(
     match root.read_cached(path, &stamp, cached) {
         Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
         Err(error) => FileRead::Failed(Some(stamp), error),
+    }
+}
+
+fn retry_read(error: anyhow::Error) -> FileProgress {
+    if error.is::<ReadChanged>() || error.is::<ScanReadBusy>() {
+        FileProgress::ExternalBusy
+    } else {
+        FileProgress::Retry(Some(error))
     }
 }
 

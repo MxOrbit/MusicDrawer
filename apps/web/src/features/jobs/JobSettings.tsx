@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE, archiveCatalogs, toArchiveAlbumsForm, usesDate } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { catalogName } from '../tagging/catalogs';
@@ -17,6 +18,8 @@ const RELEASE_MODE_LABELS = {
 /** The settings the job was submitted with. */
 export function JobSettings({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
+  const format = useFormatters();
+  const batch = job.watch_batch;
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const albumFolders = job.kind === 'archive_albums' && job.archive_albums ? toArchiveAlbumsForm(job.archive_albums) : null;
@@ -31,6 +34,16 @@ export function JobSettings({ job }: { job: Job }) {
       <dt>{t('detail.startedBy')}</dt>
       <dd><JobOriginText job={job} /></dd>
     </div>
+    {batch ? (
+      <div>
+        <dt>{t('trigger.watch')}</dt>
+        <dd>{t('queue.watchWindow', {
+          first: format.dateTime(batch.first_event_at),
+          last: format.dateTime(batch.last_event_at),
+          count: batch.file_count,
+        })}</dd>
+      </div>
+    ) : null}
     {job.kind === 'rename' ? (
       <>
         <div>

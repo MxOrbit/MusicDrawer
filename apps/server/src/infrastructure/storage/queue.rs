@@ -7,6 +7,11 @@ use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
 const MAX_FILE_BUSY_DELAY_MS: i64 = 60_000;
 
+struct Retry {
+    delay_ms: i64,
+    deadline: Option<i64>,
+}
+
 macro_rules! record_job_end {
     ($conn:expr, $id:expr, $now:expr) => {{
         sqlx::query(
@@ -30,6 +35,34 @@ impl Store {
         root: &str,
         inputs: &[(String, Option<String>)],
     ) -> Result<()> {
+        let page = inputs
+            .iter()
+            .map(|(path, identity)| (path.as_str(), identity.as_deref(), None))
+            .collect::<Vec<_>>();
+        self.freeze_inputs(id, root, &page).await
+    }
+
+    pub(crate) async fn freeze_manual_inputs(
+        &self,
+        id: &str,
+        root: &str,
+        inputs: &[(String, String, Option<String>)],
+    ) -> Result<()> {
+        let page = inputs
+            .iter()
+            .map(|(path, identity, version)| {
+                (path.as_str(), Some(identity.as_str()), version.as_deref())
+            })
+            .collect::<Vec<_>>();
+        self.freeze_inputs(id, root, &page).await
+    }
+
+    async fn freeze_inputs(
+        &self,
+        id: &str,
+        root: &str,
+        inputs: &[(&str, Option<&str>, Option<&str>)],
+    ) -> Result<()> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             let capturing = sqlx::query(
                 "UPDATE jobs SET inputs_sealed = inputs_sealed WHERE id = $1 AND root_key = $2
@@ -41,7 +74,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             if capturing.rows_affected() == 1 {
-                for (path, identity) in inputs {
+                for &(path, identity, version) in inputs {
                     let inserted = sqlx::query(
                         "INSERT INTO job_path_identities (job_id, path) VALUES ($1, $2)
                          ON CONFLICT (job_id, path) DO NOTHING",
@@ -51,9 +84,21 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                     if inserted.rows_affected() == 1
-                        && let Some(identity) =
-                            identity.as_ref().filter(|value| !value.ends_with(":-"))
+                        && let Some(identity) = identity
                     {
+                        sqlx::query(
+                            "INSERT INTO job_frozen_files (job_id, path, physical_id, version)
+                             VALUES ($1, $2, $3, $4)",
+                        )
+                        .bind(id)
+                        .bind(path)
+                        .bind(identity)
+                        .bind(version)
+                        .execute(&mut *tx)
+                        .await?;
+                        if identity.ends_with(":-") {
+                            continue;
+                        }
                         sqlx::query(
                             "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
                              SELECT $1, f.id, $3, 0, '', '' FROM inventory_files f
@@ -72,6 +117,25 @@ impl Store {
             }
             tx.commit().await?;
             Ok(())
+        })
+    }
+
+    pub(crate) async fn frozen_file(
+        &self,
+        job: &str,
+        path: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let input = sqlx::query_as(
+                "SELECT physical_id, version FROM job_frozen_files WHERE job_id = $1 AND path = $2",
+            )
+            .bind(job)
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(input)
         })
     }
 
@@ -223,7 +287,8 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let ids = sqlx::query_scalar(
-                "SELECT id FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at, id",
+                "SELECT j.id FROM jobs j JOIN queue_entries q ON q.job_id = j.id
+                 WHERE j.status IN ('queued', 'running') ORDER BY q.position",
             )
             .fetch_all(&mut *tx)
             .await?;
@@ -232,22 +297,20 @@ impl Store {
         })
     }
 
-    /// Cancel an idle queued job immediately. Keep running work and saved writes
-    /// dispatchable until the runner can safely acknowledge the request.
+    /// Cancel idle plans immediately. Preserve the runner for marked publications.
     pub async fn request_cancel(&self, id: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let now = Timestamp::now().as_millisecond();
-            let status: Option<String> = sqlx::query_scalar(
+            let status: Option<String> = sqlx::query_scalar(concat!(
                 "UPDATE jobs SET cancel_requested = 1, status = CASE
-                     WHEN status = 'waiting_for_writes' OR (status = 'queued'
-                      AND NOT EXISTS (SELECT 1 FROM file_intents WHERE job_id = $1)
-                      AND NOT EXISTS (SELECT 1 FROM archive_album_groups WHERE job_id = $1 AND intent IS NOT NULL)
-                      AND NOT EXISTS (SELECT 1 FROM duplicate_groups WHERE job_id = $1 AND action IS NOT NULL))
+                     WHEN status = 'waiting_for_writes' OR (status = 'queued' AND NOT ",
+                pending_publication!(),
+                ")
                      THEN 'cancelled' ELSE status END
                  WHERE id = $1 AND status IN ('waiting_for_writes', 'queued', 'running', 'cancelled')
                  RETURNING status",
-            )
+            ))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -267,8 +330,8 @@ impl Store {
     }
 
     pub(crate) async fn resume(&self, id: &str, root: &str) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
             let updated = sqlx::query(
                 "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL, cancel_requested = 0
                  WHERE id = $1 AND root_key = $2 AND status IN ('cancelled', 'interrupted')
@@ -280,6 +343,15 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             if updated.rows_affected() != 0 {
+                let position = next_queue_position!(&mut *tx);
+                sqlx::query(
+                    "UPDATE queue_entries SET position = $2, merge_closed = TRUE WHERE job_id = $1",
+                )
+                .bind(id)
+                .bind(position)
+                .execute(&mut *tx)
+                .await?;
+                super::admission::close_bound_barriers!(&mut *tx, id, root);
                 sqlx::query("UPDATE job_statistics SET finished_at = NULL WHERE job_id = $1")
                     .bind(id)
                     .execute(&mut *tx)
@@ -292,8 +364,8 @@ impl Store {
 
     /// Apply restart semantics once before scheduling new work in this process.
     pub(crate) async fn recover_queue(&self, root: &str, now: i64) -> Result<()> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
             sqlx::query(
                 "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
                  WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
@@ -307,8 +379,9 @@ impl Store {
                 "UPDATE jobs SET status = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
                     reason = CASE WHEN cancel_requested = 1 THEN NULL ELSE 'service_restarted' END,
                     ended_at = $2
-                 WHERE root_key = $1 AND (status IN ('running', 'waiting_for_writes')
-                    OR (status = 'queued' AND cancel_requested = 1)) RETURNING id, status",
+                 WHERE root_key = $1 AND (status = 'running'
+                    OR (status IN ('queued', 'waiting_for_writes') AND cancel_requested = 1))
+                 RETURNING id, status",
             )
             .bind(root)
             .bind(now)
@@ -323,6 +396,26 @@ impl Store {
             }
             tx.commit().await?;
             Ok(())
+        })
+    }
+
+    /// After the workers drain, only these checkpoints might have already
+    /// changed the filesystem. Other plans stay dormant until explicit resume.
+    pub(crate) async fn marked_inputs(&self, job: &str) -> Result<Vec<(String, bool)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let marked = sqlx::query_as(
+                "SELECT path, FALSE FROM file_intents WHERE job_id = $1
+                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL)
+                 UNION ALL
+                 SELECT album_root, TRUE FROM archive_album_groups WHERE job_id = $1
+                    AND intent IS NOT NULL AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL)",
+            )
+            .bind(job)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(marked)
         })
     }
 
@@ -354,8 +447,8 @@ impl Store {
 
     /// Remove expired history in a short transaction, preserving jobs used by unfinished work.
     pub(crate) async fn prune_job_history(&self, cutoff: i64, limit: u32) -> Result<u64> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
             let expired: Vec<(String, String)> = sqlx::query_as(
                 "UPDATE jobs SET status = status WHERE id IN (
                     SELECT j.id FROM jobs j
@@ -363,6 +456,7 @@ impl Store {
                     AND NOT EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id)
                     AND NOT EXISTS (SELECT 1 FROM archive_album_groups a WHERE a.job_id = j.id AND a.intent IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = j.id AND d.action IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = j.id)
                     AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
                         WHERE r.wait_for = j.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
                     AND NOT EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = j.id AND child.id <> j.id)
@@ -431,7 +525,24 @@ impl Store {
         delay_ms: i64,
         missing_fields: &[String],
     ) -> Result<()> {
-        self.defer_file_record(job, path, reason, delay_ms, missing_fields, None)
+        let retry = Retry {
+            delay_ms,
+            deadline: None,
+        };
+        self.defer_file_record(job, path, reason, retry, missing_fields, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn defer_busy(
+        &self,
+        job: &str,
+        path: &str,
+        delay_ms: i64,
+        deadline: Option<i64>,
+    ) -> Result<()> {
+        let retry = Retry { delay_ms, deadline };
+        self.defer_file_record(job, path, "file_busy", retry, &[], None)
             .await
             .map(|_| ())
     }
@@ -443,7 +554,11 @@ impl Store {
         delay_ms: i64,
         diagnostic: &FileError,
     ) -> Result<bool> {
-        self.defer_file_record(job, path, "reconciling", delay_ms, &[], Some(diagnostic))
+        let retry = Retry {
+            delay_ms,
+            deadline: None,
+        };
+        self.defer_file_record(job, path, "reconciling", retry, &[], Some(diagnostic))
             .await
     }
 
@@ -452,10 +567,11 @@ impl Store {
         job: &str,
         path: &str,
         reason: &str,
-        delay_ms: i64,
+        retry: Retry,
         missing_fields: &[String],
         diagnostic: Option<&FileError>,
     ) -> Result<bool> {
+        let Retry { delay_ms, deadline } = retry;
         let missing_fields = serde_json::to_string(missing_fields)?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -498,7 +614,10 @@ impl Store {
             } else {
                 delay_ms.max(0)
             };
-            let retry_at = Timestamp::now().as_millisecond().saturating_add(delay_ms);
+            let retry_at = Timestamp::now()
+                .as_millisecond()
+                .saturating_add(delay_ms)
+                .min(deadline.unwrap_or(i64::MAX));
             sqlx::query(
                 "INSERT INTO job_deferred_files (job_id, path, reason, retry_at, delay_ms, missing_fields)
                  VALUES ($1, $2, $3, $4, $5, $6)
@@ -638,8 +757,21 @@ mod tests {
             )
             .await?;
 
+        let original_position = store.admission_queue().await?[0].position;
+        let mut watching = queued(JobKind::Scan, String::new())?;
+        watching.status = JobStatus::WaitingForWrites;
+        store.create_scoped(&watching, root).await?;
         store.recover_queue(root, 100_000).await?;
         assert_eq!(store.pending_ids().await?, std::slice::from_ref(&tag.id));
+        let restarted = store.admission_queue().await?;
+        assert_eq!(restarted[0].job.id, tag.id);
+        assert_eq!(restarted[0].position, original_position);
+        assert_eq!(restarted[1].job.id, watching.id);
+        assert!(
+            !store
+                .claim_dispatch(&watching.id, restarted[1].position)
+                .await?
+        );
         for job in [&scan, &unfrozen] {
             let interrupted = store.snapshot(&job.id).await?.unwrap();
             assert_eq!(interrupted.status, JobStatus::Interrupted);
@@ -652,6 +784,12 @@ mod tests {
         assert!(!store.resume(&tag.id, "another-root").await?);
         assert!(store.resume(&tag.id, root).await?);
         assert!(!store.resume(&tag.id, root).await?);
+        let resumed = store.admission_queue().await?;
+        assert_eq!(resumed[0].job.id, watching.id);
+        assert_eq!(resumed[1].job.id, tag.id);
+        assert!(resumed[1].position > resumed[0].position);
+        assert!(!store.claim_dispatch(&tag.id, original_position).await?);
+        assert!(store.claim_dispatch(&tag.id, resumed[1].position).await?);
         assert!(!store.cancel_requested(&tag.id).await?);
         store
             .freeze_file_inputs(&tag.id, root, &[("arrived_later.wav".into(), None)])
@@ -661,6 +799,246 @@ mod tests {
             ["waiting.wav"]
         );
         assert_eq!(store.snapshot(&tag.id).await?.unwrap().failed, 1);
+        store
+            .save_intent(&tag.id, "waiting.wav", "unpublished")
+            .await?;
+        store
+            .set_status(&tag.id, JobStatus::Cancelled, None)
+            .await?;
+        assert!(store.resume(&tag.id, root).await?);
+        assert!(store.request_cancel(&tag.id).await?);
+        assert!(store.pending_ids().await?.is_empty());
+        assert_eq!(store.admission_queue().await?.len(), 1);
+        assert_eq!(
+            store.file_intent(&tag.id, "waiting.wav").await?.as_deref(),
+            Some("unpublished")
+        );
+        assert!(store.snapshot(&tag.id).await?.unwrap().can_resume);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn birthless_inputs_keep_first_evidence_without_trusting_inode_reuse() -> Result<()> {
+        use crate::domain::{
+            inventory::{InventoryObservation, ObservationChange},
+            media::Media,
+        };
+
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "library";
+        let job = queued(JobKind::Rename, "Inbox".into())?;
+        store.create_scoped(&job, root).await?;
+        let path = "Inbox/record.wav";
+        let observation = InventoryObservation {
+            path: path.into(),
+            expected: None,
+            change: ObservationChange::Read {
+                identity: "10:20:-".into(),
+                version: "current".into(),
+                media: Media::default(),
+            },
+        };
+        store.observe_file(root, &observation).await?;
+        let temp = tempfile::tempdir()?;
+        let original = temp.path().join("record.wav");
+        std::fs::write(&original, b"audio")?;
+        let audio = FileIdentity::from_file(&std::fs::File::open(&original)?)?;
+        let stale = [(path.into(), "10:20:-".into(), Some("previous".into()))];
+        let current = [(
+            path.into(),
+            "10:20:-".into(),
+            Some(serde_json::to_string(&audio)?),
+        )];
+        store.freeze_manual_inputs(&job.id, root, &stale).await?;
+        store.freeze_manual_inputs(&job.id, root, &current).await?;
+        assert!(store.job_inventory_input(&job.id, path).await?.is_none());
+        assert_eq!(
+            store.frozen_file(&job.id, path).await?,
+            Some(("10:20:-".into(), Some("previous".into())))
+        );
+        let matching = queued(JobKind::Rename, "Inbox".into())?;
+        store.create_scoped(&matching, root).await?;
+        store
+            .freeze_manual_inputs(&matching.id, root, &current)
+            .await?;
+        assert!(
+            store
+                .job_inventory_input(&matching.id, path)
+                .await?
+                .is_none()
+        );
+        let writer = queued(JobKind::Rename, "Inbox".into())?;
+        store.create_scoped(&writer, root).await?;
+        let prior = store.inventory_path(root, path).await?.unwrap();
+        let destination = "Out/moved.wav";
+        let moved = InventoryObservation {
+            path: destination.into(),
+            expected: None,
+            change: ObservationChange::Move {
+                source: path.into(),
+                prior: prior.clone(),
+                identity: prior.identity.clone(),
+                version: "post-move".into(),
+                media: Media::default(),
+            },
+        };
+        let item = JobItem {
+            status: crate::domain::jobs::ItemStatus::Updated,
+            reason: None,
+            actual_path: destination.into(),
+            ..JobItem::failed(path.into(), "unused")
+        };
+        store
+            .complete_inventory_move(
+                &writer.id,
+                &item,
+                (path, &audio),
+                Some("post-move"),
+                Some(&moved),
+                false,
+            )
+            .await?;
+        assert!(store.job_inventory_input(&job.id, path).await?.is_none());
+        assert_eq!(
+            store
+                .job_inventory_input(&matching.id, path)
+                .await?
+                .unwrap()
+                .file
+                .id,
+            prior.id
+        );
+        store
+            .set_status(&job.id, JobStatus::Cancelled, None)
+            .await?;
+        assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
+        assert!(store.frozen_file(&job.id, path).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resumed_directory_covers_relocated_inputs_and_only_consumed_links() -> Result<()> {
+        use crate::domain::{
+            inventory::{InventoryObservation, ObservationChange},
+            media::Media,
+        };
+        use crate::infrastructure::storage::ManagedLink;
+
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "library";
+        let original = "Inbox/song.flac";
+        let moved = "Sorted/Album/CD1/song.flac";
+        let consumer = queued(JobKind::Rename, "Inbox".into())?;
+        store.create_scoped(&consumer, root).await?;
+        let observation = InventoryObservation {
+            path: original.into(),
+            expected: None,
+            change: ObservationChange::Read {
+                identity: "physical".into(),
+                version: "v1".into(),
+                media: Media::default(),
+            },
+        };
+        store.observe_file(root, &observation).await?;
+        store
+            .freeze_file_inputs(
+                &consumer.id,
+                root,
+                &[(original.into(), Some("physical".into()))],
+            )
+            .await?;
+        store.seal_job_inputs(&consumer.id).await?;
+        assert!(store.request_cancel(&consumer.id).await?);
+        let prior = store.inventory_path(root, original).await?.unwrap();
+        let movement = InventoryObservation {
+            path: moved.into(),
+            expected: None,
+            change: ObservationChange::Move {
+                source: original.into(),
+                prior,
+                identity: "physical".into(),
+                version: "v2".into(),
+                media: Media::default(),
+            },
+        };
+        store.observe_file(root, &movement).await?;
+        for (key, target, link) in [
+            (root, moved, "Remote/link.flac"),
+            (root, "InboxSibling/song.flac", "Remote/sibling.flac"),
+            ("other", moved, "Remote/foreign.flac"),
+        ] {
+            let alias = ManagedLink {
+                link_path: link.into(),
+                target_path: target.into(),
+                receipt: "receipt".into(),
+            };
+            assert!(store.save_managed_link(key, &alias, None).await?);
+        }
+        let reader = queued(JobKind::Scan, "Sorted".into())?;
+        store.create_scoped(&reader, root).await?;
+        assert!(store.resume(&consumer.id, root).await?);
+        let entries = store.admission_queue().await?;
+        assert!(entries[0].extra_paths.is_empty());
+        assert_eq!(entries[1].job.id, consumer.id);
+        assert_eq!(entries[1].job.directory, "Inbox");
+        assert!(entries[1].paths.is_none());
+        assert_eq!(
+            entries[1].extra_paths,
+            ["Remote/link.flac", moved, "Sorted/Album/CD1/song.lrc"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queued_deletion_uses_the_same_clock_and_protects_its_scan_until_release() -> Result<()>
+    {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "music";
+        let scan = queued(JobKind::FindDuplicates, String::new())?;
+        store.create_scoped(&scan, root).await?;
+        store
+            .set_status(&scan.id, JobStatus::Completed, None)
+            .await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        sqlx::query(
+            "INSERT INTO duplicate_groups (job_id, group_id, state, has_strict, has_weak, group_json, evidence)
+             VALUES ($1, 'group', 'open', 1, 0, '{}', '{}')",
+        )
+        .bind(&scan.id)
+        .execute(pool)
+        .await?;
+        let earlier = queued(JobKind::Rename, "before".into())?;
+        let later = queued(JobKind::Tag, "after".into())?;
+        let paths = vec!["before/song.flac".into(), "copy/song.flac".into()];
+        store.create_scoped(&earlier, root).await?;
+        assert!(
+            store
+                .enqueue_deletion("delete", root, &scan.id, "group", &paths, "{}")
+                .await?
+        );
+        store.create_scoped(&later, root).await?;
+        let queue = store.admission_queue().await?;
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue[0].job.id, earlier.id);
+        assert_eq!(queue[1].job.id, scan.id);
+        assert_eq!(queue[1].job.status, JobStatus::Queued);
+        assert_eq!(queue[1].deletion.as_deref(), Some("delete"));
+        assert_eq!(queue[1].paths.as_ref(), Some(&paths));
+        assert_eq!(queue[2].job.id, later.id);
+        assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 0);
+        assert!(store.claim_deletion("delete").await?.is_some());
+        assert_eq!(
+            store.admission_queue().await?[1].job.status,
+            JobStatus::Running
+        );
+        assert_eq!(
+            store.snapshot(&scan.id).await?.unwrap().status,
+            JobStatus::Completed
+        );
+        assert!(store.release_deletion("delete").await?);
+        assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 1);
         Ok(())
     }
 

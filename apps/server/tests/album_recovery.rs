@@ -321,6 +321,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             origin: None,
             trigger: Default::default(),
             watch_batch: None,
+            trigger_count: 1,
             can_resume: false,
             revision: 0,
             selection: Some(TagSelection::Paths {

@@ -301,6 +301,15 @@
             }
           },
           {
+            "name": "timed_out",
+            "in": "query",
+            "description": "Only groups whose last removal timed out and can be retried.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -1499,6 +1508,58 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/queue": {
+      "get": {
+        "tags": [],
+        "operationId": "queue",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueueNode"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/queue/{id}/cancel": {
+      "post": {
+        "tags": [],
+        "operationId": "cancel_deletion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled a queued duplicate deletion"
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -3258,6 +3319,10 @@
             },
             "description": "Original paths of audio copies confirmed removed by this action."
           },
+          "deletion_timed_out": {
+            "type": "boolean",
+            "description": "A confirmed removal expired before any selected file was moved."
+          },
           "diagnostic": {
             "oneOf": [
               {
@@ -3838,6 +3903,11 @@
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
+          "trigger_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of automatic triggers represented by this run. Omitted for a single trigger."
+          },
           "unchanged": {
             "type": "integer",
             "format": "int64"
@@ -4416,6 +4486,81 @@
           "resume_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "QueueBlocker": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "blocking_path"
+        ],
+        "properties": {
+          "blocking_path": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Operands on this task and its predecessor respectively. Empty means music root."
+          }
+        }
+      },
+      "QueueNode": {
+        "type": "object",
+        "description": "A flat graph keeps shared predecessors and their live waits in one place.",
+        "required": [
+          "id",
+          "job_id",
+          "kind",
+          "status",
+          "deletion",
+          "blockers",
+          "provider_waiting",
+          "file_waiting",
+          "work_waiting"
+        ],
+        "properties": {
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueBlocker"
+            }
+          },
+          "deletion": {
+            "type": "boolean"
+          },
+          "file_waiting": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique queue operation. A deletion opens its original duplicate scan."
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "provider_waiting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderWaiting"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "work_waiting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkWaiting"
+            }
           }
         }
       },

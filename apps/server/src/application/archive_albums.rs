@@ -55,6 +55,18 @@ struct SavedAlbum {
 }
 
 #[derive(Serialize, Deserialize)]
+struct ArchiveCheckpoint {
+    #[serde(flatten)]
+    plan: SavedAlbum,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_paths: BTreeMap<String, String>,
+}
+
+fn manually_selected(job: &Job) -> bool {
+    job.origin.is_none() && job.selection.is_some()
+}
+
+#[derive(Serialize, Deserialize)]
 struct Member {
     path: String,
     identity: FileIdentity,
@@ -241,6 +253,7 @@ impl Application {
             track.start().await?;
             track.end_file_wait().await?;
         }
+        queue::check_cancelled()?;
         let track = self.telemetry.track(&job.id, album);
         let result = async {
             let _lease = self.queue.reserve(&job.id, album, &[album])?;
@@ -248,8 +261,7 @@ impl Application {
             let replaying = payload.is_some();
             if payload.is_none() {
                 if !album.is_empty()
-                    && Path::new(album).starts_with(&job.directory)
-                    && job.origin.is_some()
+                    && (manually_selected(job) || Path::new(album).starts_with(&job.directory))
                 {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, album, true).await?;
@@ -271,23 +283,7 @@ impl Application {
         if let Err(error) = result {
             if let Some(wait) = error.downcast_ref::<queue::Deferred>() {
                 if wait.reason == "file_busy" {
-                    // An album lock delays each member. Keep file-wait metrics
-                    // attached to the members while scheduling one folder retry.
-                    for path in &paths {
-                        self.telemetry
-                            .track(&job.id, path)
-                            .begin_file_wait()
-                            .await?;
-                    }
-                    return self
-                        .store
-                        .defer_file(
-                            &job.id,
-                            album,
-                            wait.reason,
-                            i64::try_from(wait.delay.as_millis())?.max(100),
-                        )
-                        .await;
+                    return self.defer_external(job, album, &error, Some(&paths)).await;
                 }
                 return self.defer_error(job, album, &error).await;
             }
@@ -302,6 +298,43 @@ impl Application {
         Ok(())
     }
 
+    pub(super) async fn skip_busy_album(
+        &self,
+        job: &Job,
+        album: &str,
+        paths: &[String],
+    ) -> Result<bool> {
+        let _writer = self.mutation.lock().await;
+        queue::check_cancelled()?;
+        let checkpoint = self.store.archive_group_intent(&job.id, album).await?;
+        if let Some(payload) = checkpoint.as_deref() {
+            let saved: SavedAlbum = serde_json::from_str(payload)?;
+            ensure!(
+                saved.intent.source_path() == album,
+                "archive source checkpoint mismatch"
+            );
+            let root = self.root.clone();
+            if !spawn_blocking(move || saved.intent.activity(&root).is_ok()).await? {
+                return Ok(false);
+            }
+        }
+        let items: Vec<_> = paths
+            .iter()
+            .map(|path| skipped(path, "file_busy_timeout"))
+            .collect();
+        if !self
+            .store
+            .timeout_archive_group(&job.id, album, checkpoint.as_deref(), &items)
+            .await?
+        {
+            return Ok(false);
+        }
+        for path in paths {
+            self.telemetry.track(&job.id, path).finish().await?;
+        }
+        Ok(true)
+    }
+
     pub(super) async fn recover_album_intents(&self, job: &Job) -> Result<()> {
         let mut cursor = None;
         while let Some(album) = self
@@ -309,11 +342,14 @@ impl Application {
             .next_archive_group(&job.id, cursor.as_deref())
             .await?
         {
-            if let Some(payload) = self.store.archive_group_intent(&job.id, &album).await?
-                && let Err(err) = self.apply_album_group(job, &album, &payload, true).await
-                && !err.is::<queue::Deferred>()
+            if self
+                .store
+                .archive_group_intent(&job.id, &album)
+                .await?
+                .is_some()
+                && !self.store.deferred_file(&job.id, &album).await?
             {
-                tracing::warn!(job=%job.id,%album,error=%error_message(&err),"saved album operation awaiting reconciliation");
+                Box::pin(self.work_album_group(job, &album)).await?;
             }
             cursor = Some(album);
         }
@@ -337,26 +373,56 @@ impl Application {
         let mut before = BTreeMap::new();
         let key = root_key(&self.root)?;
         let mut changed = BTreeMap::new();
-        for path in &paths {
-            match self.resolve_job_path(job, path).await? {
-                Ok(input) if input.path == *path => {
-                    let (version, cached) = self.store.inventory_read(&key, path).await?;
-                    claims.insert(path.clone(), (input.identity, cached));
-                    before.insert(path.clone(), version);
+        let mut original_paths = BTreeMap::new();
+        let selected = manually_selected(job);
+        for original in &paths {
+            // Source claims can return an outer Deferred for a hot file. Let
+            // the album worker retry the sealed group instead of recording a conflict.
+            match self.resolve_job_path(job, original).await? {
+                Ok(input)
+                    if if selected {
+                        crate::domain::organization::album_root_for(&input.path) == album
+                    } else {
+                        input.path == *original
+                    } =>
+                {
+                    let (version, cached) = self.store.inventory_read(&key, &input.path).await?;
+                    if claims.contains_key(&input.path) {
+                        changed.insert(original.clone(), failure(FileErrorStage::Verify, anyhow!(
+                            "Multiple selected files resolved to the same album member {:?}", input.path
+                        )));
+                    }
+                    if original != &input.path {
+                        original_paths.insert(input.path.clone(), original.clone());
+                    }
+                    claims.insert(input.path.clone(), (input.identity, cached));
+                    before.insert(input.path, version);
                 }
                 Ok(input) => {
-                    changed.insert(path.clone(), failure(FileErrorStage::Verify, anyhow!(
-                        "Album member {path:?} moved to {:?} after the archive inputs were captured", input.path
+                    changed.insert(original.clone(), failure(FileErrorStage::Verify, anyhow!(
+                        "Album member {original:?} moved to {:?} after the archive inputs were captured", input.path
                     )));
                 }
                 Err(detail) => {
                     let error = anyhow!(detail.message)
-                        .context(format!("Verify captured album member {path:?}"));
-                    changed.insert(path.clone(), failure(detail.stage, error));
+                        .context(format!("Verify captured album member {original:?}"));
+                    changed.insert(original.clone(), failure(detail.stage, error));
                 }
             }
         }
+        if previous.is_none()
+            && job.origin.is_some()
+            && job.selection.is_none()
+            && !self.store.archive_has_source_claim(&job.id, album).await?
+        {
+            self.store.finish_archive_group(&job.id, album).await?;
+            return Ok(false);
+        }
         let mut reads = Vec::new();
+        let in_scope = !album.is_empty()
+            && (selected || Path::new(album).starts_with(&job.directory))
+            && self.source_path_owned(job, album).await?;
+        let inspect_current = in_scope && changed.is_empty();
         let prepared = if album.is_empty() {
             Preparation::Done(
                 paths
@@ -371,9 +437,7 @@ impl Application {
                     })
                     .collect(),
             )
-        } else if !Path::new(album).starts_with(&job.directory)
-            || !self.source_path_owned(job, album).await?
-        {
+        } else if !in_scope {
             skip("album_partial_selection")
         } else if !changed.is_empty() {
             Preparation::Done(
@@ -391,7 +455,8 @@ impl Application {
         } else {
             let root = self.root.clone();
             let folder = album.to_owned();
-            let selected = paths.clone();
+            let selected = claims.keys().cloned().collect::<Vec<_>>();
+            let inspection_paths = selected.clone();
             let inspect_options = options.clone();
             let inspection = spawn_blocking(move || {
                 let mut observed = Vec::new();
@@ -423,7 +488,7 @@ impl Application {
                 Err(error) => {
                     let detail = failure(FileErrorStage::Plan, error);
                     Preparation::Done(
-                        paths
+                        inspection_paths
                             .iter()
                             .cloned()
                             .map(|p| {
@@ -437,10 +502,11 @@ impl Application {
         };
         let mut file_ids = BTreeMap::new();
         for (path, media, observed) in reads {
+            let original = original_paths.get(&path).unwrap_or(&path);
             match self
                 .register_file_read(
                     &job.id,
-                    &path,
+                    original,
                     &path,
                     before.remove(&path).flatten(),
                     observed,
@@ -452,7 +518,7 @@ impl Application {
                     file_ids.insert(path, file_id);
                 }
                 Publish::Stale => {
-                    return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
+                    return Err(queue::Deferred::busy_path(&path));
                 }
             }
         }
@@ -472,8 +538,16 @@ impl Application {
                     )
                     .await?
                 {
+                    let checkpoint = ArchiveCheckpoint {
+                        plan: *saved,
+                        original_paths,
+                    };
                     self.store
-                        .save_archive_group_intent(&job.id, album, &serde_json::to_string(&saved)?)
+                        .save_archive_group_intent(
+                            &job.id,
+                            album,
+                            &serde_json::to_string(&checkpoint)?,
+                        )
                         .await?;
                     return Ok(true);
                 }
@@ -491,27 +565,33 @@ impl Application {
                     .collect()
             }
         };
-        for item in items {
+        for mut item in items {
+            let id = file_ids.get(&item.path).and_then(Option::as_deref);
+            if inspect_current && let Some(original) = original_paths.get(&item.path) {
+                item.path.clone_from(original);
+            }
             if let Some(details) = &item.details {
                 for detail in &details.file_errors {
                     log_failure(job, album, Some(&item.path), detail);
                 }
             }
-            let id = file_ids.get(&item.path).and_then(Option::as_deref);
             self.store.put_file_item(&job.id, id, &item).await?;
         }
         self.store.finish_archive_group(&job.id, album).await?;
         Ok(false)
     }
 
-    async fn apply_album_group(
+    pub(super) async fn apply_album_group(
         &self,
         job: &Job,
         album: &str,
         payload: &str,
         replaying: bool,
     ) -> Result<()> {
-        let mut saved: SavedAlbum = serde_json::from_str(payload)?;
+        let ArchiveCheckpoint {
+            plan: mut saved,
+            original_paths,
+        } = serde_json::from_str(payload)?;
         ensure!(
             album == saved.intent.source_path(),
             "archive source checkpoint mismatch"
@@ -520,6 +600,9 @@ impl Application {
             .queue
             .reserve(&job.id, album, &[album, saved.intent.target_path()])?;
         let guard = self.mutation.lock().await;
+        if !job.status.is_terminal() {
+            queue::check_cancelled()?;
+        }
         let key = root_key(&self.root)?;
         ensure!(
             self.store.root_key(&job.id).await?.as_ref() == Some(&key),
@@ -588,12 +671,9 @@ impl Application {
                 let detail = archive_failure(fs::apply_error_stage(&error), error);
                 log_failure(job, album, None, &detail);
                 for member in saved.members {
-                    if !self
-                        .store
-                        .has_final_archive_item(&job.id, &member.path)
-                        .await?
-                    {
-                        let mut item = JobItem::failed(member.path, "album_archive_pending");
+                    let original = original_paths.get(&member.path).unwrap_or(&member.path);
+                    if !self.store.has_final_archive_item(&job.id, original).await? {
+                        let mut item = JobItem::failed(original.clone(), "album_archive_pending");
                         item.actual_path.clear();
                         item.media = Some(member.media);
                         let item = item.with_file_error(detail.stage, detail.message.clone());
@@ -665,14 +745,12 @@ impl Application {
             log_failure(job, album, None, detail);
         }
         for member in saved.members {
-            if self
-                .store
-                .has_final_archive_item(&job.id, &member.path)
-                .await?
-            {
+            let source_path = member.path.clone();
+            let original = original_paths.get(&source_path).unwrap_or(&source_path);
+            if self.store.has_final_archive_item(&job.id, original).await? {
                 continue;
             }
-            if let Some(payload) = self.store.file_intent(&job.id, &member.path).await? {
+            if let Some(payload) = self.store.file_intent(&job.id, original).await? {
                 // A previous attempt may have published the alias before saving its receipt.
                 // Replay the member checkpoint before constructing any new link work.
                 let Operation::Links { album_links } = Operation::restore(job.kind, &payload)?
@@ -700,6 +778,7 @@ impl Application {
             };
             let (mut item, id, version) =
                 spawn_blocking(move || member.observe(&root, actual, status, reason)).await?;
+            item.path.clone_from(original);
             plan::attach_sources(&mut item, &saved.sources);
             if let Some(details) = &item.details {
                 for detail in &details.file_errors {
@@ -714,7 +793,7 @@ impl Application {
             }
             let original = item.path.clone();
             let actual = item.actual_path.clone();
-            self.follow_archived_track(job, item, id, version)
+            self.follow_archived_track(job, item, source_path, id, version)
                 .await
                 .with_context(|| {
                     format!("Acknowledge archive member {original:?} at {actual:?}")
@@ -732,6 +811,7 @@ impl Application {
             .await?
         {
             if let Some(job) = self.store.snapshot(&id).await?
+                && job.status.is_terminal()
                 && let Err(error) = self.apply_album_group(&job, &album, &payload, true).await
             {
                 tracing::warn!(job=%id,%album,error=%error_message(&error),"could not repair archived album");

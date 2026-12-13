@@ -24,6 +24,27 @@ pub(super) struct ResolvedInput {
     pub identity: FileIdentity,
 }
 
+pub(super) fn freeze_manual_input(
+    scan: &discovery::ScanRoot,
+    path: String,
+) -> Result<(String, String, Option<String>), discovery::WalkError> {
+    let evidence = (|| {
+        let discovery::ScanPath::Audio(stamp) = scan.exact(&path)? else {
+            return Err(discovery::ReadChanged.into());
+        };
+        let identity = stamp.physical_identity();
+        let version = identity
+            .ends_with(":-")
+            .then(|| serde_json::to_string(stamp.file_identity()))
+            .transpose()?;
+        anyhow::Ok((identity, version))
+    })();
+    match evidence {
+        Ok((identity, version)) => Ok((path, identity, version)),
+        Err(error) => Err(discovery::WalkError::new(path, error)),
+    }
+}
+
 /// A read must describe the same audio and sidecar versions on both sides of
 /// the parse. The inventory CAS separately fences concurrent database updates.
 pub(super) fn verified_read<T>(
@@ -322,8 +343,16 @@ impl Application {
                     "The file moved outside this folder automation's scope",
                 )));
             }
+            let pending_import = imported
+                && self
+                    .store
+                    .source_version(&job.id, original_path)
+                    .await?
+                    .as_deref()
+                    == Some("");
             let root = self.root.clone();
             let resolved = spawn_blocking(move || {
+                let mut settled = None;
                 let identity = (|| {
                     use discovery::ScanPath;
                     let scan = discovery::ScanRoot::open(&root)?;
@@ -336,26 +365,51 @@ impl Application {
                     );
                     // A birth-backed identity still names the selected file after
                     // a tag or lyric edit. Its current version is read by the job.
-                    if current.file.identity.ends_with(":-") {
-                        let observed = scan.observe(&current.path, &stamp)?;
-                        ensure!(
-                            observed.version == current.file.version
-                                && (!imported
-                                    || observed.identity != input.file.identity
-                                    || observed.version == input.file.version),
-                            "The recorded file or its lyrics changed since it was observed"
-                        );
+                    let version_required = current.file.identity.ends_with(":-");
+                    if version_required || pending_import {
+                        let observed = super::sources::retry_source_observation(|| {
+                            scan.observe(&current.path, &stamp)
+                        })?;
+                        if version_required {
+                            ensure!(
+                                observed.version == current.file.version
+                                    && (!imported
+                                        || observed.identity != input.file.identity
+                                        || observed.version == input.file.version),
+                                "The recorded file or its lyrics changed since it was observed"
+                            );
+                        }
+                        if pending_import {
+                            settled = Some(observed.version);
+                        }
                     }
                     Ok::<_, anyhow::Error>(stamp.file_identity().clone())
                 })()
                 .with_context(|| format!("Verify selected file {:?}", current.path))?;
-                Ok(ResolvedInput {
-                    path: current.path,
-                    identity,
-                })
+                anyhow::Ok((
+                    ResolvedInput {
+                        path: current.path,
+                        identity,
+                    },
+                    settled,
+                ))
             })
             .await?;
-            return Ok(resolved.map_err(|error| verification_issue(error_message(&error))));
+            return match resolved {
+                Ok((input, settled)) => {
+                    if let Some(version) = settled {
+                        super::queue::check_cancelled()?;
+                        self.store
+                            .settle_source_claim(job, &key, original_path, &version)
+                            .await?;
+                    }
+                    Ok(Ok(input))
+                }
+                Err(error) if super::sources::source_read_busy(&error) => {
+                    Err(super::queue::Deferred::busy_path(original_path))
+                }
+                Err(error) => Ok(Err(verification_issue(error_message(&error)))),
+            };
         }
         if imported {
             return Ok(Err(verification_issue(
@@ -364,12 +418,40 @@ impl Application {
         }
         let path = original_path.to_owned();
         if job.origin.is_none() {
+            let Some((identity, version)) = self.store.frozen_file(&job.id, &path).await? else {
+                return Ok(Err(verification_issue(
+                    "This file has no saved identity from the original directory scan",
+                )));
+            };
             let root = self.root.clone();
-            let resolved = spawn_blocking(move || {
-                filesystem::identity(&root, &path).map(|identity| ResolvedInput { path, identity })
+            let resolved = spawn_blocking(move || -> Result<ResolvedInput> {
+                let scan = discovery::ScanRoot::open(&root)?;
+                let discovery::ScanPath::Audio(stamp) = scan.exact(&path)? else {
+                    anyhow::bail!("No regular audio file is present at the original path");
+                };
+                ensure!(
+                    stamp.physical_identity() == identity,
+                    "A different file is present at this path"
+                );
+                if identity.ends_with(":-") {
+                    let actual = serde_json::to_string(stamp.file_identity())?;
+                    ensure!(
+                        version.as_deref() == Some(actual.as_str()),
+                        "The file changed since the original directory scan"
+                    );
+                }
+                Ok(ResolvedInput {
+                    path,
+                    identity: stamp.file_identity().clone(),
+                })
             })
             .await?;
-            return Ok(resolved.map_err(|error| verification_issue(error_message(&error))));
+            return match resolved {
+                Err(error) if super::sources::source_read_busy(&error) => {
+                    Err(super::queue::Deferred::busy_path(original_path))
+                }
+                other => Ok(other.map_err(|error| verification_issue(error_message(&error)))),
+            };
         }
         let root = self.root.clone();
         let owned_path = path.clone();
@@ -377,6 +459,9 @@ impl Application {
             spawn_blocking(move || super::sources::observe_source_file(&root, &owned_path)).await?;
         let (version, observed) = match observed {
             Ok(value) => value,
+            Err(error) if super::sources::source_read_busy(&error) => {
+                return Err(super::queue::Deferred::busy_path(original_path));
+            }
             Err(error) => return Ok(Err(verification_issue(error_message(&error)))),
         };
         let claimed = self
@@ -425,8 +510,10 @@ mod tests {
 
         let consumer = queued(JobKind::Tag, String::new())?;
         store.create_scoped(&consumer, &key).await?;
+        let scan = discovery::ScanRoot::open(&root)?;
+        let input = freeze_manual_input(&scan, original.into()).unwrap();
         store
-            .freeze_file_inputs(&consumer.id, &key, &[(original.into(), None)])
+            .freeze_manual_inputs(&consumer.id, &key, &[input])
             .await?;
         store.seal_job_inputs(&consumer.id).await?;
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, ensure};
 
 use super::{Pool, Store, postgres, sqlite};
@@ -22,6 +24,28 @@ const ADD_PATHS_POSTGRES: &str = "
     ON CONFLICT DO NOTHING";
 
 impl Store {
+    pub(crate) async fn selected_archive_paths(
+        &self,
+        job_id: &str,
+        root_key: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let paths: Vec<(String, String)> = sqlx::query_as(
+                "SELECT i.path, f.path FROM job_inventory_inputs i
+                 JOIN inventory_files f ON f.id = i.file_id
+                 WHERE i.job_id = $1 AND f.root_key = $2
+                   AND f.availability IN ('available', 'unreadable')",
+            )
+            .bind(job_id)
+            .bind(root_key)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(paths.into_iter().collect())
+        })
+    }
+
     /// Return one retained intent on a terminal job, scoped to the active music root.
     pub async fn next_archive_repair(
         &self,
@@ -75,6 +99,25 @@ impl Store {
         job_id: &str,
         inputs: &[(String, String)],
     ) -> Result<()> {
+        self.write_archive_inputs(job_id, inputs, false).await
+    }
+
+    /// Freeze the selected IDs' album roots together, replacing any partial
+    /// capture from before the job was ready to plan.
+    pub(crate) async fn seal_selected_archive_inputs(
+        &self,
+        job_id: &str,
+        inputs: &[(String, String)],
+    ) -> Result<()> {
+        self.write_archive_inputs(job_id, inputs, true).await
+    }
+
+    async fn write_archive_inputs(
+        &self,
+        job_id: &str,
+        inputs: &[(String, String)],
+        seal_selection: bool,
+    ) -> Result<()> {
         let payload = serde_json::to_string(inputs)?;
         let (begin, add_groups, add_paths) = match &self.pool {
             Pool::Sqlite(_) => (sqlite::WRITE_BEGIN, ADD_GROUPS_SQLITE, ADD_PATHS_SQLITE),
@@ -98,12 +141,26 @@ impl Store {
                 result.rows_affected() == 1,
                 "album archive {job_id} is missing or has sealed inputs"
             );
+            if seal_selection {
+                sqlx::query("DELETE FROM archive_album_groups WHERE job_id = $1")
+                    .bind(job_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             for statement in [add_groups, add_paths] {
                 sqlx::query(statement)
                     .bind(job_id)
                     .bind(&payload)
                     .execute(&mut *tx)
                     .await?;
+            }
+            if seal_selection {
+                sqlx::query(
+                    "UPDATE jobs SET inputs_sealed = TRUE, archive_inputs_sealed = 1 WHERE id = $1",
+                )
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await?;
             }
             tx.commit().await?;
             Ok(())

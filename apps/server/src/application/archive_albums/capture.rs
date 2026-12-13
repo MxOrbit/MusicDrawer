@@ -5,7 +5,8 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
     application::{
-        Application, diagnostics::error_message, root_key, sources::observe_source_file,
+        Application, diagnostics::error_message, relocation::freeze_manual_input, root_key,
+        sources::observe_source_file,
     },
     domain::{
         jobs::{Job, TagSelection},
@@ -20,7 +21,42 @@ use crate::{
 const PAGE: usize = 256;
 
 impl Application {
-    async fn stage_album_paths(&self, job: &Job, paths: &[String]) -> Result<()> {
+    async fn capture_selected_albums(&self, job: &Job, paths: &[String]) -> Result<()> {
+        let current = self
+            .store
+            .selected_archive_paths(&job.id, &root_key(&self.root)?)
+            .await?;
+        let mut groups = Vec::with_capacity(paths.len());
+        for original in paths {
+            super::queue::check_cancelled()?;
+            // Keep the original result key. Physical verification belongs to
+            // group planning, where a hot file can defer only its album.
+            let path = current.get(original).unwrap_or(original);
+            groups.push((album_root_for(path), original.clone()));
+        }
+        super::queue::check_cancelled()?;
+        self.store
+            .seal_selected_archive_inputs(&job.id, &groups)
+            .await
+    }
+
+    async fn stage_manual_album_paths(
+        &self,
+        job: &Job,
+        inputs: &[(String, String, Option<String>)],
+    ) -> Result<()> {
+        let groups = inputs
+            .iter()
+            .map(|(path, _, _)| (album_root_for(path), path.clone()))
+            .collect::<Vec<_>>();
+        let key = root_key(&self.root)?;
+        self.store
+            .freeze_manual_inputs(&job.id, &key, inputs)
+            .await?;
+        self.store.add_archive_inputs(&job.id, &groups).await
+    }
+
+    async fn stage_source_album_paths(&self, job: &Job, paths: &[String]) -> Result<()> {
         let groups = paths
             .iter()
             .map(|path| (album_root_for(path), path.clone()))
@@ -30,7 +66,6 @@ impl Application {
         let root = self.root.clone();
         let paths = paths.to_owned();
         let job_id = job.id.clone();
-        let from_source = job.origin.is_some();
         let captured = spawn_blocking(move || -> Result<Vec<_>> {
             let scan = discovery::ScanRoot::open(&root).context("open music root for album input capture")?;
             Ok(paths
@@ -44,7 +79,7 @@ impl Application {
                             None
                         }
                     };
-                    let claim = if from_source && let Some(stamp) = &observation {
+                    let claim = if let Some(stamp) = &observation {
                         observe_source_file(&root, &path)
                             .ok()
                             .filter(|(_, file)| &file.identity == stamp.file_identity())
@@ -72,7 +107,7 @@ impl Application {
                     }
                     verified.is_some()
                 }
-                None if from_source && physical.is_some() => {
+                None if physical.is_some() => {
                     self.store.source_version(&job.id, &path).await?.is_some()
                 }
                 None => false,
@@ -110,7 +145,7 @@ impl Application {
         .await?;
         for page in paths.chunks(PAGE) {
             super::super::queue::check_cancelled()?;
-            self.stage_album_paths(job, page).await?;
+            self.stage_source_album_paths(job, page).await?;
         }
         Ok(())
     }
@@ -120,6 +155,10 @@ impl Application {
     pub(super) async fn capture_album_inputs(&self, job: &Job) -> Result<Result<()>> {
         let mut albums = BTreeSet::new();
         match &job.selection {
+            Some(TagSelection::Paths { paths }) if job.origin.is_none() => {
+                self.capture_selected_albums(job, paths).await?;
+                return Ok(Ok(()));
+            }
             Some(TagSelection::Paths { paths }) => {
                 for page in paths.chunks(PAGE) {
                     super::super::queue::check_cancelled()?;
@@ -129,13 +168,11 @@ impl Application {
                             included.push(path.clone());
                         }
                     }
-                    self.stage_album_paths(job, &included).await?;
-                    if job.origin.is_some() {
-                        for path in &included {
-                            let album = album_root_for(path);
-                            if albums.insert(album.clone()) {
-                                self.stage_source_album_peers(job, album).await?;
-                            }
+                    self.stage_source_album_paths(job, &included).await?;
+                    for path in &included {
+                        let album = album_root_for(path);
+                        if albums.insert(album.clone()) {
+                            self.stage_source_album_peers(job, album).await?;
                         }
                     }
                 }
@@ -154,7 +191,7 @@ impl Application {
                         break;
                     }
                     super::super::queue::check_cancelled()?;
-                    self.stage_album_paths(job, &paths).await?;
+                    self.stage_source_album_paths(job, &paths).await?;
                     for path in &paths {
                         let album = album_root_for(path);
                         if albums.insert(album.clone()) {
@@ -169,7 +206,11 @@ impl Application {
                 let root = self.root.clone();
                 let directory = job.directory.clone();
                 let walker = spawn_blocking(move || {
-                    discovery::walk(&root, &directory, |entry| tx.blocking_send(entry).is_ok())
+                    let scan = discovery::ScanRoot::open(&root)?;
+                    discovery::walk(&root, &directory, |entry| {
+                        let input = entry.and_then(|path| freeze_manual_input(&scan, path));
+                        tx.blocking_send(input).is_ok()
+                    })
                 });
                 let mut page = Vec::with_capacity(PAGE);
                 while let Some(entry) = rx.recv().await {
@@ -179,7 +220,7 @@ impl Application {
                         Err(error) => self.record_walk_error(job, error).await?,
                     }
                     if page.len() == PAGE {
-                        self.stage_album_paths(job, &page).await?;
+                        self.stage_manual_album_paths(job, &page).await?;
                         page.clear();
                     }
                 }
@@ -187,7 +228,7 @@ impl Application {
                     return Ok(Err(error));
                 }
                 if !page.is_empty() {
-                    self.stage_album_paths(job, &page).await?;
+                    self.stage_manual_album_paths(job, &page).await?;
                 }
             }
         }

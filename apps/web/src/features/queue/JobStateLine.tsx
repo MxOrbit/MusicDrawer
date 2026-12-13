@@ -8,19 +8,8 @@ import { JobProgress } from '../jobs/JobRunStatus';
 /** Says in words what a job is doing, such as a watched folder that is still collecting changes. */
 export function JobStateLine({ job, compact = false }: { job: Job; compact?: boolean }) {
   const { t } = useTranslation();
-  const format = useFormatters();
-  const collecting = job.status === 'waiting_for_writes';
-  const now = useNow(collecting);
-
-  if (collecting) {
-    const batch = job.watch_batch;
-    return (
-      <Text size={compact ? 'xs' : 'sm'} c="dimmed" role="status">
-        {batch
-          ? t('jobState.collecting', { count: batch.file_count, when: format.relativeTime(batch.last_event_at, now) })
-          : t('jobState.collectingNoFiles')}
-      </Text>
-    );
+  if (job.status === 'waiting_for_writes') {
+    return <CollectingLine batch={job.watch_batch} compact={compact} />;
   }
   if (isJobActive(job)) {
     return <JobProgress job={job} compact={compact} />;
@@ -32,4 +21,17 @@ export function JobStateLine({ job, compact = false }: { job: Job; compact?: boo
     return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('jobState.interrupted')}</Text>;
   }
   return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('detail.processedSoFar', { count: job.updated + job.unchanged + job.skipped + job.failed })}</Text>;
+}
+
+export function CollectingLine({ batch, compact = false }: { batch?: Job['watch_batch']; compact?: boolean }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const now = useNow(Boolean(batch));
+  return (
+    <Text size={compact ? 'xs' : 'sm'} c="dimmed" role="status">
+      {batch
+        ? t('jobState.collecting', { count: batch.file_count, when: format.relativeTime(batch.last_event_at, now) })
+        : t('jobState.collectingNoFiles')}
+    </Text>
+  );
 }

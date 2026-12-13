@@ -71,6 +71,14 @@ pub enum JobTrigger {
     Watch,
 }
 
+fn one_trigger() -> i64 {
+    1
+}
+
+fn is_single_trigger(count: &i64) -> bool {
+    *count == 1
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WatchBatch {
     /// Wall-clock time of the first observed change, in UTC epoch milliseconds.
@@ -124,6 +132,9 @@ pub struct Job {
     #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
     pub trigger: JobTrigger,
+    /// Number of automatic triggers represented by this run. Omitted for a single trigger.
+    #[serde(default = "one_trigger", skip_serializing_if = "is_single_trigger")]
+    pub trigger_count: i64,
     pub watch_batch: Option<WatchBatch>,
     pub can_resume: bool,
     /// Changes when persistent job results change, even when counts stay the same.

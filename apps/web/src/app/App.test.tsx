@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { QueueNode } from '../api/types';
 import { ApiError } from '../api/errors';
 import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions } from '../features/tagging/options';
-import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
+import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, makeQueueNode, makeSource, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
 
@@ -1004,8 +1005,184 @@ describe('queue, resume and history', () => {
     const links = await within(queue).findAllByRole('link');
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-run', '/jobs/job-old']);
     await user.click(within(queue).getByRole('button', { name: 'Cancel Tag files' }));
-    expect(await within(queue).findByText('Cancelling…')).toBeInTheDocument();
+    expect(await within(queue).findByText('Cancelled')).toBeInTheDocument();
+    expect(within(queue).queryByText('Cancelling…')).not.toBeInTheDocument();
     expect(cancelled).toEqual(['job-run']);
+  });
+
+  it('expands all direct blockers, follows upstream waits and removes cancelled dependencies', async () => {
+    const user = userEvent.setup();
+    const libraryScan = makeJob({ id: 'library', kind: 'scan', directory: 'Music & Audio', status: 'queued' });
+    const first = makeJob({ id: 'tags', kind: 'tag', directory: 'Inbox', status: 'running' });
+    const middle = makeJob({ id: 'archive', kind: 'archive_albums', directory: 'Inbox', status: 'queued' });
+    const extra = makeJob({ id: 'rename', kind: 'rename', directory: 'Music & Audio', status: 'running' });
+    const independent = makeJob({ id: 'podcasts', kind: 'tag', directory: 'Podcasts', status: 'running' });
+
+    const { cancelled } = renderApp('/jobs/library', {
+      jobs: [libraryScan, independent, extra, middle, first],
+      queue: (jobs) => {
+        const has = (id: string) => jobs.some((job) => job.id === id && job.status !== 'cancelled');
+        return [
+          makeQueueNode(first, {
+            provider_waiting: [{ provider: 'netease', count: 3, paths: ['Inbox/a.wav'], resume_at: Date.now() + 480_000 }],
+            file_waiting: 2,
+            work_waiting: [{ reason: 'write_grace', count: 1, paths: [{ path: 'Inbox/b.wav', missing_fields: [] }] }],
+          }),
+          ...(has(middle.id) ? [makeQueueNode(middle, { blockers: [{ id: 'tags', path: 'Inbox', blocking_path: '' }] })] : []),
+          ...(has(extra.id) ? [makeQueueNode(extra)] : []),
+          makeQueueNode(libraryScan, {
+            status: has(middle.id) || has(extra.id) ? 'queued' : 'running',
+            blockers: [middle.id, extra.id].filter(has).map((id) => ({ id, path: 'Music & Audio', blocking_path: 'Music & Audio' })),
+          }),
+          makeQueueNode(independent),
+        ];
+      },
+    });
+
+    const main = within(screen.getByRole('main'));
+    const sidebar = within(screen.getByRole('region', { name: 'Job queue' }));
+    const direct = await sidebar.findByText('Waiting for 2 other jobs');
+    const queueRow = within(direct.closest('li')!);
+    const expand = queueRow.getByRole('button', { name: 'Wait chain' });
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await user.click(expand);
+    expect(expand).toHaveAttribute('aria-expanded', 'true');
+    expect(queueRow.getByRole('link', { name: /Archive albums #archive/i })).toHaveAttribute('href', '/jobs/archive');
+    expect(queueRow.getByRole('link', { name: /Filename rename #rename/i })).toHaveAttribute('href', '/jobs/rename');
+
+    expect(await main.findByText(/NetEase Cloud Music is rate limited.*waiting files \(3\)/i)).toBeInTheDocument();
+    expect(main.getByRole('link', { name: /Archive albums #archive/i })).toBeInTheDocument();
+    expect(main.getByRole('link', { name: /Tag files #tags/i })).toBeInTheDocument();
+    expect(main.getByText('Waiting for files to become available (2)')).toBeInTheDocument();
+    expect(main.getByText('Waiting for the write grace period (1)')).toBeInTheDocument();
+    expect(main.getByRole('link', { name: 'Music root' })).toHaveAttribute('href', '/?dir=');
+    expect(main.getAllByRole('link', { name: '/Music & Audio' })[0]).toHaveAttribute('href', '/?dir=Music%20%26%20Audio');
+    expect(sidebar.getByRole('link', { name: /Tag files.*Podcasts/ })).toBeInTheDocument();
+
+    await user.click(sidebar.getByRole('button', { name: 'Cancel Archive albums' }));
+    expect(await main.findByText('Waiting for 1 other job')).toBeInTheDocument();
+    expect(main.queryByText(/NetEase Cloud Music is rate limited/i)).not.toBeInTheDocument();
+    expect(main.queryByRole('link', { name: /Archive albums #archive/ })).not.toBeInTheDocument();
+    await user.click(sidebar.getByRole('button', { name: 'Cancel Filename rename' }));
+    await waitFor(() => expect(main.queryByText(/Waiting for \d other job/)).not.toBeInTheDocument());
+    expect(main.getByText('Running', { exact: true })).toBeInTheDocument();
+    expect(main.queryByRole('region', { name: 'Wait chain' })).not.toBeInTheDocument();
+    expect(cancelled).toEqual(['archive', 'rename']);
+  });
+
+  it('renders scheduled trigger merges as separate history rows at their server positions', async () => {
+    const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, status: 'queued' as const };
+    const first = makeJob({ ...common, id: 'first', trigger_count: 4, created_at: 3000 });
+    const manual = makeJob({ id: 'manual', kind: 'rename', directory: 'Inbox', status: 'queued', created_at: 2000 });
+    const later = makeJob({ ...common, id: 'later', created_at: 1000 });
+    renderApp('/jobs', {
+      jobs: [later, manual, first],
+      queue: [makeQueueNode(first), makeQueueNode(manual), makeQueueNode(later)],
+    });
+    const active = within(await screen.findByRole('table', { name: 'Active' }));
+    expect(active.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/first', '/jobs/manual', '/jobs/later']);
+    expect(await active.findByText('4 triggers combined')).toBeInTheDocument();
+    expect(active.queryByText('1 triggers combined')).not.toBeInTheDocument();
+  });
+
+  it('shows Watch collection and trigger count for the configured folder in automation', async () => {
+    const watch = { ...collecting, trigger_count: 3 };
+    renderApp('/automation?folder=source-1', {
+      jobs: [watch, ...Array.from({ length: 100 }, (_, index) => makeJob({
+        id: `other-${index}`, status: 'queued', created_at: watch.created_at + index + 1,
+      }))],
+      sources: [makeSource({ directory: 'Inbox', watch: true })],
+    });
+    const source = within(screen.getByRole('main'));
+    expect(await source.findByText('3 triggers combined')).toBeInTheDocument();
+    expect(source.getByText(/Collecting changes · 7 files · last change/)).toBeInTheDocument();
+    expect(source.getByRole('link', { name: /Library scan #job-w/ })).toHaveAttribute('href', '/jobs/job-w');
+  });
+
+  it('shows a queued duplicate deletion in its parent scan and cancels by queue ID', async () => {
+    const user = userEvent.setup();
+    const scan = makeJob({ id: 'scan-parent', kind: 'find_duplicates' });
+    const blocker = makeJob({ id: 'holder', kind: 'tag', status: 'running' });
+    const deletion = makeQueueNode(scan, {
+      id: 'deletion-99', deletion: true, status: 'queued', blockers: [{ id: 'holder', path: 'Inbox/song.lrc', blocking_path: 'Inbox' }],
+    });
+    const cancelQueuedDeletion = vi.fn((id: string) => {
+      expect(id).toBe(deletion.id);
+      nodes = nodes.filter((node) => node.id !== id);
+    });
+    let nodes: QueueNode[] = [makeQueueNode(blocker), deletion];
+    const { cancelled } = renderApp('/jobs/scan-parent', {
+      jobs: [scan, blocker], queue: () => nodes, cancelQueuedDeletion,
+    });
+    const sidebar = within(screen.getByRole('region', { name: 'Job queue' }));
+    const main = within(screen.getByRole('main'));
+    expect(await sidebar.findByRole('link', { name: /^Delete duplicate files/ })).toHaveAttribute('href', '/jobs/scan-parent');
+    expect(await main.findByText('Delete duplicate files · Queued')).toBeInTheDocument();
+    expect(main.getByRole('link', { name: /Tag files #holder/ })).toHaveAttribute('href', '/jobs/holder');
+    expect(main.getByText('/Inbox/song.lrc')).toBeInTheDocument();
+    expect(main.queryByRole('link', { name: '/Inbox/song.lrc' })).not.toBeInTheDocument();
+    await user.click(sidebar.getByRole('button', { name: 'Cancel Delete duplicate files' }));
+    await waitFor(() => expect(main.queryByText('Delete duplicate files · Queued')).not.toBeInTheDocument());
+    expect(cancelQueuedDeletion).toHaveBeenCalledExactlyOnceWith('deletion-99');
+    expect(cancelled).toEqual([]);
+  });
+
+  it('filters busy timeouts as skipped and starts a new action on the matching stable IDs', async () => {
+    const user = userEvent.setup();
+    const { selectionRequests, created } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'rename', skipped: 2 })],
+      items: { 'job-1': [
+        makeJobFile(1, {}, { reason: 'file_busy_timeout', missing: [] }),
+        makeJobFile(2, {}, { reason: 'destination_exists', missing: [] }),
+      ] },
+    });
+    await user.click(await screen.findByRole('button', { name: 'Show files skipped while busy (1)' }));
+    expect(screen.getByRole('combobox', { name: 'Filter by reason' })).toHaveValue('file_busy_timeout');
+    const matches = await screen.findByRole('checkbox', { name: 'Select all matching files' });
+    await waitFor(() => expect(matches).toBeEnabled());
+    await user.click(matches);
+    expect(selectionRequests).toContainEqual(expect.objectContaining({
+      jobId: 'job-1', query: expect.objectContaining({ reason: 'file_busy_timeout', outcomes: ['skipped'] }), selectedIds: undefined,
+    }));
+    await pillAction(user, 'Filename rename');
+    await user.click(await screen.findByRole('button', { name: 'Start renaming' }));
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ kind: 'rename', selection: { mode: 'files', ids: ['file-1'] } })]));
+  });
+
+  it('quick scans a timed-out result without a file ID and opens the identified file', async () => {
+    const user = userEvent.setup();
+    const path = 'Inbox/new.wav';
+    const found = makeFile(3, { path });
+    const scan = vi.fn(async () => ({ change: 'discovered' as const, file: found }));
+    const { created } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'scan', directory: 'Inbox', skipped: 1 })],
+      items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, { path, actual_path: path, reason: 'file_busy_timeout', missing: [] })] },
+      scans: { [path]: scan },
+    });
+    await user.click(await screen.findByRole('button', { name: 'Show files skipped while busy (1)' }));
+    await user.click(await screen.findByRole('button', { name: 'Show what the job recorded for new.wav' }));
+    await user.click(await within(inspector()).findByRole('button', { name: 'Scan file' }));
+    expect(scan).toHaveBeenCalledOnce();
+    await user.click(await within(inspector()).findByRole('button', { name: 'Open current file' }));
+    expect(window.location.search).toBe('?dir=Inbox&file=file-3');
+    expect(created).toEqual([]);
+  });
+
+  it('uses the server’s resume order even when all jobs have the same creation time', async () => {
+    const user = userEvent.setup();
+    const tied = { kind: 'tag' as const, status: 'queued' as const, created_at: 1_000 };
+    const a = makeJob({ ...tied, id: 'a' });
+    const b = makeJob({ ...tied, id: 'b' });
+    const resumedJob = makeJob({ ...tied, id: 'resume', status: 'interrupted', can_resume: true });
+    renderApp('/jobs', {
+      jobs: [resumedJob, a, b],
+      queue: (jobs) => [b, a, ...jobs.filter((job) => job.id === resumedJob.id && job.status === 'queued')].map((job) => makeQueueNode(job)),
+    });
+    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files' }));
+    const active = within(await screen.findByRole('table', { name: 'Active' }));
+    await waitFor(() => expect(active.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/b', '/jobs/a', '/jobs/resume']));
+    const sidebar = within(screen.getByRole('region', { name: 'Job queue' }));
+    expect(sidebar.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/b', '/jobs/a', '/jobs/resume']);
   });
 
   it('offers to resume a cancelled job that can continue and shows the queued job afterwards', async () => {

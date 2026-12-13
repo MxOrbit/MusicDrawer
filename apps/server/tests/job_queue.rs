@@ -6,14 +6,14 @@ use std::{fs, time::Duration};
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use fixture::{
-    DATE, Fixture, NEW_TITLE, RETRY_AFTER, Search, TITLE, eventually, lock_audio, lock_directory,
-    rename_options, rename_request, tag_request, tagging, tags,
+    DATE, Fixture, NEW_TITLE, QueueNode, RETRY_AFTER, Search, TITLE, eventually, lock_audio,
+    lock_directory, rename_options, rename_request, tag_request, tagging, tags,
 };
 use lofty::{config::WriteOptions, prelude::TagExt};
 use musicdrawer::domain::{
     jobs::{ItemStatus, Job, JobKind, JobStatus},
     sources::{JobOrigin, Source, Trigger},
-    stats::{Provider, WorkWaitReason},
+    stats::Provider,
     tagging::TagField,
 };
 use serde_json::{Value, json};
@@ -41,6 +41,14 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
     })
     .await?;
     assert_eq!(stats.file_waiting.paths, [LOCKED]);
+    eventually("the busy file to appear in the global queue", || async {
+        let queue: Vec<QueueNode> = f.get("/api/queue").await?;
+        Ok(queue
+            .iter()
+            .any(|node| node.job_id == tag.id && node.file_waiting == 1)
+            .then_some(()))
+    })
+    .await?;
     assert_eq!(
         (
             stats.totals.updated,
@@ -159,7 +167,7 @@ async fn cancel_running_before_saved_tag_write_preserves_checkpoint_and_finishes
 
 #[tokio::test]
 async fn cancel_during_429_drops_provider_wait_without_retrying_or_mutating() -> Result<()> {
-    let f = Fixture::new(Search::Cooldown).await?;
+    let f = Fixture::new(Search::Cooldown(RETRY_AFTER)).await?;
     f.wav(LOCKED, TITLE, None, None)?;
     let before = f.bytes(LOCKED)?;
     let tag = f.submit(tag_request("Inbox", &["date"])).await?;
@@ -216,15 +224,10 @@ async fn same_file_rename_waits_for_tag_lookup_then_rereads_the_new_value() -> R
     let rename = f
         .submit(rename_request("Inbox", "{track} - {title}"))
         .await?;
-    f.wait_reason(&rename, LOCKED, "waiting_for_task").await?;
-    let stats = f.stats(&rename).await?;
-    let wait = stats
-        .work_waiting
-        .iter()
-        .find(|wait| wait.reason == WorkWaitReason::WaitingForTask)
-        .context("tagging holds a live reservation on the rename input")?;
-    assert_eq!(wait.count, 1);
-    assert_eq!(wait.paths[0].path, LOCKED);
+    let waiting = f.wait_blockers(&rename, &[&tag]).await?;
+    assert_eq!(waiting.blockers[0].path, "Inbox");
+    assert_eq!(waiting.blockers[0].blocking_path, "Inbox");
+    assert!(!f.store.deferred_file(&rename.id, LOCKED).await?);
     assert_eq!(f.bytes(LOCKED)?, before);
     assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
     assert!(f.items(&rename).await?.is_empty());
@@ -269,7 +272,8 @@ async fn whole_album_archive_waits_for_contained_tag_write_then_moves_fresh_albu
             "archive_albums":{"destination":"Library","directory_template":"{date}/{album}"}
         }))
         .await?;
-    f.wait_reason(&archive, album, "waiting_for_task").await?;
+    f.wait_blockers(&archive, &[&tag]).await?;
+    assert!(!f.store.deferred_file(&archive.id, album).await?);
     assert_eq!(f.bytes(member)?, before);
     assert_eq!(f.bytes(note)?, b"keep the attachment");
     assert!(f.items(&archive).await?.is_empty());
@@ -305,7 +309,7 @@ async fn source(f: &Fixture, on_discovery: bool) -> Result<Source> {
         json!({
             "directory":"Inbox","watch":false,"grace_seconds":0,
             "actions":[
-                {"enabled":true,"on_discovery":false,
+                {"enabled":true,"on_discovery":on_discovery,
                     "action":{"kind":"tag","tagging":tagging(&["track"])}},
                 {"enabled":true,"on_discovery":on_discovery,
                     "action":{"kind":"rename","options":rename_options("{track} - {title}")}}
@@ -317,31 +321,10 @@ async fn source(f: &Fixture, on_discovery: bool) -> Result<Source> {
 }
 
 #[tokio::test]
-async fn discovery_rename_with_missing_tags_waits_for_the_pending_source_tag_write() -> Result<()> {
-    let f = Fixture::new(Search::Reply).await?;
+async fn discovery_rename_is_admitted_after_its_tag_sibling_and_uses_the_new_track() -> Result<()> {
+    let f = Fixture::new(Search::Pause).await?;
     f.wav(LOCKED, TITLE, None, None)?;
     let src = source(&f, true).await?;
-    let lock = lock_directory(&f.root.join("Inbox"))?;
-    let tag: Job = f
-        .post(
-            &format!("/api/sources/{}/run/tag", src.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    // Release the filesystem lock while the original tag write is still in
-    // durable backoff, so rename can observe missing tags without hitting the lock itself.
-    eventually(
-        "tag write to be delayed through a discovery scan",
-        || async {
-            Ok(f.deferred(&tag, LOCKED)
-                .await?
-                .filter(|(reason, delay)| reason == "file_busy" && *delay >= 4_000))
-        },
-    )
-    .await?;
-    assert!(f.intent(&tag, LOCKED).await?.is_some());
-    drop(lock);
 
     let scan: Job = f
         .post(
@@ -352,7 +335,7 @@ async fn discovery_rename_with_missing_tags_waits_for_the_pending_source_tag_wri
         .await?;
     f.finished(&scan, JobStatus::Completed).await?;
 
-    let rename = eventually("discovery to queue the rename rule", || async {
+    let (tag, rename) = eventually("discovery to queue both rules", || async {
         let jobs: Vec<Job> = f.get("/api/jobs").await?;
         let matching = |kind| {
             jobs.iter()
@@ -361,24 +344,16 @@ async fn discovery_rename_with_missing_tags_waits_for_the_pending_source_tag_wri
                 })
                 .cloned()
         };
-        Ok(matching(JobKind::Rename))
+        Ok(matching(JobKind::Tag).zip(matching(JobKind::Rename)))
     })
     .await?;
-    f.wait_reason(&rename, LOCKED, "waiting_for_tags").await?;
-    let preparing = f.stats(&rename).await?;
-    let waiting = preparing
-        .work_waiting
-        .iter()
-        .find(|wait| wait.reason == WorkWaitReason::WaitingForTags)
-        .context("rename waiting for tags should be visible in the API snapshot")?;
-    assert_eq!(waiting.count, 1);
-    assert_eq!(waiting.paths.len(), 1);
-    assert_eq!(waiting.paths[0].path, LOCKED);
-    assert_eq!(waiting.paths[0].missing_fields, ["track"]);
-    assert!(f.items(&rename).await?.is_empty());
+    wait_for_lookup(&f).await?;
+    f.wait_blockers(&rename, &[&tag]).await?;
+    assert!(!f.store.deferred_file(&rename.id, LOCKED).await?);
     assert!(f.root.join(LOCKED).exists());
     assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
 
+    f.catalog.release();
     assert_eq!(f.finished(&tag, JobStatus::Completed).await?.updated, 1);
     let done = f.finished(&rename, JobStatus::Completed).await?;
     assert_eq!(
@@ -415,29 +390,34 @@ async fn cancel_queued_source_followup_prevents_dispatch_after_its_prerequisite_
 
     // Seed the same durable dependency shape as a scheduled catch-up. This
     // makes the queued state deterministic without waiting for a wall-clock tick.
-    let id = uuid::Uuid::new_v4().to_string();
+    let queued: Job = f
+        .post(
+            &format!("/api/sources/{}/run/tag", src.id),
+            Value::Null,
+            StatusCode::ACCEPTED,
+        )
+        .await?;
     let origin = serde_json::to_string(&JobOrigin {
         source_id: src.id,
         trigger: Trigger::Schedule,
         batch_id: None,
     })?;
     let mut tx = f.sql.begin().await?;
+    sqlx::query("UPDATE jobs SET origin = ?, trigger = 'automatic' WHERE id = ?")
+        .bind(origin)
+        .bind(&queued.id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "INSERT INTO jobs (id, kind, directory, options, created_at, status, root_key, tagging, origin)
-         SELECT ?, kind, directory, options, created_at + 1, 'queued', root_key, tagging, ?
-         FROM jobs WHERE id = ?",
+        "UPDATE source_runs SET mode = 'incremental', wait_for = ?, catch_up = TRUE
+         WHERE job_id = ?",
     )
-    .bind(&id).bind(origin).bind(&prerequisite.id)
-    .execute(&mut *tx).await?;
-    sqlx::query(
-        "INSERT INTO source_runs (job_id, source_id, action, mode, grace_seconds, wait_for, catch_up)
-         SELECT ?, source_id, action, 'incremental', grace_seconds, job_id, TRUE
-         FROM source_runs WHERE job_id = ?",
-    )
-    .bind(&id).bind(&prerequisite.id).execute(&mut *tx).await?;
+    .bind(&prerequisite.id)
+    .bind(&queued.id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    let queued: Job = f.get(&format!("/api/jobs/{id}")).await?;
-    assert_eq!(queued.status, JobStatus::Queued);
+    f.wait_blockers(&queued, &[&prerequisite]).await?;
     assert_eq!(f.cancel(&queued).await?.status, JobStatus::Cancelled);
     assert_eq!(f.stats(&queued).await?.started_at, None);
 

@@ -2,6 +2,10 @@ import type { DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateMatchLe
 
 export type MatchLevel = 'strict' | 'weak';
 
+export function isUnresolvedTimeout(group: DuplicateGroup): boolean {
+  return group.state === 'open' && group.deletion_timed_out === true;
+}
+
 export const MATCH_FILTERS: readonly DuplicateMatchLevel[] = ['all', 'strict', 'weak'];
 
 export function parseMatchFilter(value: string | null): DuplicateMatchLevel {

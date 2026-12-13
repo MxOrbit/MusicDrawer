@@ -64,11 +64,17 @@ impl Telemetry {
         let Some(mut stats) = self.store.job_statistics(job_id, now_ms()).await? else {
             return Ok(None);
         };
+        if stats.finished_at.is_none() {
+            stats.provider_waiting = self.provider_waits(job_id);
+        }
+        Ok(Some(stats))
+    }
+
+    pub(super) fn provider_waits(&self, job_id: &str) -> Vec<ProviderWaiting> {
+        let mut pending = Vec::new();
         let now = Instant::now();
         let live = self.live.lock().unwrap();
-        if stats.finished_at.is_none()
-            && let Some(waits) = live.jobs.get(job_id)
-        {
+        if let Some(waits) = live.jobs.get(job_id) {
             for (&provider, files) in waits {
                 let mut result = ProviderWaiting {
                     provider,
@@ -91,11 +97,11 @@ impl Telemetry {
                     }
                 }
                 if result.count > 0 {
-                    stats.provider_waiting.push(result);
+                    pending.push(result);
                 }
             }
         }
-        Ok(Some(stats))
+        pending
     }
 }
 

@@ -1,8 +1,13 @@
+mod admission;
+mod timeouts;
+
 use super::{
     Application, Job, JobKind, JobStatus, Operation, now_millis, tagging::TagBusy, telemetry,
 };
 use crate::{
+    domain::admission::normalized_path,
     domain::diagnostics::{FileError, FileErrorStage},
+    domain::duplicates::DuplicateGroup,
     domain::stats::{
         JobStatistics, PATH_SAMPLE_LIMIT, WorkWaitReason, WorkWaiting, WorkWaitingPath,
     },
@@ -19,11 +24,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, mpsc, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinSet,
     time::{Instant, sleep_until},
 };
-use unicode_normalization::UnicodeNormalization;
+
+type DeleteReplies = HashMap<String, oneshot::Sender<Result<DuplicateGroup>>>;
 
 #[derive(Clone)]
 pub(super) struct Queue {
@@ -31,16 +37,20 @@ pub(super) struct Queue {
     scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
     active_files: Arc<Semaphore>,
+    pub(super) file_busy_timeout: Duration,
+    pub(super) delete_replies: Arc<Mutex<DeleteReplies>>,
     ready: Arc<watch::Sender<bool>>,
 }
 
-impl Default for Queue {
-    fn default() -> Self {
+impl Queue {
+    pub(super) fn new(file_busy_timeout: Duration) -> Self {
         Self {
             cancellations: Default::default(),
             scopes: Default::default(),
             scope_changed: Default::default(),
             active_files: Arc::new(Semaphore::new(12)),
+            file_busy_timeout,
+            delete_replies: Default::default(),
             ready: Arc::new(watch::Sender::new(false)),
         }
     }
@@ -96,15 +106,7 @@ impl Queue {
     // Reserve all operands together. Prefix conflicts cover an album and any
     // of its descendants, including on case-insensitive mounted filesystems.
     pub(super) fn reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
-        let paths: Vec<PathBuf> = paths
-            .iter()
-            .map(|p| {
-                p.nfkc()
-                    .flat_map(char::to_lowercase)
-                    .collect::<String>()
-                    .into()
-            })
-            .collect();
+        let paths: Vec<PathBuf> = paths.iter().map(|p| normalized_path(p)).collect();
         let mut scopes = self.scopes.lock().unwrap();
         let owner = (id.to_owned(), item.to_owned());
         let mut blocked = false;
@@ -229,15 +231,6 @@ impl Deferred {
         }
     }
 
-    pub(super) fn waiting_for_tags(missing_fields: Vec<String>) -> Self {
-        Self {
-            reason: "waiting_for_tags",
-            delay: Duration::from_secs(2),
-            missing_fields,
-            diagnostic: None,
-        }
-    }
-
     pub(super) fn reconciliation(stage: FileErrorStage, message: String) -> Self {
         Self {
             diagnostic: Some(FileError { stage, message }),
@@ -346,24 +339,34 @@ impl Application {
                 }
                 repair_due = tokio::time::Instant::now() + Duration::from_secs(30);
             }
-            match self.store.pending_ids().await {
-                Ok(ids) => {
-                    for id in ids {
-                        if active.contains(&id) {
+            match self.admission_plan().boxed().await {
+                Ok(plan) => {
+                    for node in plan {
+                        let id = node.id;
+                        if !node.blockers.is_empty()
+                            || node.status == JobStatus::WaitingForWrites
+                            || active.contains(&id)
+                        {
                             continue;
                         }
                         let app = self.clone();
-                        let Ok(Some(job)) = self.store.get(&id).await else {
+                        if node.deletion {
+                            active.insert(id.clone());
+                            let operation = id.clone();
+                            let handle = workers.spawn(async move {
+                                app.run_duplicate_request(&operation).boxed().await;
+                            });
+                            tasks.insert(handle.id(), id);
                             continue;
-                        };
-                        match self.source_run_ready(&job).await {
-                            Ok(true) => {}
-                            Ok(false) => continue,
+                        }
+                        let job = match app.claim_job(&id, node.position).boxed().await {
+                            Ok(Some(job)) => job,
+                            Ok(None) => continue,
                             Err(err) => {
-                                tracing::warn!(%id,%err,"could not check run prerequisite");
+                                tracing::warn!(%id,%err,"could not start queued job");
                                 continue;
                             }
-                        }
+                        };
                         active.insert(id.clone());
                         let (stop, signal) = watch::channel(false);
                         self.queue
@@ -378,7 +381,7 @@ impl Application {
                                 match app.run(&job).boxed().await {
                                     Ok(()) => {}
                                     Err(e) if e.is::<Cancelled>() => {
-                                        app.store.set_status(&id,JobStatus::Cancelled,None).await?;
+                                        app.finish_cancelled(&job).boxed().await?;
                                     }
                                     Err(e) => return Err(e),
                                 }
@@ -426,31 +429,43 @@ impl Application {
         }
     }
 
+    async fn finish_cancelled(&self, job: &Job) -> Result<()> {
+        // Keep the job running (and thus blocking followers) through this
+        // final verification. An unresolved receipt remains fenced for repair.
+        let mut repair = job.clone();
+        repair.status = JobStatus::Cancelled;
+        for (path, album) in self.store.marked_inputs(&job.id).await? {
+            let result = if album {
+                let Some(payload) = self.store.archive_group_intent(&job.id, &path).await? else {
+                    continue;
+                };
+                self.apply_album_group(&repair, &path, &payload, true)
+                    .boxed()
+                    .await
+            } else {
+                let Some(payload) = self.store.file_intent(&job.id, &path).await? else {
+                    continue;
+                };
+                self.reconcile_terminal_file_intent(&repair, path.clone(), &payload)
+                    .boxed()
+                    .await
+            };
+            if let Err(error) = result {
+                tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
+            }
+        }
+        self.store
+            .set_status(&job.id, JobStatus::Cancelled, None)
+            .await
+    }
+
     async fn recover_startup(&self) -> Result<()> {
         let root = super::root_key(&self.root)?;
         // Classify cancelled and unsafe-to-resume work before replaying any
         // plans. Their repair pass only reconciles already-started publication.
         self.store.recover_queue(&root, now_millis()?).await?;
-        for id in self.store.pending_ids().await? {
-            let Some(job) = self.store.snapshot(&id).await? else {
-                continue;
-            };
-            if self
-                .store
-                .root_key(&id)
-                .await?
-                .is_some_and(|key| key != root)
-            {
-                continue;
-            }
-            if let Err(error) = self.recover_file_intents(&job).boxed().await {
-                let detail = super::diagnostics::error_message(&error);
-                tracing::warn!(job=%id, %detail, "saved file operation awaiting reconciliation");
-            }
-            if job.kind == JobKind::ArchiveAlbums {
-                self.recover_album_intents(&job).boxed().await?;
-            }
-        }
+        // Live jobs replay saved work only after admission. In particular a
+        // resumed job can now be behind a different writer.
         self.repair_pending().await
     }
 
@@ -522,9 +537,6 @@ impl Application {
     async fn work_file(&self, job: &Job, path: String, retry: bool) -> Result<()> {
         let track = self.telemetry.track(&job.id, &path);
         track.start().await?;
-        if retry {
-            track.end_file_wait().await?;
-        }
         let result = track
             .scope(async {
                 check_cancelled()?;
@@ -546,9 +558,13 @@ impl Application {
                 if job.kind == JobKind::Refine {
                     return self.refine(job, path.clone()).boxed().await;
                 }
-                let resolved = match self.resolve_job_path(job, &path).await? {
-                    Ok(resolved) => resolved,
-                    Err(issue) => return self.put_rejected_input(job, path.clone(), issue).await,
+                let resolved = match self.resolve_job_path(job, &path).await {
+                    Ok(Ok(resolved)) => resolved,
+                    Ok(Err(issue)) => {
+                        return self.put_rejected_input(job, path.clone(), issue).await;
+                    }
+                    Err(error) if error.is::<super::sources::AlreadySeen>() => return Ok(()),
+                    Err(error) => return Err(error),
                 };
                 let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
                 if matches!(
@@ -585,13 +601,19 @@ impl Application {
     }
 
     pub(super) async fn check_grace(&self, job: &Job, path: &str, album: bool) -> Result<()> {
-        match self.grace_status(job, path, album).await? {
-            Gate::Ready => Ok(()),
-            Gate::Busy => Err(Deferred::new("file_busy", Duration::from_secs(1)).into()),
+        let (gate, paths, elapsed) = self.grace_status(job, path, album).await?;
+        let delay = match gate {
+            Gate::Ready => return Ok(()),
+            Gate::Busy => Duration::from_secs(1),
+            Gate::Grace(remaining) if !paths.is_empty() => remaining.min(Duration::from_secs(1)),
             Gate::Grace(remaining) => {
-                Err(Deferred::new("write_grace", remaining.min(Duration::from_secs(5))).into())
+                return Err(
+                    Deferred::new("write_grace", remaining.min(Duration::from_secs(5))).into(),
+                );
             }
-        }
+        };
+        Err(anyhow::Error::new(Deferred::new("file_busy", delay))
+            .context(timeouts::Blockers { paths, elapsed }))
     }
 
     pub(super) async fn defer_error(
@@ -600,42 +622,39 @@ impl Application {
         path: &str,
         error: &anyhow::Error,
     ) -> Result<()> {
-        let (reason, delay, missing_fields) = if let Some(wait) = error.downcast_ref::<Deferred>() {
-            if let Some(diagnostic) = &wait.diagnostic {
-                if self
-                    .store
-                    .defer_reconciliation(
-                        &job.id,
-                        path,
-                        i64::try_from(wait.delay.as_millis())?,
-                        diagnostic,
-                    )
-                    .await?
-                {
-                    tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?diagnostic.stage, detail=%diagnostic.message, "checking a saved file operation again");
-                }
-                return Ok(());
-            }
-            (wait.reason, wait.delay, wait.missing_fields.as_slice())
-        } else {
-            if matches!(error.downcast_ref::<TagBusy>(), Some(TagBusy::Changed)) {
-                self.store.clear_intent(&job.id, path).await?;
-            }
-            ("file_busy", Duration::from_secs(1), &[][..])
+        if matches!(error.downcast_ref::<TagBusy>(), Some(TagBusy::Changed)) {
+            self.store.clear_intent(&job.id, path).await?;
+        }
+        let Some(wait) = error.downcast_ref::<Deferred>() else {
+            return self.defer_external(job, path, error, None).await;
         };
-        if reason == "file_busy" {
-            self.telemetry
-                .track(&job.id, path)
-                .begin_file_wait()
-                .await?;
+        if wait.reason == "file_busy" {
+            return self.defer_external(job, path, error, None).await;
+        }
+        self.activity.reset_busy(&job.id, path);
+        self.telemetry.track(&job.id, path).end_file_wait().await?;
+        if let Some(diagnostic) = &wait.diagnostic {
+            if self
+                .store
+                .defer_reconciliation(
+                    &job.id,
+                    path,
+                    i64::try_from(wait.delay.as_millis())?,
+                    diagnostic,
+                )
+                .await?
+            {
+                tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?diagnostic.stage, detail=%diagnostic.message, "checking a saved file operation again");
+            }
+            return Ok(());
         }
         self.store
             .defer_file_with_fields(
                 &job.id,
                 path,
-                reason,
-                i64::try_from(delay.as_millis())?.max(100),
-                missing_fields,
+                wait.reason,
+                i64::try_from(wait.delay.as_millis())?.max(100),
+                &wait.missing_fields,
             )
             .await
     }
@@ -733,7 +752,7 @@ impl Application {
                         Ok((ready, earliest, now)) if ready.is_empty() => {
                             retry_cursor = None;
                             if let Some(at) = earliest {
-                                let delay = at.saturating_sub(now).max(250);
+                                let delay = at.saturating_sub(now).max(1);
                                 retry_poll = Instant::now() + Duration::from_millis(delay as u64);
                             } else if running.is_empty() {
                                 break;
@@ -765,7 +784,7 @@ mod tests {
 
     #[test]
     fn only_live_cross_job_conflicts_are_reported() -> Result<()> {
-        let queue = Queue::default();
+        let queue = Queue::new(Duration::ZERO);
         let folder = queue.reserve("scan", "Music/Album", &["Music/Album"])?;
         let track = queue.reserve("scan", "Music/Album", &["Music/Album/Track.flac"])?;
         let _other_track = queue.reserve("scan", "Music/Other.flac", &["Music/Other.flac"])?;

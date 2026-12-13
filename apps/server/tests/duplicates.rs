@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, FileTimes},
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::{FileExt, MetadataExt, symlink},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -41,6 +41,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_busy_limit(Duration::from_secs(1800)).await
+    }
+
+    async fn with_busy_limit(timeout: Duration) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("Music");
@@ -48,8 +52,12 @@ impl Fixture {
             fs::create_dir_all(root.join(dir))?;
         }
         let url = format!("sqlite://{}", base.join("jobs.db").display());
-        let application =
-            Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?);
+        let application = Application::start_with_file_busy_timeout(
+            root.clone(),
+            Store::connect(&url).await?,
+            Providers::new()?,
+            timeout,
+        );
         Ok(Self {
             temp,
             root,
@@ -347,8 +355,8 @@ async fn selected_ids_compare_edited_audio_and_exclude_same_path_replacements() 
 }
 
 #[tokio::test]
-async fn sealed_source_claim_compares_an_in_place_edit_but_refuses_a_replacement() -> Result<()> {
-    const EDITED: &str = "Inbox/Edited.wav";
+async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacement() -> Result<()> {
+    const EDITED: &str = "Inbox/A-Edited.wav";
     const COPY: &str = "Inbox/Copy.wav";
     const REPLACED: &str = "Inbox/Replaced.wav";
     let temp = tempfile::tempdir()?;
@@ -359,6 +367,8 @@ async fn sealed_source_claim_compares_an_in_place_edit_but_refuses_a_replacement
     for path in [COPY, REPLACED] {
         write_wav(&root.join(path), 29)?;
     }
+    let lyrics = fs::File::create(root.join(EDITED).with_extension("lrc"))?;
+    lyrics.set_len(8 * 1024 * 1024)?;
     let meta = fs::metadata(&root)?;
     let source = Source {
         id: uuid::Uuid::new_v4().to_string(),
@@ -408,12 +418,61 @@ async fn sealed_source_claim_compares_an_in_place_edit_but_refuses_a_replacement
     fs::copy(root.join(COPY), base.join("new.wav"))?;
     fs::rename(base.join("new.wav"), root.join(REPLACED))?;
 
-    let application = Application::start(root.clone(), store, Providers::new()?);
+    // Hold source-version verification in ReadChanged. An audio flock
+    // alone would park later, after the source claim had resolved.
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        lyrics.write_all_at(b"x", 0)?;
+        let _ = started.send(());
+        let mut byte = b'y';
+        while matches!(
+            stopped.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            lyrics.write_all_at(&[byte], 0)?;
+            byte ^= 1;
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        Ok(())
+    });
+    ready.await?;
+    let application = Application::start_with_file_busy_timeout(
+        root.clone(),
+        store,
+        Providers::new()?,
+        Duration::ZERO,
+    );
     let f = Fixture {
         temp,
         root,
         app: router(application, base.join("web")),
     };
+    let stats_url = format!("/api/jobs/{}/stats", queued.id);
+    let items_url = format!("/api/jobs/{}/items?include_unchanged=true", queued.id);
+    let parked = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (status, stats) = f.request("GET", &stats_url, None).await?;
+            ensure!(status == StatusCode::OK, "{status}: {stats}");
+            let (status, rows) = f.request("GET", &items_url, None).await?;
+            ensure!(status == StatusCode::OK, "{status}: {rows}");
+            let rows: Vec<JobFile> = serde_json::from_value(rows)?;
+            ensure!(
+                rows.iter().all(|row| row.result.path != EDITED),
+                "the changing claim produced a terminal row before the writer stopped: {rows:?}"
+            );
+            if stats["file_waiting"]["paths"] == json!([EDITED])
+                && rows.iter().any(|row| row.result.path == COPY)
+            {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    drop(stop);
+    writer.join().expect("lyrics writer panicked")?;
+    parked.context("changing source claim did not park while a later file progressed")??;
     let job = f.finish(&queued.id).await?;
     assert_eq!((job.unchanged, job.skipped, job.failed), (2, 1, 0));
     let group = f.only_group(&job).await?;
@@ -774,6 +833,172 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
     }
     assert!(f.root.join(SYMLINK).is_symlink());
     assert_eq!(fs::read(f.root.join(HARD_LINK))?, fs::read(f.root.join(A))?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn timed_out_removal_can_be_filtered_and_confirmed_again() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let f = Fixture::with_busy_limit(Duration::from_millis(200)).await?;
+    let keep = "Inbox/keep.wav";
+    let remove = "Inbox/remove.wav";
+    f.wav(keep, 17)?;
+    f.copy(keep, remove)?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates","directory":"Inbox"}))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let preview = f.preview(&url, &[remove]).await?;
+    let lock = File::open(f.root.join(remove))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let delete_url = format!("{url}/delete");
+    let request = json!({"paths":[remove],"token":preview.token});
+    let result = f
+        .request("POST", &delete_url, Some(request.clone()))
+        .await?;
+    assert_eq!(result, error(StatusCode::CONFLICT, "file_busy_timeout"));
+    let skipped = f.groups(&job, "?timed_out=true&match_level=strict").await?;
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].deletion_timed_out);
+    assert_eq!(skipped[0].state, DuplicateState::Open);
+    assert!(f.root.join(remove).is_file());
+    flock(&lock, FlockOperation::Unlock)?;
+    let (status, result) = f.request("POST", &delete_url, Some(request)).await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(f.groups(&job, "?timed_out=true").await?.is_empty());
+    assert!(!f.root.join(remove).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn deletion_waits_for_locked_audio_without_blocking_an_unrelated_move() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let f = Fixture::new().await?;
+    let keep = "Inbox/keep.wav";
+    let remove = "Inbox/remove.wav";
+    f.wav(keep, 17)?;
+    f.copy(keep, remove)?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates","directory":"Inbox"}))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let preview = f.preview(&url, &[remove]).await?;
+    let lock = File::open(f.root.join(remove))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let delete_url = format!("{url}/delete");
+    let request = f.request(
+        "POST",
+        &delete_url,
+        Some(json!({"paths":[remove],"token":preview.token})),
+    );
+    let observe = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, queue) = f.request("GET", "/api/queue", None).await?;
+                if queue[0]["deletion"] == true && queue[0]["file_waiting"] == 1 {
+                    break anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        f.wav("Outside/other.wav", 29)?;
+        write_tags(&f.root.join("Outside/other.wav"), "Independent")?;
+        let moved = f
+            .submit(json!({"kind":"rename", "directory":"Outside"}))
+            .await?;
+        assert_eq!(moved.updated, 1);
+        assert!(f.root.join(remove).is_file());
+        flock(&lock, FlockOperation::Unlock)?;
+        anyhow::Ok(())
+    };
+    let ((status, group), ()) = tokio::try_join!(request, observe)?;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    assert_eq!(group["state"], "resolved");
+    assert!(!f.root.join(remove).exists());
+    assert!(f.root.join(keep).is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn deletion_queues_behind_a_writer_and_rechecks_the_survivor_before_removal() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    const KEEP: &str = "Inbox/keep.wav";
+    const REMOVE: &str = "Inbox/remove.wav";
+    let f = Fixture::new().await?;
+    f.wav(KEEP, 17)?;
+    f.copy(KEEP, REMOVE)?;
+    let job = f
+        .submit(json!({"kind":"find_duplicates","directory":"Inbox"}))
+        .await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let preview = f.preview(&url, &[REMOVE]).await?;
+    let delete_url = format!("{url}/delete");
+    let confirmation = json!({"paths":[REMOVE], "token":preview.token});
+
+    // Keep the writer in another folder. Only its destination overlaps the
+    // duplicate group, and no filesystem lease on either copy is held yet.
+    f.wav("Outside/stalled.wav", 29)?;
+    let lock = File::open(f.root.join("Outside/stalled.wav"))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let (status, writer) = f
+        .request(
+            "POST",
+            "/api/jobs",
+            Some(json!({
+                "kind":"archive_tracks","directory":"Outside",
+                "archive":{"destination":"Inbox","directory_template":""}
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    for cancel in [true, false] {
+        let request = f.request("POST", &delete_url, Some(confirmation.clone()));
+        let observe = async {
+            let id = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let (_, queue) = f.request("GET", "/api/queue", None).await?;
+                    if let Some(operation) = queue
+                        .as_array()
+                        .context("queue")?
+                        .iter()
+                        .find(|node| node["deletion"] == true)
+                    {
+                        assert_eq!(operation["job_id"], job.id);
+                        assert_eq!(operation["status"], "queued");
+                        assert_eq!(operation["blockers"][0]["id"], writer["id"]);
+                        break anyhow::Ok(
+                            operation["id"].as_str().context("deletion id")?.to_owned(),
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await??;
+            assert!(f.root.join(REMOVE).exists());
+            if cancel {
+                let response = f
+                    .app
+                    .clone()
+                    .oneshot(Request::post(format!("/api/queue/{id}/cancel")).body(Body::empty())?)
+                    .await?;
+                assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            } else {
+                f.wav(KEEP, 31)?;
+                flock(&lock, FlockOperation::Unlock)?;
+            }
+            anyhow::Ok(())
+        };
+        let (result, ()) = tokio::try_join!(request, observe)?;
+        let expected = if cancel {
+            "duplicate_cancelled"
+        } else {
+            "duplicate_conflict"
+        };
+        assert_eq!(result, error(StatusCode::CONFLICT, expected));
+    }
+    assert!(f.root.join(REMOVE).exists());
+    assert!(f.root.join(KEEP).exists());
     Ok(())
 }
 

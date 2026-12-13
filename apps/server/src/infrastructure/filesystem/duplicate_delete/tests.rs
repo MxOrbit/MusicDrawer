@@ -221,6 +221,81 @@ fn scan_hash_rejects_in_place_edits_with_same_size_and_mtime() -> Result<()> {
 }
 
 #[test]
+fn rotating_locks_report_the_actual_operands_at_each_saved_step() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let library = Library::new()?;
+    let selected = "Copies/Song.flac";
+    let kept = "Keep.wav";
+    let original = File::open(library.root.join(selected))?;
+    let keeper = File::open(library.root.join(kept))?;
+    let reserved = library.advance(&library.standard_intent()?, true)?;
+    let blockers = |step: &Intent| -> Result<BTreeSet<PathBuf>> {
+        let error = advance(&library.root, step, true).unwrap_err();
+        Ok(error.downcast::<LockedOperands>()?.0)
+    };
+    let rotate = |step: &Intent| -> Result<()> {
+        flock(&original, FlockOperation::NonBlockingLockExclusive)?;
+        assert_eq!(blockers(step)?, BTreeSet::from([selected.into()]));
+        flock(&keeper, FlockOperation::NonBlockingLockExclusive)?;
+        assert_eq!(
+            blockers(step)?,
+            BTreeSet::from([selected.into(), kept.into()])
+        );
+        flock(&original, FlockOperation::Unlock)?;
+        assert_eq!(blockers(step)?, BTreeSet::from([kept.into()]));
+        flock(&keeper, FlockOperation::Unlock)?;
+        Ok(())
+    };
+    rotate(&reserved)?;
+    let staged = library.advance(&reserved, false)?;
+    rotate(&round_trip(&staged)?)?;
+    assert!(matches!(library.finish(staged)?.0, Step::Done));
+    Ok(())
+}
+
+#[test]
+fn locks_taken_after_confirmation_block_both_stage_and_unlink_on_replay() -> Result<()> {
+    use super::super::activity::MoveBusy;
+    use rustix::fs::{FlockOperation, flock};
+    use std::os::unix::fs::MetadataExt;
+
+    let library = Library::new()?;
+    let selected = library.root.join("Copies/Song.flac");
+    let original = File::open(&selected)?;
+    let keeper = File::open(library.root.join("Keep.wav"))?;
+    let intent = library.standard_intent()?;
+    let reserved = library.advance(&intent, true)?;
+    for file in [&original, &keeper] {
+        flock(file, FlockOperation::NonBlockingLockExclusive)?;
+        assert!(
+            advance(&library.root, &reserved, false)
+                .unwrap_err()
+                .is::<MoveBusy>()
+        );
+        assert!(reserved.unpublished(&library.root)?);
+        assert!(selected.is_file());
+        flock(file, FlockOperation::Unlock)?;
+    }
+    let staged = library.advance(&reserved, true)?;
+    assert!(!reserved.unpublished(&library.root)?);
+    let slot = library.root.join(staged.staging_path().unwrap()).join(SLOT);
+    for file in [&original, &keeper] {
+        flock(file, FlockOperation::NonBlockingLockExclusive)?;
+        assert!(
+            advance(&library.root, &round_trip(&staged)?, true)
+                .unwrap_err()
+                .is::<MoveBusy>()
+        );
+        assert_eq!(original.metadata()?.nlink(), 1);
+        assert_eq!(stdfs::read(&slot)?, b"1234");
+        flock(file, FlockOperation::Unlock)?;
+    }
+    assert!(matches!(library.finish(staged)?.0, Step::Done));
+    assert_eq!(original.metadata()?.nlink(), 0);
+    Ok(())
+}
+
+#[test]
 fn restart_after_staging_unlink_and_completion_ack_loss() -> Result<()> {
     let library = Library::new()?;
     let original = library.root.join("Copies/Song.flac");

@@ -1,0 +1,375 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
+
+use anyhow::Result;
+use sqlx::{ColumnIndex, Decode, Row, Type};
+
+use super::{Pool, Store, decode_job};
+use crate::domain::{
+    admission::{Scope, normalized_path},
+    jobs::{Job, JobKind, JobStatus, TagSelection},
+    organization::album_root_for,
+    sources::contains_path,
+};
+
+#[derive(Debug)]
+pub struct AdmissionEntry {
+    pub job: Job,
+    pub position: i64,
+    pub root_key: Option<String>,
+    pub single_edit: bool,
+    pub paths: Option<Vec<String>>,
+    pub extra_paths: Vec<String>,
+    pub wait_for: Option<String>,
+    pub deletion: Option<String>,
+}
+
+type Aliases = BTreeMap<PathBuf, Vec<String>>;
+
+fn moves_files(job: &Job) -> bool {
+    matches!(
+        job.kind,
+        JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums
+    )
+}
+
+fn extra_paths(
+    job: &Job,
+    selected: Option<&[String]>,
+    relocated: Vec<String>,
+    aliases: Option<&Aliases>,
+) -> Vec<String> {
+    let mut extra = Vec::new();
+    for path in &relocated {
+        if job.kind == JobKind::ArchiveAlbums {
+            extra.push(album_root_for(path));
+        } else {
+            extra.push(path.clone());
+            extra.push(
+                Path::new(path)
+                    .with_extension("lrc")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    if let Some(aliases) = aliases.filter(|_| moves_files(job)) {
+        let mut directories = Vec::new();
+        if selected.is_none() {
+            directories.push(normalized_path(&job.directory));
+        }
+        for path in selected.unwrap_or_default().iter().chain(&relocated) {
+            if job.kind == JobKind::ArchiveAlbums {
+                directories.push(normalized_path(&album_root_for(path)));
+            } else if let Some(links) = aliases.get(&normalized_path(path)) {
+                extra.extend_from_slice(links);
+            }
+        }
+        directories.sort_unstable();
+        directories.dedup();
+        for directory in directories {
+            for (target, links) in aliases.range(directory.clone()..) {
+                if !target.starts_with(&directory) {
+                    break;
+                }
+                extra.extend_from_slice(links);
+            }
+        }
+    }
+    extra.sort_unstable();
+    extra.dedup();
+    extra
+}
+
+pub(super) enum Barrier<'a> {
+    Known(&'a Scope),
+    Job(&'a Job, Option<&'a [String]>, Vec<String>),
+}
+
+pub(super) async fn close_merges<C: sqlx::Connection>(
+    conn: &mut C,
+    root: &str,
+    barrier: Barrier<'_>,
+) -> Result<()>
+where
+    for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
+    <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
+    for<'a> &'a str: ColumnIndex<<C::Database as sqlx::Database>::Row>
+        + sqlx::Encode<'a, C::Database>
+        + Decode<'a, C::Database>
+        + Type<C::Database>,
+    for<'a> Option<&'a str>: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> String: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> Option<String>: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> i64: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> bool: Decode<'a, C::Database> + Type<C::Database>,
+{
+    let candidates = sqlx::query(
+        "SELECT j.*, q.trigger_count, CAST(NULL AS TEXT) AS failure
+         FROM jobs j JOIN queue_entries q ON q.job_id = j.id
+         JOIN source_runs r ON r.job_id = j.id
+         WHERE j.root_key = $1 AND j.status IN ('waiting_for_writes', 'queued')
+           AND r.settings IS NOT NULL AND NOT q.merge_closed",
+    )
+    .bind(root)
+    .fetch_all(&mut *conn)
+    .await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let jobs = candidates
+        .iter()
+        .map(decode_job)
+        .collect::<Result<Vec<_>>>()?;
+    let mut aliases = Aliases::new();
+    if matches!(&barrier, Barrier::Job(job, ..) if moves_files(job)) || jobs.iter().any(moves_files)
+    {
+        let links =
+            sqlx::query("SELECT target_path, link_path FROM managed_links WHERE root_key = $1")
+                .bind(root)
+                .fetch_all(&mut *conn)
+                .await?;
+        for row in links {
+            aliases
+                .entry(normalized_path(row.try_get("target_path")?))
+                .or_default()
+                .push(row.try_get("link_path")?);
+        }
+    }
+    let expanded;
+    let scope = match barrier {
+        Barrier::Known(scope) => scope,
+        Barrier::Job(job, paths, relocated) => {
+            let extra = extra_paths(job, paths, relocated, Some(&aliases));
+            expanded = Scope::for_job(job, false, paths).with_extra_paths(&extra);
+            &expanded
+        }
+    };
+    for earlier in jobs {
+        let extra = extra_paths(&earlier, None, Vec::new(), Some(&aliases));
+        let earlier_scope = Scope::for_job(&earlier, false, None).with_extra_paths(&extra);
+        if scope.conflict(&earlier_scope).is_some() {
+            sqlx::query("UPDATE queue_entries SET merge_closed = TRUE WHERE job_id = $1")
+                .bind(earlier.id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
+    if job.origin.is_some() {
+        return None;
+    }
+    match job.selection.take() {
+        Some(TagSelection::Paths { paths }) => Some(paths),
+        None if job.kind == JobKind::Refine => Some(Vec::new()),
+        None => None,
+    }
+}
+
+macro_rules! close_bound_barriers {
+    ($conn:expr, $id:expr, $root:expr) => {{
+        let row = sqlx::query(
+            "SELECT j.*, q.trigger_count, q.single_edit, CAST(NULL AS TEXT) AS failure
+             FROM jobs j JOIN queue_entries q ON q.job_id = j.id WHERE j.id = $1",
+        )
+        .bind($id)
+        .fetch_one($conn)
+        .await?;
+        let mut job = super::decode_job(&row)?;
+        let single_edit: bool = sqlx::Row::try_get(&row, "single_edit")?;
+        if !single_edit {
+            let mut paths = super::admission::selected_paths(&mut job);
+            let mut relocated = Vec::new();
+            let inputs: Vec<(String, String)> = sqlx::query_as(
+                "SELECT i.path, f.path FROM job_inventory_inputs i
+                 JOIN inventory_files f ON f.id = i.file_id
+                 WHERE i.job_id = $1 AND f.root_key = $2
+                   AND (i.path <> f.path OR $3)",
+            )
+            .bind($id)
+            .bind($root)
+            .bind(job.kind == $crate::domain::jobs::JobKind::Refine)
+            .fetch_all($conn)
+            .await?;
+            for (original, current) in inputs {
+                if let Some(paths) = &mut paths {
+                    paths.push(original);
+                    paths.push(current);
+                } else if job.origin.is_none()
+                    && !$crate::domain::sources::contains_path(&job.directory, &current)
+                {
+                    relocated.push(current);
+                }
+            }
+            close_merge_barriers!($conn, $root, &job, paths.as_deref(), relocated);
+        }
+    }};
+}
+pub(super) use close_bound_barriers;
+
+impl Store {
+    pub async fn admission_queue(&self) -> Result<Vec<AdmissionEntry>> {
+        let begin = match &self.pool {
+            Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            Pool::Sqlite(_) => "BEGIN",
+        };
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(begin).await?;
+            let rows = sqlx::query(
+                "WITH active AS (
+                    SELECT j.id AS job_id, q.position, q.single_edit, q.trigger_count,
+                           CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started
+                    FROM jobs j JOIN queue_entries q ON q.job_id = j.id
+                    WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
+                    UNION ALL
+                    SELECT job_id, position, FALSE, 1, id, paths, started FROM duplicate_queue
+                 )
+                 SELECT j.*, a.position, a.single_edit, a.trigger_count, a.deletion, a.paths, a.started,
+                        r.wait_for, e.failure
+                 FROM active a JOIN jobs j ON j.id = a.job_id
+                 LEFT JOIN source_runs r ON r.job_id = j.id
+                 LEFT JOIN job_failures e ON e.job_id = j.id ORDER BY a.position",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut queue = Vec::with_capacity(rows.len());
+            let mut bound_jobs = HashMap::new();
+            for row in rows {
+                let mut job = decode_job(&row)?;
+                let deletion: Option<String> = row.try_get("deletion")?;
+                let paths = if deletion.is_some() {
+                    job.status = if row.try_get("started")? {
+                        JobStatus::Running
+                    } else {
+                        JobStatus::Queued
+                    };
+                    job.selection = None;
+                    Some(serde_json::from_str(row.try_get("paths")?)?)
+                } else {
+                    let paths = selected_paths(&mut job);
+                    if paths.is_some()
+                        || (job.origin.is_none()
+                            && !job.directory.is_empty()
+                            && row.try_get::<bool, _>("inputs_sealed")?)
+                    {
+                        bound_jobs.insert(job.id.clone(), queue.len());
+                    }
+                    paths
+                };
+                queue.push(AdmissionEntry {
+                    job,
+                    position: row.try_get("position")?,
+                    root_key: row.try_get("root_key")?,
+                    single_edit: row.try_get("single_edit")?,
+                    paths,
+                    extra_paths: Vec::new(),
+                    wait_for: if deletion.is_some() {
+                        None
+                    } else {
+                        row.try_get("wait_for")?
+                    },
+                    deletion,
+                });
+            }
+            if !bound_jobs.is_empty() {
+                let inputs: Vec<(String, String, String)> = sqlx::query_as(
+                    "SELECT i.job_id, i.path, f.path FROM jobs j
+                     JOIN job_inventory_inputs i ON i.job_id = j.id
+                     JOIN inventory_files f ON f.id = i.file_id AND f.root_key = j.root_key
+                     WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
+                       AND j.origin IS NULL AND (j.selection IS NOT NULL OR j.kind = 'refine'
+                            OR (j.inputs_sealed AND j.directory <> ''))
+                       AND (j.kind = 'refine' OR i.path <> f.path)",
+                )
+                .fetch_all(&mut *tx)
+                .await?;
+                for (id, original, current) in inputs {
+                    let Some(&index) = bound_jobs.get(&id) else {
+                        continue;
+                    };
+                    let entry = &mut queue[index];
+                    if let Some(paths) = &mut entry.paths {
+                        paths.push(original);
+                        paths.push(current);
+                    } else if !contains_path(&entry.job.directory, &current) {
+                        entry.extra_paths.push(current);
+                    }
+                }
+                for index in bound_jobs.into_values() {
+                    if let Some(paths) = &mut queue[index].paths {
+                        paths.sort_unstable();
+                        paths.dedup();
+                    }
+                }
+            }
+            let mut aliases = HashMap::<String, Aliases>::new();
+            if queue.iter().any(|entry| moves_files(&entry.job)) {
+                let links: Vec<(String, String, String)> = sqlx::query_as(
+                    "SELECT root_key, target_path, link_path FROM managed_links
+                     WHERE root_key IN (SELECT root_key FROM jobs
+                         WHERE status IN ('waiting_for_writes', 'queued', 'running')
+                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums'))",
+                )
+                .fetch_all(&mut *tx)
+                .await?;
+                for (root, target, link) in links {
+                    aliases
+                        .entry(root)
+                        .or_default()
+                        .entry(normalized_path(&target))
+                        .or_default()
+                        .push(link);
+                }
+            }
+            tx.commit().await?;
+            for entry in &mut queue {
+                let links = entry.root_key.as_ref().and_then(|key| aliases.get(key));
+                entry.extra_paths = extra_paths(
+                    &entry.job,
+                    entry.paths.as_deref(),
+                    std::mem::take(&mut entry.extra_paths),
+                    links,
+                );
+            }
+            Ok(queue)
+        })
+    }
+
+    pub async fn claim_dispatch(&self, id: &str, position: i64) -> Result<bool> {
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
+            let claimed = sqlx::query(concat!(
+                "UPDATE jobs SET status = 'running'
+                 WHERE id = $1 AND status IN ('queued', 'running')
+                   AND EXISTS (SELECT 1 FROM queue_entries WHERE job_id = $1 AND position = $2)
+                   AND (cancel_requested = 0 OR status = 'running' OR ",
+                pending_publication!(),
+                ")"
+            ))
+            .bind(id)
+            .bind(position)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if claimed {
+                sqlx::query("UPDATE queue_entries SET merge_closed = TRUE WHERE job_id = $1 AND NOT merge_closed")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                super::statistics::start_job_statistics!(
+                    &mut *tx,
+                    id,
+                    jiff::Timestamp::now().as_millisecond()
+                );
+            }
+            tx.commit().await?;
+            Ok(claimed)
+        })
+    }
+}

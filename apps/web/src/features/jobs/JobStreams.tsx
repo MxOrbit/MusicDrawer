@@ -17,6 +17,7 @@ export function JobStream({ jobId }: { jobId: string }) {
       if (hasOpened) {
         void queryClient.invalidateQueries({ queryKey: jobKeys.detail(jobId) });
         void queryClient.invalidateQueries({ queryKey: jobKeys.list });
+        void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
         void queryClient.invalidateQueries({ queryKey: jobKeys.allItems(jobId) });
       }
       hasOpened = true;

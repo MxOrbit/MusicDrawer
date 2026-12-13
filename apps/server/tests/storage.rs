@@ -76,6 +76,7 @@ fn job(id: &str, created_at: i64) -> Job {
         duplicates: None,
         origin: None,
         trigger: JobTrigger::Manual,
+        trigger_count: 1,
         watch_batch: None,
         can_resume: false,
         revision: 0,
@@ -178,6 +179,94 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     Ok(store)
 }
 
+async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use musicdrawer::application::telemetry::Telemetry;
+
+    let root = "admission-root";
+    let first = job("admission-z", 2);
+    let second = job("admission-a", 2);
+    store.create_scoped(&first, root).await?;
+    store.create_scoped(&second, root).await?;
+    let entries = store.admission_queue().await?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].job, first);
+    assert_eq!(entries[0].root_key.as_deref(), Some(root));
+    assert!(entries[0].paths.is_none());
+    assert!(entries[0].position < entries[1].position);
+    let position = entries[0].position;
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.admission_queue().await?[0].position, position);
+    assert_eq!(
+        reopened.pending_ids().await?,
+        [first.id.as_str(), &second.id]
+    );
+    assert!(!store.claim_dispatch(&first.id, entries[1].position).await?);
+    let telemetry = Telemetry::new(store.clone());
+    assert!(
+        telemetry
+            .snapshot(&first.id)
+            .await?
+            .unwrap()
+            .started_at
+            .is_none()
+    );
+    assert!(store.claim_dispatch(&first.id, position).await?);
+    let started = telemetry.snapshot(&first.id).await?.unwrap().started_at;
+    assert!(started.is_some());
+    assert!(reopened.claim_dispatch(&first.id, position).await?);
+    assert_eq!(
+        telemetry.snapshot(&first.id).await?.unwrap().started_at,
+        started
+    );
+    assert!(store.request_cancel(&second.id).await?);
+    assert!(
+        !reopened
+            .claim_dispatch(&second.id, entries[1].position)
+            .await?
+    );
+    assert_eq!(store.admission_queue().await?.len(), 1);
+    store
+        .set_status(&first.id, JobStatus::Completed, None)
+        .await?;
+    assert!(!store.claim_dispatch(&first.id, position).await?);
+    assert!(store.admission_queue().await?.is_empty());
+
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'admission-root'")
+        .await?;
+    let mut workers = JoinSet::new();
+    for index in 0..12 {
+        let writer = store.clone();
+        workers.spawn(async move {
+            writer
+                .create_scoped(&job(&format!("admission-{index}"), 1), root)
+                .await
+        });
+    }
+    while let Some(result) = workers.join_next().await {
+        result??;
+    }
+    let concurrent = reopened.admission_queue().await?;
+    assert_eq!(concurrent.len(), 12);
+    assert!(concurrent[0].position > entries[1].position);
+    assert!(
+        concurrent
+            .windows(2)
+            .all(|pair| pair[0].position < pair[1].position)
+    );
+    assert_eq!(
+        store.pending_ids().await?,
+        concurrent
+            .iter()
+            .map(|entry| entry.job.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'admission-root'")
+        .await?;
+    Ok(())
+}
+
 async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let id = "tag-paths";
     let mut by_path = job(id, 50);
@@ -272,7 +361,8 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
                 &refine,
                 &[frozen[0].clone(), frozen[0].clone()],
                 patch,
-                100
+                100,
+                false
             )
             .await
             .is_err()
@@ -281,7 +371,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     assert_eq!(store.refinement_input(id, &edit.0).await?, None);
     assert_eq!(
         store
-            .accept_refinement(confirmation, root, &refine, &frozen, patch, 100)
+            .accept_refinement(confirmation, root, &refine, &frozen, patch, 100, false)
             .await?
             .as_deref(),
         Some(id)
@@ -294,7 +384,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     retry.directory.clone_from(&refine.directory);
     assert_eq!(
         store
-            .accept_refinement(confirmation, root, &retry, &frozen, patch, 600)
+            .accept_refinement(confirmation, root, &retry, &frozen, patch, 600, false)
             .await?
             .as_deref(),
         Some(id)
@@ -302,6 +392,9 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     assert!(store.get(&retry.id).await?.is_none());
     let reopened = Store::connect(url).await?;
     assert!(reopened.pending_ids().await?.contains(&refine.id));
+    let admission = reopened.admission_queue().await?.pop().unwrap();
+    assert!(!admission.single_edit);
+    assert_eq!(admission.paths.unwrap().len(), 3);
     assert_eq!(reopened.root_key(id).await?.as_deref(), Some(root));
     assert_eq!(
         reopened.refinement_input("unrelated-job", &edit.0).await?,
@@ -379,6 +472,27 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     }
     assert_eq!(store.get(id).await?.unwrap().selection, refine.selection);
     assert_eq!(store.items(id, 0, 10, None).await?.len(), inputs.len());
+    for single in [false, true] {
+        let token = format!("refine-one-{single}");
+        let one = Job {
+            kind: JobKind::Refine,
+            directory: String::new(),
+            ..job(&token, 56)
+        };
+        store
+            .save_refinement_confirmation(&token, root, "preview", 500, 100)
+            .await?;
+        assert_eq!(
+            store
+                .accept_refinement(&token, root, &one, &frozen[..1], patch, 100, single)
+                .await?,
+            Some(one.id.clone())
+        );
+        let entry = reopened.admission_queue().await?.pop().unwrap();
+        assert_eq!(entry.single_edit, single);
+        assert_eq!(entry.paths.unwrap(), [edit.0.as_str()]);
+        assert!(store.request_cancel(&one.id).await?);
+    }
     Ok(())
 }
 
@@ -760,6 +874,12 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         out
     );
     assert!(store.inventory_path(root, path).await?.is_none());
+    let queue = store.admission_queue().await?;
+    let picked = queue
+        .iter()
+        .find(|entry| entry.job.id == chosen.id)
+        .unwrap();
+    assert_eq!(picked.paths.as_ref().unwrap(), &[path, out]);
 
     let reimport = read_observation(path, None, "new-source-occupant", "reimport", media.clone());
     let reimport_id = published_id(
@@ -1475,6 +1595,7 @@ fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup,
             files,
             pairs,
             state: DuplicateState::Open,
+            deletion_timed_out: false,
             deleted: Vec::new(),
             diagnostic: None,
         },
@@ -2451,18 +2572,52 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         JobStatus::Cancelled
     );
 
+    let planned = "queue-with-unpublished-plan";
+    store.create_scoped(&job(planned, 2), "queue-root").await?;
+    store
+        .save_intent(planned, "held.flac", "unpublished")
+        .await?;
+    let entries = store.admission_queue().await?;
+    let waiting = entries
+        .iter()
+        .find(|entry| entry.job.id == planned)
+        .unwrap();
+    assert!(store.request_cancel(planned).await?);
+    assert!(!store.claim_dispatch(planned, waiting.position).await?);
+    assert_eq!(
+        store.snapshot(planned).await?.unwrap().status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        store.file_intent(planned, "held.flac").await?.as_deref(),
+        Some("unpublished")
+    );
+    assert!(!store.pending_ids().await?.iter().any(|id| id == planned));
+
     let running = "queue-with-checkpoint";
-    store.create(&job(running, 2)).await?;
+    store.create_scoped(&job(running, 2), "queue-root").await?;
     store
         .save_intent(running, "held.flac", "durable write")
         .await?;
-    // Even a queued job with a saved write remains dispatchable until replay.
+    store
+        .mark_file_inventory_scope(running, "held.flac", "held.flac", "out.flac")
+        .await?;
     assert!(store.request_cancel(running).await?);
     assert_eq!(
         store.snapshot(running).await?.unwrap().status,
         JobStatus::Queued
     );
-    store.set_status(running, JobStatus::Running, None).await?;
+    let pending = store.admission_queue().await?;
+    let saved = pending
+        .iter()
+        .find(|entry| entry.job.id == running)
+        .unwrap();
+    assert!(store.claim_dispatch(running, saved.position).await?);
+    assert!(
+        store
+            .inventory_path_pending("queue-root", "out.flac")
+            .await?
+    );
     for delay in [45_000, 60_000, 60_000] {
         let before = jiff::Timestamp::now().as_millisecond();
         store
@@ -2472,6 +2627,13 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         let ready = store.earliest_deferred(running).await?.unwrap();
         assert!((before + delay..=after + delay).contains(&ready));
     }
+    let deadline = jiff::Timestamp::now().as_millisecond() + 1_000;
+    store
+        .defer_busy(running, "held.flac", 10, Some(deadline))
+        .await?;
+    assert_eq!(store.earliest_deferred(running).await?, Some(deadline));
+    store.defer_busy(running, "held.flac", 10, None).await?;
+    assert!(store.earliest_deferred(running).await?.unwrap() > deadline);
     store
         .defer_file(running, "a.flac", "grace_period", 0)
         .await?;
@@ -2877,7 +3039,7 @@ fn candidate(path: &str, version: &str) -> (String, String) {
     (path.into(), version.into())
 }
 
-async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
+async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let mut original = source("original", "library", "incoming/现场");
     original.config.watch = false;
     let independent = source("independent", "another-library", "incoming/现场");
@@ -2926,13 +3088,32 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
         (same_path.into(), true),
         ("incoming/现场/album".into(), false),
     ];
+    let legacy = source_job("legacy-watch", &original, Trigger::Watch);
     assert_eq!(
         store
+            .collect_watch_batch(&original, &legacy, &paths, -1, -1)
+            .await?,
+        Some(legacy.id.clone())
+    );
+    fixture
+        .execute(
+            "UPDATE source_runs SET settings = NULL WHERE job_id = 'legacy-watch';
+         DELETE FROM queue_entries WHERE job_id = 'legacy-watch'",
+        )
+        .await?;
+    let upgraded = Store::connect(url).await?;
+    assert_eq!(
+        upgraded
             .collect_watch_batch(&original, &queued, &paths, 0, 4_000)
             .await?
             .as_deref(),
         Some(id)
     );
+    let retained = upgraded.snapshot(&legacy.id).await?.unwrap();
+    assert_eq!(retained.trigger_count, 1);
+    assert_eq!(retained.status, JobStatus::WaitingForWrites);
+    assert_eq!(retained.watch_batch.unwrap().last_event_at, 4_000);
+    assert!(store.request_cancel(&legacy.id).await?);
     let subsequent = source_job("after-edit", &original, Trigger::Watch);
     assert_eq!(
         reopened
@@ -2947,6 +3128,7 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
     );
     let snapshot = reopened.snapshot(id).await?.unwrap();
     assert_eq!(snapshot.status, JobStatus::WaitingForWrites);
+    assert_eq!(snapshot.trigger_count, 2);
     assert_eq!(
         snapshot.watch_batch,
         Some(WatchBatch {
@@ -2981,9 +3163,114 @@ async fn source_queue_contract(url: &str, store: &Store) -> Result<()> {
             .collect_watch_batch(&original, &subsequent, &paths, 13_000, 13_000)
             .await?
             .as_deref(),
-        Some(subsequent.id.as_str())
+        Some(id)
     );
+    let merged = reopened.get(id).await?.unwrap();
+    assert_eq!(merged.status, JobStatus::WaitingForWrites);
+    assert_eq!(merged.trigger_count, 3);
+    let entries = reopened.admission_queue().await?;
+    let active = entries.iter().find(|entry| entry.job.id == id).unwrap();
+    assert_eq!(active.job.trigger_count, 3);
+    assert!(active.paths.is_none());
+    assert!(!store.claim_dispatch(id, active.position).await?);
 
+    let sibling = Job {
+        directory: "incoming/现场精选".into(),
+        ..job("watch-sibling", 1)
+    };
+    store.create_scoped(&sibling, &original.root_key).await?;
+    assert_eq!(
+        store
+            .collect_watch_batch(&original, &subsequent, &paths, 14_000, 14_000)
+            .await?
+            .as_deref(),
+        Some(id)
+    );
+    let barrier = Job {
+        directory: "incoming".into(),
+        ..job("watch-barrier", 1)
+    };
+    store.create_scoped(&barrier, &original.root_key).await?;
+    assert!(store.request_cancel(&barrier.id).await?);
+    fixture
+        .execute("DELETE FROM jobs WHERE id = 'watch-barrier'")
+        .await?;
+    let restarted = Store::connect(url).await?;
+    assert_eq!(
+        restarted
+            .collect_watch_batch(&original, &subsequent, &paths, 15_000, 15_000)
+            .await?,
+        Some(subsequent.id.clone())
+    );
+    let old = restarted.snapshot(id).await?.unwrap();
+    assert_eq!(old.watch_batch.unwrap().last_event_at, 15_000);
+    assert_eq!(old.trigger_count, 4);
+    assert!(store.seal_watch_batch(&original, &subsequent.id).await?);
+    let entries = restarted.admission_queue().await?;
+    let later = entries
+        .iter()
+        .find(|entry| entry.job.id == subsequent.id)
+        .unwrap();
+    assert!(later.position > active.position);
+    let race = source_job("race-watch", &original, Trigger::Watch);
+    let (claimed, collected) = tokio::try_join!(
+        store.claim_dispatch(&subsequent.id, later.position),
+        restarted.collect_watch_batch(&original, &race, &paths, 16_000, 16_000)
+    )?;
+    let current = store.snapshot(&subsequent.id).await?.unwrap();
+    if claimed {
+        assert_eq!(collected, Some(race.id));
+        assert_eq!(current.status, JobStatus::Running);
+        assert_eq!(current.trigger_count, 1);
+    } else {
+        assert_eq!(collected, Some(subsequent.id));
+        assert_eq!(current.status, JobStatus::WaitingForWrites);
+        assert_eq!(current.trigger_count, 2);
+    }
+
+    let mut linked = source("watch-links", "alias-root", "Alias");
+    linked.config.actions = original.config.actions;
+    assert!(store.create_folder_automation(&linked).await?);
+    let alias = ManagedLink {
+        link_path: "Alias/song.flac".into(),
+        target_path: "Music/Collection/song.flac".into(),
+        receipt: "receipt".into(),
+    };
+    assert!(
+        store
+            .save_managed_link(&linked.root_key, &alias, None)
+            .await?
+    );
+    let events = [(alias.link_path.clone(), true)];
+    let before = source_job("before-retarget", &linked, Trigger::Watch);
+    let after = source_job("after-retarget", &linked, Trigger::Watch);
+    assert_eq!(
+        store
+            .collect_watch_batch(&linked, &before, &events, 1, 1)
+            .await?,
+        Some(before.id.clone())
+    );
+    let mut worker = Job {
+        kind: JobKind::Tag,
+        directory: "Music".into(),
+        ..job("alias-tag", 2)
+    };
+    store.create_scoped(&worker, &linked.root_key).await?;
+    assert_eq!(
+        store
+            .collect_watch_batch(&linked, &after, &events, 3, 3)
+            .await?,
+        Some(before.id)
+    );
+    worker.id = "alias-rename".into();
+    worker.kind = JobKind::Rename;
+    store.create_scoped(&worker, &linked.root_key).await?;
+    assert_eq!(
+        store
+            .collect_watch_batch(&linked, &after, &events, 4, 4)
+            .await?,
+        Some(after.id)
+    );
     Ok(())
 }
 
@@ -3335,6 +3622,7 @@ async fn storage_contract() -> Result<()> {
     let mut unrelated = job("unrelated-job", -1);
     unrelated.status = JobStatus::Completed;
     store.create(&unrelated).await?;
+    admission_contract(url, &store, &mut fixture).await?;
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
     archive_contract(url, &store).await?;
@@ -3348,7 +3636,7 @@ async fn storage_contract() -> Result<()> {
     inventory_contract(&store, &mut fixture).await?;
     job_outcome_contract(&store, &mut fixture).await?;
     concurrency_contract(&store).await?;
-    source_queue_contract(url, &store).await?;
+    source_queue_contract(url, &store, &mut fixture).await?;
     source_scan_contract(url, &store).await?;
     own_output_contract(url, &store).await?;
     link_repair_contract(url, &store).await?;

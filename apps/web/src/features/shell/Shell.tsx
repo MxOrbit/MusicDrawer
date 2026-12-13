@@ -1,13 +1,15 @@
 import { ActionIcon, Badge } from '@mantine/core';
 import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
 import { LanguageSwitch } from '../../app/LanguageSwitch';
 import { ThemeSwitch } from '../../app/ThemeSwitch';
-import { isJobActive } from '../../api/types';
+import type { Job } from '../../api/types';
+import { applyJobSnapshot } from '../jobs/queries';
 import { useFormatters } from '../../i18n/format';
-import { useJobs } from '../jobs/queries';
+import { QueueProvider, useQueue } from '../queue/QueueProvider';
 import { CONSOLE_VIEW, useViewStore } from '../console/viewStore';
 import { MiniPlayer } from '../player/MiniPlayer';
 import { PlayerProvider } from '../player/PlayerContext';
@@ -23,7 +25,7 @@ import sidebar from './Sidebar.module.css';
  * screen, where its height is 0, so sticky page headers can sit directly below it at any width.
  */
 function useTopBarHeight() {
-  const mainRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -49,10 +51,14 @@ function useRememberedDirectory(): string {
 
 /** The persistent frame of the app. The sidebar, the queue and the inspector stay while pages change. */
 export function Shell() {
+  const queryClient = useQueryClient();
+  const refreshJobs = useCallback((job: Job) => {
+    applyJobSnapshot(queryClient, job);
+  }, [queryClient]);
   return (
     <PlayerProvider>
-      <ShellProvider onJobStarted={() => undefined}>
-        <ShellFrame />
+      <ShellProvider onJobStarted={refreshJobs}>
+        <QueueProvider><ShellFrame /></QueueProvider>
       </ShellProvider>
     </PlayerProvider>
   );
@@ -68,8 +74,8 @@ function ShellFrame() {
   const jobMatch = useMatch('/jobs/:id');
   const { request, announcement, close } = useShell();
   const [menuOpen, setMenuOpen] = useState(false);
-  const jobs = useJobs();
-  const activeCount = jobs.data?.filter(isJobActive).length ?? 0;
+  const { graph } = useQueue();
+  const activeCount = graph.nodes.length;
   const rememberedDirectory = useRememberedDirectory();
   // The same fallback as the library page, so the tree highlights the folder the list shows.
   const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? rememberedDirectory) : null;
@@ -119,7 +125,7 @@ function ShellFrame() {
         </div>
       </aside>
       <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
-      <div ref={mainRef} className={classes.main} id="main" tabIndex={-1}>
+      <main ref={mainRef} className={classes.main} id="main" tabIndex={-1}>
         <div ref={topBarRef} className={classes.topBar}>
           <ActionIcon variant="subtle" aria-label={t('shell.menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
             <IconMenu2 size={20} aria-hidden />
@@ -129,7 +135,7 @@ function ShellFrame() {
           </p>
         </div>
         <Outlet />
-      </div>
+      </main>
       <Inspector />
       <div className={classes.miniMobile}>
         <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />

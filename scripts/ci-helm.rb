@@ -115,6 +115,8 @@ check("existing music claim and default SQLite storage") do
   equal([], credentials & %w[DISCOGS_TOKEN ACOUSTID_API_KEY ACOUSTID_USER_KEY], "unconfigured provider credentials")
   history = container(objects).fetch("env").find { |entry| entry["name"] == "JOB_HISTORY_RETENTION_DAYS" }
   equal("30", history.fetch("value"), "default job history retention")
+  busy = container(objects).fetch("env").find { |entry| entry["name"] == "FILE_BUSY_TIMEOUT_MINUTES" }
+  equal("30", busy.fetch("value"), "default file busy timeout")
   app_version = YAML.safe_load(helm("show", "chart", chart)).fetch("appVersion")
   equal("#{image_repository}:#{app_version}", container(objects)["image"], "source chart image")
 end
@@ -224,7 +226,7 @@ check("first-class runtime settings reach the container, volumes and routes") do
   proxy = "http://proxy.example.test:3128"
   settings = {
     "server" => { "bindHost" => host, "port" => port, "logFilter" => log_filter, "staticDir" => static_dir,
-      "jobHistoryRetentionDays" => 14 },
+      "jobHistoryRetentionDays" => 14, "fileBusyTimeoutMinutes" => 0 },
     "music.mountPath" => music_path, "database.sqlite.path" => sqlite_path, "providers" => providers,
     "httpRoute" => { "enabled" => true, "parentRefs" => parent_refs },
     "extraEnv" => [{ "name" => "HTTPS_PROXY", "value" => proxy }]
@@ -238,7 +240,7 @@ check("first-class runtime settings reach the container, volumes and routes") do
   expected = {
     "BIND_ADDR" => "#{host}:#{port}", "RUST_LOG" => log_filter, "STATIC_DIR" => static_dir,
     "MUSIC_ROOT" => music_path, "DATABASE_URL" => "sqlite://#{sqlite_path}", "HTTPS_PROXY" => proxy,
-    "JOB_HISTORY_RETENTION_DAYS" => "14"
+    "JOB_HISTORY_RETENTION_DAYS" => "14", "FILE_BUSY_TIMEOUT_MINUTES" => "0"
   }
   provider_env.each { |provider, variable| expected[variable] = providers.fetch(provider).fetch("baseUrl") }
   expected.each { |variable, value| equal(value, env.fetch(variable)["value"], variable) }

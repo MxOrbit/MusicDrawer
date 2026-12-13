@@ -60,6 +60,7 @@ impl Store {
         })
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub async fn accept_refinement(
         &self,
         confirmation: &str,
@@ -68,8 +69,10 @@ impl Store {
         inputs: &[(InventoryInput, String)],
         common_patch: &str,
         now: i64,
+        single_edit: bool,
     ) -> Result<Option<String>> {
         ensure!(job.kind == JobKind::Refine && !inputs.is_empty());
+        ensure!(!single_edit || inputs.len() == 1);
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             // Serialize acceptance inside the short transaction. An UPDATE
@@ -88,7 +91,15 @@ impl Store {
                 None => None,
                 Some((Some(id),)) => Some(id),
                 Some((None,)) => {
-                    insert_job!(&mut *tx, job, root_key);
+                    insert_job_unchecked_barrier!(&mut *tx, job, root_key);
+                    if single_edit {
+                        sqlx::query(
+                            "UPDATE queue_entries SET single_edit = TRUE WHERE job_id = $1",
+                        )
+                        .bind(&job.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                     sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
                         .bind(&job.id)
                         .execute(&mut *tx)
@@ -111,6 +122,9 @@ impl Store {
                             return Ok(None);
                         }
                         insert_inventory_input!(&mut *tx, &job.id, input);
+                    }
+                    if !single_edit {
+                        super::admission::close_bound_barriers!(&mut *tx, &job.id, root_key);
                     }
                     sqlx::query(
                         "UPDATE refinement_confirmations SET job_id = $2, payload = $3

@@ -1,5 +1,6 @@
+use rustix::fs::{FlockOperation, flock};
 use std::{
-    fs,
+    fs::{self, File},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -31,10 +32,11 @@ use musicdrawer::{
     infrastructure::{audio, filesystem::release_archive, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection};
 use tower::ServiceExt;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    _temp: Arc<tempfile::TempDir>,
     root: PathBuf,
     app: Router,
     store: Store,
@@ -46,7 +48,10 @@ impl Fixture {
     }
 
     async fn with_providers(providers: Providers) -> Result<Self> {
-        let temp = tempfile::tempdir()?;
+        Self::open(Arc::new(tempfile::tempdir()?), providers).await
+    }
+
+    async fn open(temp: Arc<tempfile::TempDir>, providers: Providers) -> Result<Self> {
         let parent = temp.path().canonicalize()?;
         let root = parent.join("Music");
         for directory in ["Inbox", "Library", "Grouped", "Extras"] {
@@ -222,6 +227,220 @@ fn archive(directory: &str) -> Value {
         "directory":directory,
         "archive_albums":{"destination":"Library"}
     })
+}
+
+#[tokio::test]
+async fn queued_selection_archives_a_track_renamed_in_its_album() -> Result<()> {
+    queued_selection_after_move(false, false).await
+}
+
+#[tokio::test]
+async fn queued_selection_archives_a_track_moved_to_another_folder() -> Result<()> {
+    queued_selection_after_move(true, false).await
+}
+
+#[tokio::test]
+async fn queued_selection_does_not_include_other_tracks_in_the_moved_to_folder() -> Result<()> {
+    queued_selection_after_move(true, true).await
+}
+
+const SELECTED_ORIGINAL: &str = "Inbox/Record/start.wav";
+const UNSELECTED_PEER: &str = "Extras/Relocated/other.wav";
+const SELECTED_TARGET: &str = "Library/Album Artist/Record/Song 1.wav";
+
+async fn queued_selection_after_move(other_folder: bool, unselected: bool) -> Result<()> {
+    let f = Fixture::new().await?;
+    let (later, file_id, inode, relocated) =
+        enqueue_selected_archive(&f, other_folder, unselected).await?;
+    let (done, rows) = f.finish(&later.id).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, SELECTED_ORIGINAL);
+    let target = if unselected {
+        assert_eq!((done.updated, done.skipped), (0, 1), "{rows:?}");
+        assert_eq!(rows[0].reason.as_deref(), Some("album_partial_selection"));
+        assert!(f.root.join(UNSELECTED_PEER).is_file());
+        assert!(!f.root.join("Library/Album Artist").exists());
+        relocated
+    } else {
+        assert_eq!((done.updated, done.skipped), (1, 0), "{rows:?}");
+        assert!(!f.root.join(relocated).exists());
+        SELECTED_TARGET
+    };
+    assert_eq!(rows[0].actual_path, target);
+    assert_selected_archive_history(&f, &later, &file_id, inode, target).await
+}
+
+async fn enqueue_selected_archive(
+    f: &Fixture,
+    other_folder: bool,
+    unselected: bool,
+) -> Result<(Job, String, u64, &'static str)> {
+    let original = SELECTED_ORIGINAL;
+    track(&f.root.join(original), "Record", 1, RELEASE)?;
+    if unselected {
+        track(&f.root.join(UNSELECTED_PEER), "Record", 2, RELEASE)?;
+    }
+    let selection = f.select_files(&[original]).await?;
+    let file_id = selection["ids"][0]
+        .as_str()
+        .context("selected ID")?
+        .to_owned();
+    let inode = fs::metadata(f.root.join(original))?.ino();
+    let locked = File::open(f.root.join(original))?;
+    flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
+    let earlier_request = if other_folder {
+        json!({
+            "kind":"archive_tracks","directory":"Inbox","selection":selection,
+            "archive":{"destination":"Extras","directory_template":"Relocated",
+                       "filename_template":"{title}","include_album_tracks":true}
+        })
+    } else {
+        json!({
+            "kind":"rename","directory":"Inbox","selection":selection,
+            "options":{"loose_template":"{title}","album_template":"{title}"}
+        })
+    };
+    let (status, body) = f.request("POST", "/api/jobs", earlier_request).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let earlier: Job = serde_json::from_value(body)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.store.deferred_file(&earlier.id, original).await? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("predecessor to reach the held file lock")??;
+
+    let mut request = archive("Inbox");
+    request["selection"] = selection;
+    let (status, body) = f.request("POST", "/api/jobs", request).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let later: Job = serde_json::from_value(body)?;
+    let (status, queue) = f.request("GET", "/api/queue", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    let waiter = queue
+        .as_array()
+        .context("queue entries")?
+        .iter()
+        .find(|node| node["job_id"] == later.id)
+        .context("queued album archive")?;
+    assert_eq!(waiter["status"], "queued");
+    assert_eq!(waiter["blockers"][0]["id"], earlier.id);
+    assert!(!f.store.archive_inputs_sealed(&later.id).await?);
+
+    flock(locked, FlockOperation::Unlock)?;
+    let (done, rows) = f.finish(&earlier.id).await?;
+    let relocated = if other_folder {
+        "Extras/Relocated/Song 1.wav"
+    } else {
+        "Inbox/Record/Song 1.wav"
+    };
+    assert_eq!(done.updated, 1, "{rows:?}");
+    assert_eq!(rows[0].actual_path, relocated);
+    Ok((later, file_id, inode, relocated))
+}
+
+async fn assert_selected_archive_history(
+    f: &Fixture,
+    archive: &Job,
+    file_id: &str,
+    inode: u64,
+    target: &str,
+) -> Result<()> {
+    assert_eq!(fs::metadata(f.root.join(target))?.ino(), inode);
+    let (status, body) = f
+        .request(
+            "GET",
+            &format!("/api/jobs/{}/items?include_unchanged=true", archive.id),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let history: Vec<JobFile> = serde_json::from_value(body)?;
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0].result.path, SELECTED_ORIGINAL);
+    assert_eq!(history[0].result.actual_path, target);
+    assert_eq!(history[0].file_id.as_deref(), Some(file_id));
+    assert_eq!(
+        history[0].current.as_ref().context("current file")?.path,
+        target
+    );
+    Ok(())
+}
+
+#[test]
+fn restart_acknowledges_rebound_album_at_its_original_history_path() -> Result<()> {
+    let temp = Arc::new(tempfile::tempdir()?);
+    let database = format!(
+        "sqlite://{}",
+        temp.path().canonicalize()?.join("jobs.db").display()
+    );
+    let before = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (archive, file_id, inode) = before.block_on(async {
+        let f = Fixture::open(temp.clone(), local_providers("http://127.0.0.1:9")?).await?;
+        let mut sql = SqliteConnection::connect(&database).await?;
+        sqlx::query(
+            "CREATE TRIGGER block_rebound_archive_receipt BEFORE INSERT ON job_items
+             WHEN NEW.actual_path = 'Library/Album Artist/Record/Song 1.wav'
+             BEGIN SELECT RAISE(ABORT, 'block rebound archive receipt'); END",
+        )
+        .execute(&mut sql)
+        .await?;
+        let (archive, file_id, inode, relocated) =
+            enqueue_selected_archive(&f, true, false).await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (status, body) = f
+                    .request("GET", &format!("/api/jobs/{}", archive.id), Value::Null)
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let job: Job = serde_json::from_value(body)?;
+                if job
+                    .failure
+                    .is_some_and(|error| error.message.contains("block rebound archive receipt"))
+                {
+                    break anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .context("archive to publish the move and hit the injected receipt failure")??;
+        assert!(f.root.join(SELECTED_TARGET).is_file());
+        assert!(!f.root.join(relocated).exists());
+        assert!(
+            f.store
+                .archive_group_intent(&archive.id, "Extras/Relocated")
+                .await?
+                .is_some()
+        );
+        anyhow::Ok((archive, file_id, inode))
+    })?;
+    drop(before);
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut sql = SqliteConnection::connect(&database).await?;
+            sqlx::query("DROP TRIGGER block_rebound_archive_receipt")
+                .execute(&mut sql)
+                .await?;
+            let f = Fixture::open(temp, local_providers("http://127.0.0.1:9")?).await?;
+            let (done, rows) = f.finish(&archive.id).await?;
+            assert_eq!(done.updated, 1, "{rows:?}");
+            assert_selected_archive_history(&f, &archive, &file_id, inode, SELECTED_TARGET).await?;
+            assert!(
+                f.store
+                    .archive_group_intent(&archive.id, "Extras/Relocated")
+                    .await?
+                    .is_none()
+            );
+            Ok(())
+        })
 }
 
 fn local_providers(base: &str) -> Result<Providers> {

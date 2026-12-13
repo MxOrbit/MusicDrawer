@@ -14,7 +14,7 @@ import { rowPath, rowState, type ListRow } from '../files/model';
 import { splitFilePath } from '../library/paths';
 import { PlayerControls } from '../player/PlayerControls';
 import { ScanFileControl } from '../scanFile/ScanFileControl';
-import { isFileConflict } from '../scanFile/conflict';
+import { canRescanResult } from '../scanFile/conflict';
 import classes from './Inspector.module.css';
 
 export function filePanelTitle(row: ListRow | undefined, fallback: string): string {
@@ -60,7 +60,9 @@ function RunBlock({ jobId, row, result, jobKind, scanPath }: { jobId?: string; r
     <Stack gap="sm">
       <RunZone result={result} kind={jobKind ?? 'scan'} block />
       {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} />}
-      {jobId !== undefined && isFileConflict(result) && scanPath !== '' ? <ScanFileControl key={row.key} path={scanPath} /> : null}
+      {jobId !== undefined && canRescanResult(result) && scanPath !== '' ? (
+        <ScanFileControl key={row.key} path={scanPath} openKnown={row.fileId === null && result.reason === 'file_busy_timeout'} />
+      ) : null}
     </Stack>
   );
 }

@@ -9,7 +9,12 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use super::{Application, diagnostics::error_message, queue::check_cancelled, queued, root_key};
+use super::{
+    Application,
+    diagnostics::error_message,
+    queue::{Deferred, check_cancelled},
+    queued, root_key,
+};
 use crate::{
     domain::{
         diagnostics::FileErrorStage,
@@ -27,6 +32,22 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 256;
+
+#[derive(Debug)]
+pub(super) struct AlreadySeen;
+
+impl std::fmt::Display for AlreadySeen {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the settled version was already processed")
+    }
+}
+
+impl std::error::Error for AlreadySeen {}
+
+enum DiscoveredInput {
+    Ready(String, String, FileObservation),
+    Changing(String, FileObservation),
+}
 
 fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Result<Job> {
     let mut job = queued(action.kind(), source.config.directory.clone())?;
@@ -106,13 +127,6 @@ impl Application {
         Ok(job)
     }
 
-    pub(super) async fn source_run_ready(&self, job: &Job) -> Result<bool> {
-        if job.origin.is_none() {
-            return Ok(true);
-        }
-        self.store.automation_ready(&job.id).await
-    }
-
     pub(super) async fn source_grace_seconds(&self, job: &Job, path: &str) -> Result<Option<u64>> {
         if job.origin.is_some()
             && let Some(seconds) = self.store.automation_grace(&job.id).await?
@@ -160,23 +174,6 @@ impl Application {
             .any(|dir| contains_path(dir, path) || contains_path(path, dir)))
     }
 
-    pub(super) async fn source_expects_tag(&self, job: &Job, path: &str) -> Result<bool> {
-        let Some(origin) = &job.origin else {
-            return Ok(false);
-        };
-        let Some(version) = self.store.source_version(&job.id, path).await? else {
-            return Ok(false);
-        };
-        let key = self
-            .store
-            .root_key(&job.id)
-            .await?
-            .context("source job missing root")?;
-        self.store
-            .source_tag_pending(&key, &origin.source_id, path, &version)
-            .await
-    }
-
     /// Verify an ordinary source claim against the file the caller just opened.
     pub(super) async fn verify_source_claim(
         &self,
@@ -190,6 +187,30 @@ impl Application {
         };
         if claim.imported {
             return Ok(Some(false));
+        }
+        if claim.version.is_empty() {
+            let matches = claim.observation.is_some_and(|saved| {
+                if let Some(birth) = saved.birth {
+                    observed.birth == Some(birth) && saved.identity.same_file(&observed.identity)
+                } else {
+                    observed.identity == saved.identity
+                }
+            });
+            if !matches {
+                return Ok(Some(false));
+            }
+            check_cancelled()?;
+            if !self
+                .store
+                .settle_source_claim(job, &claim.root_key, path, version)
+                .await?
+            {
+                if job.kind == JobKind::ArchiveAlbums {
+                    return Ok(None);
+                }
+                return Err(AlreadySeen.into());
+            }
+            return Ok(Some(true));
         }
         if version == claim.version {
             let saved = match claim.observation {
@@ -254,7 +275,18 @@ impl Application {
         while let Some(entry) = rx.recv().await {
             check_cancelled()?;
             match entry {
-                Ok(file) => page.push(file),
+                Ok(DiscoveredInput::Ready(path, version, file)) => page.push((path, version, file)),
+                Ok(DiscoveredInput::Changing(path, file)) => {
+                    if self
+                        .store
+                        .claim_changing_source(job, &key, &path, &file)
+                        .await?
+                        && !matches!(job.kind, JobKind::ArchiveAlbums | JobKind::FindDuplicates)
+                    {
+                        self.defer_external(job, &path, &Deferred::busy_path(&path), None)
+                            .await?;
+                    }
+                }
                 Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == PAGE_SIZE {
@@ -335,8 +367,9 @@ impl Application {
                         if stamp.physical_identity() != input.file.identity {
                             return None;
                         }
-                        let observed = match scan.observe(path, &stamp) {
+                        let observed = match retry_source_observation(|| scan.observe(path, &stamp)) {
                             Ok(observed) => observed,
+                            Err(error) if source_read_busy(&error) => return Some((input, None)),
                             Err(error) => {
                                 tracing::debug!(?path, stage = "verify", detail = %error_message(&error), "could not verify imported source file");
                                 return None;
@@ -347,7 +380,7 @@ impl Application {
                         {
                             return None;
                         }
-                        Some((input, observed))
+                        Some((input, Some(observed)))
                     })
                     .collect::<Vec<_>>())
             })
@@ -357,6 +390,19 @@ impl Application {
             self.store
                 .claim_imported_source_page(job, key, &verified)
                 .await?;
+            for (input, observation) in verified {
+                if observation.is_none()
+                    && self
+                        .store
+                        .source_version(&job.id, &input.path)
+                        .await?
+                        .as_deref()
+                        == Some("")
+                {
+                    self.defer_external(job, &input.path, &Deferred::busy_path(&input.path), None)
+                        .await?;
+                }
+            }
         }
         check_cancelled()?;
         self.store.seal_automation(&job.id).await?;
@@ -418,7 +464,7 @@ impl Application {
             check_cancelled()?;
             let mut runs = Vec::new();
             for source in self.store.sources_for_root(&key).await? {
-                let actions = source
+                let mut actions = source
                     .config
                     .actions
                     .iter()
@@ -435,6 +481,7 @@ impl Application {
                         Ok(child)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                actions.sort_by_key(|child| child.kind != JobKind::Tag);
                 runs.push((source, actions));
             }
             if self.store.publish_scan_entries(job, &key, &runs).await? {
@@ -446,15 +493,24 @@ impl Application {
 }
 
 pub(super) fn observe_source_file(root: &Path, path: &str) -> Result<(String, FileObservation)> {
+    let observed = filesystem::observe_identity(root, path)?;
+    let version = source_version(root, path, &observed)?;
+    Ok((version, observed))
+}
+
+fn source_version(root: &Path, path: &str, observed: &FileObservation) -> Result<String> {
     retry_source_observation(|| {
-        let observed = filesystem::observe_identity(root, path)?;
         let (version, identity) = monitor::fingerprint(root, path)?;
         ensure!(observed.identity == identity, ReadChanged);
-        Ok((version, observed))
+        Ok(version)
     })
 }
 
-fn retry_source_observation<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+pub(super) fn source_read_busy(error: &anyhow::Error) -> bool {
+    error.is::<ReadChanged>() || error.is::<discovery::ScanReadBusy>()
+}
+
+pub(super) fn retry_source_observation<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
     let mut delays = [5, 10, 20].into_iter();
     loop {
         match read() {
@@ -474,7 +530,7 @@ fn discover_versions(
     root: &Path,
     directory: &str,
     exclusions: &[String],
-    mut visit: impl FnMut(Result<(String, String, FileObservation), WalkError>) -> bool,
+    mut visit: impl FnMut(Result<DiscoveredInput, WalkError>) -> bool,
 ) -> Result<()> {
     discovery::walk(root, directory, |entry| {
         let path = match &entry {
@@ -484,15 +540,21 @@ fn discover_versions(
         if monitor::is_staging_path(path) || exclusions.iter().any(|dir| contains_path(dir, path)) {
             return true;
         }
-        visit(
-            entry.and_then(|path| match observe_source_file(root, &path) {
-                Ok((version, observed)) => Ok((path, version, observed)),
+        visit(entry.and_then(|path| {
+            let observed = filesystem::observe_identity(root, &path).map_err(|error| {
+                WalkError::new(path.clone(), error.context("open discovered audio"))
+            })?;
+            match source_version(root, &path, &observed) {
+                Ok(version) => Ok(DiscoveredInput::Ready(path, version, observed)),
+                Err(error) if source_read_busy(&error) => {
+                    Ok(DiscoveredInput::Changing(path, observed))
+                }
                 Err(error) => Err(WalkError::new(
                     path,
                     error.context("read discovered audio version"),
                 )),
-            }),
-        )
+            }
+        }))
     })
 }
 

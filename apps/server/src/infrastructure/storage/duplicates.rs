@@ -188,6 +188,18 @@ impl Store {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<DuplicateGroup>> {
+        self.filtered_duplicate_groups(job_id, filter, false, offset, limit)
+            .await
+    }
+
+    pub(crate) async fn filtered_duplicate_groups(
+        &self,
+        job_id: &str,
+        filter: Option<bool>,
+        timed_out: bool,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<DuplicateGroup>> {
         let predicate = match filter {
             None => "",
             Some(false) => " AND has_strict = 1",
@@ -197,9 +209,16 @@ impl Store {
             let mut tx = pool.begin().await?;
             let mut query =
                 QueryBuilder::new("SELECT group_json FROM duplicate_groups WHERE job_id = ");
+            query.push_bind(job_id).push(predicate);
+            if timed_out {
+                query.push(match &self.pool {
+                    Pool::Sqlite(_) => " AND json_extract(group_json, '$.deletion_timed_out') = 1",
+                    Pool::Postgres(_) => {
+                        " AND CAST(group_json AS JSONB) ->> 'deletion_timed_out' = 'true'"
+                    }
+                });
+            }
             query
-                .push_bind(job_id)
-                .push(predicate)
                 .push(" ORDER BY group_id LIMIT ")
                 .push_bind(i64::from(limit))
                 .push(" OFFSET ")
@@ -456,7 +475,10 @@ impl Store {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new(
                 "SELECT g.job_id, g.group_id, g.action FROM duplicate_groups g
-                 JOIN jobs j ON j.id = g.job_id WHERE g.action IS NOT NULL AND j.root_key = ",
+                 JOIN jobs j ON j.id = g.job_id WHERE g.action IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM duplicate_queue q
+                                    WHERE q.job_id = g.job_id AND q.group_id = g.group_id)
+                   AND j.root_key = ",
             );
             query.push_bind(root);
             if let Some((job_id, group_id)) = after {

@@ -23,6 +23,7 @@ import type {
   JobFile,
   JobFileDetails,
   JobOutcomeCount,
+  QueueNode,
   ReasonCounts,
   RefinementPreview,
   RefinementRequest,
@@ -66,6 +67,15 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs', { params: { query }, signal }));
     },
 
+    async getQueue(signal?: AbortSignal): Promise<QueueNode[]> {
+      return unwrap(await client.GET('/api/queue', { signal, cache: 'no-store' }));
+    },
+
+    async cancelQueuedDeletion(id: string): Promise<void> {
+      const result = await client.POST('/api/queue/{id}/cancel', { params: { path: { id } } });
+      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
+    },
+
     async getJob(id: string, signal?: AbortSignal): Promise<Job> {
       return unwrap(await client.GET('/api/jobs/{id}', { params: { path: { id } }, signal }));
     },
@@ -84,7 +94,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async listDuplicateGroups(
       id: string,
-      query: { match_level: DuplicateMatchLevel; offset: number; limit: number },
+      query: { match_level: DuplicateMatchLevel; timed_out?: boolean; offset: number; limit: number },
       signal?: AbortSignal,
     ): Promise<DuplicateGroup[]> {
       return unwrap(await client.GET('/api/jobs/{id}/duplicates', { params: { path: { id }, query }, signal }));

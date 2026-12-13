@@ -24,6 +24,7 @@ import {
   type JobFileDetails,
   type JobKind,
   type JobOutcome,
+  type QueueNode,
   type MediaSummary,
   type RefinementPreview,
   type RefinementRequest,
@@ -34,7 +35,7 @@ import {
 } from '../api/types';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../features/albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
-import { pairQualifies } from '../features/duplicates/groups';
+import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
@@ -77,6 +78,21 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
 }
 
 /** A file of the library as the server records it. The ID follows the index, so tests can name it. */
+export function makeQueueNode(job: Job, overrides: Partial<QueueNode> = {}): QueueNode {
+  return {
+    id: job.id,
+    job_id: job.id,
+    kind: job.kind,
+    status: job.status,
+    deletion: false,
+    blockers: [],
+    provider_waiting: [],
+    file_waiting: 0,
+    work_waiting: [],
+    ...overrides,
+  };
+}
+
 export function makeFile(index: number, overrides: Partial<FileRecord> = {}): FileRecord {
   const path = overrides.path ?? `Inbox/track-${String(index).padStart(4, '0')}.flac`;
   return {
@@ -201,6 +217,8 @@ export interface FakeApiState {
   archivePreferences?: Partial<ArchivePreferences>;
   archivePreferenceFailure?: Error;
   jobs: Job[];
+  queue?: QueueNode[] | ((jobs: Job[]) => QueueNode[]);
+  cancelQueuedDeletion?: (id: string) => void;
   /** Results of each job. Compact items and full job rows can be mixed. */
   items: Record<string, (FakeItem | JobFile)[]>;
   directories?: Record<string, string[]>;
@@ -301,7 +319,7 @@ export function createFakeApi(state: FakeApiState) {
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
   const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan' | 'backfill'; id?: string; config?: SourceConfig }[] = [];
-  const duplicateRequests: { jobId: string; match_level: string; offset: number; limit: number }[] = [];
+  const duplicateRequests: { jobId: string; match_level: string; timed_out?: boolean; offset: number; limit: number }[] = [];
   const previews: { groupId: string; paths: string[] }[] = [];
   const deletions: { groupId: string; paths: string[]; token: string }[] = [];
   const kept: string[] = [];
@@ -561,6 +579,18 @@ export function createFakeApi(state: FakeApiState) {
       const ordered = [...state.jobs].sort((left, right) => rank(left) - rank(right) || right.created_at - left.created_at);
       return ordered.slice(offset, offset + limit);
     },
+    async getQueue() {
+      if (typeof state.queue === 'function') return state.queue(state.jobs);
+      if (state.queue) return state.queue;
+      return state.jobs.filter(isJobActive).sort((left, right) => left.created_at - right.created_at).map((job) => makeQueueNode(job));
+    },
+    async cancelQueuedDeletion(id) {
+      if (state.cancelQueuedDeletion) {
+        state.cancelQueuedDeletion(id);
+      } else if (Array.isArray(state.queue)) {
+        state.queue = state.queue.filter((node) => node.id !== id);
+      }
+    },
     async getJob(id) {
       return getJob(id);
     },
@@ -686,7 +716,7 @@ export function createFakeApi(state: FakeApiState) {
     async listDuplicateGroups(id, query) {
       duplicateRequests.push({ jobId: id, ...query });
       const matching = (state.duplicates?.[id] ?? []).filter((group) =>
-        group.pairs.some((pair) => pairQualifies(pair, query.match_level)),
+        (!query.timed_out || isUnresolvedTimeout(group)) && group.pairs.some((pair) => pairQualifies(pair, query.match_level)),
       );
       return matching.slice(query.offset, query.offset + query.limit);
     },
@@ -707,6 +737,8 @@ export function createFakeApi(state: FakeApiState) {
         state.deleteFailure = undefined;
         if (state.conflictOnDeleteFailure) {
           replaceGroup(id, groupId, { state: 'conflict' });
+        } else if (failure instanceof ApiError && failure.status === 409 && failure.code === 'file_busy_timeout') {
+          replaceGroup(id, groupId, { state: 'open', deletion_timed_out: true });
         }
         throw failure;
       }

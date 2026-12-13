@@ -1,7 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -19,6 +19,7 @@ use crate::{
 };
 
 type JobActivity = HashMap<(String, bool), Grace>;
+type BusyFiles = HashMap<String, HashMap<PathBuf, Instant>>;
 type WatchChanges = HashMap<std::path::PathBuf, (Instant, Option<activity::EntryStamp>)>;
 const WATCH_CHANGE_LIMIT: usize = 8192;
 const WATCH_CHANGE_INTERVAL: Duration = Duration::from_secs(15);
@@ -41,6 +42,7 @@ impl std::error::Error for ObservationError {
 #[derive(Clone, Default)]
 pub(super) struct Activity {
     waiting: Arc<Mutex<HashMap<String, JobActivity>>>,
+    busy: Arc<Mutex<HashMap<String, BusyFiles>>>,
     watch_changes: Arc<Mutex<WatchChanges>>,
 }
 
@@ -52,22 +54,84 @@ impl Activity {
         album: bool,
         snapshot: Snapshot,
         delay: Duration,
-    ) -> Gate {
+    ) -> (Gate, BTreeSet<PathBuf>, Duration) {
         if delay.is_zero() {
-            return if snapshot.unavailable() {
+            let gate = if snapshot.unavailable() {
                 Gate::Busy
             } else {
                 Gate::Ready
             };
+            return (gate, snapshot.blockers(), Duration::ZERO);
         }
-        self.waiting
-            .lock()
-            .expect("activity observations")
+        let mut waiting = self.waiting.lock().expect("activity observations");
+        let state = waiting
             .entry(job.to_owned())
             .or_default()
             .entry((path.to_owned(), album))
+            .or_default();
+        let now = Instant::now();
+        let (paths, elapsed) = state.external_activity(&snapshot, now, delay);
+        (state.observe(snapshot, now, delay), paths, elapsed)
+    }
+
+    pub(super) fn busy_for(
+        &self,
+        job: &str,
+        input: &str,
+        paths: &BTreeSet<PathBuf>,
+        now: Instant,
+    ) -> Duration {
+        let mut jobs = self.busy.lock().expect("file busy timers");
+        let files = jobs.entry(job.to_owned()).or_default();
+        let starts = files.entry(input.to_owned()).or_default();
+        starts.retain(|path, _| paths.contains(path));
+        let mut first = now;
+        for path in paths {
+            first = first.min(*starts.entry(path.clone()).or_insert(now));
+        }
+        now.saturating_duration_since(first)
+    }
+
+    pub(super) fn reset_busy(&self, job: &str, input: &str) {
+        if let Some(files) = self.busy.lock().expect("file busy timers").get_mut(job) {
+            files.remove(input);
+        }
+    }
+
+    pub(super) fn exclude_lookup(&self, job: &str, input: &str, elapsed: Duration) {
+        if let Some(starts) = self
+            .busy
+            .lock()
+            .expect("file busy timers")
+            .get_mut(job)
+            .and_then(|files| files.get_mut(input))
+        {
+            for start in starts.values_mut() {
+                *start += elapsed;
+            }
+        }
+    }
+
+    pub(super) fn deletion_wait_count(&self, operation: &str) -> i64 {
+        self.busy
+            .lock()
+            .expect("file busy timers")
+            .get(operation)
+            .and_then(|inputs| inputs.get(operation))
+            .map_or(0, |paths| paths.len() as i64)
+    }
+
+    pub(super) fn restore_busy(&self, job: &str, input: &str, elapsed: Duration) {
+        let Some(start) = Instant::now().checked_sub(elapsed) else {
+            return;
+        };
+        self.busy
+            .lock()
+            .expect("file busy timers")
+            .entry(job.to_owned())
             .or_default()
-            .observe(snapshot, Instant::now(), delay)
+            .entry(input.to_owned())
+            .or_insert_with(|| HashMap::from([(input.into(), start)]));
     }
 
     pub(super) fn record_own(&self, root: &Path, evidence: WriteEvidence) {
@@ -141,6 +205,7 @@ impl Activity {
     }
 
     pub(super) fn forget_path(&self, job: &str, path: &str, album: bool) {
+        self.reset_busy(job, path);
         if let Some(paths) = self
             .waiting
             .lock()
@@ -152,6 +217,7 @@ impl Activity {
     }
 
     pub(super) fn forget_job(&self, job: &str) {
+        self.busy.lock().expect("file busy timers").remove(job);
         self.waiting
             .lock()
             .expect("activity observations")
@@ -175,7 +241,12 @@ impl Application {
     }
 
     /// For album moves, pass the complete source album directory.
-    pub(super) async fn grace_status(&self, job: &Job, path: &str, album: bool) -> Result<Gate> {
+    pub(super) async fn grace_status(
+        &self,
+        job: &Job,
+        path: &str,
+        album: bool,
+    ) -> Result<(Gate, BTreeSet<PathBuf>, Duration)> {
         let delay = Duration::from_secs(self.source_grace_seconds(job, path).await?.unwrap_or(0));
         let root = self.root.clone();
         let relative = path.to_owned();

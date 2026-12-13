@@ -5,8 +5,8 @@ import { ScanOutcome } from './ScanResult';
 import { useOpenCurrentFile } from './useOpenCurrentFile';
 import { useScanFile } from './useScanFile';
 
-/** Reads one file again after a job stopped on a conflict with it, and shows the answer in place. */
-export function ScanFileControl({ path }: { path: string }) {
+/** Reads one file again after a job could not process it, and shows the answer in place. */
+export function ScanFileControl({ path, openKnown }: { path: string; openKnown?: boolean }) {
   const { t } = useTranslation();
   const scan = useScanFile();
   const openCurrent = useOpenCurrentFile();
@@ -23,7 +23,7 @@ export function ScanFileControl({ path }: { path: string }) {
         {t('scanFile.action')}
       </Button>
       <Text size="xs" c="dimmed">{t('scanFile.actionHint')}</Text>
-      <ScanOutcome scan={scan} onOpen={openCurrent} />
+      <ScanOutcome scan={scan} onOpen={openCurrent} openKnown={openKnown} />
     </Stack>
   );
 }

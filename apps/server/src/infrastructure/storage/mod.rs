@@ -14,6 +14,7 @@ use crate::domain::{
     },
 };
 
+pub use admission::AdmissionEntry;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
 pub(crate) use statistics::RequestOutcome;
@@ -167,9 +168,73 @@ macro_rules! write_item {
     };
 }
 
+macro_rules! lock_queue {
+    ($conn:expr) => {{
+        sqlx::query("UPDATE queue_clock SET last_position = last_position WHERE singleton = 1")
+            .execute($conn)
+            .await?;
+    }};
+}
+
+macro_rules! pending_publication {
+    () => {
+        "(EXISTS (SELECT 1 FROM file_intents WHERE job_id = $1
+                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL))
+          OR EXISTS (SELECT 1 FROM archive_album_groups WHERE job_id = $1 AND intent IS NOT NULL
+                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL))
+          OR EXISTS (SELECT 1 FROM duplicate_groups WHERE job_id = $1 AND action IS NOT NULL))"
+    };
+}
+
+macro_rules! next_queue_position {
+    ($conn:expr) => {{
+        let position: i64 = sqlx::query_scalar(
+            "UPDATE queue_clock SET last_position = last_position + 1
+             WHERE singleton = 1 RETURNING last_position",
+        )
+        .fetch_one($conn)
+        .await?;
+        position
+    }};
+}
+
+macro_rules! close_merge_barriers {
+    ($conn:expr, $root:expr, $scope:expr) => {{
+        Box::pin($crate::infrastructure::storage::admission::close_merges(
+            $conn,
+            $root,
+            $crate::infrastructure::storage::admission::Barrier::Known($scope),
+        ))
+        .await?;
+    }};
+    ($conn:expr, $root:expr, $job:expr, $paths:expr, $relocated:expr) => {{
+        Box::pin($crate::infrastructure::storage::admission::close_merges(
+            $conn,
+            $root,
+            $crate::infrastructure::storage::admission::Barrier::Job($job, $paths, $relocated),
+        ))
+        .await?;
+    }};
+}
+
 macro_rules! insert_job {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
+        let root: Option<&str> = $root_key;
+        insert_job_unchecked_barrier!($conn, job, root);
+        if let Some(root) = root {
+            let paths = job.selection.as_ref().map(|selection| match selection {
+                $crate::domain::jobs::TagSelection::Paths { paths } => paths.as_slice(),
+            });
+            close_merge_barriers!($conn, root, job, paths, Vec::new());
+        }
+    }};
+}
+
+macro_rules! insert_job_unchecked_barrier {
+    ($conn:expr, $job:expr, $root_key:expr) => {{
+        let job = $job;
+        let position = next_queue_position!($conn);
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, options, created_at, status, reason, root_key,
@@ -229,6 +294,14 @@ macro_rules! insert_job {
         .bind(job.watch_batch.map_or(0, |batch| batch.file_count))
         .execute($conn)
         .await?;
+        sqlx::query(
+            "INSERT INTO queue_entries (job_id, position, trigger_count) VALUES ($1, $2, $3)",
+        )
+        .bind(&job.id)
+        .bind(position)
+        .bind(job.trigger_count)
+        .execute($conn)
+        .await?;
     }};
 }
 
@@ -242,6 +315,8 @@ macro_rules! delete_intent {
     }};
 }
 
+mod admission;
+mod admission_deletions;
 mod album_directories;
 mod archive_albums;
 mod duplicates;
@@ -252,6 +327,7 @@ mod queue;
 mod refinement;
 mod sources;
 mod statistics;
+mod timeouts;
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Self> {
@@ -319,6 +395,7 @@ impl Store {
                         duplicates, CAST(NULL AS TEXT) AS selection, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
                         watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed,
+                        (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
                                     created_at DESC, id DESC
@@ -331,7 +408,8 @@ impl Store {
 
     pub async fn get(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT *, (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
+            "SELECT *, (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
+                    (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
         )
@@ -346,6 +424,7 @@ impl Store {
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
                     revision, inputs_sealed, archive_inputs_sealed,
+                    (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
                     (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
@@ -762,6 +841,7 @@ where
         archive_albums: archive_albums.map(serde_json::from_str).transpose()?,
         duplicates: duplicates.map(serde_json::from_str).transpose()?,
         trigger: enum_value(row.try_get("trigger")?)?,
+        trigger_count: row.try_get("trigger_count")?,
         watch_batch,
         can_resume: sealed
             && matches!(status, JobStatus::Cancelled | JobStatus::Interrupted)

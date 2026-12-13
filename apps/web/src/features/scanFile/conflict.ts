@@ -11,13 +11,9 @@ const CONFLICT_REASONS = [
   'album_archive_conflict',
 ];
 
-/**
- * Whether a result stopped because the file on disk no longer matches what the job planned for.
- * Only then is a fresh read of the file worth offering. The server also reports a stale input
- * as skipped with `source_file_changed`.
- */
-export function isFileConflict(result: FileResult): boolean {
+/** Reads skipped for a stale or continuously busy file can be retried on demand. */
+export function canRescanResult(result: FileResult): boolean {
   const reason = result.reason ?? '';
   if (result.status === 'failed') return CONFLICT_REASONS.includes(reason);
-  return result.status === 'skipped' && reason === 'source_file_changed';
+  return result.status === 'skipped' && (reason === 'source_file_changed' || reason === 'file_busy_timeout');
 }

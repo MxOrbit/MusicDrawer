@@ -1,8 +1,9 @@
+import { Link } from 'react-router';
 import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import { errorLabel } from '../jobs/labels';
+import { errorLabel, reasonLabel } from '../jobs/labels';
 import classes from './Duplicates.module.css';
 import { reloadGroups, useDeleteDuplicates, useDeletionPreview } from './queries';
 
@@ -38,8 +39,12 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
   const deletion = useDeleteDuplicates(jobId, groupId);
 
   const conflict = deletion.error instanceof ApiError && deletion.error.code === 'duplicate_conflict';
+  const cancelled = deletion.error instanceof ApiError && deletion.error.code === 'duplicate_cancelled';
+  const timedOut = deletion.error instanceof ApiError && deletion.error.status === 409 && deletion.error.code === 'file_busy_timeout';
   const failure = deletion.error ?? preview.error;
-  const failureDetail = failure instanceof ApiError ? errorLabel(t, failure) : null;
+  const failureDetail = failure instanceof ApiError
+    ? failure.code === 'file_busy_timeout' ? reasonLabel(t, failure.code) : errorLabel(t, failure)
+    : null;
 
   function close() {
     deletion.reset();
@@ -120,13 +125,13 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
             <Alert color="red" role="alert">
               <Group justify="space-between" wrap="nowrap" align="flex-start">
                 <Text size="sm">
-                  {conflict
+                  {cancelled ? t('errors.duplicate_cancelled') : conflict
                     ? t('duplicates.delete.conflict')
                     : failureDetail === null
                       ? t('duplicates.delete.failed')
                       : t('duplicates.delete.failedWithDetail', { detail: failureDetail })}
                 </Text>
-                {conflict || preview.isError ? (
+                {conflict || preview.isError || cancelled || timedOut ? (
                   <Button size="compact-sm" variant="default" onClick={reviewAgain}>
                     {t('duplicates.delete.reviewAgain')}
                   </Button>
@@ -135,19 +140,25 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
             </Alert>
           )}
 
-          <Group justify="flex-end" gap="xs">
-            <Button variant="default" onClick={close}>
-              {t('duplicates.delete.cancel')}
-            </Button>
-            <Button
-              color="red"
-              loading={deletion.isPending}
-              disabled={preview.data === undefined || conflict}
-              onClick={confirm}
-            >
-              {t('duplicates.delete.confirm', { count: paths.length })}
-            </Button>
-          </Group>
+          {deletion.isPending ? (
+            <Group justify="space-between">
+              <Text size="sm" role="status">{t('queue.deletionSubmitted')}</Text>
+              <Button component={Link} to="/jobs" variant="default" onClick={close}>{t('jobControl.queue')}</Button>
+            </Group>
+          ) : (
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" onClick={close}>
+                {t('duplicates.delete.cancel')}
+              </Button>
+              <Button
+                color="red"
+                disabled={preview.data === undefined || conflict || cancelled || timedOut}
+                onClick={confirm}
+              >
+                {t('duplicates.delete.confirm', { count: paths.length })}
+              </Button>
+            </Group>
+          )}
         </Stack>
       )}
     </Modal>

@@ -99,6 +99,8 @@ struct Registration {
 struct WatchQueue {
     root: PathBuf,
     selected: PathBuf,
+    #[cfg(target_os = "macos")]
+    registration: (Instant, jiff::Timestamp),
     pending: Mutex<Pending>,
     invalidated: AtomicBool,
 }
@@ -111,6 +113,8 @@ struct Pending {
 
 struct PendingPath {
     may_be_directory: bool,
+    #[cfg(target_os = "macos")]
+    file_created: bool,
     window: EventWindow,
 }
 
@@ -162,6 +166,8 @@ impl Monitor {
             queue: Arc::new(WatchQueue {
                 root: root.to_owned(),
                 selected: root.join(directory),
+                #[cfg(target_os = "macos")]
+                registration: (Instant::now(), jiff::Timestamp::now()),
                 pending: Mutex::default(),
                 invalidated: AtomicBool::new(false),
             }),
@@ -345,6 +351,8 @@ impl WatchQueue {
                 | EventKind::Any
                 | EventKind::Other
         );
+        #[cfg(target_os = "macos")]
+        let file_created = event.kind == EventKind::Create(CreateKind::File);
         if matches!(
             event.kind,
             EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
@@ -367,10 +375,16 @@ impl WatchQueue {
                     .entry(relative.into())
                     .and_modify(|change| {
                         change.may_be_directory |= may_be_directory;
+                        #[cfg(target_os = "macos")]
+                        {
+                            change.file_created |= file_created;
+                        }
                         change.window.merge(window);
                     })
                     .or_insert(PendingPath {
                         may_be_directory,
+                        #[cfg(target_os = "macos")]
+                        file_created,
                         window,
                     });
             }
@@ -417,14 +431,14 @@ impl WatchQueue {
         let mut count = 0;
         let mut observed = None::<EventWindow>;
         while let Some((path, change)) = pending.paths.pop_first() {
+            let mut paths = BTreeMap::new();
+            let collected = self.collect_path(&path, &change, &mut paths);
+            if matches!(collected, Ok(false)) {
+                continue;
+            }
             let window = observed.get_or_insert(change.window);
             window.merge(change.window);
-            let mut paths = BTreeMap::new();
-            if self
-                .collect_path(&path, change.may_be_directory, &mut paths)
-                .is_err()
-                || count + paths.len() > MAX_PATHS
-            {
+            if collected.is_err() || count + paths.len() > MAX_PATHS {
                 pending.rescan(*window);
                 return vec![rescan(pending.rescan.unwrap())];
             }
@@ -442,21 +456,31 @@ impl WatchQueue {
     fn collect_path(
         &self,
         path: &str,
-        may_be_directory: bool,
+        change: &PendingPath,
         paths: &mut BTreeMap<String, bool>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let may_be_directory = change.may_be_directory;
         let (parent, name) = match open_parent(&self.root, path) {
             Ok(pinned) => pinned,
             Err(error) if missing(&error) => {
                 if may_be_directory || is_music(Path::new(path)) {
                     paths.insert(path.into(), !is_music(Path::new(path)));
                 }
-                return Ok(());
+                return Ok(true);
             }
             Err(error) => return Err(error),
         };
         let entry = stat_entry(&parent, name)?;
         let kind = entry.map(|entry| FileType::from_raw_mode(entry.st_mode));
+        #[cfg(target_os = "macos")]
+        if change.file_created
+            && !may_be_directory
+            && kind == Some(FileType::RegularFile)
+            && let Some(stat) = entry
+            && self.created_before_registration(&stat, change.window)
+        {
+            return Ok(false);
+        }
         if kind == Some(FileType::Directory) {
             if may_be_directory && open_directory(&self.root, path).is_ok() {
                 paths.insert(path.into(), true);
@@ -469,7 +493,23 @@ impl WatchQueue {
         } else if kind.is_none() && (may_be_directory || is_music(Path::new(name))) {
             paths.insert(path.into(), !is_music(Path::new(name)));
         }
-        Ok(())
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn created_before_registration(&self, stat: &Stat, window: EventWindow) -> bool {
+        let (started, wall) = self.registration;
+        if window.last > started + HEALTH_INTERVAL || window.first_at < wall.as_millisecond() {
+            return false;
+        }
+        let cutoff = (wall.as_second(), i64::from(wall.subsec_nanosecond()));
+        [
+            (stat.st_birthtime, stat.st_birthtime_nsec),
+            (stat.st_ctime, stat.st_ctime_nsec),
+            (stat.st_mtime, stat.st_mtime_nsec),
+        ]
+        .into_iter()
+        .all(|stamp| stamp.1 != 0 && stamp < cutoff)
     }
 }
 
@@ -740,12 +780,89 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn late_create_suppression_keeps_moves_edits_deletions_and_uncertain_events() -> Result<()> {
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let selected = root.join("incoming");
+        fs::create_dir(&selected)?;
+        for name in ["old.wav", "edited.wav", "gone.wav", "other.wav"] {
+            fs::write(selected.join(name), "original")?;
+        }
+        fs::write(root.join("outside.wav"), "import")?;
+        let queue = WatchQueue {
+            root: root.clone(),
+            selected: selected.clone(),
+            registration: (Instant::now(), jiff::Timestamp::now()),
+            pending: Mutex::default(),
+            invalidated: AtomicBool::new(false),
+        };
+        let wake = Notify::new();
+        let send = |name: &str, kind| {
+            queue.on_event(Ok(Event::new(kind).add_path(selected.join(name))), &wake);
+        };
+        let create = EventKind::Create(CreateKind::File);
+        let write = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        for name in ["old.wav", "edited.wav", "gone.wav"] {
+            send(name, create);
+            send(name, write);
+        }
+        let edited = fs::OpenOptions::new()
+            .write(true)
+            .open(selected.join("edited.wav"))?;
+        let modified = edited.metadata()?.modified()?;
+        std::io::Write::write_all(&mut &edited, b"replaced")?;
+        edited.set_times(fs::FileTimes::new().set_modified(modified))?;
+        fs::remove_file(selected.join("gone.wav"))?;
+        send("gone.wav", EventKind::Remove(RemoveKind::File));
+        fs::rename(root.join("outside.wav"), selected.join("moved.wav"))?;
+        send("moved.wav", create);
+        send(
+            "moved.wav",
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+        );
+        fs::write(selected.join("fresh.wav"), "new")?;
+        send("fresh.wav", create);
+        send("other.wav", write);
+        let paths: Vec<_> = queue
+            .collect("source")
+            .into_iter()
+            .flat_map(|event| event.candidates.into_iter().map(|(path, _)| path))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "incoming/edited.wav",
+                "incoming/fresh.wav",
+                "incoming/gone.wav",
+                "incoming/moved.wav",
+                "incoming/other.wav"
+            ]
+        );
+        let stat = rustix::fs::stat(selected.join("old.wav"))?;
+        let (start, wall) = queue.registration;
+        assert!(
+            !queue.created_before_registration(
+                &stat,
+                EventWindow::at(start, wall.as_millisecond() - 1)
+            )
+        );
+        assert!(!queue.created_before_registration(
+            &stat,
+            EventWindow::at(start + HEALTH_INTERVAL * 2, wall.as_millisecond())
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn coalesces_bounded_hints_and_emits_sticky_rescans() -> Result<()> {
         let temp = tempdir()?;
         let root = fs::canonicalize(temp.path())?;
         let queue = WatchQueue {
             root: root.clone(),
             selected: root.clone(),
+            #[cfg(target_os = "macos")]
+            registration: (Instant::now(), jiff::Timestamp::now()),
             pending: Mutex::default(),
             invalidated: AtomicBool::new(false),
         };

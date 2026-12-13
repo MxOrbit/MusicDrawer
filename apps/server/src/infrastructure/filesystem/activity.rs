@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::File,
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
@@ -189,7 +189,7 @@ impl std::fmt::Display for MoveBusy {
 
 impl std::error::Error for MoveBusy {}
 
-pub(super) fn lock_move_directory(dir: &PinnedDirectory) -> Result<()> {
+pub(crate) fn lock_move_directory(dir: &PinnedDirectory) -> Result<()> {
     match dir.try_lock_exclusive() {
         Ok(()) => Ok(()),
         Err(error) if would_block(error) => Err(MoveBusy.into()),
@@ -212,15 +212,27 @@ enum ReaderLock {
     ObservePosix,
 }
 
-struct FileReader {
+pub(super) struct FileReader {
     file: File,
     lock: ReaderLock,
 }
 
 impl FileReader {
+    pub(super) fn file(&self) -> &File {
+        &self.file
+    }
+
     fn busy(&self) -> bool {
         matches!(self.lock, ReaderLock::FlockBusy | ReaderLock::PosixBusy)
     }
+}
+
+pub(super) fn guard_for_removal(file: File) -> Result<FileReader> {
+    let reader = lock_reader(file)?;
+    if reader.busy() {
+        return Err(MoveBusy.into());
+    }
+    Ok(reader)
 }
 
 impl Drop for FileReader {
@@ -318,6 +330,7 @@ pub struct Snapshot {
     entries: BTreeMap<PathBuf, EntryStamp>,
     busy: bool,
     changing: bool,
+    blockers: BTreeSet<PathBuf>,
 }
 
 impl Snapshot {
@@ -327,6 +340,27 @@ impl Snapshot {
 
     pub fn unavailable(&self) -> bool {
         self.busy || self.changing
+    }
+
+    fn probe_directory(&mut self, dir: &PinnedDirectory, path: &Path) -> Result<()> {
+        if !shared_lock_acquired(dir.try_lock_shared())? {
+            self.busy = true;
+            self.blockers.insert(path.to_owned());
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, path: &Path) {
+        self.changing = true;
+        self.blockers.insert(path.to_owned());
+    }
+
+    pub(crate) fn blockers(&self) -> BTreeSet<PathBuf> {
+        let mut blockers = self.blockers.clone();
+        if self.changing && blockers.is_empty() {
+            blockers.insert(self.path.clone());
+        }
+        blockers
     }
 
     fn visit(
@@ -341,10 +375,15 @@ impl Snapshot {
         if probe && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
             if let Some(file) = open_observed(parent, name, &stamp)? {
                 let reader = lock_reader(file)?;
-                self.busy |= reader.busy();
-                self.changing |= !same_entry(parent, name, &reader.file, &stamp)?;
+                if reader.busy() {
+                    self.busy = true;
+                    self.blockers.insert(path.clone());
+                }
+                if !same_entry(parent, name, &reader.file, &stamp)? {
+                    self.changed(&path);
+                }
             } else {
-                self.changing = true;
+                self.changed(&path);
             }
         }
         self.entries.insert(path, stamp);
@@ -387,16 +426,17 @@ fn observe_scope(root: &Path, scope: Scope<'_>, probe: bool) -> Result<Snapshot>
         entries: BTreeMap::new(),
         busy: false,
         changing: false,
+        blockers: BTreeSet::new(),
     };
     if album {
         if probe && !path.is_empty() {
             let (source_parent, _) = open_parent(root, path)?;
-            observed.busy |= !shared_lock_acquired(source_parent.try_lock_shared())?;
+            observed.probe_directory(&source_parent, Path::new(path).parent().unwrap())?;
         }
         album_entries(&mut observed, parent, probe)?;
     } else {
         if probe {
-            observed.busy |= !shared_lock_acquired(parent.try_lock_shared())?;
+            observed.probe_directory(&parent, Path::new(path).parent().unwrap())?;
         }
         let audio = stat(&parent, name.as_ref())?.ok_or(Errno::NOENT)?;
         ensure!(
@@ -457,13 +497,16 @@ impl Branch {
 
 fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -> Result<()> {
     if probe {
-        observed.busy |= !shared_lock_acquired(album.try_lock_shared())?;
+        let path = observed.path.clone();
+        observed.probe_directory(&album, &path)?;
     }
     let mut stack = vec![Branch::read(album, observed.path.clone())?];
     while let Some(branch) = stack.last_mut() {
         let Some(entry) = branch.entries.next() else {
             let current = EntryStamp::of(&fs::fstat(&branch.directory)?);
-            observed.changing |= branch.initial != current;
+            if branch.initial != current {
+                observed.changed(&branch.path);
+            }
             let branch = stack.pop().expect("active album branch");
             observed.entries.insert(branch.path, branch.initial);
             continue;
@@ -475,7 +518,7 @@ fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -
         }
         let name = OsStr::from_bytes(bytes);
         let Some(found) = stat(&branch.directory, name)? else {
-            observed.changing = true;
+            observed.changed(&branch.path.join(name));
             continue;
         };
         let path = branch.path.join(name);
@@ -484,7 +527,7 @@ fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -
             match child.descend(name) {
                 Ok(()) => (),
                 Err(error) if denied_path(&error) => {
-                    observed.changing = true;
+                    observed.changed(&path);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -494,9 +537,11 @@ fn album_entries(observed: &mut Snapshot, album: PinnedDirectory, probe: bool) -
                 "directory cycle in album activity"
             );
             let child = Branch::read(child, path)?;
-            observed.changing |= child.initial != EntryStamp::of(&found);
+            if child.initial != EntryStamp::of(&found) {
+                observed.changed(&child.path);
+            }
             if probe {
-                observed.busy |= !shared_lock_acquired(child.directory.try_lock_shared())?;
+                observed.probe_directory(&child.directory, &child.path)?;
             }
             stack.push(child);
         } else {
@@ -517,9 +562,46 @@ pub enum Gate {
 pub struct Grace {
     previous: Option<Snapshot>,
     last_external: Option<Instant>,
+    writes: BTreeMap<PathBuf, (Instant, Instant)>,
 }
 
 impl Grace {
+    pub(crate) fn external_activity(
+        &mut self,
+        observed: &Snapshot,
+        now: Instant,
+        delay: Duration,
+    ) -> (BTreeSet<PathBuf>, Duration) {
+        let mut paths = observed.blockers();
+        if observed.unavailable() {
+            self.writes.clear();
+            return (paths, Duration::ZERO);
+        }
+        self.writes
+            .retain(|_, (_, last)| now.saturating_duration_since(*last) <= delay);
+        if let Some(previous) = &self.previous
+            && !previous.busy
+        {
+            for (path, entry) in &observed.entries {
+                if previous.entry(path) != Some(entry) {
+                    paths.insert(path.clone());
+                }
+            }
+            for path in previous.entries.keys() {
+                if observed.entry(path).is_none() {
+                    paths.insert(path.clone());
+                }
+            }
+        }
+        let mut elapsed = Duration::ZERO;
+        for path in &paths {
+            let (start, last) = self.writes.entry(path.clone()).or_insert((now, now));
+            *last = now;
+            elapsed = elapsed.max(now.saturating_duration_since(*start));
+        }
+        (paths, elapsed)
+    }
+
     /// Replace one baseline entry only when the exact pre-mutation observation
     /// is still known. This preserves the timer across a series of own writes.
     pub fn record_own_change(

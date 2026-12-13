@@ -365,6 +365,8 @@ impl Application {
             .clone()
             .context("missing search hints for incomplete tags")?
             .with_filename(&path);
+        track.end_file_wait().await?;
+        let lookup_start = std::time::Instant::now();
         let mut values = TagValues::default();
         let mut accepted = false;
         let mut error_reason = None;
@@ -432,6 +434,8 @@ impl Application {
                 }
             }
         }
+        self.activity
+            .exclude_lookup(&job.id, &original, lookup_start.elapsed());
         if !accepted {
             let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {
                 (ItemStatus::Failed, reason)

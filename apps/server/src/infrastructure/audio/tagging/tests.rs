@@ -2,6 +2,7 @@ use super::super::tests::write_wav;
 use super::*;
 use crate::domain::{inventory::CachedMedia, tagging::Artwork};
 use crate::infrastructure::discovery;
+use rustix::fs::FlockOperation;
 use std::fs as disk;
 use std::os::unix::fs::PermissionsExt;
 
@@ -30,6 +31,60 @@ fn done(root: &Path, intent: &TagIntent) -> Result<JobItem> {
 fn ready(root: &Path, name: &str, values: &TagValues, overwrite: bool) -> Result<TagIntent> {
     let plan = planned(root, name, values, overwrite)?;
     checkpoint(root, &checkpoint(root, &plan)?)
+}
+
+#[test]
+fn timeout_only_discards_an_unpublished_tag_stage_and_legacy_replay_never_blocks() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let name = "edit.wav";
+    let path = root.join(name);
+    write_wav(&path)?;
+    let before = disk::read(&path)?;
+    let values = TagValues {
+        title: Some("Edit".into()),
+        ..Default::default()
+    };
+    let intent = ready(&root, name, &values, true)?;
+    assert!(intent.report.is_none());
+    let parent = File::open(&root)?;
+    fs::flock(&parent, FlockOperation::NonBlockingLockExclusive)?;
+    assert_eq!(
+        advance(&root, &intent)
+            .unwrap_err()
+            .downcast_ref::<TagBusy>(),
+        Some(&TagBusy::Locked)
+    );
+    fs::flock(&parent, FlockOperation::Unlock)?;
+    let writer = File::open(&path)?;
+    fs::flock(&writer, FlockOperation::NonBlockingLockExclusive)?;
+    assert_eq!(
+        advance(&root, &intent)
+            .unwrap_err()
+            .downcast_ref::<TagBusy>(),
+        Some(&TagBusy::Locked)
+    );
+    intent
+        .timeout_cleanup(&root)?
+        .unwrap()
+        .discard_unpublished(&root)?;
+    assert_eq!(disk::read(&path)?, before);
+    assert_eq!(disk::read_dir(&root)?.count(), 1);
+    fs::flock(&writer, FlockOperation::Unlock)?;
+    let intent = ready(&root, name, &values, true)?;
+    let stage = format!(".musicdrawer-{}.tmp", intent.token);
+    fs::renameat_with(
+        &parent,
+        stage.as_str(),
+        &parent,
+        name,
+        RenameFlags::EXCHANGE,
+    )?;
+    assert!(intent.timeout_cleanup(&root).is_err());
+    assert_eq!(disk::read(root.join(stage))?, before);
+    assert_eq!(done(&root, &intent)?.status, ItemStatus::Updated);
+    assert_eq!(disk::read_dir(&root)?.count(), 1);
+    Ok(())
 }
 
 #[test]

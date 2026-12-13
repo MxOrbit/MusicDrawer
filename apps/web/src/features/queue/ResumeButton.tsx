@@ -16,7 +16,10 @@ export function ResumeButton({ job, onResumed, compact = false }: { job: Job; on
   const resume = useMutation({
     mutationFn: () => api.resumeJob(job.id),
     onSuccess: (resumed) => {
-      applyJobSnapshot(queryClient, resumed);
+      for (const cancellation of queryClient.getMutationCache().findAll({ mutationKey: jobKeys.cancel(job.id), exact: true })) {
+        queryClient.getMutationCache().remove(cancellation);
+      }
+      applyJobSnapshot(queryClient, resumed, true);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
       void queryClient.invalidateQueries({ queryKey: jobKeys.detail(job.id) });
       onResumed?.(resumed);

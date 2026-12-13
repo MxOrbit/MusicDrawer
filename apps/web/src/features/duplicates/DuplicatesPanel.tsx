@@ -1,22 +1,27 @@
-import { Alert, Button, Group, Loader, SegmentedControl, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, Loader, SegmentedControl, Stack, Text, Title } from '@mantine/core';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
 import classes from './Duplicates.module.css';
 import { DuplicateGroupCard } from './DuplicateGroupCard';
-import { MATCH_FILTERS, parseMatchFilter } from './groups';
+import { isUnresolvedTimeout, MATCH_FILTERS, parseMatchFilter } from './groups';
 import { useDuplicateGroups, useRefreshJobOnNewDeletions } from './queries';
 
 export function DuplicatesPanel({ job }: { job: Job }) {
   const { t } = useTranslation();
   const [filterParam, setFilterParam] = useQueryParam('match');
+  const [timeoutParam, setTimeoutParam] = useQueryParam('timed_out');
+  const timedOut = timeoutParam === 'true';
   const includesWeak = job.duplicates?.include_weak === true;
   const filter = includesWeak ? parseMatchFilter(filterParam) : 'all';
   const finished = job.status === 'completed';
-  const groups = useDuplicateGroups(job.id, filter, finished);
-  const loaded = useMemo(() => (groups.data?.pages ?? []).flat(), [groups.data]);
-  useRefreshJobOnNewDeletions(job.id, filter, loaded);
+  const groups = useDuplicateGroups(job.id, filter, timedOut, finished);
+  const loaded = useMemo(() => {
+    const all = (groups.data?.pages ?? []).flat();
+    return timedOut ? all.filter(isUnresolvedTimeout) : all;
+  }, [groups.data, timedOut]);
+  useRefreshJobOnNewDeletions(job.id, filter, timedOut, loaded);
 
   return (
     <section aria-labelledby="duplicates-heading" className={classes.panel}>
@@ -38,6 +43,15 @@ export function DuplicatesPanel({ job }: { job: Job }) {
           </Stack>
         ) : null}
       </Group>
+      {finished ? (
+        <Checkbox
+          size="xs"
+          mb="sm"
+          label={t('reasons.file_busy_timeout')}
+          checked={timedOut}
+          onChange={(event) => setTimeoutParam(event.currentTarget.checked ? 'true' : null, { replace: true })}
+        />
+      ) : null}
 
       {!finished ? (
         <Text c="dimmed" size="sm" role="status">
@@ -71,7 +85,7 @@ export function DuplicatesPanel({ job }: { job: Job }) {
           </Stack>
           {groups.hasNextPage ? (
             <Group justify="center">
-              <Button variant="default" loading={groups.isFetchingNextPage} onClick={() => void groups.fetchNextPage()}>
+              <Button variant="default" loading={groups.isFetchingNextPage} disabled={groups.isRefetching} onClick={() => void groups.fetchNextPage()}>
                 {groups.isFetchingNextPage ? t('duplicates.loadingMore') : t('duplicates.loadMore')}
               </Button>
             </Group>

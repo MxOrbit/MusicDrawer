@@ -81,10 +81,9 @@ impl Application {
                 continue;
             };
             let job = source_job(&entry.source, &rule.action, Trigger::Schedule)?;
-            let settings = serde_json::to_string(&(&rule.action, rule.scope))?;
             if self
                 .store
-                .schedule_automation(&entry.source, &job, rule_mode(rule), &settings, *due)
+                .schedule_automation(&entry.source, &job, rule_mode(rule), *due)
                 .await?
             {
                 self.wake.notify_one();
@@ -121,7 +120,15 @@ impl Application {
                     match self.start_watching(entry.source.clone(), retry).await {
                         Ok(task) => entry.watcher = Some(task),
                         Err(error) => {
-                            tracing::warn!(source=%entry.source.id,%error,"source watch unavailable; will retry")
+                            tracing::warn!(source=%entry.source.id,%error,"source watch unavailable; will retry");
+                            if !retry {
+                                if let Err(error) =
+                                    self.store.interrupt_watch_batch(&entry.source.id).await
+                                {
+                                    tracing::warn!(source=%entry.source.id,%error,"could not interrupt detached watch batch");
+                                }
+                                self.wake.notify_one();
+                            }
                         }
                     }
                 }
@@ -160,7 +167,19 @@ impl Application {
     }
 
     async fn refresh_sources(&self, active: &mut HashMap<String, ActiveSource>) -> Result<()> {
-        let sources = self.store.sources_for_root(&root_key(&self.root)?).await?;
+        let root = root_key(&self.root)?;
+        let waiting = self.store.waiting_watch_sources(&root).await?;
+        let sources = self.store.sources_for_root(&root).await?;
+        for id in waiting {
+            if !active.contains_key(&id)
+                && !sources
+                    .iter()
+                    .any(|source| source.id == id && source.config.watch_enabled())
+            {
+                self.store.interrupt_watch_batch(&id).await?;
+                self.wake.notify_one();
+            }
+        }
         let now = now_millis()?;
         let mut previous = std::mem::take(active);
         for source in sources {
@@ -172,6 +191,7 @@ impl Application {
                         let _ = watcher.await;
                     }
                     self.store.interrupt_watch_batch(&entry.source.id).await?;
+                    self.wake.notify_one();
                     entry.watch_attempted = false;
                 }
                 // Source directories are immutable. Keep the native registration
@@ -197,6 +217,7 @@ impl Application {
                 let _ = watcher.await;
             }
             self.store.interrupt_watch_batch(&removed.source.id).await?;
+            self.wake.notify_one();
         }
         Ok(())
     }
@@ -291,7 +312,146 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn overlapping_tag_ticks_coalesce_and_use_a_durable_incremental_baseline() -> Result<()> {
+    async fn empty_discovery_does_not_split_a_pending_schedule() -> Result<()> {
+        use super::super::SourceRunMode::Incremental;
+        use crate::domain::jobs::JobStatus;
+
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = Source {
+            id: "schedule".into(),
+            root_key: "root".into(),
+            revision: 1,
+            config: SourceConfig::default(),
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let first = source_job(&source, &SourceAction::Scan, Trigger::Schedule)?;
+        let second = source_job(&source, &SourceAction::Scan, Trigger::Schedule)?;
+        let manual = source_job(&source, &SourceAction::Scan, Trigger::Manual)?;
+        let child = source_job(
+            &source,
+            &SourceAction::Tag {
+                tagging: Default::default(),
+            },
+            Trigger::Discovery,
+        )?;
+        assert!(
+            store
+                .schedule_automation(&source, &first, Incremental, 1)
+                .await?
+        );
+        assert!(
+            store
+                .start_automation(&source, &manual, Incremental)
+                .await?
+        );
+        store
+            .set_status(&manual.id, JobStatus::Running, None)
+            .await?;
+        let runs = [(source.clone(), vec![child])];
+        assert!(
+            store
+                .publish_scan_entries(&manual, &source.root_key, &runs)
+                .await?
+        );
+        assert!(
+            !store
+                .schedule_automation(&source, &second, Incremental, 2)
+                .await?
+        );
+        assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 2);
+        assert_eq!(store.pending_ids().await?, [first.id]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scheduled_scans_respect_manual_triggers_revisions_and_expired_barriers() -> Result<()>
+    {
+        use super::super::SourceRunMode::Incremental;
+        use crate::application::queued;
+
+        let temp = tempfile::tempdir()?;
+        let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
+        let store = Store::connect(&url).await?;
+        let mut source = Source {
+            id: "import".into(),
+            root_key: "music".into(),
+            revision: 1,
+            config: SourceConfig {
+                directory: "Inbox".into(),
+                actions: vec![SourceRule::default()],
+                ..Default::default()
+            },
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let scheduled =
+            |source: &Source| source_job(source, &SourceAction::Scan, Trigger::Schedule);
+        let first = scheduled(&source)?;
+        assert!(
+            store
+                .schedule_automation(&source, &first, Incremental, 1)
+                .await?
+        );
+        let manual = source_job(&source, &SourceAction::Scan, Trigger::Manual)?;
+        assert!(
+            store
+                .start_automation(&source, &manual, Incremental)
+                .await?
+        );
+        let unrelated = queued(JobKind::Rename, "Inbox2".into())?;
+        store.create_scoped(&unrelated, &source.root_key).await?;
+        let merged = scheduled(&source)?;
+        assert!(
+            !store
+                .schedule_automation(&source, &merged, Incremental, 2)
+                .await?
+        );
+        assert!(
+            !store
+                .schedule_automation(&source, &merged, Incremental, 2)
+                .await?
+        );
+        assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 2);
+        assert_eq!(store.snapshot(&manual.id).await?.unwrap().trigger_count, 1);
+        let writer = queued(JobKind::Rename, "Inbox/Album".into())?;
+        store.create_scoped(&writer, &source.root_key).await?;
+        assert!(store.request_cancel(&writer.id).await?);
+        assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
+        assert!(store.snapshot(&writer.id).await?.is_none());
+        drop(store);
+
+        let store = Store::connect(&url).await?;
+        store.recover_queue(&source.root_key, 50_000).await?;
+        let separate = scheduled(&source)?;
+        assert!(
+            store
+                .schedule_automation(&source, &separate, Incremental, 3)
+                .await?
+        );
+        assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 2);
+        assert!(store.update_source(&source).await?);
+        let stale = scheduled(&source)?;
+        assert!(
+            !store
+                .schedule_automation(&source, &stale, Incremental, 4)
+                .await?
+        );
+        source.revision += 1;
+        let edited = scheduled(&source)?;
+        assert!(
+            store
+                .schedule_automation(&source, &edited, Incremental, 4)
+                .await?
+        );
+        assert_eq!(
+            store.pending_ids().await?,
+            [first.id, manual.id, unrelated.id, separate.id, edited.id]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn overlapping_tag_ticks_merge_only_before_start_and_keep_the_saved_scope() -> Result<()>
+    {
         use super::super::SourceRunMode;
         use crate::domain::jobs::{JobItem, JobStatus};
 
@@ -319,26 +479,37 @@ mod tests {
         let suppressed = source_job(&source, &action, Trigger::Schedule)?;
         assert!(
             store
-                .schedule_automation(&source, &first, SourceRunMode::WholeDirectory, "same", 1)
+                .schedule_automation(&source, &first, SourceRunMode::WholeDirectory, 1)
                 .await?
         );
+        let revision = store.snapshot(&first.id).await?.unwrap().revision;
+        assert!(
+            !store
+                .schedule_automation(&source, &suppressed, SourceRunMode::WholeDirectory, 2)
+                .await?
+        );
+        let merged = store.snapshot(&first.id).await?.unwrap();
+        assert_eq!(merged.trigger_count, 2);
+        assert!(merged.revision > revision);
+        assert!(store.snapshot(&suppressed.id).await?.is_none());
+        store
+            .set_status(&first.id, JobStatus::Running, None)
+            .await?;
         assert!(
             store
-                .schedule_automation(&source, &followup, SourceRunMode::WholeDirectory, "same", 2)
+                .schedule_automation(&source, &followup, SourceRunMode::WholeDirectory, 3)
                 .await?
         );
         assert!(
             !store
-                .schedule_automation(
-                    &source,
-                    &suppressed,
-                    SourceRunMode::WholeDirectory,
-                    "same",
-                    3
-                )
+                .schedule_automation(&source, &suppressed, SourceRunMode::WholeDirectory, 4)
                 .await?
         );
-        assert!(!store.automation_ready(&followup.id).await?);
+        assert_eq!(
+            store.snapshot(&followup.id).await?.unwrap().trigger_count,
+            2
+        );
+        assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 2);
 
         let original = vec![("a.wav".into(), "A".into()), ("b.wav".into(), "B".into())];
         assert_eq!(
@@ -348,11 +519,6 @@ mod tests {
             ["a.wav", "b.wav"]
         );
         store.seal_automation(&first.id).await?;
-        assert!(
-            store
-                .source_tag_pending("library", &source.id, "a.wav", "A")
-                .await?
-        );
         let item = JobItem::failed("a.wav".into(), "fixture_terminal");
         store
             .complete_intent_observed(&first.id, &item, Some("AppWrite"))
@@ -370,7 +536,6 @@ mod tests {
         store
             .set_status(&first.id, JobStatus::Completed, None)
             .await?;
-        assert!(store.automation_ready(&followup.id).await?);
         let changed = vec![
             ("a.wav".into(), "AppWrite".into()),
             ("b.wav".into(), "B2".into()),
@@ -380,46 +545,25 @@ mod tests {
             store
                 .claim_source_page(&followup, "library", &changed)
                 .await?,
-            ["b.wav", "c.wav"]
+            ["a.wav", "b.wav", "c.wav"]
         );
         store
             .set_status(&followup.id, JobStatus::Completed, None)
             .await?;
         assert!(
             !store
-                .schedule_automation(
-                    &source,
-                    &suppressed,
-                    SourceRunMode::WholeDirectory,
-                    "same",
-                    3
-                )
+                .schedule_automation(&source, &suppressed, SourceRunMode::WholeDirectory, 4)
                 .await?
         );
 
-        // The next regular tick returns to whole-folder mode. Using a changed
-        // action configuration does not reset the incremental baseline.
-        assert!(
-            store
-                .schedule_automation(
-                    &source,
-                    &suppressed,
-                    SourceRunMode::WholeDirectory,
-                    "same",
-                    4
-                )
-                .await?
-        );
-        assert_eq!(
-            store
-                .claim_source_page(&suppressed, "library", &changed)
-                .await?,
-            ["a.wav", "b.wav", "c.wav"]
-        );
+        let mut source = source;
+        source.config.actions[0].scope = crate::domain::sources::SourceScope::Incremental;
+        assert!(store.update_source(&source).await?);
+        source.revision += 1;
         let edited = source_job(&source, &action, Trigger::Schedule)?;
         assert!(
             store
-                .schedule_automation(&source, &edited, SourceRunMode::Incremental, "edited", 5)
+                .schedule_automation(&source, &edited, SourceRunMode::Incremental, 5)
                 .await?
         );
         assert!(

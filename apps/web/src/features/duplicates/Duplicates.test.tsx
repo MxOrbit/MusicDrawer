@@ -21,6 +21,7 @@ function renderApp(path: string, state: Parameters<typeof createFakeApi>[0]) {
 const original = 'Music/Album/01 Song.flac';
 const twin = 'Music/Copy/01 Song.flac';
 const lossy = 'Music/Phone/Song.mp3';
+const timeoutReason = 'File stayed busy until the wait timed out';
 
 const duplicateJob = (includeWeak: boolean) =>
   makeJob({ kind: 'find_duplicates', directory: 'Music', unchanged: 3, duplicates: { include_weak: includeWeak } });
@@ -98,6 +99,44 @@ describe('duplicate results', () => {
     expect(weak.getByText('1 other copy in this group does not match at this level and is not shown.')).toBeInTheDocument();
   });
 
+  it('paginates unresolved timeouts within the selected match level', async () => {
+    const user = userEvent.setup();
+    const timedOut = { deletion_timed_out: true };
+    const pair = (id: string, weak: boolean, timeout: boolean) => {
+      const paths: [string, string] = [`Music/${id}.flac`, `Backup/${id}.flac`];
+      const group = makeGroup(paths, [[...paths, weak ? 'similar_audio' : 'identical_file']], { id });
+      return timeout ? { ...group, ...timedOut } : group;
+    };
+    const groups = [
+      ...Array.from({ length: 20 }, (_, index) => pair(`normal-${index}`, false, false)),
+      ...Array.from({ length: 21 }, (_, index) => pair(`timed-${index}`, false, true)),
+      pair('weak', true, true),
+      { ...pair('resolved', false, true), state: 'resolved' as const },
+    ];
+    const { duplicateRequests } = renderApp('/jobs/job-1?match=strict', {
+      jobs: [duplicateJob(true)], items: {}, duplicates: { 'job-1': groups },
+    });
+    await screen.findByRole('article', { name: 'normal-0.flac' });
+    await user.click(screen.getByRole('checkbox', { name: timeoutReason }));
+    const timed = within(await screen.findByRole('article', { name: 'timed-0.flac' }));
+    expect(timed.getByText(timeoutReason)).toBeInTheDocument();
+    expect(timed.getByRole('button', { name: 'Delete 1 selected copy…' })).toBeEnabled();
+    expect(duplicateRequests.at(-1)).toMatchObject({ match_level: 'strict', timed_out: true, offset: 0 });
+    expect(screen.queryByRole('article', { name: 'normal-0.flac' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'timed-20.flac' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Load more groups' }));
+    expect(await screen.findByRole('article', { name: 'timed-20.flac' })).toBeInTheDocument();
+    expect(duplicateRequests.at(-1)).toMatchObject({ match_level: 'strict', timed_out: true, offset: 20 });
+    expect(screen.queryByRole('article', { name: 'resolved.flac' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: 'Weak' }));
+    expect(await screen.findByRole('article', { name: 'weak.flac' })).toBeInTheDocument();
+    expect(duplicateRequests.at(-1)).toMatchObject({ match_level: 'weak', timed_out: true, offset: 0 });
+    expect(screen.getByRole('checkbox', { name: timeoutReason })).toBeChecked();
+    expect(screen.queryByRole('article', { name: 'timed-0.flac' })).not.toBeInTheDocument();
+  });
+
   it('heads each group with the title of its recommended copy and keeps the exact path next to it', async () => {
     const titled = threeCopies();
     titled.files[0] = { ...titled.files[0]!, media: { has_cover: false, title: 'Midnight Train' } };
@@ -118,7 +157,7 @@ describe('duplicate results', () => {
     expect(second.getByText('Music/Other/take-two.flac', { selector: 'p' })).toBeInTheDocument();
   });
 
-  it('offers no filter for a strict-only scan', async () => {
+  it('omits the match-level selector for a strict-only scan', async () => {
     renderApp('/jobs/job-1', {
       jobs: [duplicateJob(false)],
       items: { 'job-1': [] },
@@ -264,6 +303,48 @@ describe('duplicate results', () => {
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Delete 2 files permanently' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: 'Delete 2 files permanently' }));
     await waitFor(() => expect(deletions.map((deletion) => deletion.token)).toEqual(['token-1', 'token-2']));
+  });
+
+  it('refreshes an open group after a timeout and removes it from the filter after a successful retry', async () => {
+    const user = userEvent.setup();
+    const { duplicateRequests, deletions } = renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)], items: {}, duplicates: { 'job-1': [threeCopies()] },
+      deleteFailure: new ApiError(409, 'file_busy_timeout', 'timed out'),
+    });
+    await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete copies permanently' }));
+    const before = duplicateRequests.length;
+    await user.click(await dialog.findByRole('button', { name: 'Delete 2 files permanently' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(timeoutReason);
+    expect(dialog.getByRole('button', { name: 'Review again' })).toBeEnabled();
+    expect(dialog.getByRole('button', { name: 'Delete 2 files permanently' })).toBeDisabled();
+    await waitFor(() => expect(duplicateRequests.length).toBeGreaterThan(before));
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(await within(group()).findByText(timeoutReason)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: timeoutReason }));
+    await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
+    await user.click(await within(await screen.findByRole('dialog', { name: 'Delete copies permanently' })).findByRole('button', { name: 'Delete 2 files permanently' }));
+    await waitFor(() => expect(screen.queryByRole('article', { name: '01 Song.flac' })).not.toBeInTheDocument());
+    expect(deletions.map(({ token }) => token)).toEqual(['token-1', 'token-2']);
+  });
+
+  it('reports a cancelled queue operation and asks for a fresh deletion review', async () => {
+    const user = userEvent.setup();
+    const { previews } = renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)],
+      items: { 'job-1': [] },
+      duplicates: { 'job-1': [threeCopies()] },
+      deleteFailure: new ApiError(409, 'duplicate_cancelled', 'cancelled'),
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete copies permanently' }));
+    await user.click(await dialog.findByRole('button', { name: 'Delete 2 files permanently' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('The queued deletion was cancelled.');
+    expect(dialog.getByRole('button', { name: 'Delete 2 files permanently' })).toBeDisabled();
+    await user.click(dialog.getByRole('button', { name: 'Review again' }));
+    await waitFor(() => expect(previews).toHaveLength(2));
   });
 
   it('closes the dialog and the group when a file changed during deletion, because a new scan is needed', async () => {

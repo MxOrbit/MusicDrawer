@@ -31,6 +31,8 @@ pub(super) struct GroupsQuery {
     /// Select groups that contain evidence at this level. Defaults to `all`.
     #[param(default = "all")]
     match_level: Option<MatchLevel>,
+    /// Only groups whose last removal timed out and can be retried.
+    timed_out: Option<bool>,
     #[param(default = 0)]
     offset: Option<u32>,
     #[param(default = 100, minimum = 1, maximum = 500)]
@@ -78,10 +80,16 @@ pub(super) async fn list(
         Some(MatchLevel::Weak) => Some(true),
     };
     let job = lookup(&app, &id).await?;
-    app.duplicate_groups(&job, weak, query.offset.unwrap_or_default(), limit)
-        .await
-        .map(Json)
-        .map_err(error)
+    app.duplicate_groups(
+        &job,
+        weak,
+        query.timed_out.unwrap_or(false),
+        query.offset.unwrap_or_default(),
+        limit,
+    )
+    .await
+    .map(Json)
+    .map_err(error)
 }
 
 #[utoipa::path(post, path="/api/jobs/{id}/duplicates/{group_id}/preview", operation_id="preview_duplicates",
@@ -139,6 +147,8 @@ fn invalid_selection() -> ApiError {
 
 pub(super) fn error(err: anyhow::Error) -> ApiError {
     match err.downcast_ref::<DuplicateError>() {
+        Some(DuplicateError::Cancelled) => ApiError(StatusCode::CONFLICT, "duplicate_cancelled"),
+        Some(DuplicateError::BusyTimeout) => ApiError(StatusCode::CONFLICT, "file_busy_timeout"),
         Some(DuplicateError::InvalidSelection) => invalid_selection(),
         Some(DuplicateError::Conflict) => ApiError(StatusCode::CONFLICT, "duplicate_conflict"),
         Some(DuplicateError::NotFound) => {

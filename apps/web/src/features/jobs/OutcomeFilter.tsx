@@ -37,6 +37,7 @@ export interface OutcomeFilterProps {
   /** Results per type for the whole job. Unknown until the server answers. */
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
+  hasBusyTimeouts?: boolean;
   onOutcomes: (outcomes: JobOutcome[]) => void;
   onPendingChange: (pending: boolean) => void;
   /** Shows every result type of the job, also types that appear later. The reason goes too, because it would still hide rows. */
@@ -45,7 +46,7 @@ export interface OutcomeFilterProps {
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -63,7 +64,9 @@ export function OutcomeFilter({ job, outcomes, counts, reason, onOutcomes, onPen
     return () => onPendingChange(false);
   }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
-  const reasons = job.kind === 'scan' ? [] : filterReasonsFor(job.kind);
+  const reasons = job.kind === 'scan'
+    ? hasBusyTimeouts || reason === 'file_busy_timeout' ? ['file_busy_timeout'] : []
+    : filterReasonsFor(job.kind);
 
   const commit = (from: Outcomes, next: readonly JobOutcome[]) => {
     setPreview(null);

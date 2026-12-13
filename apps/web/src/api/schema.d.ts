@@ -379,6 +379,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["queue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/queue/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_deletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/refinement/catalogs": {
         parameters: {
             query?: never;
@@ -761,6 +793,8 @@ export interface components {
         DuplicateGroup: {
             /** @description Original paths of audio copies confirmed removed by this action. */
             deleted: string[];
+            /** @description A confirmed removal expired before any selected file was moved. */
+            deletion_timed_out?: boolean;
             diagnostic?: null | components["schemas"]["FileError"];
             files: components["schemas"]["DuplicateFile"][];
             id: string;
@@ -891,6 +925,11 @@ export interface components {
             status: components["schemas"]["JobStatus"];
             tagging?: components["schemas"]["TaggingOptions"];
             trigger: components["schemas"]["JobTrigger"];
+            /**
+             * Format: int64
+             * @description Number of automatic triggers represented by this run. Omitted for a single trigger.
+             */
+            trigger_count?: number;
             /** Format: int64 */
             unchanged: number;
             /** Format: int64 */
@@ -1043,6 +1082,26 @@ export interface components {
             provider: components["schemas"]["Provider"];
             /** Format: int64 */
             resume_at: number;
+        };
+        QueueBlocker: {
+            blocking_path: string;
+            id: string;
+            /** @description Operands on this task and its predecessor respectively. Empty means music root. */
+            path: string;
+        };
+        /** @description A flat graph keeps shared predecessors and their live waits in one place. */
+        QueueNode: {
+            blockers: components["schemas"]["QueueBlocker"][];
+            deletion: boolean;
+            /** Format: int64 */
+            file_waiting: number;
+            /** @description Unique queue operation. A deletion opens its original duplicate scan. */
+            id: string;
+            job_id: string;
+            kind: components["schemas"]["JobKind"];
+            provider_waiting: components["schemas"]["ProviderWaiting"][];
+            status: components["schemas"]["JobStatus"];
+            work_waiting: components["schemas"]["WorkWaiting"][];
         };
         RecordsRequest: {
             ids: string[];
@@ -1569,6 +1628,8 @@ export interface operations {
             query?: {
                 /** @description Select groups that contain evidence at this level. Defaults to `all`. */
                 match_level?: components["schemas"]["MatchLevel"];
+                /** @description Only groups whose last removal timed out and can be retried. */
+                timed_out?: boolean;
                 offset?: number;
                 limit?: number;
             };
@@ -2260,6 +2321,53 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueNode"][];
+                };
+            };
+        };
+    };
+    cancel_deletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled a queued duplicate deletion */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

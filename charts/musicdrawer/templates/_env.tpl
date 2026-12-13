@@ -11,6 +11,8 @@
   value: {{ .Values.music.mountPath | quote }}
 - name: JOB_HISTORY_RETENTION_DAYS
   value: {{ .Values.server.jobHistoryRetentionDays | quote }}
+- name: FILE_BUSY_TIMEOUT_MINUTES
+  value: {{ .Values.server.fileBusyTimeoutMinutes | quote }}
 - name: DATABASE_URL
   {{- if eq .Values.database.type "postgresql" }}
   valueFrom:

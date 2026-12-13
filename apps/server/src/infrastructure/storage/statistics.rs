@@ -54,6 +54,28 @@ macro_rules! finalize_job_statistics {
 pub(super) use finalize_job_statistics;
 
 impl Store {
+    /// The queue needs counts, independently of file detail pages or provider history.
+    pub(crate) async fn queue_waits(&self) -> Result<Vec<(String, String, i64)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
+                "SELECT s.job_id, 'file_busy', COUNT(*) FROM job_file_statistics s
+                 JOIN jobs j ON j.id = s.job_id
+                 WHERE j.status = 'running' AND s.waiting_since IS NOT NULL
+                 GROUP BY s.job_id
+                 UNION ALL
+                 SELECT d.job_id, d.reason, COUNT(*) FROM job_deferred_files d
+                 JOIN jobs j ON j.id = d.job_id
+                 WHERE j.status = 'running' AND d.reason IN ('write_grace', 'reconciling')
+                 GROUP BY d.job_id, d.reason",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
     /// Load service-wide cooldowns later than `now`, in UTC Unix milliseconds.
     pub async fn active_provider_cooldowns(&self, now: i64) -> Result<Vec<(Provider, i64)>> {
         with_pool!(&self.pool, pool, {

@@ -16,7 +16,7 @@ use lofty::id3::v2::{
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
-use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags, RenameFlags};
+use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -135,6 +135,59 @@ pub struct TagIntent {
 impl TagIntent {
     pub(crate) fn is_unstarted(&self) -> bool {
         matches!(self.phase, Phase::Planned)
+    }
+
+    pub(crate) fn timeout_cleanup(&self, root: &Path) -> Result<Option<Self>> {
+        if self.is_unstarted() {
+            return Ok(None);
+        }
+        if matches!(self.phase, Phase::Retry(_)) {
+            return Ok(Some(self.clone()));
+        }
+        let (directory, name) = open_parent(root, &self.path)?;
+        ensure!(
+            directory.ancestors == self.ancestors,
+            "tag directory changed"
+        );
+        let source = open_regular_file(&directory, name)?;
+        ensure!(
+            FileIdentity::from_file(&source)? == self.source,
+            "cannot prove tag input is still at its original location"
+        );
+        let temp = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&self.token)?);
+        let Step::Checkpoint(retry) = retry_from_source(&directory, &temp, self)? else {
+            anyhow::bail!("missing unpublished tag cleanup checkpoint");
+        };
+        Ok(Some(retry))
+    }
+
+    pub(crate) fn discard_unpublished(&self, root: &Path) -> Result<()> {
+        let Phase::Retry(staged) = &self.phase else {
+            anyhow::bail!("expected tag cleanup");
+        };
+        let Some((identity, time)) = staged else {
+            return Ok(());
+        };
+        let name = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&self.token)?);
+        let (directory, _) = open_parent(root, &self.path)?;
+        activity::lock_move_directory(&directory)
+            .with_context(|| format!("lock directory to discard tag stage {name:?}"))?;
+        ensure!(
+            directory.ancestors == self.ancestors,
+            "tag directory changed"
+        );
+        let path = self
+            .path
+            .rsplit_once('/')
+            .map_or_else(|| name.clone(), |(parent, _)| format!("{parent}/{name}"));
+        let GuardResult::Ready(guard) = activity::try_guard(root, &path, Some(identity))? else {
+            anyhow::bail!("staged file {path:?} is busy or changed");
+        };
+        ensure!(
+            change_time(guard.file())? == *time && guard.recheck()?,
+            "staged file {path:?} changed"
+        );
+        unlink_checked(&directory, &name, identity)
     }
 
     pub(crate) fn source_path(&self) -> &str {
@@ -1011,23 +1064,18 @@ fn advance_mode(
 ) -> Result<Step> {
     let (dir, name) =
         open_parent(root, &intent.path).context("open tag file's parent directory")?;
-    let lock = if intent.report.is_some() {
-        FlockOperation::NonBlockingLockExclusive
-    } else {
-        FlockOperation::LockExclusive
-    };
-    if let Err(error) = fs::flock(&dir, lock) {
-        if intent.report.is_some() && would_block(error) {
+    if let Err(error) = activity::lock_move_directory(&dir) {
+        if error.is::<activity::MoveBusy>() {
             return Err(TagBusy::Locked.into());
         }
         if matches!(intent.phase, Phase::Planned) && dir.ancestors == intent.ancestors {
             return Ok(write_failure(
                 root,
                 intent,
-                anyhow::Error::from(error).context("lock parent directory for tagging"),
+                error.context("lock parent directory for tagging"),
             ));
         }
-        return Err(anyhow::Error::from(error).context("lock parent directory for tag replay"));
+        return Err(error.context("lock parent directory for tag replay"));
     }
     let current_parent = || -> Result<()> {
         ensure!(
@@ -1080,14 +1128,10 @@ fn advance_mode(
         if let Phase::Ready { replacement, .. } = &intent.phase
             && source_id == *replacement
         {
-            let _published = if intent.report.is_some() {
-                match activity::try_guard(root, &intent.path, Some(replacement))? {
-                    GuardResult::Ready(guard) => Some(guard),
-                    GuardResult::Busy => return Err(TagBusy::Locked.into()),
-                    GuardResult::Changed => anyhow::bail!("published tag replacement changed"),
-                }
-            } else {
-                None
+            let _published = match activity::try_guard(root, &intent.path, Some(replacement))? {
+                GuardResult::Ready(guard) => guard,
+                GuardResult::Busy => return Err(TagBusy::Locked.into()),
+                GuardResult::Changed => anyhow::bail!("published tag replacement changed"),
             };
             if let Some(old) = existing(&dir, &temp_name)? {
                 if FileIdentity::from_file(&old)? != intent.source {
@@ -1131,14 +1175,10 @@ fn advance_mode(
             }
             return Ok(conflict(FileErrorStage::Verify, cause));
         }
-        let guard = if intent.report.is_some() {
-            match activity::try_guard(root, &intent.path, Some(&source_id))? {
-                GuardResult::Ready(guard) => Some(guard),
-                GuardResult::Busy => return Err(TagBusy::Locked.into()),
-                GuardResult::Changed => return retry(),
-            }
-        } else {
-            None
+        let guard = match activity::try_guard(root, &intent.path, Some(&source_id))? {
+            GuardResult::Ready(guard) => guard,
+            GuardResult::Busy => return Err(TagBusy::Locked.into()),
+            GuardResult::Changed => return retry(),
         };
         if let Some(previous) = intent.local_sidecar
             && previous != has_sidecar(&dir, name)?
@@ -1220,9 +1260,7 @@ fn advance_mode(
                 };
                 temp.set_len(0).context("clear reserved tag staging file")?;
                 let staged = stage(&mut source, &mut temp, intent, sidecar);
-                if let Some(guard) = &guard
-                    && !guard.recheck()?
-                {
+                if !guard.recheck()? {
                     return retry();
                 }
                 let changed = match staged {
@@ -1290,22 +1328,20 @@ fn advance_mode(
                 {
                     return staged_conflict();
                 }
-                let _replacement_guard = if intent.report.is_some() {
+                let _replacement_guard = {
                     let staged_path = intent.path.rsplit_once('/').map_or_else(
                         || temp_name.clone(),
                         |(parent, _)| format!("{parent}/{temp_name}"),
                     );
                     match activity::try_guard(root, &staged_path, Some(replacement))? {
                         GuardResult::Ready(guard) if change_time(guard.file())? == *staged_time => {
-                            Some(guard)
+                            guard
                         }
                         GuardResult::Busy => return Err(TagBusy::Locked.into()),
                         GuardResult::Ready(_) | GuardResult::Changed => {
                             return staged_conflict();
                         }
                     }
-                } else {
-                    None
                 };
                 if let Some(was) = sidecar
                     && *was
@@ -1322,9 +1358,7 @@ fn advance_mode(
                     ));
                 }
                 current_parent()?;
-                if let Some(guard) = &guard
-                    && (!guard.recheck()? || change_time(guard.file())? != intent.change_time)
-                {
+                if !guard.recheck()? || change_time(guard.file())? != intent.change_time {
                     return retry();
                 }
                 let current = existing(&dir, name)?
@@ -1340,7 +1374,7 @@ fn advance_mode(
                     anyhow::bail!("music file changed before exchange");
                 }
                 if let Err(error) = exchange(&dir, &temp_name, name) {
-                    if intent.report.is_some() && (error == Errno::BUSY || would_block(error)) {
+                    if error == Errno::BUSY || would_block(error) {
                         return Err(TagBusy::Locked.into());
                     }
                     return Err(

@@ -62,6 +62,9 @@ pub struct DuplicateGroup {
     pub pairs: Vec<DuplicatePair>,
     pub recommended: String,
     pub state: DuplicateState,
+    /// A confirmed removal expired before any selected file was moved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deletion_timed_out: bool,
     /// Original paths of audio copies confirmed removed by this action.
     pub deleted: Vec<String>,
     /// The latest observed problem with permanent deletion, when available.

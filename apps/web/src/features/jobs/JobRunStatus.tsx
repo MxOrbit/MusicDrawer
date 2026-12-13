@@ -1,4 +1,5 @@
 import { Alert, Button, Group, Stack, Text } from '@mantine/core';
+import type { TFunction } from 'i18next';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
@@ -70,34 +71,38 @@ const WORK_WAIT_LABELS = {
   reconciling: 'jobControl.reconciling',
 } as const satisfies Record<components['schemas']['WorkWaitReason'], string>;
 
+export function workWaitText(t: TFunction, language: string, wait: JobStatistics['work_waiting'][number]): string {
+  const { reason, count, paths } = wait;
+  const fields = reason === 'waiting_for_tags' && paths.length === count && paths.every(({ missing_fields }) => missing_fields.length > 0)
+    ? [...new Set(paths.flatMap(({ missing_fields }) => missing_fields))]
+    : [];
+  return fields.length > 0
+    ? t('jobControl.waitingForFields', { fields: new Intl.ListFormat(language).format(fields.map((field) => selectedTagFieldLabel(t, field))), count })
+    : t(WORK_WAIT_LABELS[reason], { count });
+}
+
 function WorkWaitAlert({ wait }: { wait: JobStatistics['work_waiting'][number] }) {
   const { t, i18n } = useTranslation();
-  const { reason, count, paths } = wait;
-  const formatter = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
-  const fieldList = (fields: string[]) => formatter.format(fields.map((field) => selectedTagFieldLabel(t, field)));
-  const fieldPaths = paths.filter(({ missing_fields }) => missing_fields.length > 0);
-  const notes = new Map<string, ReactNode>(fieldPaths.map(({ path, missing_fields }) => [path, fieldList(missing_fields)]));
-  for (const { path, diagnostic } of paths) {
-    if (diagnostic == null) continue;
-    notes.set(path, <>{t(`diagnostics.stage.${diagnostic.stage}`)} · <span dir="auto" translate="no">{diagnostic.message}</span></>);
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const { count, paths } = wait;
+  const formatter = new Intl.ListFormat(language);
+  const notes = new Map<string, ReactNode>();
+  for (const { path, diagnostic, missing_fields } of paths) {
+    if (diagnostic != null) {
+      notes.set(path, <>{t(`diagnostics.stage.${diagnostic.stage}`)} · <span dir="auto" translate="no">{diagnostic.message}</span></>);
+    } else if (missing_fields.length > 0) {
+      notes.set(path, formatter.format(missing_fields.map((field) => selectedTagFieldLabel(t, field))));
+    }
   }
-  const fields = reason === 'waiting_for_tags' && fieldPaths.length === count
-    ? [...new Set(fieldPaths.flatMap(({ missing_fields }) => missing_fields))]
-    : [];
-
   return (
     <Alert color="yellow" p="xs">
-      <Text size="sm">
-        {fields.length > 0
-          ? t('jobControl.waitingForFields', { fields: fieldList(fields), count })
-          : t(WORK_WAIT_LABELS[reason], { count })}
-      </Text>
+      <Text size="sm">{workWaitText(t, language, wait)}</Text>
       <PathSamples paths={paths.map(({ path }) => path)} count={count} notes={notes} />
     </Alert>
   );
 }
 
-export function JobWaits({ stats, compact = false }: { stats: JobStatistics; compact?: boolean }) {
+export function JobWaits({ stats, compact = false }: { stats: Pick<JobStatistics, 'provider_waiting' | 'file_waiting' | 'work_waiting'>; compact?: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const providerName = useProviderName();

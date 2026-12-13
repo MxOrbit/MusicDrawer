@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
 use super::{
     ARCHIVE_CONFLICT, Application, Member, MemberVersion, SavedAlbum, archive_reason, queue,
@@ -203,7 +203,7 @@ pub(super) fn inspect(
         let mut item = skipped(path, "album_incomplete_metadata");
         let (claimed, cached) = &claims[path];
         if claimed != expected {
-            return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+            return Err(Deferred::busy_path(path));
         }
         match read_album_media(root, path, expected, cached.as_ref()) {
             Ok((media, observed)) => {
@@ -247,7 +247,7 @@ pub(super) fn inspect(
                 if error.is::<discovery::ReadChanged>()
                     || error.is::<discovery::ScanReadBusy>() =>
             {
-                return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+                return Err(Deferred::busy_path(path));
             }
             Err(error) => {
                 let error = error.context(format!("Read album member {path:?}"));
@@ -303,6 +303,7 @@ pub(super) async fn prepare(
         Ok(album) => {
             let mut date = None;
             if options.lookup_enabled() && album.date.is_none() {
+                let lookup_start = std::time::Instant::now();
                 let result = app
                     .lookup_album_date(
                         job,
@@ -312,6 +313,11 @@ pub(super) async fn prepare(
                         &options.catalogs,
                     )
                     .await?;
+                app.activity.exclude_lookup(
+                    &job.id,
+                    inventory.album_root(),
+                    lookup_start.elapsed(),
+                );
                 date = result.date;
                 sources = result.sources;
                 queue::check_cancelled()?;

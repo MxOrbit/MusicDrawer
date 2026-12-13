@@ -11,13 +11,15 @@ import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
 import { jobFileKeys } from '../files/queries';
 import { JobFailureAlert } from '../jobs/FileDiagnostics';
-import { JobCancelButton, JobWaits } from '../jobs/JobRunStatus';
+import { JobCancelButton } from '../jobs/JobRunStatus';
 import { JobStream } from '../jobs/JobStreams';
 import { errorLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
-import { useJob, useJobStats, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
+import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
+import { useQueue } from '../queue/QueueProvider';
+import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
 import { JobStateLine } from '../queue/JobStateLine';
 import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
@@ -30,9 +32,12 @@ export function JobPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
   const job = useJob(id);
+  const { graph } = useQueue();
 
   if (job.data !== undefined) {
-    return <JobResults key={job.data.id} job={job.data} />;
+    const node = graph.byJob.get(id)?.find((entry) => !entry.deletion);
+    const current = node && isJobActive(job.data) ? { ...job.data, status: node.status } : job.data;
+    return <JobResults key={job.data.id} job={current} />;
   }
   if (job.isError) {
     const notFound = job.error instanceof ApiError && job.error.status === 404;
@@ -64,7 +69,6 @@ function JobResults({ job }: { job: Job }) {
   const [state, update] = useViewState(view);
   const [duplicatesView, setDuplicatesView] = useState<'groups' | 'files'>('groups');
   const [outcomePending, setOutcomePending] = useState(false);
-  const stats = useJobStats(job, isJobActive(job));
   const outcomeCounts = useOutcomeCounts(job).data;
   const reasonCounts = useReasonCounts(job, true).data;
   const outcomes = state.outcomes ?? DEFAULT_OUTCOMES;
@@ -79,6 +83,7 @@ function JobResults({ job }: { job: Job }) {
   // Only files recorded with exactly the reason "missing tags". Partial tagging results are not part of it.
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
+  const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
 
   // New results arrive with the job's revision, even when no count changes.
@@ -101,7 +106,7 @@ function JobResults({ job }: { job: Job }) {
           <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
           <StatusBadge status={job.status} />
           <TriggerChip job={job} />
-          <span className={classes.meta}>{folder} · {format.dateTime(job.created_at)}</span>
+          <span className={classes.meta}><QueuePath path={job.directory} directory /> · {format.dateTime(job.created_at)}</span>
         </div>
         <div className={classes.actions}>
           <JobCancelButton job={job} />
@@ -123,7 +128,18 @@ function JobResults({ job }: { job: Job }) {
 
       <JobStateLine job={job} />
       <JobFailureAlert job={job} />
-      {active && stats.data ? <JobWaits stats={stats.data} compact /> : null}
+      <JobQueueDetails jobId={job.id} />
+
+      {busyTimeouts > 0 && state.reason !== 'file_busy_timeout' ? (
+        <div className={classes.notice}>
+          <Button size="compact-sm" variant="light" onClick={() => {
+            setDuplicatesView('files');
+            update({ outcomes: ['skipped'], reason: 'file_busy_timeout', selectedOnly: false });
+          }}>
+            {t('queue.showBusySkipped', { count: busyTimeouts })}
+          </Button>
+        </div>
+      ) : null}
 
       {job.kind === 'find_duplicates' ? (
         <SegmentedControl
@@ -147,6 +163,7 @@ function JobResults({ job }: { job: Job }) {
               outcomes={outcomes}
               counts={outcomeCounts}
               reason={state.reason}
+              hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
               onPendingChange={setOutcomePending}
               onShowAll={() => update({ outcomes: 'all', reason: '' })}

@@ -13,6 +13,8 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum DuplicateError {
+    Cancelled,
+    BusyTimeout,
     InvalidSelection,
     Conflict,
     NotFound,
@@ -23,6 +25,8 @@ pub(crate) enum DuplicateError {
 impl std::fmt::Display for DuplicateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Cancelled => "duplicate deletion cancelled",
+            Self::BusyTimeout => "files remained in use, deletion skipped",
             Self::InvalidSelection => "invalid duplicate selection",
             Self::Conflict => "duplicate results changed",
             Self::NotFound => "duplicate group not found",
@@ -52,12 +56,13 @@ impl Application {
         &self,
         job: &Job,
         weak: Option<bool>,
+        timed_out: bool,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<DuplicateGroup>> {
         self.check_duplicate_job(job).await?;
         self.store
-            .duplicate_groups(&job.id, weak, offset, limit)
+            .filtered_duplicate_groups(&job.id, weak, timed_out, offset, limit)
             .await
     }
 }

@@ -177,8 +177,7 @@
 }
 
 .queueRow {
-  --queue-cancel-size: 1.75rem;
-  position: relative;
+  --queue-cancel-size: 1.4rem;
   border-radius: var(--mantine-radius-sm);
 }
 
@@ -187,20 +186,18 @@
   box-shadow: inset 3px 0 0 var(--md-accent);
 }
 
-.queueRow[data-new] {
-  animation: flash 900ms ease-out;
+.queueBody {
+  display: grid;
 }
 
-@keyframes flash {
-  from {
-    background: var(--md-flash);
-  }
+.queueLink,
+.cancelControl {
+  grid-area: 1 / 1;
 }
 
 .queueLink {
-  display: block;
-  width: 100%;
-  padding: 5px var(--mantine-spacing-xs) 7px;
+  min-width: 0;
+  padding: 4px var(--mantine-spacing-xs) 2px;
   text-align: start;
   color: inherit;
   text-decoration: none;
@@ -208,20 +205,24 @@
 
 .queueFooter {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.queueRow[data-cancellable]:not([data-line]) .queueFooter {
-  min-height: var(--queue-cancel-size);
-  padding-inline-end: calc(var(--queue-cancel-size) + 4px);
-}
-
-.queueRow[data-cancellable][data-line] .stateLine {
-  display: flex;
   align-items: center;
+  min-height: 1.15rem;
+}
+
+.queueRow[data-cancellable] .queueFooter {
   min-height: var(--queue-cancel-size);
-  padding-inline-end: calc(var(--queue-cancel-size) + 4px);
+  padding-inline-end: calc(var(--queue-cancel-size) + 3px);
+}
+
+.waitDetails {
+  padding: 0 var(--mantine-spacing-xs) 5px;
+}
+
+.cancelControl {
+  align-self: end;
+  justify-self: end;
+  margin-inline-end: calc(var(--mantine-spacing-xs) - 2px);
+  margin-block-end: 2px;
 }
 
 .queueRow:hover,
@@ -254,6 +255,7 @@
 
 .queueMeta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   color: var(--md-ink-muted);
@@ -319,9 +321,9 @@
 
 .progress {
   display: block;
-  width: 100%;
+  width: calc(100% - 2 * var(--mantine-spacing-xs));
   height: 2px;
-  margin-top: 4px;
+  margin: 0 var(--mantine-spacing-xs) 3px;
   appearance: none;
   border: 0;
   background: var(--md-rule);
@@ -337,9 +339,6 @@
 
 .rowCancel {
   --ai-size: var(--queue-cancel-size);
-  position: absolute;
-  inset-block-end: 0;
-  inset-inline-end: 0;
   opacity: 0;
 }
 
@@ -355,7 +354,7 @@
 
 @media (hover: none) {
   .queueRow {
-    --queue-cancel-size: 2.75rem;
+    --queue-cancel-size: 2rem;
   }
 
   .rowCancel {

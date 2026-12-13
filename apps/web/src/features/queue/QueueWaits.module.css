@@ -1,0 +1,131 @@
+.waits {
+  min-width: 0;
+  padding-inline-start: 0.55rem;
+  border-inline-start: 1px solid var(--md-rule);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.waits[data-compact] {
+  border-inline-start: 0;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 1.1rem;
+  color: var(--md-ink-muted);
+  font-weight: 500;
+}
+
+.ellipsis {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--md-ink-muted);
+}
+
+.toggle {
+  flex: none;
+}
+
+.link,
+.path {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-color: var(--md-rule);
+  text-underline-offset: 0.18em;
+}
+
+.link {
+  color: var(--mantine-color-text);
+  font-weight: 500;
+}
+
+.link:hover,
+.path:hover,
+.link:focus-visible,
+.path:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+.path,
+.pathText,
+.link code {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 0.92em;
+}
+
+.link code {
+  color: var(--md-ink-muted);
+  font-weight: 400;
+}
+
+.chain,
+.notes {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.chainRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding-block: 2px;
+}
+
+.arrow {
+  flex: none;
+  margin-top: 0.2em;
+  color: var(--md-ink-muted);
+}
+
+.chainText {
+  min-width: 0;
+}
+
+.edge,
+.scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.55rem;
+}
+
+.scopes,
+.notes {
+  color: var(--md-ink-muted);
+}
+
+.notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.notes > li {
+  min-width: 0;
+}
+
+.deletion {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+}
+
+@media (pointer: coarse) {
+  .toggle {
+    min-height: 1.45rem;
+    min-width: 1.65rem;
+  }
+}

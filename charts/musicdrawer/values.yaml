@@ -10,6 +10,8 @@ server:
   port: 3000
   staticDir: /app/web
   jobHistoryRetentionDays: 30
+  # Maximum continuous wait for another program to finish writing a file. Zero waits indefinitely.
+  fileBusyTimeoutMinutes: 30
   # Rust tracing filter (RUST_LOG). Empty uses the application's default.
   logFilter: ""
 

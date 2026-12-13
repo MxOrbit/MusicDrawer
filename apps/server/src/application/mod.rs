@@ -36,7 +36,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{Mutex, Notify, Semaphore, mpsc, oneshot},
@@ -73,7 +73,16 @@ pub struct Application {
 }
 
 impl Application {
-    pub fn start(root: PathBuf, store: Store, mut providers: Providers) -> Self {
+    pub fn start(root: PathBuf, store: Store, providers: Providers) -> Self {
+        Self::start_with_file_busy_timeout(root, store, providers, Duration::from_secs(30 * 60))
+    }
+
+    pub fn start_with_file_busy_timeout(
+        root: PathBuf,
+        store: Store,
+        mut providers: Providers,
+        file_busy_timeout: Duration,
+    ) -> Self {
         providers.use_cooldown_store(store.clone());
         let (reload_sources, reload) = mpsc::channel(8);
         let app = Self {
@@ -82,7 +91,7 @@ impl Application {
             telemetry: telemetry::Telemetry::new(store.clone()),
             store,
             activity: activity::Activity::default(),
-            queue: queue::Queue::default(),
+            queue: queue::Queue::new(file_busy_timeout),
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
             release_dates: Arc::default(),
@@ -125,6 +134,7 @@ impl Application {
     }
 
     async fn run(&self, job: &Job) -> Result<()> {
+        queue::check_cancelled()?;
         tracing::info!(job = %job.id, kind = ?job.kind, "processing job");
         if let Some(expected) = self.store.root_key(&job.id).await? {
             let checked = root_key(&self.root).and_then(|actual| {
@@ -140,10 +150,6 @@ impl Application {
                     .await;
             }
         }
-        self.store
-            .set_status(&job.id, JobStatus::Running, None)
-            .await?;
-
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;
         }
@@ -161,6 +167,7 @@ impl Application {
             return self.find_duplicates(job).boxed().await;
         }
         if job.kind == JobKind::ArchiveAlbums {
+            self.recover_album_intents(job).boxed().await?;
             return self.run_album_archive(job).boxed().await;
         }
         if job.kind == JobKind::Refine {
@@ -220,6 +227,7 @@ impl Application {
     async fn recover_file_intents(&self, job: &Job) -> Result<()> {
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
+            queue::check_cancelled()?;
             let operation = Operation::restore(job.kind, &payload);
             let operation = match operation {
                 Ok(operation) => operation,
@@ -232,13 +240,6 @@ impl Application {
                 }
             };
             after = Some(path.clone());
-            // A queued tag intent has no published mutation to reconcile. If
-            // the user cancelled just before a restart, leave the file alone.
-            if matches!(&operation, Operation::Tag(intent) if intent.is_unstarted())
-                && self.store.cancel_requested(&job.id).await?
-            {
-                continue;
-            }
             if let Err(error) = self.apply(job, path.clone(), operation).await {
                 if error.is::<tagging::TagBusy>() || error.is::<queue::Deferred>() {
                     self.defer_error(job, &path, &error).await?;
@@ -298,13 +299,7 @@ impl Application {
         let walk = spawn_blocking(move || {
             let scan = discovery::ScanRoot::open(&root)?;
             discovery::walk(&root, &directory, |entry| {
-                let entry = entry.map(|path| {
-                    let identity = match scan.exact(&path) {
-                        Ok(discovery::ScanPath::Audio(stamp)) => Some(stamp.physical_identity()),
-                        _ => None,
-                    };
-                    (path, identity)
-                });
+                let entry = entry.and_then(|path| relocation::freeze_manual_input(&scan, path));
                 tx.blocking_send(entry).is_ok()
             })
         });
@@ -315,7 +310,9 @@ impl Application {
                 Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == page.capacity() {
-                self.store.freeze_file_inputs(&job.id, &key, &page).await?;
+                self.store
+                    .freeze_manual_inputs(&job.id, &key, &page)
+                    .await?;
                 page.clear();
             }
         }
@@ -330,7 +327,9 @@ impl Application {
             return Ok(false);
         }
         if !page.is_empty() {
-            self.store.freeze_file_inputs(&job.id, &key, &page).await?;
+            self.store
+                .freeze_manual_inputs(&job.id, &key, &page)
+                .await?;
         }
         queue::check_cancelled()?;
         self.store.seal_job_inputs(&job.id).await?;
@@ -405,19 +404,6 @@ impl Application {
                         tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?error.stage, detail=%error.message, "file operation could not be prepared");
                     }
                 }
-                if job.kind == JobKind::Rename
-                    && job.origin.is_some()
-                    && item.reason.as_deref() == Some("missing_tags")
-                    && self.source_expects_tag(job, &original).await?
-                {
-                    defer_stale(
-                        self.register_file_read(
-                            &job.id, &original, &path, expected, observed, media,
-                        )
-                        .await?,
-                    )?;
-                    return Err(queue::Deferred::waiting_for_tags(item.missing).into());
-                }
                 item.path = original;
                 let observation = InventoryObservation {
                     path,
@@ -460,7 +446,7 @@ impl Application {
         let scope: Vec<_> = paths.iter().map(String::as_str).collect();
         let _lease = self.queue.reserve(&job.id, &path, &scope)?;
         let _guard = self.mutation.lock().await;
-        if matches!(&operation, Operation::Tag(intent) if intent.is_unstarted()) {
+        if !job.status.is_terminal() {
             queue::check_cancelled()?;
         }
         let track = self.telemetry.track(&job.id, &path);
@@ -590,6 +576,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         selection: None,
         origin: None,
         trigger: JobTrigger::Manual,
+        trigger_count: 1,
         watch_batch: None,
         can_resume: false,
         revision: 0,

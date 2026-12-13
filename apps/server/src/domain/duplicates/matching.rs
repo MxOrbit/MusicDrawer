@@ -65,6 +65,7 @@ pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
                 pairs,
                 recommended: candidates[keeper].file.path.clone(),
                 state: DuplicateState::Open,
+                deletion_timed_out: false,
                 deleted: Vec::new(),
                 diagnostic: None,
             };

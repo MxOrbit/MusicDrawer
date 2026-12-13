@@ -12,7 +12,7 @@ import { splitFilePath } from '../library/paths';
 import { ViewerModal, type ViewerTarget } from '../viewer/ViewerModal';
 import { DeleteDuplicatesModal } from './DeleteDuplicatesModal';
 import classes from './Duplicates.module.css';
-import { activeFiles, defaultDeletion, levelOf, matchesOf, unprotectedCopies, visibleFiles } from './groups';
+import { activeFiles, defaultDeletion, isUnresolvedTimeout, levelOf, matchesOf, unprotectedCopies, visibleFiles } from './groups';
 import { useKeepDuplicates } from './queries';
 
 const STATE_COLORS: Record<DuplicateState, string> = {
@@ -89,6 +89,8 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
           {t(`duplicates.state.${group.state}`)}
         </Badge>
       </Group>
+
+      {isUnresolvedTimeout(group) ? <Text size="sm" c="dimmed">{t('reasons.file_busy_timeout')}</Text> : null}
 
       <div className={classes.scroller} role="region" tabIndex={0} aria-label={t('duplicates.group.compare', { count: files.length })}>
         <table className={classes.table}>

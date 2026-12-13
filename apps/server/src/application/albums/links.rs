@@ -14,6 +14,7 @@ use crate::{
     infrastructure::{
         filesystem::{
             FileIdentity,
+            activity::MoveBusy,
             links::{self, Intent, Preparation, Receipt, Step},
         },
         storage::ManagedLink,
@@ -269,12 +270,16 @@ impl Application {
                     // Replay the same recorded step and observe the entries again.
                     let staging = intent.staging_path();
                     let step = links::advance(&root, &intent).or_else(|error| {
+                        if error.is::<MoveBusy>() {
+                            return Err(error);
+                        }
                         let detail = error_message(&error);
                         tracing::debug!(%job, %link, %target, %staging, stage="link", %detail, "retrying album link checkpoint");
                         links::advance(&root, &intent)
                     });
                     let step = match step {
                         Ok(step) => step,
+                        Err(error) if error.is::<MoveBusy>() => return Err(error),
                         Err(error) if intent.may_have_published() => {
                             return Ok(Progress::Pending(staging, error));
                         }
@@ -376,6 +381,9 @@ impl Application {
                 }
                 Ok(Progress::Unsupported(error)) => Some(("album_link_unsupported", error, true)),
                 Ok(Progress::Conflict(error)) => Some(("album_link_conflict", error, false)),
+                // The associated audio is already at the destination. Keep
+                // the exact link checkpoint for a later non-blocking attempt.
+                Err(error) if error.is::<MoveBusy>() => return Err(error),
                 Err(error) => Some(("album_link_failed", error, true)),
             };
             if let Some((reason, error, replace_reason)) = failure {

@@ -20,6 +20,56 @@ where
             .context("initializing the MusicDrawer database schema")?;
     }
     sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS queue_clock (
+            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+            last_position BIGINT NOT NULL CHECK (last_position >= 0)
+        );
+        CREATE TABLE IF NOT EXISTS queue_entries (
+            job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            position BIGINT NOT NULL UNIQUE CHECK (position > 0),
+            trigger_count BIGINT NOT NULL DEFAULT 1 CHECK (trigger_count > 0),
+            single_edit BOOLEAN NOT NULL DEFAULT FALSE,
+            merge_closed BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE TABLE IF NOT EXISTS duplicate_queue (
+            id TEXT PRIMARY KEY NOT NULL,
+            position BIGINT NOT NULL UNIQUE,
+            job_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            paths TEXT NOT NULL,
+            request TEXT NOT NULL,
+            started BOOLEAN NOT NULL DEFAULT FALSE,
+            UNIQUE (job_id, group_id),
+            FOREIGN KEY (job_id, group_id) REFERENCES duplicate_groups(job_id, group_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS jobs_admission ON jobs (root_key, id)
+            WHERE status IN ('waiting_for_writes', 'queued', 'running');
+        INSERT INTO queue_clock (singleton, last_position) VALUES (1, 0)
+            ON CONFLICT (singleton) DO NOTHING;
+        INSERT INTO queue_entries (job_id, position)
+            SELECT j.id, c.last_position + ROW_NUMBER() OVER (ORDER BY j.created_at, j.id)
+            FROM jobs j CROSS JOIN queue_clock c
+            WHERE NOT EXISTS (SELECT 1 FROM queue_entries q WHERE q.job_id = j.id);
+        UPDATE queue_clock SET last_position = (SELECT MAX(position) FROM queue_entries)
+            WHERE last_position < (SELECT MAX(position) FROM queue_entries)",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing the durable job queue")?;
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS job_frozen_files (
+            job_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            physical_id TEXT NOT NULL,
+            version TEXT,
+            PRIMARY KEY (job_id, path),
+            FOREIGN KEY (job_id, path) REFERENCES job_path_identities(job_id, path) ON DELETE CASCADE
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing frozen job input identities")?;
+    sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS job_file_details (
             result_id TEXT NOT NULL PRIMARY KEY REFERENCES job_items(id) ON DELETE CASCADE,
             details TEXT NOT NULL
@@ -69,6 +119,47 @@ where
 mod tests {
     use super::*;
     use sqlx::{Connection, SqliteConnection};
+
+    #[tokio::test]
+    async fn legacy_queue_uses_previous_order_once_and_keeps_clock_after_cleanup() -> Result<()> {
+        const INITIAL: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
+        let mut conn = SqliteConnection::connect("sqlite::memory:").await?;
+        sqlx::raw_sql(INITIAL).execute(&mut conn).await?;
+        sqlx::raw_sql(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status) VALUES
+                ('z', 'tag', '', '{}', 5, 'queued'),
+                ('b', 'scan', '', '{}', 3, 'running'),
+                ('a', 'scan', '', '{}', 5, 'waiting_for_writes')",
+        )
+        .execute(&mut conn)
+        .await?;
+        for _ in 0..2 {
+            let mut tx = conn.begin().await?;
+            initialize(&mut tx, INITIAL, true).await?;
+            tx.commit().await?;
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT job_id FROM queue_entries WHERE trigger_count = 1 AND NOT single_edit
+                 ORDER BY position",
+            )
+            .fetch_all(&mut conn)
+            .await?;
+            assert_eq!(ids, ["b", "a", "z"]);
+            sqlx::query("UPDATE jobs SET created_at = 1 WHERE id = 'z'")
+                .execute(&mut conn)
+                .await?;
+        }
+        sqlx::query("DELETE FROM jobs").execute(&mut conn).await?;
+        let mut tx = conn.begin().await?;
+        initialize(&mut tx, INITIAL, true).await?;
+        tx.commit().await?;
+        let state: (i64, i64) = sqlx::query_as(
+            "SELECT last_position, (SELECT COUNT(*) FROM queue_entries) FROM queue_clock",
+        )
+        .fetch_one(&mut conn)
+        .await?;
+        assert_eq!(state, (3, 0));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn failed_initialization_rolls_back_ddl_and_can_retry() -> Result<()> {

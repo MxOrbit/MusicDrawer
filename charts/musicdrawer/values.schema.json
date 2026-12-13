@@ -46,13 +46,14 @@
     "server": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bindHost", "port", "staticDir", "jobHistoryRetentionDays"],
+      "required": ["bindHost", "port", "staticDir", "jobHistoryRetentionDays", "fileBusyTimeoutMinutes"],
       "properties": {
         "bindHost": { "$ref": "#/definitions/nonEmptyString" },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "staticDir": { "$ref": "#/definitions/absolutePath" },
         "logFilter": { "$ref": "#/definitions/string" },
-        "jobHistoryRetentionDays": { "type": "integer", "minimum": 1 }
+        "jobHistoryRetentionDays": { "type": "integer", "minimum": 1 },
+        "fileBusyTimeoutMinutes": { "type": "integer", "minimum": 0 }
       }
     },
     "music": {

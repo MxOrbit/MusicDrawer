@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive, type CreateJobRequest, type Job } from '../../api/types';
+import { isJobActive, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
 import { archivePreferenceKey } from '../archive/preferences';
 import { taggingPreferenceKey } from '../tagging/preferences';
 
@@ -10,6 +10,9 @@ const ACTIVE_POLL_MS = 3_000;
 const IDLE_POLL_MS = 15_000;
 
 export const jobKeys = {
+  queue: ['queue'] as const,
+  deleteDuplicates: ['delete-duplicates'] as const,
+  cancelDeletion: (id: string) => ['cancel-deletion', id] as const,
   list: ['jobs', 'list'] as const,
   detail: (id: string) => ['jobs', 'detail', id] as const,
   stats: (id: string) => ['jobs', 'stats', id] as const,
@@ -25,7 +28,16 @@ export function useJobs() {
   const api = useApi();
   return useQuery({
     queryKey: jobKeys.list,
-    queryFn: ({ signal }) => api.listJobs({ offset: 0, limit: JOBS_PAGE_SIZE }, signal),
+    queryFn: async ({ signal }) => {
+      const jobs = new Map<string, Job>();
+      for (let offset = 0; ; offset += JOBS_PAGE_SIZE) {
+        const page = await api.listJobs({ offset, limit: JOBS_PAGE_SIZE }, signal);
+        for (const job of page) jobs.set(job.id, job);
+        // Active metadata can span several pages. The first page with finished jobs is enough for the sidebar.
+        if (page.length < JOBS_PAGE_SIZE || page.some((job) => !isJobActive(job))) break;
+      }
+      return [...jobs.values()];
+    },
     select: (jobs) => [...jobs].sort((left, right) => right.created_at - left.created_at),
     refetchInterval: (query) => (query.state.data?.some(isJobActive) ? ACTIVE_POLL_MS : IDLE_POLL_MS),
   });
@@ -89,16 +101,39 @@ export function useCancelJob(jobId: string) {
       await Promise.all([
         queryClient.cancelQueries({ queryKey: jobKeys.detail(jobId) }),
         queryClient.cancelQueries({ queryKey: jobKeys.list }),
+        queryClient.cancelQueries({ queryKey: jobKeys.queue }),
       ]);
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
       void queryClient.invalidateQueries({ queryKey: jobKeys.detail(jobId) });
+      void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
       void queryClient.invalidateQueries({ queryKey: jobKeys.stats(jobId) });
       void queryClient.invalidateQueries({ queryKey: jobKeys.allItems(jobId) });
     },
   });
   const states = useMutationState({ filters: { mutationKey, exact: true }, select: ({ state }) => state.status });
   return { ...mutation, pending: states.includes('pending'), requested: states.includes('success') };
+}
+
+export function useCancelQueuedDeletion(id: string) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const mutationKey = jobKeys.cancelDeletion(id);
+  const mutation = useMutation({
+    mutationKey,
+    mutationFn: () => api.cancelQueuedDeletion(id),
+    onSuccess: async () => {
+      await queryClient.cancelQueries({ queryKey: jobKeys.queue });
+      removeQueueNodes(queryClient, (node) => node.id === id);
+    },
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: jobKeys.queue }); },
+  });
+  const otherPending = useMutationState({ filters: { mutationKey, exact: true, status: 'pending' }, select: ({ state }) => state.status });
+  return { ...mutation, pending: otherPending.length > 0 };
+}
+
+function removeQueueNodes(queryClient: QueryClient, matches: (node: QueueNode) => boolean) {
+  queryClient.setQueryData<QueueNode[]>(jobKeys.queue, (nodes) => nodes?.filter((node) => !matches(node)));
 }
 
 /** Loads the per-reason file counts of a finished job with a single request. */
@@ -131,13 +166,23 @@ export function useOutcomeCounts(job: Job) {
   });
 }
 
-export function applyJobSnapshot(queryClient: QueryClient, job: Job) {
+export function applyJobSnapshot(queryClient: QueryClient, job: Job, resumed = false) {
+  const previous = queryClient.getQueryData<Job>(jobKeys.detail(job.id));
+  if (previous === undefined || previous.revision <= job.revision) {
+    if (!isJobActive(job)) {
+      removeQueueNodes(queryClient, (node) => !node.deletion && node.job_id === job.id);
+    }
+    if (resumed || previous?.status !== job.status) {
+      void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
+    }
+  }
+
   function merge(current: Job | undefined) {
     // An SSE message can be buffered before a cancellation or completion response.
     if (current !== undefined && current.revision > job.revision) {
       return current;
     }
-    return current !== undefined && !isJobActive(current) && isJobActive(job) ? current : job;
+    return !resumed && current !== undefined && !isJobActive(current) && isJobActive(job) ? current : job;
   }
   queryClient.setQueryData<Job>(jobKeys.detail(job.id), merge);
   queryClient.setQueryData<Job[]>(jobKeys.list, (jobs) => {

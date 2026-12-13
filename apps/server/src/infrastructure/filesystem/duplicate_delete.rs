@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use rustix::fd::AsFd;
-use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat};
+use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -15,11 +15,26 @@ use uuid::Uuid;
 use crate::domain::duplicates::DuplicatePreview;
 use crate::infrastructure::audio::is_music;
 
+use super::activity::{FileReader, MoveBusy, guard_for_removal};
 use super::directory::{PinnedDirectory, split_path, stat};
 use super::{DirectoryId, FileIdentity, denied_path, open_parent, relative_path, reopen};
 
 const SLOT: &str = "file";
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR).union(Mode::XUSR);
+
+#[derive(Debug)]
+pub(crate) struct LockedOperands(pub BTreeSet<PathBuf>);
+
+impl std::fmt::Display for LockedOperands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "duplicate removal blocked by {:?}", self.0)
+    }
+}
+
+struct RemovalGuards {
+    current: FileReader,
+    _keepers: Vec<FileReader>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Evidence {
@@ -530,6 +545,83 @@ impl WorkspaceId {
 }
 
 impl Intent {
+    /// Only the first, demonstrably unpublished step may return to Open.
+    /// A lost rename checkpoint can leave a file in the reserved workspace.
+    pub(crate) fn unpublished(&self, root: &Path) -> Result<bool> {
+        if self.cursor != 0 {
+            return Ok(false);
+        }
+        match self.phase {
+            Phase::Planned => Ok(true),
+            Phase::Reserved { workspace: id } => {
+                let entry = &self.entries[0];
+                let (parent, name) = entry.parts()?;
+                let Some(dir) = reopen(root, parent, &entry.ancestors)? else {
+                    return Ok(false);
+                };
+                if Stamp::at(&dir, name)?.as_ref() != Some(&entry.stamp) {
+                    return Ok(false);
+                }
+                let Some(stage) = workspace(&dir, &self.stage, Some(id))? else {
+                    return Ok(false);
+                };
+                Ok(stat(&stage, SLOT)?.is_none())
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn discard_reservation(&self, root: &Path) -> Result<()> {
+        if let Phase::Reserved { workspace } = self.phase {
+            let entry = &self.entries[0];
+            let (parent, _) = entry.parts()?;
+            if let Some(dir) = reopen(root, parent, &entry.ancestors)? {
+                tidy(&dir, &self.stage, workspace)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn guard_removal(
+        &self,
+        root: &Path,
+        entry: &Entry,
+        current: File,
+    ) -> Result<Option<RemovalGuards>> {
+        // Probe the entire set even after finding a busy file. A lock on a
+        // retained copy can outlive a lock on the selected file, or vice versa.
+        let mut locked = BTreeSet::new();
+        let mut acquire = |file, path: &str| match guard_for_removal(file) {
+            Ok(guard) => Ok(Some(guard)),
+            Err(error) if error.is::<MoveBusy>() => {
+                locked.insert(PathBuf::from(path));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        };
+        let current = acquire(current, &entry.path)?;
+        let mut guards = Vec::with_capacity(self.keepers.len());
+        for keeper in &self.keepers {
+            let (parent, name) = keeper.parts()?;
+            let Some(dir) = reopen(root, parent, &keeper.ancestors)? else {
+                return Ok(None);
+            };
+            let Some(file) = keeper.stamp.pin(&dir, name)? else {
+                return Ok(None);
+            };
+            if let Some(guard) = acquire(file, &keeper.path)? {
+                guards.push(guard);
+            }
+        }
+        if !locked.is_empty() {
+            return Err(anyhow::Error::new(MoveBusy).context(LockedOperands(locked)));
+        }
+        Ok(current.map(|current| RemovalGuards {
+            current,
+            _keepers: guards,
+        }))
+    }
+
     pub fn deleted_audio(&self) -> &[String] {
         &self.deleted_audio
     }
@@ -734,7 +826,9 @@ fn advance_with(
     let Some(dir) = reopen(root, parent, &entry.ancestors)? else {
         return Ok(changed_parent());
     };
-    fs::flock(&dir, FlockOperation::LockExclusive).context("lock deletion parent")?;
+    super::activity::lock_move_directory(&dir)
+        .with_context(|| LockedOperands(BTreeSet::from([parent.into()])))
+        .context("lock deletion parent")?;
     if reopen(root, parent, &entry.ancestors)?.is_none() {
         return Ok(changed_parent());
     }
@@ -903,11 +997,26 @@ fn advance_with(
         if let Some(reason) = invalid(true, false)? {
             return rollback(root, intent, entry, &dir, &stage, reason);
         }
-        let Some(_pinned) = stamp.pin(&stage, SLOT)? else {
+        let Some(pinned) = stamp.pin(&stage, SLOT)? else {
             return Ok(Step::Pending(
                 "cannot verify the staged file immediately before unlink".into(),
             ));
         };
+        let Some(_guards) = intent.guard_removal(root, entry, pinned)? else {
+            return rollback(
+                root,
+                intent,
+                entry,
+                &dir,
+                &stage,
+                "retained audio changed during deletion".into(),
+            );
+        };
+        if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) {
+            return Ok(Step::Pending(
+                "staged file changed while acquiring deletion lock".into(),
+            ));
+        }
         fs::unlinkat(&stage, SLOT, AtFlags::empty()).context("unlink staged duplicate entry")?;
         fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
         return Ok(intent.removed(id, None));
@@ -920,8 +1029,12 @@ fn advance_with(
         let Some(file) = entry.stamp.pin(&dir, name)? else {
             return Ok(intent.stopped(id, "cannot verify the selected entry before staging".into()));
         };
+        let Some(guards) = intent.guard_removal(root, entry, file)? else {
+            return Ok(intent.stopped(id, "retained audio changed before staging".into()));
+        };
         if reopen(root, parent, &entry.ancestors)?.is_none()
             || workspace(&dir, stage_name, Some(id))?.is_none()
+            || Stamp::at(&dir, name)?.as_ref() != Some(&entry.stamp)
         {
             return Ok(Step::Pending(
                 "the original parent or deletion workspace changed before staging".into(),
@@ -948,7 +1061,7 @@ fn advance_with(
             }
             Err(error) => return Err(error).context("move selected entry into deletion workspace"),
         }
-        Some(file)
+        Some(guards.current)
     } else {
         let known =
             Stamp::at(&stage, SLOT)?.is_some_and(|staged| entry.stamp.after_rename(&staged));
@@ -972,7 +1085,7 @@ fn advance_with(
     }
     if let Some(staged) = Stamp::at(&stage, SLOT)? {
         let known = if let Some(file) = &pinned {
-            Stamp::from_file(file)?.is_some_and(|pinned| pinned == staged)
+            Stamp::from_file(file.file())?.is_some_and(|pinned| pinned == staged)
         } else {
             // Across a lost stage checkpoint, a birth timestamp rules out an
             // inode number reused while no live descriptor was held.
