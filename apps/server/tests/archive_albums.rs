@@ -38,6 +38,9 @@ use tower::ServiceExt;
 #[path = "archive_planning/mod.rs"]
 mod archive_planning;
 
+#[path = "archive_planning/source_dates.rs"]
+mod source_dates;
+
 #[path = "archive_merge/merge.rs"]
 mod archive_merge;
 
@@ -479,7 +482,9 @@ async fn release_date_fixture() -> Result<(Fixture, Arc<Mutex<Vec<String>>>)> {
                     Json(json!({
                         "id": RELEASE,
                         "title": "Record",
-                        "date": "2004-03-15"
+                        "date": "2004-03-15",
+                        "artist-credit": [{"name": "Album Artist"}],
+                        "media": source_dates::musicbrainz_tracks(&["Song 1", "Song 2"])
                     }))
                     .into_response()
                 } else {

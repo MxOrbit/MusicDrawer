@@ -64,8 +64,29 @@ test('looks a release up, maps files by evidence only and writes just the mapped
   const panel = inspector(page);
 
   await panel.getByRole('textbox', { name: text('releaseMatch.searchTerms') }).fill(FIXTURE_ALBUM);
-  await panel.getByRole('button', { name: text('releaseMatch.search'), exact: true }).click();
-  await panel.getByRole('button', { name: text('releaseMatch.useRelease', { title: FIXTURE_ALBUM }) }).click();
+  const search = panel.getByRole('button', { name: text('releaseMatch.search'), exact: true });
+  const choose = panel.getByRole('button', { name: text('releaseMatch.useRelease', { title: FIXTURE_ALBUM }) });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const [result] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === '/api/refinement/releases'),
+      search.click(),
+    ]);
+    expect(result.ok()).toBe(true);
+    expect(new URL(result.url()).searchParams.get('q')).toBe(FIXTURE_ALBUM);
+    await expect(choose).toBeVisible();
+  }
+
+  const preferCache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
+  const detailResponse = (value: boolean) => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/refinement/releases/') && url.searchParams.get('prefer_cache') === String(value);
+  });
+  await expect(preferCache).toBeChecked();
+  const [cachedDetail] = await Promise.all([detailResponse(true), choose.click()]);
+  expect(cachedDetail.ok()).toBe(true);
+  const [freshDetail] = await Promise.all([detailResponse(false), preferCache.uncheck()]);
+  expect(freshDetail.ok()).toBe(true);
+  const { revision } = await freshDetail.json();
 
   await panel.getByRole('button', { name: text('releaseMatch.next'), exact: true }).click();
 
@@ -86,7 +107,12 @@ test('looks a release up, maps files by evidence only and writes just the mapped
   await trackFields.getByRole('checkbox', { name: fieldLabel('track'), exact: true }).check();
   await trackFields.getByRole('checkbox', { name: fieldLabel('title'), exact: true }).check();
   const before = await knownJobIds(request);
-  await panel.getByRole('button', { name: text('releaseMatch.applyMatched', { count: 3 }) }).click();
+  const [preview] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/refinement/preview'),
+    panel.getByRole('button', { name: text('releaseMatch.applyMatched', { count: 3 }) }).click(),
+  ]);
+  expect(preview.ok()).toBe(true);
+  expect(preview.request().postDataJSON()).toMatchObject({ kind: 'release', prefer_cache: false, release: { revision } });
   await expect(panel.getByText(text('editorCommon.willEdit', { count: 3 }))).toBeVisible();
   await panel.getByRole('button', { name: text('releaseMatch.start'), exact: true }).click();
   const editJob = await newJobSince(request, before, 'refine');

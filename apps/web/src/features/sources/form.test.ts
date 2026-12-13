@@ -78,7 +78,7 @@ describe('source form', () => {
   it('keeps the lookup choice and source order of a dated album rule through saving and reopening, and checks them', () => {
     const available: Catalog[] = ['musicbrainz', 'discogs'];
     for (const archive_albums of [
-      { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, catalogs: ['discogs', 'musicbrainz'] },
+      { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'] },
       { destination: 'Shelf', directory_template: '{album} ({date}) - {album_artist}', lookup_release_date: false },
     ] satisfies ArchiveAlbumsOptions[]) {
       const rule = { action: { kind: 'archive_albums' as const, archive_albums }, enabled: true, schedules: [], on_discovery: false, scope: 'incremental' as const };

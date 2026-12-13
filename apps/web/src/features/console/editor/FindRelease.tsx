@@ -1,8 +1,9 @@
 import { Alert, Badge, Button, Group, Loader, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { catalogName, DEFAULT_CATALOG, orderCatalogs } from '../../tagging/catalogs';
+import { PreferSourceCache } from '../../tagging/PreferSourceCache';
 import { ErrorNote } from './ErrorNote';
 import { releaseEvidence, type LocalAlbum } from './matching';
 import { useCatalogOptions, useEditorApi } from './queries';
@@ -21,6 +22,8 @@ interface FindReleaseProps {
   firstTitle: string;
   chosen: ReleaseSummary | null;
   release: { loading: boolean; error: unknown; data: EditorRelease | undefined; retry: () => void };
+  preferCache: boolean;
+  onPreferCacheChange: (preferCache: boolean) => void;
   onChoose: (release: ReleaseSummary) => void;
 }
 
@@ -29,31 +32,36 @@ function describe(release: ReleaseSummary): string {
 }
 
 /** Searches a catalog for the album or the track of the selected files and picks one release. */
-export function FindRelease({ local, firstTitle, chosen, release, onChoose }: FindReleaseProps) {
+export function FindRelease({ local, firstTitle, chosen, release, preferCache, onPreferCacheChange, onChoose }: FindReleaseProps) {
   const { t } = useTranslation();
   const api = useEditorApi();
   const catalogs = useCatalogOptions();
   const [source, setSource] = useState<Catalog | null>(null);
   const [kind, setKind] = useState<SearchKind>('album');
   const [typed, setTyped] = useState<string | null>(null);
-  const [search, setSearch] = useState<Search | null>(null);
+  const [search, setSearch] = useState<{ params: Search; attempt: number } | null>(null);
+  const editorId = useId();
 
   const available = orderCatalogs(catalogs.data ?? []);
   const selectedSource = source ?? (available.includes(DEFAULT_CATALOG) ? DEFAULT_CATALOG : (available[0] ?? null));
   const query = typed ?? (kind === 'album' ? local.album : firstTitle);
 
   const results = useQuery({
-    queryKey: ['console', 'editor', 'search', search],
-    queryFn: ({ signal }) => api.searchReleases(search as Search, signal),
+    queryKey: ['console', 'editor', 'search', editorId, search?.attempt],
+    queryFn: ({ signal }) => api.searchReleases(search!.params, signal),
     enabled: search !== null,
-    staleTime: 60_000,
+    staleTime: Infinity,
+    gcTime: 0,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   function submit(event: FormEvent) {
     event.preventDefault();
     if (selectedSource !== null && query.trim() !== '') {
-      setSearch({ source: selectedSource, kind, q: query.trim() });
+      const params = { source: selectedSource, kind, q: query.trim() };
+      setSearch((previous) => ({ params, attempt: (previous?.attempt ?? 0) + 1 }));
     }
   }
 
@@ -104,6 +112,7 @@ export function FindRelease({ local, firstTitle, chosen, release, onChoose }: Fi
           {t('releaseMatch.search')}
         </Button>
       </form>
+      <PreferSourceCache checked={preferCache} onChange={onPreferCacheChange} />
 
       {search === null ? null : results.isPending ? (
         <Group justify="center" role="status" aria-label={t('releaseMatch.searching')}>

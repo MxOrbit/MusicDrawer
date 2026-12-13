@@ -20,6 +20,7 @@ interface Draft extends Pick<ArchiveAlbumsForm, 'updateCue' | 'attachmentPolicy'
   remember?: boolean;
   catalogs?: Catalog[];
   rememberSources?: boolean;
+  preferCache?: boolean;
 }
 
 export function useArchiveAlbumsForm(enabled: boolean) {
@@ -40,6 +41,7 @@ export function useArchiveAlbumsForm(enabled: boolean) {
     ...stored,
     updateCue: draft.updateCue,
     attachmentPolicy: draft.attachmentPolicy,
+    preferCache: draft.preferCache ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
     customTemplate: draft.customTemplate ?? saved ?? DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
     catalogs: draft.catalogs ?? savedSources ?? DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
   };
@@ -55,6 +57,7 @@ export function useArchiveAlbumsForm(enabled: boolean) {
       ...current,
       updateCue: next.updateCue,
       attachmentPolicy: next.attachmentPolicy,
+      preferCache: next.preferCache,
       ...(next.customTemplate === form.customTemplate ? {} : { customTemplate: next.customTemplate }),
       ...(next.catalogs === form.catalogs || next.catalogs === null ? {} : { catalogs: next.catalogs }),
     }));

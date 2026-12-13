@@ -8,6 +8,7 @@ use url::Host;
 use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
 
 use super::{
+    cache,
     catalog::{MAX_RELEASE_TRACKS, SEARCH_LIMIT, edition_values, metadata_text},
     http::{Http, Service, endpoint},
 };
@@ -122,7 +123,39 @@ impl Discogs {
         url
     }
 
+    fn detail_key(&self, id: u64) -> String {
+        let partition = blake3::hash(self.authorization.as_bytes());
+        cache::key(&(
+            "discogs.release",
+            self.base.as_str(),
+            id,
+            partition.as_bytes(),
+        ))
+    }
+
     pub async fn detail(&self, http: &Http, id: u64) -> Result<Option<ReleaseDetail>> {
+        ensure!(id > 0, "invalid Discogs release ID");
+        cache::metadata(
+            &self.detail_key(id),
+            self.fetch_detail(http, id),
+            |detail| {
+                detail.release.source == Catalog::Discogs
+                    && detail.release.id == id.to_string()
+                    && metadata_text(&detail.release.title).is_some()
+                    && !detail.tracks.is_empty()
+                    && detail.tracks.len() <= MAX_RELEASE_TRACKS
+                    && detail.tracks.iter().all(|track| {
+                        track.title.as_deref().and_then(metadata_text).is_some()
+                            && track.recording_id.is_none()
+                            && track.release_id.is_none()
+                            && track.lyrics.is_none()
+                    })
+            },
+        )
+        .await
+    }
+
+    async fn fetch_detail(&self, http: &Http, id: u64) -> Result<Option<ReleaseDetail>> {
         let mut url = self.base.clone();
         url.set_path(&format!("/releases/{id}"));
         let Some(edition): Option<Edition> = self.json(http, url).await? else {
@@ -466,3 +499,6 @@ fn positive(value: &str) -> Option<u32> {
         .flatten()
         .filter(|&number| number > 0)
 }
+
+#[cfg(test)]
+mod tests;

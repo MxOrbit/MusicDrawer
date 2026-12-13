@@ -200,6 +200,19 @@ check("AcoustID uses both default keys from the configured Secret") do
     env.fetch("ACOUSTID_USER_KEY").dig("valueFrom", "secretKeyRef"), "default AcoustID user key ref")
 end
 
+check("source cache TTL defaults to 30 and preserves zero for both databases") do
+  postgres = ["--set-string", "database.type=postgresql,database.postgresql.existingSecret=postgres-auth"]
+  [[], postgres].each do |database|
+    label = database.empty? ? "SQLite" : "PostgreSQL"
+    { nil => "30", 0 => "0", 7 => "7" }.each do |override, expected|
+      values = override.nil? ? [] : ["--set", "server.sourceCacheTtlDays=#{override}"]
+      objects = render(chart, *existing_music, *database, *values)
+      ttl = container(objects).fetch("env").find { |entry| entry["name"] == "SOURCE_CACHE_TTL_DAYS" }
+      equal(expected, ttl.fetch("value"), "#{label} source cache TTL")
+    end
+  end
+end
+
 check("first-class runtime settings reach the container, volumes and routes") do
   provider_env = {
     "musicbrainz" => "MUSICBRAINZ_BASE_URL", "coverArt" => "COVER_ART_BASE_URL",
@@ -294,4 +307,6 @@ check("invalid storage, routing and provider values fail to render") do
     "--set-json", 'ingress.hosts=[{"host":"music.example.test"}]')
   reject(chart, /httpRoute\.parentRefs/i, *existing_music, "--set", "httpRoute.enabled=true")
   reject(chart, /acoustid[.\/]userSecretKey/i, *existing_music, "--set-string", "providers.acoustid.userSecretKey=")
+  reject(chart, /server[.\/]sourceCacheTtlDays/i, *existing_music, "--set", "server.sourceCacheTtlDays=-1")
+  reject(chart, /server[.\/]sourceCacheTtlDays/i, *existing_music, "--set-json", "server.sourceCacheTtlDays=1.5")
 end

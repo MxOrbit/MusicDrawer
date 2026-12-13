@@ -55,12 +55,14 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
   const lookup = useFileRecords(ids);
   const [step, setStep] = useState(STEP_FIND);
   const [chosen, setChosen] = useState<ReleaseSummary | null>(null);
+  const [preferCache, setPreferCache] = useState(true);
+  const [releaseAttempt, setReleaseAttempt] = useState(0);
   const [matches, setMatches] = useState<Matches>({});
   const [explicitFields, setExplicitFields] = useState<ReadonlySet<EditField> | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [started, setStarted] = useState<Job | null>(null);
 
-  const releaseQuery = useEditorRelease(chosen?.source ?? null, chosen?.id ?? null);
+  const releaseQuery = useEditorRelease(chosen?.source ?? null, chosen?.id ?? null, preferCache, releaseAttempt);
   const release = releaseQuery.data;
   const records = useMemo(() => editableRecords(lookup.records), [lookup.records]);
   const locals = useMemo(() => records.map(localTrack), [records]);
@@ -76,9 +78,9 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
     setMatches(suggestMatches(locals, release.tracks.map(releaseTrack)));
     setExplicitFields(null);
     setReview(null);
-    // The pairings are proposed once per loaded release version, so later edits are not overwritten.
+    // Propose pairings when a new detail attempt completes, then let the user edit them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [releaseKey, lookup.done]);
+  }, [releaseKey, releaseAttempt, lookup.done]);
 
   const provided = useMemo(() => (release === undefined ? { common: [], track: [] } : providedFields(release, matches)), [release, matches]);
   const checked = useMemo(
@@ -106,6 +108,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
         matches: confirmedMatches(matches).map(([file_id, track_index]) => ({ file_id, track_index })),
         scope: applyScope,
         fields,
+        prefer_cache: preferCache,
       });
       return { scope: applyScope, fileCount: target.length, preview };
     },
@@ -123,9 +126,11 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
   function reloadRelease() {
     prepare.reset();
     start.reset();
+    setMatches({});
+    setExplicitFields(null);
     setReview(null);
     setStep(STEP_FIND);
-    void releaseQuery.refetch();
+    setReleaseAttempt((attempt) => attempt + 1);
   }
 
   function toggleField(field: EditField, on: boolean) {
@@ -225,7 +230,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
             active={step}
             size="xs"
             allowNextStepsSelect={false}
-            onStepClick={setStep}
+            onStepClick={prepare.isPending ? undefined : setStep}
             aria-label={t('releaseMatch.steps')}
           >
             <Stepper.Step label={t('releaseMatch.stepFind')} />
@@ -238,7 +243,15 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
               firstTitle={locals[0]?.title ?? ''}
               chosen={chosen}
               release={{ loading: releaseQuery.isPending && chosen !== null, error: releaseQuery.error, data: release, retry: () => void releaseQuery.refetch() }}
-              onChoose={setChosen}
+              preferCache={preferCache}
+              onPreferCacheChange={(checked) => {
+                setPreferCache(checked);
+                if (chosen !== null) reloadRelease();
+              }}
+              onChoose={(next) => {
+                setChosen(next);
+                reloadRelease();
+              }}
             />
           </div>
           {step === STEP_MATCH && release !== undefined ? (
@@ -267,7 +280,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
         )}
         <div className={layout.footerActions}>
           {step === STEP_FIND ? null : (
-            <Button variant="default" size="sm" onClick={() => setStep(step - 1)}>
+            <Button variant="default" size="sm" disabled={prepare.isPending} onClick={() => setStep(step - 1)}>
               {t('releaseMatch.back')}
             </Button>
           )}

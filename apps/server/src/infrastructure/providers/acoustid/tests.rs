@@ -1,4 +1,10 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use axum::{
     Json, Router,
@@ -9,6 +15,8 @@ use axum::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+use crate::infrastructure::{providers::Providers, storage::Store};
 
 use super::*;
 
@@ -127,4 +135,111 @@ fn rejects_missing_blank_or_oversized_credentials_without_echoing_values() {
             assert_eq!(format!("{error:#}"), "invalid AcoustID credentials");
         }
     }
+}
+
+#[tokio::test]
+async fn caches_only_positive_lookups_and_partitions_fingerprint_duration_origin_and_credentials()
+-> Result<()> {
+    let first_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let first_origin = format!("http://{}", first_listener.local_addr()?);
+    let second_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let second_origin = format!("http://{}", second_listener.local_addr()?);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first_calls = calls.clone();
+    let exact = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback(move |request: Request| {
+        let calls = first_calls.clone();
+        let exact = exact.clone();
+        async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let body = to_bytes(request.into_body(), 2048).await.unwrap();
+            let form: HashMap<_, _> = form_urlencoded::parse(&body).into_owned().collect();
+            let results = match (
+                form["fingerprint"].as_str(),
+                form["duration"].as_str(),
+                form["client"].as_str(),
+                form["user"].as_str(),
+            ) {
+                ("fingerprint-A", "150", "client", "user") => {
+                    let id = if exact.fetch_add(1, Ordering::Relaxed) == 0 {
+                        FIRST
+                    } else {
+                        SECOND
+                    };
+                    vec![recording(0.99, id)]
+                }
+                ("fingerprint-A", "151", "client", "user")
+                | ("fingerprint-B", "150", "client", "user")
+                | ("fingerprint-A", "150", "other-client", "user")
+                | ("fingerprint-A", "150", "client", "other-user") => {
+                    vec![recording(0.99, SECOND)]
+                }
+                ("low", _, _, _) => vec![recording(0.80, FIRST)],
+                ("ambiguous", _, _, _) => vec![recording(0.99, FIRST), recording(0.95, SECOND)],
+                ("malformed", _, _, _) => vec![recording(1.10, FIRST)],
+                _ => panic!("unexpected lookup"),
+            };
+            Json(json!({"status": "ok", "results": results}))
+        }
+    });
+    let first = tokio::spawn(async move { axum::serve(first_listener, app).await });
+    let app = Router::new()
+        .fallback(|| async { Json(json!({"status": "ok", "results": [recording(0.99, SECOND)]})) });
+    let second = tokio::spawn(async move { axum::serve(second_listener, app).await });
+    let root = tempfile::tempdir()?;
+    let mut providers = Providers::with_endpoints(&first_origin, &first_origin, &first_origin)?;
+    providers.use_cache(
+        Store::connect("sqlite::memory:").await?,
+        root.path().to_owned(),
+    );
+    let service = AcoustId::new(&first_origin, "client".into(), "user".into())?;
+    let first_id = Some(Uuid::parse_str(FIRST)?);
+    let second_id = Some(Uuid::parse_str(SECOND)?);
+
+    for (prefer_cache, expected, hits) in [
+        (true, first_id, 0),
+        (true, first_id, 1),
+        (false, second_id, 0),
+        (true, second_id, 1),
+    ] {
+        let (result, usage) = providers
+            .lookup_scope(prefer_cache, service.lookup("fingerprint-A", 150))
+            .await;
+        assert_eq!(result?, expected);
+        assert_eq!(usage.cache_hits, hits);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+    for (origin, client, user, fingerprint, duration) in [
+        (&first_origin, "client", "user", "fingerprint-A", 151),
+        (&first_origin, "client", "user", "fingerprint-B", 150),
+        (&first_origin, "other-client", "user", "fingerprint-A", 150),
+        (&first_origin, "client", "other-user", "fingerprint-A", 150),
+        (&second_origin, "client", "user", "fingerprint-A", 150),
+    ] {
+        let service = AcoustId::new(origin, client.into(), user.into())?;
+        let (result, usage) = providers
+            .lookup_scope(true, service.lookup(fingerprint, duration))
+            .await;
+        assert_eq!(result?, second_id);
+        assert_eq!(usage.cache_hits, 0);
+    }
+
+    for name in ["low", "ambiguous", "malformed"] {
+        for _ in 0..2 {
+            let (result, usage) = providers
+                .lookup_scope(true, service.lookup(name, 150))
+                .await;
+            if name == "malformed" {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result?, None);
+            }
+            assert_eq!(usage.cache_hits, 0);
+        }
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 12);
+    first.abort();
+    second.abort();
+    Ok(())
 }

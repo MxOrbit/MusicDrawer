@@ -13,12 +13,14 @@ use crate::{
     application::{Operation, diagnostics::error_message, queue, queued, telemetry::Stage},
     domain::{
         diagnostics::FileErrorStage,
-        inventory::{FileAvailability, InventoryInput},
-        jobs::{Job, JobItem, JobKind},
+        inventory::{FileAvailability, FileVersion, InventoryInput},
+        jobs::{ItemStatus, Job, JobItem, JobKind},
+        media::Media,
         refinement::{
-            EditField, RefinementFieldCount, RefinementPreview, RefinementRequest, ReleaseScope,
-            RevisionChanged, TagPatch,
+            Catalog, EditField, RefinementFieldCount, RefinementPreview, RefinementRequest,
+            ReleaseScope, RevisionChanged, TagPatch,
         },
+        source_cache::{Confidence, MatchedSource},
     },
     infrastructure::audio::tagging,
 };
@@ -31,13 +33,15 @@ const CONFIRMATION_TTL_MS: i64 = 30 * 60 * 1_000;
 struct Candidate {
     id: String,
     patch: Option<TagPatch>,
-    matched: bool,
+    source_link: Option<MatchedSource>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SavedEdit {
     patch: Option<TagPatch>,
     expected: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_link: Option<MatchedSource>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,12 +54,21 @@ struct PreviewPlan {
     candidates: Vec<Candidate>,
     common_patch: Option<Arc<TagPatch>>,
     revision: Option<String>,
+    release: Option<ReleaseSelection>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReleaseSelection {
+    catalog: Catalog,
+    prefer_cache: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Confirmation {
     #[serde(default)]
     single_edit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<ReleaseSelection>,
     common_patch: Option<TagPatch>,
     targets: Vec<Target>,
 }
@@ -79,11 +92,12 @@ impl Application {
                         .map(|id| Candidate {
                             id,
                             patch: None,
-                            matched: false,
+                            source_link: None,
                         })
                         .collect(),
                     common_patch: Some(Arc::new(patch)),
                     revision: None,
+                    release: None,
                 })
             }
             RefinementRequest::SingleFile {
@@ -99,10 +113,11 @@ impl Application {
                     candidates: vec![Candidate {
                         id: file_id,
                         patch: None,
-                        matched: false,
+                        source_link: None,
                     }],
                     common_patch: Some(Arc::new(patch)),
                     revision: Some(revision),
+                    release: None,
                 })
             }
             RefinementRequest::Release {
@@ -111,6 +126,7 @@ impl Application {
                 matches,
                 scope,
                 fields,
+                prefer_cache,
             } => {
                 let field_count = fields.len();
                 let fields: HashSet<_> = fields.into_iter().collect();
@@ -132,7 +148,9 @@ impl Application {
                         && matches.keys().all(|id| selected.contains(id.as_str())),
                     RefinementError::Invalid
                 );
-                let detail = self.release_detail(release.source, &release.id).await?;
+                let detail = self
+                    .release_detail(release.source, &release.id, prefer_cache)
+                    .await?;
                 ensure!(
                     detail.revision == release.revision,
                     RefinementError::ReleaseChanged
@@ -155,12 +173,27 @@ impl Application {
                             Candidate {
                                 id,
                                 patch,
-                                matched: track.is_some(),
+                                source_link: track.map(|index| {
+                                    let mut matched = MatchedSource::from_track(
+                                        detail.release.source,
+                                        &detail.release.id,
+                                        &detail.tracks[index],
+                                        Confidence::Manual,
+                                    );
+                                    if let Some(id) = &detail.track_ids[index] {
+                                        matched.track_id = Some(id.clone());
+                                    }
+                                    matched
+                                }),
                             }
                         })
                         .collect(),
                     common_patch: None,
                     revision: None,
+                    release: Some(ReleaseSelection {
+                        catalog: detail.release.source,
+                        prefer_cache,
+                    }),
                 })
             }
         }
@@ -176,6 +209,7 @@ impl Application {
             candidates,
             common_patch,
             revision,
+            release,
         } = self.refinement_candidates(request).await?;
         let mut preview = RefinementPreview {
             confirmation_id: None,
@@ -209,7 +243,7 @@ impl Application {
                 }
                 Err(error) => return Err(error),
             };
-            if candidate.matched {
+            if candidate.source_link.is_some() {
                 preview.matched_count += 1;
             }
             if let Some((input, expected)) = observation {
@@ -232,6 +266,7 @@ impl Application {
                     edit: SavedEdit {
                         patch: candidate.patch,
                         expected: expected.signature,
+                        source_link: candidate.source_link,
                     },
                 });
             }
@@ -254,6 +289,7 @@ impl Application {
             let now = jiff::Timestamp::now().as_millisecond();
             let payload = Confirmation {
                 single_edit,
+                release,
                 common_patch: common_patch.as_deref().cloned(),
                 targets,
             };
@@ -323,6 +359,7 @@ impl Application {
             None => {
                 let Confirmation {
                     single_edit,
+                    release,
                     common_patch,
                     targets,
                 } = serde_json::from_str(&payload)?;
@@ -330,7 +367,11 @@ impl Application {
                     .into_iter()
                     .map(|target| Ok((target.input, serde_json::to_string(&target.edit)?)))
                     .collect::<Result<Vec<_>>>()?;
-                let job = queued(JobKind::Refine, String::new())?;
+                let mut job = queued(JobKind::Refine, String::new())?;
+                if let Some(release) = release {
+                    job.tagging.catalogs = vec![release.catalog];
+                    job.tagging.prefer_cache = release.prefer_cache;
+                }
                 self.store
                     .accept_refinement(
                         confirmation,
@@ -406,9 +447,13 @@ impl Application {
                 .await;
         };
         let _lease = self.queue.reserve(&job.id, &path, &[&input.path])?;
-        let edit: SavedEdit = serde_json::from_str(&payload)
+        let SavedEdit {
+            patch,
+            expected,
+            source_link,
+        } = serde_json::from_str(&payload)
             .with_context(|| format!("decode saved tag edit for {path:?}"))?;
-        let patch = match edit.patch {
+        let patch = match patch {
             Some(patch) => patch,
             None => serde_json::from_str::<Option<TagPatch>>(&common_patch)
                 .with_context(|| format!("decode shared tag edit for {path:?}"))?
@@ -427,7 +472,7 @@ impl Application {
                         &root,
                         &input.path,
                         &input.file.identity,
-                        &edit.expected,
+                        &expected,
                         &patch,
                     )
                 }),
@@ -439,6 +484,7 @@ impl Application {
         match plan {
             Ok(tagging::Plan::Write(mut intent)) => {
                 intent.inventory = Some(inventory);
+                intent.source_links.extend(source_link);
                 self.store
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
                     .await
@@ -447,7 +493,14 @@ impl Application {
                     .await
                     .with_context(|| format!("apply manual tag write for {current_path:?}"))
             }
-            Ok(tagging::Plan::Done(item)) => self.put_input_item(&job.id, &path, item).await,
+            Ok(tagging::Plan::Done(item)) => {
+                if let (ItemStatus::Unchanged, Some(media), Some(link)) =
+                    (item.status, &item.media, &source_link)
+                {
+                    self.remember_manual_source(&inventory, media, link).await;
+                }
+                self.put_input_item(&job.id, &path, item).await
+            }
             Err(error) if error.is::<tagging::TagBusy>() => Err(error),
             Err(error) => {
                 let (reason, stage) = if error.is::<RevisionChanged>() {
@@ -465,6 +518,34 @@ impl Application {
                 self.fail_refinement_item(job, &path, &current_path, reason, stage, error)
                     .await
             }
+        }
+    }
+
+    async fn remember_manual_source(
+        &self,
+        expected: &FileVersion,
+        media: &Media,
+        matched: &MatchedSource,
+    ) {
+        // The verified local tags can be newer than the inventory's metadata.
+        // Stamp the local observation and guard publication with the full
+        // inventory version captured before the native edit check.
+        let save = async {
+            let root = self.inventory_root_key()?;
+            let links = self
+                .confirmed_links(&expected.id, media, std::slice::from_ref(matched), media)
+                .await?;
+            for link in links {
+                self.store.save_source_link(root, expected, &link).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = save.await {
+            tracing::warn!(
+                %error,
+                file_id = %expected.id,
+                "could not save manually confirmed provider match"
+            );
         }
     }
 

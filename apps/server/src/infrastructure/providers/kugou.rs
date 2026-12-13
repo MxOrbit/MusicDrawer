@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::civil::Date;
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
@@ -18,7 +18,7 @@ use crate::domain::{
 };
 
 use super::{
-    LYRICS_BYTES,
+    LYRICS_BYTES, cache,
     catalog::{SEARCH_LIMIT, metadata_text},
     http::{Http, Service, endpoint},
 };
@@ -136,21 +136,43 @@ impl Kugou {
             .context("Kugou omitted search data")
     }
 
+    pub(super) fn origin(&self) -> &str {
+        self.base.as_str()
+    }
+
+    #[cfg(test)]
     pub(super) async fn detail(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
         Ok(self
-            .album(http, id)
+            .detail_with_ids(http, id)
             .await?
-            .map(|(release, tracks)| ReleaseDetail {
-                release,
-                tracks: tracks.into_iter().map(|track| track.tags).collect(),
-            }))
+            .map(|(detail, _)| detail))
+    }
+
+    pub(super) async fn detail_with_ids(
+        &self,
+        http: &Http,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<Option<String>>)>> {
+        Ok(self.album(http, id).await?.map(|(release, rows)| {
+            let (tracks, ids) = rows
+                .into_iter()
+                .map(|track| {
+                    let id = track
+                        .audio_id
+                        .map(|id| id.to_string())
+                        .unwrap_or(track.hash);
+                    (track.tags, Some(id))
+                })
+                .unzip();
+            (ReleaseDetail { release, tracks }, ids)
+        }))
     }
 
     pub(super) async fn album_cover(&self, http: &Http, id: &str) -> Result<Option<Url>> {
         let Some(album) = self.metadata(http, id).await? else {
             return Ok(None);
         };
-        let Some(path) = album.imgurl.as_deref().and_then(cover_path) else {
+        let Some(path) = album.cover else {
             return Ok(None);
         };
         let mut url = self.cover_origin.clone();
@@ -163,30 +185,60 @@ impl Kugou {
         http: &Http,
         id: &str,
         selected: &EditableTags,
+        expected_song: Option<&str>,
     ) -> Result<Option<String>> {
-        let Some((_, tracks)) = self.album(http, id).await? else {
-            return Ok(None);
+        let hash = if let Some(hash) = expected_song.filter(|song| valid_hash(song)) {
+            album_id(id).context("invalid Kugou album ID")?;
+            hash.to_ascii_uppercase()
+        } else {
+            let Some((_, tracks)) = self.album(http, id).await? else {
+                return Ok(None);
+            };
+            let mut matches = tracks.into_iter().filter(|track| &track.tags == selected);
+            let Some(track) = matches.next() else {
+                return Ok(None);
+            };
+            if matches.next().is_some()
+                || expected_song.is_some_and(|expected| {
+                    track.audio_id.is_none_or(|id| id.to_string() != expected)
+                })
+            {
+                return Ok(None);
+            }
+            track.hash
         };
-        let mut matches = tracks.into_iter().filter(|track| &track.tags == selected);
-        let Some(track) = matches.next() else {
-            return Ok(None);
-        };
-        if matches.next().is_some() {
-            return Ok(None);
-        }
         let mut url = self.lyrics_origin.join(LYRICS_PATH)?;
         url.query_pairs_mut()
             .append_pair("cmd", "100")
             .append_pair("timelength", "999999")
-            .append_pair("hash", &track.hash);
+            .append_pair("hash", &hash);
         let Some(body) = http.get(url, LYRICS_BYTES, Service::Kugou).await? else {
             return Ok(None);
         };
-        native_lrc(&body, &track)
+        native_lrc(&body, &hash, selected)
     }
 
-    async fn metadata(&self, http: &Http, id: &str) -> Result<Option<AlbumMetadata>> {
+    async fn metadata(&self, http: &Http, id: &str) -> Result<Option<AlbumHeader>> {
         let expected = album_id(id).context("invalid Kugou album ID")?;
+        let key = cache::key(&("kugou.album", self.origin(), expected));
+        cache::metadata(&key, self.fetch_metadata(http, id, expected), |header| {
+            header.release.as_ref().is_some_and(|release| {
+                release.source == Catalog::Kugou
+                    && release.id == expected.to_string()
+                    && metadata_text(&release.title).is_some()
+            }) && header.cover.as_ref().is_none_or(|path| {
+                cover_path(&format!("{COVER_ORIGIN}{path}")).as_ref() == Some(path)
+            })
+        })
+        .await
+    }
+
+    async fn fetch_metadata(
+        &self,
+        http: &Http,
+        id: &str,
+        expected: u64,
+    ) -> Result<Option<AlbumHeader>> {
         let mut url = self.album_origin.join(ALBUM_INFO_PATH)?;
         url.query_pairs_mut().append_pair("albumid", id);
         let Some(album): Option<AlbumMetadata> = request(http, url, ALBUM_BYTES).await? else {
@@ -196,7 +248,10 @@ impl Kugou {
             album.albumid.positive() == Some(expected),
             "Kugou returned an unexpected album ID"
         );
-        Ok(Some(album))
+        Ok(Some(AlbumHeader {
+            release: album.summary(),
+            cover: album.imgurl.as_deref().and_then(cover_path),
+        }))
     }
 
     async fn album(
@@ -217,12 +272,38 @@ impl Kugou {
         let Some(album) = self.metadata(http, id).await? else {
             return Ok(None);
         };
-        let album_id = album.albumid.positive().context("invalid Kugou album ID")?;
-        let release = album.summary().context("invalid Kugou album metadata")?;
+        let release = album.release.context("invalid Kugou album metadata")?;
+        let key = cache::key(&("kugou.tracks", self.origin(), &release));
+        let tracks = cache::metadata(&key, self.fetch_tracks(http, &release), |tracks| {
+            !tracks.is_empty()
+                && tracks.len() <= ALBUM_PAGE_SIZE * MAX_ALBUM_PAGES
+                && distinct_tracks(tracks)
+                && tracks.iter().all(|track| {
+                    valid_hash(&track.hash)
+                        && track.audio_id != Some(0)
+                        && track.tags.album.as_ref() == Some(&release.title)
+                        && track
+                            .tags
+                            .title
+                            .as_deref()
+                            .and_then(metadata_text)
+                            .is_some()
+                        && track.tags.lyrics.is_none()
+                })
+        })
+        .await?;
+        Ok(tracks.map(|tracks| (release, tracks)))
+    }
+
+    async fn fetch_tracks(
+        &self,
+        http: &Http,
+        release: &ReleaseSummary,
+    ) -> Result<Option<Vec<AlbumTrack>>> {
+        let id = &release.id;
+        let album_id = album_id(id).context("invalid Kugou album ID")?;
         let mut tracks = Vec::new();
         let mut known_total = None;
-        let mut track_ids = HashSet::new();
-        let mut fallback_hashes = HashSet::new();
         for page in 1..=MAX_ALBUM_PAGES {
             let mut url = self.album_origin.join(ALBUM_TRACKS_PATH)?;
             url.query_pairs_mut()
@@ -241,21 +322,20 @@ impl Kugou {
             );
             known_total = Some(total);
             for row in result.info {
-                let distinct = match row.album_audio_id.filter(|&id| id > 0) {
-                    Some(id) => track_ids.insert(id),
-                    None => fallback_hashes.insert(row.hash.to_ascii_uppercase()),
-                };
-                ensure!(distinct, "Kugou repeated an album track row");
                 let position = tracks.len() as u32 + 1;
-                tracks.push(row.into_track(album_id, &release, position)?);
+                tracks.push(row.into_track(album_id, release, position)?);
             }
             if tracks.len() == total {
+                ensure!(
+                    distinct_tracks(&tracks),
+                    "Kugou repeated an album track identity"
+                );
                 if tracks.iter().any(|track| track.tags.track.is_none()) {
                     for track in &mut tracks {
                         track.tags.track = None;
                     }
                 }
-                return Ok(Some((release, tracks)));
+                return Ok(Some(tracks));
             }
         }
         bail!("Kugou album exceeds the request limit")
@@ -432,9 +512,26 @@ struct TrackOrder {
     sort: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct AlbumHeader {
+    release: Option<ReleaseSummary>,
+    cover: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct AlbumTrack {
+    audio_id: Option<u64>,
     hash: String,
     tags: EditableTags,
+}
+
+fn distinct_tracks(tracks: &[AlbumTrack]) -> bool {
+    let mut ids = HashSet::new();
+    let mut hashes = HashSet::new();
+    tracks.iter().all(|track| {
+        track.audio_id.is_none_or(|id| ids.insert(id))
+            && hashes.insert(track.hash.to_ascii_uppercase())
+    })
 }
 
 impl AlbumSong {
@@ -461,6 +558,7 @@ impl AlbumSong {
             .and_then(|value| value.sort)
             .filter(|&sort| sort == position);
         Ok(AlbumTrack {
+            audio_id: self.album_audio_id.filter(|id| *id > 0),
             hash: self.hash.to_ascii_uppercase(),
             tags: EditableTags {
                 title: Some(title),
@@ -544,21 +642,20 @@ fn cover_path(raw: &str) -> Option<String> {
     .then(|| path.to_owned())
 }
 
-fn native_lrc(body: &[u8], track: &AlbumTrack) -> Result<Option<String>> {
+fn native_lrc(body: &[u8], expected_hash: &str, selected: &EditableTags) -> Result<Option<String>> {
     let text = std::str::from_utf8(body).context("invalid Kugou lyric encoding")?;
     let text = text.trim_start_matches('\u{feff}').trim();
     ensure!(!text.contains('\0'), "invalid Kugou lyric text");
     let mut hashes = text.lines().filter_map(|line| tag(line, "[hash:"));
     if !hashes
         .next()
-        .is_some_and(|hash| hash.eq_ignore_ascii_case(&track.hash))
+        .is_some_and(|hash| hash.eq_ignore_ascii_case(expected_hash))
         || hashes.next().is_some()
         || text
             .lines()
             .filter_map(|line| tag(line, "[ti:"))
             .any(|actual| {
-                track
-                    .tags
+                selected
                     .title
                     .as_deref()
                     .is_some_and(|title| !MatchMode::Strict.same_text(title, actual))

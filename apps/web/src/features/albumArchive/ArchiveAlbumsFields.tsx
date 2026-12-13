@@ -8,6 +8,7 @@ import { useCatalogs } from '../refinement/queries';
 import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useFolderLabel } from '../shell/labels';
 import { CatalogOrderField } from '../tagging/CatalogOrderField';
+import { PreferSourceCache } from '../tagging/PreferSourceCache';
 import classes from './ArchiveAlbumsFields.module.css';
 import {
   ALBUM_FOLDER_FIELDS,
@@ -94,12 +95,15 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
             onChange={(event) => onChange({ ...value, lookupReleaseDate: event.currentTarget.checked })}
           />
           {value.lookupReleaseDate ? (
-            <CatalogOrderField
-              value={archiveCatalogs(value, catalogs.data)}
-              onChange={(selected) => onChange({ ...value, catalogs: selected })}
-              description={t('archiveAlbums.catalogOrder')}
-              remember={rememberSources === undefined ? undefined : { ...rememberSources, label: t('archiveAlbums.rememberSources') }}
-            />
+            <>
+              <CatalogOrderField
+                value={archiveCatalogs(value, catalogs.data)}
+                onChange={(selected) => onChange({ ...value, catalogs: selected })}
+                description={t('archiveAlbums.catalogOrder')}
+                remember={rememberSources === undefined ? undefined : { ...rememberSources, label: t('archiveAlbums.rememberSources') }}
+              />
+              <PreferSourceCache checked={value.preferCache} onChange={(preferCache) => onChange({ ...value, preferCache })} />
+            </>
           ) : null}
           {hasOptionalDate(value) ? (
             <Text size="xs" c="dimmed">{t(value.lookupReleaseDate ? 'archiveAlbums.dateHint' : 'archiveAlbums.offlineDateHint')}</Text>

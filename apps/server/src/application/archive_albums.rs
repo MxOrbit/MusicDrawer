@@ -4,8 +4,6 @@ mod merge;
 pub(super) mod order;
 mod plan;
 
-pub(super) use date::ReleaseDateCache;
-
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use super::album_planning::FolderPlan;
@@ -447,7 +445,7 @@ impl Application {
             self.store.finish_archive_group(&job.id, album).await?;
             return Ok(false);
         }
-        let mut reads = Vec::new();
+        let mut file_ids = BTreeMap::new();
         let in_scope = !album.is_empty()
             && (selected || Path::new(album).starts_with(&job.directory))
             && self.source_path_owned(job, album).await?;
@@ -509,10 +507,31 @@ impl Application {
                 .track(&job.id, album)
                 .stage(super::telemetry::Stage::Read, inspection)
                 .await?;
-            reads = observed;
+            for (path, media, observed) in observed {
+                let original = original_paths.get(&path).unwrap_or(&path);
+                match self
+                    .register_file_read(
+                        &job.id,
+                        original,
+                        &path,
+                        before.remove(&path).flatten(),
+                        observed,
+                        media,
+                    )
+                    .await?
+                {
+                    Publish::Applied { file_id, .. } => {
+                        file_ids.insert(path, file_id);
+                    }
+                    Publish::Stale => return Err(queue::Deferred::busy_path(&path)),
+                }
+            }
             let planned = match inspected {
                 Ok(inspection) => {
-                    Box::pin(plan::prepare(self, job, inspection, &options, order)).await
+                    Box::pin(plan::prepare(
+                        self, job, inspection, &options, order, &file_ids,
+                    ))
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -536,28 +555,6 @@ impl Application {
                 }
             }
         };
-        let mut file_ids = BTreeMap::new();
-        for (path, media, observed) in reads {
-            let original = original_paths.get(&path).unwrap_or(&path);
-            match self
-                .register_file_read(
-                    &job.id,
-                    original,
-                    &path,
-                    before.remove(&path).flatten(),
-                    observed,
-                    media,
-                )
-                .await?
-            {
-                Publish::Applied { file_id, .. } => {
-                    file_ids.insert(path, file_id);
-                }
-                Publish::Stale => {
-                    return Err(queue::Deferred::busy_path(&path));
-                }
-            }
-        }
         let items = match prepared {
             Preparation::Done(items) => items,
             Preparation::Merge(plan) => {

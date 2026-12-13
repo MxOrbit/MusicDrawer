@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::domain::media::Media;
 
 use super::*;
@@ -43,14 +45,19 @@ async fn verified_musicbrainz_id_reads_only_the_release_date() {
             .providers()
             .album_release_date(
                 Catalog::Musicbrainz,
-                Some(Uuid::parse_str(RELEASE).unwrap()),
                 name,
                 None,
                 &[],
+                Some(RELEASE),
+                &BTreeMap::from([(RELEASE.into(), false)]),
             )
             .await
             .unwrap();
-        assert_eq!(actual.as_deref(), expected, "{date:?} / {name}");
+        assert_eq!(
+            actual.and_then(|matched| matched.date).as_deref(),
+            expected,
+            "{date:?} / {name}"
+        );
     }
 }
 
@@ -101,14 +108,15 @@ async fn musicbrainz_checks_all_editions_and_the_complete_numbered_tracklist() {
             .providers()
             .album_release_date(
                 Catalog::Musicbrainz,
-                None,
                 "Catalog Collection",
                 Some("Various Artists"),
                 &[local_track("Last", 2), local_track("First", 1)],
+                None,
+                &BTreeMap::new(),
             )
             .await
             .unwrap();
-        assert_eq!(actual.as_deref(), expected);
+        assert_eq!(actual.and_then(|matched| matched.date).as_deref(), expected);
         assert_eq!(requests.load(Ordering::Relaxed), 3);
     }
 }
@@ -139,10 +147,11 @@ async fn musicbrainz_skips_truncated_duplicate_and_over_budget_searches() {
             providers
                 .album_release_date(
                     Catalog::Musicbrainz,
-                    None,
                     "Catalog Collection",
                     Some("Various Artists"),
                     &[local_track("First", 1)],
+                    None,
+                    &BTreeMap::new(),
                 )
                 .await
                 .unwrap()
@@ -185,12 +194,15 @@ async fn discogs_single_uses_its_own_id_and_only_the_edition_detail() {
         .authenticated()
         .album_release_date(
             Catalog::Discogs,
-            Some(Uuid::parse_str(RELEASE).unwrap()),
             "A Single",
             None,
             &[local_track("First", 1)],
+            None,
+            &BTreeMap::new(),
         )
         .await
         .unwrap();
-    assert_eq!(result.as_deref(), Some("2002-06"));
+    let matched = result.unwrap();
+    assert_eq!(matched.album_id, "42");
+    assert_eq!(matched.date.as_deref(), Some("2002-06"));
 }

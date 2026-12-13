@@ -125,17 +125,30 @@ impl Providers {
     }
 
     pub async fn release_detail(&self, source: Catalog, id: &str) -> Result<Option<ReleaseDetail>> {
-        match source {
+        Ok(self
+            .release_detail_with_ids(source, id)
+            .await?
+            .map(|(detail, _)| detail))
+    }
+
+    /// Keep provider-native song IDs parallel to the tracks. Only MusicBrainz
+    /// identifiers are editable fields in the file.
+    pub(crate) async fn release_detail_with_ids(
+        &self,
+        source: Catalog,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<Option<String>>)>> {
+        let detail = match source {
             Catalog::Musicbrainz => {
                 let release_id = Uuid::parse_str(id).context("invalid MusicBrainz release ID")?;
                 ensure!(!release_id.is_nil(), "invalid MusicBrainz release ID");
                 self.musicbrainz_detail(release_id).await
             }
-            Catalog::Qqmusic => self.qqmusic.detail(&self.http, id).await,
-            Catalog::Netease => self.netease.detail(&self.http, id).await,
-            Catalog::Kugou => self.kugou.detail(&self.http, id).await,
-            Catalog::Migu => self.migu.detail(&self.http, id).await,
-            Catalog::Kuwo => self.kuwo.detail(&self.http, id).await,
+            Catalog::Qqmusic => return self.qqmusic.detail_with_ids(&self.http, id).await,
+            Catalog::Netease => return self.netease.detail_with_ids(&self.http, id).await,
+            Catalog::Kugou => return self.kugou.detail_with_ids(&self.http, id).await,
+            Catalog::Migu => return self.migu.detail_with_ids(&self.http, id).await,
+            Catalog::Kuwo => return self.kuwo.detail_with_ids(&self.http, id).await,
             Catalog::Discogs => {
                 let release_id: u64 = id.parse().context("invalid Discogs release ID")?;
                 ensure!(
@@ -148,7 +161,15 @@ impl Providers {
                     .detail(&self.http, release_id)
                     .await
             }
-        }
+        }?;
+        Ok(detail.map(|detail| {
+            let ids = detail
+                .tracks
+                .iter()
+                .map(|row| row.recording_id.clone())
+                .collect();
+            (detail, ids)
+        }))
     }
 
     pub(crate) async fn catalog_artwork(
@@ -199,12 +220,29 @@ impl Providers {
         source: Catalog,
         id: &str,
         selected: &EditableTags,
+        expected_song: Option<&str>,
     ) -> Result<Option<String>> {
         match source {
-            Catalog::Netease => self.netease.track_lyrics(&self.http, id, selected).await,
-            Catalog::Kugou => self.kugou.track_lyrics(&self.http, id, selected).await,
-            Catalog::Migu => self.migu.track_lyrics(&self.http, id, selected).await,
-            Catalog::Kuwo => self.kuwo.track_lyrics(&self.http, id, selected).await,
+            Catalog::Netease => {
+                self.netease
+                    .track_lyrics(&self.http, id, selected, expected_song)
+                    .await
+            }
+            Catalog::Kugou => {
+                self.kugou
+                    .track_lyrics(&self.http, id, selected, expected_song)
+                    .await
+            }
+            Catalog::Migu => {
+                self.migu
+                    .track_lyrics(&self.http, id, selected, expected_song)
+                    .await
+            }
+            Catalog::Kuwo => {
+                self.kuwo
+                    .track_lyrics(&self.http, id, selected, expected_song)
+                    .await
+            }
             _ => Ok(None),
         }
     }

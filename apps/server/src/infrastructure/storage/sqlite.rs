@@ -7,6 +7,7 @@ use url::Url;
 
 const INITIAL_SCHEMA: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
 const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/sqlite/0002_album_work.sql");
+const SOURCE_CACHE_SCHEMA: &str = include_str!("../../../migrations/sqlite/0003_source_cache.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
@@ -64,6 +65,10 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     if !album_metadata {
         super::schema::add_album_directory_metadata(&mut tx).await?;
     }
+    sqlx::raw_sql(SOURCE_CACHE_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing source cache and bindings")?;
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

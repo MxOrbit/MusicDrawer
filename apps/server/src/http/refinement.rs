@@ -17,7 +17,7 @@ use crate::{
         jobs::Job,
         refinement::{
             Catalog, CatalogAccessError, RefinementFileView, RefinementPreview, RefinementRequest,
-            ReleaseSummary, SearchKind, VersionedRelease,
+            ReleaseSummary, SearchKind, VersionedRelease, prefer_cache_default,
         },
     },
 };
@@ -46,6 +46,15 @@ pub(super) struct SearchQuery {
     source: Catalog,
     q: String,
     kind: SearchKind,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct ReleaseQuery {
+    /// Use a valid cached release detail before requesting a fresh copy. Defaults to true.
+    #[serde(default = "prefer_cache_default")]
+    #[param(required = false)]
+    prefer_cache: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -139,15 +148,17 @@ pub(super) async fn search_releases(
 }
 
 #[utoipa::path(get, path="/api/refinement/releases/{source}/{id}", operation_id="get_refinement_release",
-    params(("source"=Catalog, Path), ("id"=String, Path)), responses(
+    params(("source"=Catalog, Path), ("id"=String, Path), ReleaseQuery), responses(
     (status=200, body=VersionedRelease), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
     (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn release_detail(
     State(app): State<Application>,
     path: Result<Path<(Catalog, String)>, PathRejection>,
+    query: Result<Query<ReleaseQuery>, QueryRejection>,
 ) -> Result<Json<VersionedRelease>, ApiError> {
     let Path((source, id)) = path.map_err(|_| invalid())?;
-    app.release_detail(source, &id)
+    let Query(query) = query.map_err(|_| invalid())?;
+    app.release_detail(source, &id, query.prefer_cache)
         .await
         .map(Json)
         .map_err(error)

@@ -20,7 +20,7 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// A successful decode supplies the score. Only established corruption supplies
 /// a negative result; an unavailable or inconclusive check must preserve both files.
-pub(super) fn pixels(bytes: &[u8], extension: &str) -> Result<Option<u64>> {
+pub(crate) fn pixels(bytes: &[u8], extension: &str) -> Result<Option<u64>> {
     ensure!(
         bytes.len() <= MAX_INPUT,
         "Image exceeds the input byte limit"

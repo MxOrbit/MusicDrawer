@@ -219,7 +219,7 @@ pub(super) fn normalized_artist(value: &str) -> String {
         .join("\0")
 }
 
-pub(super) fn normalized_date(value: &str) -> Option<String> {
+pub(crate) fn normalized_date(value: &str) -> Option<String> {
     let value = normalize(value).replace(['/', '_'], "-");
     let (year, month, day) = match value.as_bytes() {
         [_, _, _, _] => (&value[..], "01", "01"),

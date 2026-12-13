@@ -406,15 +406,16 @@ async fn netease_artwork_and_lyrics_use_the_selected_release_and_track() {
         .with_netease(&fixture.origin)
         .unwrap();
     let source = Catalog::Netease;
-    let detail = providers
-        .release_detail(source, "42")
+    let (detail, ids) = providers
+        .release_detail_with_ids(source, "42")
         .await
         .unwrap()
         .unwrap();
     let selected = detail.tracks.first().unwrap();
+    assert_eq!(ids[0].as_deref(), Some("77"));
     let (art, lyrics) = tokio::join!(
         providers.catalog_artwork(source, "42"),
-        providers.catalog_lyrics(source, "42", selected),
+        providers.catalog_lyrics(source, "42", selected, ids[0].as_deref()),
     );
     let art = art.unwrap().unwrap();
     assert_eq!(art.mime, "image/png");

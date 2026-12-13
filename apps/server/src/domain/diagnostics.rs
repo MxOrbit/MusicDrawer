@@ -127,6 +127,24 @@ pub struct SourceLookup {
     pub fields: Vec<TagField>,
     pub reason: Option<String>,
     pub errors: Vec<LookupError>,
+    #[serde(default, skip_serializing_if = "SourceUsage::is_empty")]
+    pub usage: SourceUsage,
+}
+
+/// Counts at the point where a lookup actually obtained its data. Using a
+/// known ID can lead to a hit, a joined request, or an independent refresh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SourceUsage {
+    pub network_requests: u32,
+    pub cache_hits: u32,
+    pub shared_requests: u32,
+    pub associations: u32,
+}
+
+impl SourceUsage {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

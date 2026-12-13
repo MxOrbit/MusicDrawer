@@ -12,6 +12,8 @@ server:
   jobHistoryRetentionDays: 30
   # Maximum continuous wait for another program to finish writing a file. Zero waits indefinitely.
   fileBusyTimeoutMinutes: 30
+  # Lifetime for new source cache entries. Zero disables new writes while valid entries remain readable.
+  sourceCacheTtlDays: 30
   # Rust tracing filter (RUST_LOG). Empty uses the application's default.
   logFilter: ""
 

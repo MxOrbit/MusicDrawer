@@ -312,12 +312,16 @@ async fn detail_and_asset_requests_use_exact_album_and_track_evidence() {
         }
     })
     .await;
-    let detail = fixture
-        .provider
-        .detail(&fixture.http, ALBUM)
+    let mut providers = crate::infrastructure::providers::Providers::new().unwrap();
+    let store = crate::infrastructure::storage::Store::connect("sqlite::memory:")
         .await
-        .unwrap()
         .unwrap();
+    providers.use_cache(store, std::env::temp_dir());
+    let (result, _) = providers
+        .lookup_scope(true, fixture.provider.detail_with_ids(&fixture.http, ALBUM))
+        .await;
+    let (detail, ids) = result.unwrap().unwrap();
+    assert_eq!(ids, [Some("6005471SX".into()), Some("6005472SX".into())]);
     assert_eq!(detail.tracks.len(), 2);
     let selected = &detail.tracks[1];
     assert_eq!(selected.title.as_deref(), Some("第2首"));
@@ -334,29 +338,119 @@ async fn detail_and_asset_requests_use_exact_album_and_track_evidence() {
     assert_eq!(
         fixture
             .provider
-            .track_lyrics(&fixture.http, ALBUM, &stale)
+            .track_lyrics(&fixture.http, ALBUM, &stale, None)
             .await
             .unwrap(),
         None
     );
     assert_eq!(lyrics.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        fixture
-            .provider
-            .track_lyrics(&fixture.http, ALBUM, selected)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some(LRC)
-    );
+    let (changed, usage) = providers
+        .lookup_scope(
+            false,
+            fixture
+                .provider
+                .track_lyrics(&fixture.http, ALBUM, selected, Some("6005479SX")),
+        )
+        .await;
+    assert_eq!(changed.unwrap(), None);
+    assert_eq!(usage.cache_hits, 0);
+    assert_eq!(lyrics.load(Ordering::SeqCst), 0);
+    let (text, usage) = providers
+        .lookup_scope(
+            true,
+            fixture
+                .provider
+                .track_lyrics(&fixture.http, ALBUM, selected, ids[1].as_deref()),
+        )
+        .await;
+    assert_eq!(usage.cache_hits, 2);
+    assert_eq!(text.unwrap().as_deref(), Some(LRC));
     assert_eq!(lyrics.load(Ordering::SeqCst), 1);
-    let cover = fixture
-        .provider
-        .cover_url(&fixture.http, ALBUM)
-        .await
-        .unwrap()
-        .unwrap();
+    let (cover, usage) = providers
+        .lookup_scope(true, fixture.provider.cover_url(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(usage.cache_hits, 1);
+    let cover = cover.unwrap().unwrap();
     assert_eq!(cover.path(), "/data/oss/resource/cover.jpg");
+}
+
+#[tokio::test]
+async fn conflicting_copyright_id_blocks_detail_and_lyrics_even_from_persistent_cache() -> Result<()>
+{
+    use crate::infrastructure::{
+        providers::Providers,
+        storage::{SourceCacheKind, Store},
+    };
+    let pages = Arc::new(AtomicUsize::new(0));
+    let count = pages.clone();
+    let fixture = Fixture::serve(move |url, origin| match url.path() {
+        ALBUM_PATH => Json(json!({"code":"000000", "resource":[album_resource(origin, ALBUM, 2)]})).into_response(),
+        TRACKS_PATH => {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut second = song(origin, 2, ALBUM);
+            second["copyrightId"] = json!("6005471SX");
+            Json(json!({"code":"000000","data":{"totalCount":2,"songList":[song(origin, 1, ALBUM), second]}})).into_response()
+        }
+        _ => panic!("conflicting tracks must not request either lyric"),
+    }).await;
+    let store = Store::connect("sqlite::memory:").await?;
+    let mut providers = Providers::new()?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let provider = &fixture.provider;
+    let release = provider
+        .album(&fixture.http, ALBUM)
+        .await?
+        .unwrap()
+        .release
+        .unwrap();
+    let key = cache::key(&("migu.tracks", provider.origin(), &release, 2));
+    let mut tracks = Vec::new();
+    for number in 1..=2 {
+        let mut row = song(provider.origin().trim_end_matches('/'), number, ALBUM);
+        row["copyrightId"] = json!("6005471SX");
+        tracks.push(serde_json::from_value::<AlbumSong>(row)?.release_track(&release)?);
+    }
+    store
+        .source_cache_put(
+            SourceCacheKind::Metadata,
+            &key,
+            &json!(tracks),
+            jiff::Timestamp::now().as_second(),
+            1,
+        )
+        .await?;
+    let (detail, usage) = providers
+        .lookup_scope(true, provider.detail(&fixture.http, ALBUM))
+        .await;
+    assert!(
+        detail
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate copyright IDs")
+    );
+    assert_eq!(usage.cache_hits, 0);
+    for track in tracks {
+        let (lyrics, _) = providers
+            .lookup_scope(
+                true,
+                provider.track_lyrics(&fixture.http, ALBUM, &track.tags, Some(&track.copyright_id)),
+            )
+            .await;
+        assert!(
+            lyrics
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate copyright IDs")
+        );
+    }
+    assert_eq!(pages.load(Ordering::SeqCst), 3);
+    assert!(
+        store
+            .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+            .await?
+            .is_none()
+    );
+    Ok(())
 }
 
 #[tokio::test]

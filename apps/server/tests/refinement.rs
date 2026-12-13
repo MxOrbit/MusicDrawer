@@ -21,7 +21,8 @@ use musicdrawer::{
         diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
-        refinement::RefinementFile,
+        refinement::{Catalog, RefinementFile},
+        source_cache::SourceLink,
     },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
@@ -42,6 +43,7 @@ const SECOND: &str = "Inbox/Z.wav";
 struct Fixture {
     root: tempfile::TempDir,
     router: Router,
+    store: Store,
 }
 
 impl Fixture {
@@ -49,14 +51,12 @@ impl Fixture {
         let root = tempfile::tempdir()?;
         let path = root.path().canonicalize()?;
         fs::create_dir(path.join("Inbox"))?;
-        let app = Application::start(
-            path.clone(),
-            Store::connect("sqlite::memory:").await?,
-            providers,
-        );
+        let store = Store::connect("sqlite::memory:").await?;
+        let app = Application::start(path.clone(), store.clone(), providers);
         Ok(Self {
             root,
             router: router(app, path.join("web")),
+            store,
         })
     }
 
@@ -102,6 +102,23 @@ impl Fixture {
 
     async fn file(&self, path: &str) -> Result<RefinementFile> {
         self.file_by_id(&self.file_id(path).await?).await
+    }
+
+    fn root_key(&self) -> Result<String> {
+        let root = self.root.path().canonicalize()?;
+        let metadata = fs::symlink_metadata(&root)?;
+        Ok(format!(
+            "{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            root.display()
+        ))
+    }
+
+    async fn source_links(&self, id: &str, catalog: Catalog) -> Result<Vec<SourceLink>> {
+        self.store
+            .source_links(&self.root_key()?, id, catalog)
+            .await
     }
 
     async fn scan(&self) -> Result<Job> {
@@ -159,6 +176,10 @@ impl Fixture {
     }
 
     async fn wait_job(&self, id: &str) -> Result<Job> {
+        self.wait_job_status(id, JobStatus::Completed).await
+    }
+
+    async fn wait_job_status(&self, id: &str, expected: JobStatus) -> Result<Job> {
         let uri = format!("/api/jobs/{id}");
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -166,7 +187,7 @@ impl Fixture {
                 ensure!(status == StatusCode::OK, "job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
                 if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                    ensure!(job.status == expected, "unexpected job status: {job:?}");
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

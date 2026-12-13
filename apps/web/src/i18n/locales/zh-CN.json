@@ -23,6 +23,12 @@
     "closeDialog": "关闭对话框",
     "cancel": "取消"
   },
+  "sourceCache": {
+    "prefer": "优先使用来源缓存",
+    "description": "关闭后将获取最新数据。成功获取的数据仍可更新缓存。",
+    "enabled": "优先使用",
+    "bypassed": "跳过读取"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ 音乐",

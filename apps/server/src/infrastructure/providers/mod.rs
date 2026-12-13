@@ -1,6 +1,10 @@
 pub mod acoustid;
+mod cache;
+use crate::domain::source_cache::AssetKeys;
+pub(crate) use cache::association_used;
 mod catalog;
 mod discogs;
+mod enrichment;
 mod http;
 mod kugou;
 mod kuwo;
@@ -38,6 +42,8 @@ const QQMUSIC_COVER_ORIGIN: &str = "https://y.gtimg.cn";
 #[derive(Clone)]
 pub struct Providers {
     http: Http,
+    cache: Option<cache::Cache>,
+    cache_ttl_days: u64,
     musicbrainz: Url,
     cover_art: Url,
     lrclib: Url,
@@ -54,6 +60,8 @@ pub struct Providers {
 #[derive(Debug, Default)]
 pub(crate) struct TagLookup {
     pub values: TagValues,
+    pub matched: Option<crate::domain::source_cache::MatchedSource>,
+    pub assets: AssetKeys,
     pub asset_errors: Vec<(TagField, anyhow::Error)>,
 }
 
@@ -93,6 +101,8 @@ impl Providers {
     pub fn with_endpoints(musicbrainz: &str, cover_art: &str, lrclib: &str) -> Result<Self> {
         Ok(Self {
             http: Http::new()?,
+            cache: None,
+            cache_ttl_days: 30,
             musicbrainz: endpoint(musicbrainz).context("invalid MusicBrainz origin")?,
             cover_art: endpoint(cover_art).context("invalid Cover Art Archive origin")?,
             lrclib: endpoint(lrclib).context("invalid LRCLIB origin")?,
@@ -153,45 +163,49 @@ impl Providers {
         Ok(self)
     }
 
+    #[cfg(test)]
     pub(crate) async fn lookup_fields(
         &self,
         hints: &SearchHints,
         mode: MatchMode,
         fields: &[TagField],
     ) -> Result<Result<TagLookup, &'static str>> {
-        let criteria = match MatchCriteria::new(hints, mode) {
+        self.lookup_recording(hints, mode, fields, None, |_| {})
+            .await
+    }
+
+    pub(crate) async fn lookup_recording(
+        &self,
+        hints: &SearchHints,
+        mode: MatchMode,
+        fields: &[TagField],
+        release_date: Option<&str>,
+        confirmed: impl FnOnce(String),
+    ) -> Result<Result<TagLookup, &'static str>> {
+        let mut criteria = match MatchCriteria::new(hints, mode) {
             Ok(criteria) => criteria,
             Err(reason) => return Ok(Err(reason)),
         };
+        criteria.release_date = release_date;
         let track = match self.musicbrainz_match(&criteria).await? {
             Ok(track) => track,
             Err(reason) => return Ok(Err(reason)),
         };
 
         let duration_ms = criteria.duration_ms.or(track.duration_ms);
-        let (artwork, lyrics) = tokio::join!(
-            async {
-                if fields.contains(&TagField::Artwork) {
-                    self.artwork(track.release_id).await
-                } else {
-                    Ok(None)
-                }
-            },
-            async {
-                if fields.contains(&TagField::Lyrics) {
-                    self.lyrics(&track.tags, duration_ms).await
-                } else {
-                    Ok(None)
-                }
-            },
-        );
+        confirmed(track.release_id.to_string());
+        let matched = crate::domain::source_cache::MatchedSource {
+            catalog: crate::domain::refinement::Catalog::Musicbrainz,
+            album_id: track.release_id.to_string(),
+            track_id: track.tags.recording_id.clone(),
+            confidence: mode.into(),
+        };
         let mut lookup = TagLookup {
             values: track.tags,
+            matched: Some(matched),
             ..Default::default()
         };
-        lookup.values.artwork =
-            lookup.optional_asset(TagField::Artwork, "Cover Art Archive", artwork);
-        lookup.values.lyrics = lookup.optional_asset(TagField::Lyrics, "LRCLIB", lyrics);
+        self.enrich(&mut lookup, None, fields, duration_ms).await;
         Ok(Ok(lookup))
     }
 
@@ -249,6 +263,21 @@ impl Providers {
             return Ok(None);
         };
         let lyrics: Lyrics = serde_json::from_slice(&bytes).context("invalid LRCLIB response")?;
+        if lyrics.instrumental {
+            return Ok(None);
+        }
+        for (reported, requested) in [
+            (lyrics.track_name.as_deref(), title),
+            (lyrics.artist_name.as_deref(), artist),
+            (lyrics.album_name.as_deref(), album),
+        ] {
+            if reported
+                .and_then(crate::domain::tagging::text)
+                .is_some_and(|name| !MatchMode::Strict.same_text(name, requested))
+            {
+                anyhow::bail!("LRCLIB returned lyrics for a different track");
+            }
+        }
         if lyrics
             .duration
             .is_some_and(|actual| (actual - duration_ms as f64 / 1000.0).abs() > 2.0)
@@ -272,6 +301,11 @@ impl Providers {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Lyrics {
+    #[serde(default)]
+    instrumental: bool,
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    album_name: Option<String>,
     duration: Option<f64>,
     synced_lyrics: Option<String>,
     plain_lyrics: Option<String>,

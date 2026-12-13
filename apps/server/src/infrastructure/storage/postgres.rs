@@ -7,6 +7,8 @@ use url::Url;
 
 const INITIAL_SCHEMA: &str = include_str!("../../../migrations/postgres/0001_initial.sql");
 const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/postgres/0002_album_work.sql");
+const SOURCE_CACHE_SCHEMA: &str =
+    include_str!("../../../migrations/postgres/0003_source_cache.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
@@ -66,6 +68,10 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     if !album_metadata {
         super::schema::add_album_directory_metadata(&mut tx).await?;
     }
+    sqlx::raw_sql(SOURCE_CACHE_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing source cache and bindings")?;
     tx.commit().await?;
     Ok(pool)
 }

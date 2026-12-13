@@ -13,8 +13,10 @@ pub(crate) use refinement::RefinementError;
 mod queue;
 mod relocation;
 mod sidecars;
+mod source_links;
 mod sources;
 mod tagging;
+mod tagging_match;
 pub mod telemetry;
 pub(crate) mod viewer;
 
@@ -67,7 +69,7 @@ pub struct Application {
     activity: activity::Activity,
     pub(crate) telemetry: telemetry::Telemetry,
     providers: Arc<Providers>,
-    release_dates: Arc<archive_albums::ReleaseDateCache>,
+    album_lookups: tagging_match::AlbumLookups,
     refinement_reads: Arc<Semaphore>,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     // An event from a move or tag replacement may arrive before the result is
@@ -87,6 +89,7 @@ impl Application {
         file_busy_timeout: Duration,
     ) -> Self {
         providers.use_cooldown_store(store.clone());
+        providers.use_cache(store.clone(), root.clone());
         let (reload_sources, reload) = mpsc::channel(8);
         let app = Self {
             inventory_root: root_key(&root).ok().map(Arc::from),
@@ -97,7 +100,7 @@ impl Application {
             queue: queue::Queue::new(file_busy_timeout),
             wake: Arc::new(Notify::new()),
             providers: Arc::new(providers),
-            release_dates: Arc::default(),
+            album_lookups: Default::default(),
             refinement_reads: Arc::new(Semaphore::new(4)),
             reload_sources,
             mutation: Arc::new(Mutex::new(())),

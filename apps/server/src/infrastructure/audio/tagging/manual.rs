@@ -396,6 +396,8 @@ fn plan_from_input(
         local_sidecar: None,
         inventory: None,
         details: None,
+        source_links: Vec::new(),
+        assets: Default::default(),
     }))
 }
 

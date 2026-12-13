@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { MatchMode } from '../../api/types';
 import { CatalogOrderField } from './CatalogOrderField';
 import { MATCH_MODES, TAG_FIELDS, type TaggingOptions } from './options';
+import { PreferSourceCache } from './PreferSourceCache';
 
 interface TaggingFieldsProps {
   value: TaggingOptions;
@@ -28,6 +29,7 @@ export function TaggingFields({ value, onChange, rememberSources, rememberPendin
           onChange: onRememberSourcesChange,
         } : undefined}
       />
+      <PreferSourceCache checked={value.prefer_cache ?? true} onChange={(prefer_cache) => onChange({ ...value, prefer_cache })} />
       <Fieldset legend={t('tagging.fields')} variant="unstyled">
         <Checkbox
           label={t('tagging.selectAllFields')}

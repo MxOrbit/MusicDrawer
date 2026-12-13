@@ -163,6 +163,10 @@ pub struct RefinementFileView {
     pub file: RefinementFile,
 }
 
+pub(crate) const fn prefer_cache_default() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RefinementRequest {
@@ -179,6 +183,9 @@ pub enum RefinementRequest {
         scope: ReleaseScope,
         #[schema(min_items = 1)]
         fields: Vec<EditField>,
+        /// Use a valid cached release detail before requesting a fresh copy. Defaults to true.
+        #[serde(default = "prefer_cache_default")]
+        prefer_cache: bool,
     },
     SingleFile {
         file_id: String,
@@ -304,17 +311,28 @@ pub struct VersionedRelease {
     pub release: ReleaseSummary,
     pub tracks: Vec<EditableTags>,
     pub revision: String,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub(crate) track_ids: Vec<Option<String>>,
 }
 
 impl ReleaseDetail {
-    pub(crate) fn versioned(self) -> anyhow::Result<VersionedRelease> {
-        let revision = blake3::hash(&serde_json::to_vec(&self)?)
+    pub(crate) fn versioned(
+        self,
+        track_ids: Vec<Option<String>>,
+    ) -> anyhow::Result<VersionedRelease> {
+        anyhow::ensure!(
+            self.tracks.len() == track_ids.len(),
+            "release track identities do not align with its track list"
+        );
+        let revision = blake3::hash(&serde_json::to_vec(&(&self, &track_ids))?)
             .to_hex()
             .to_string();
         Ok(VersionedRelease {
             release: self.release,
             tracks: self.tracks,
             revision,
+            track_ids,
         })
     }
 }
@@ -353,6 +371,8 @@ impl VersionedRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use utoipa::PartialSchema;
 
     #[test]
     fn patches_only_touch_explicit_fields_and_reject_contradictory_edits() {
@@ -374,6 +394,97 @@ mod tests {
                 r#"{"kind":"single_file","file_id":"x","revision":"v","patch":{"set":{"title":"t"}},"unknown":"x"}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn only_release_preview_accepts_a_cache_preference() {
+        let mut input = json!({
+            "kind": "release",
+            "file_ids": ["file"],
+            "release": {"source": "musicbrainz", "id": "album", "revision": "old"},
+            "matches": [{"file_id": "file", "track_index": 0}],
+            "scope": "matched",
+            "fields": ["title"]
+        });
+        let default = serde_json::from_value::<RefinementRequest>(input.clone()).unwrap();
+        assert!(matches!(
+            default,
+            RefinementRequest::Release {
+                prefer_cache: true,
+                ..
+            }
+        ));
+        input["prefer_cache"] = json!(false);
+        let refresh = serde_json::from_value::<RefinementRequest>(input).unwrap();
+        assert!(matches!(
+            refresh,
+            RefinementRequest::Release {
+                prefer_cache: false,
+                ..
+            }
+        ));
+        for input in [
+            json!({"kind":"single_file","file_id":"file","revision":"old"}),
+            json!({"kind":"bulk_patch","file_ids":["file"]}),
+        ] {
+            let mut input = input;
+            input["patch"] = json!({"set":{"title":"new"}});
+            assert!(serde_json::from_value::<RefinementRequest>(input.clone()).is_ok());
+            input["prefer_cache"] = json!(false);
+            assert!(serde_json::from_value::<RefinementRequest>(input).is_err());
+        }
+
+        let schema = serde_json::to_value(RefinementRequest::schema()).unwrap();
+        let variants = schema["oneOf"].as_array().unwrap();
+        let with_preference = variants
+            .iter()
+            .filter(|variant| variant["properties"].get("prefer_cache").is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(with_preference.len(), 1);
+        assert_eq!(
+            with_preference[0]["properties"]["prefer_cache"]["type"],
+            "boolean"
+        );
+        assert!(
+            !with_preference[0]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("prefer_cache"))
+        );
+    }
+
+    #[test]
+    fn provider_track_identity_changes_invalidate_the_revision() {
+        let detail = ReleaseDetail {
+            release: ReleaseSummary {
+                source: Catalog::Qqmusic,
+                id: "release".into(),
+                title: "Album".into(),
+                artist: None,
+                date: None,
+                country: None,
+                catalog_number: None,
+                format: None,
+            },
+            tracks: vec![EditableTags {
+                title: Some("Track".into()),
+                ..Default::default()
+            }],
+        };
+        assert!(detail.clone().versioned(vec![]).is_err());
+        let first = detail
+            .clone()
+            .versioned(vec![Some("song-a".into())])
+            .unwrap();
+        let second = detail.versioned(vec![Some("song-b".into())]).unwrap();
+        assert_ne!(first.revision, second.revision);
+        assert_eq!(first.tracks, second.tracks);
+        assert!(
+            serde_json::to_value(first)
+                .unwrap()
+                .get("track_ids")
+                .is_none()
         );
     }
 }

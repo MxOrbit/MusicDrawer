@@ -1,0 +1,359 @@
+//! An application-scoped store, with a read policy and counters for each
+//! individual lookup. No database transaction spans a provider request.
+use std::{cell::Cell, path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::task::spawn_blocking;
+
+use super::Providers;
+use crate::{
+    application::root_key,
+    domain::{
+        diagnostics::SourceUsage,
+        tagging::{Artwork, TagField},
+    },
+    infrastructure::{
+        audio::source_assets::{self, Asset, AssetProof, EmbeddedReference, ExternalReference},
+        filesystem::FileIdentity,
+        storage::{SourceCacheKind, Store},
+    },
+};
+
+#[derive(Clone)]
+pub(super) struct Cache(Arc<Resources>);
+
+struct Resources {
+    store: Store,
+    ttl_days: u64,
+    root: PathBuf,
+    root_key: Option<String>,
+}
+
+struct Lookup {
+    cache: Option<Cache>,
+    prefer_cache: bool,
+    usage: Cell<SourceUsage>,
+}
+
+tokio::task_local! { static LOOKUP: Lookup; }
+
+impl Providers {
+    pub fn with_cache_ttl_days(mut self, days: u64) -> Self {
+        self.cache_ttl_days = days;
+        self
+    }
+
+    pub(crate) fn use_cache(&mut self, store: Store, root: PathBuf) {
+        let cache = Arc::new(Resources {
+            store,
+            ttl_days: self.cache_ttl_days,
+            root_key: root_key(&root).ok(),
+            root,
+        });
+        let weak = Arc::downgrade(&cache);
+        tokio::spawn(async move {
+            loop {
+                let Some(cache) = weak.upgrade() else { break };
+                let delay = match cache.store.source_cache_prune(now(), 256).await {
+                    Ok(256) => Duration::from_secs(1),
+                    Ok(_) => Duration::from_secs(3600),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not prune expired source cache entries");
+                        Duration::from_secs(300)
+                    }
+                };
+                drop(cache);
+                tokio::time::sleep(delay).await;
+            }
+        });
+        self.cache = Some(Cache(cache));
+    }
+
+    pub(crate) async fn lookup_scope<F: Future>(
+        &self,
+        prefer_cache: bool,
+        lookup: F,
+    ) -> (F::Output, SourceUsage) {
+        let context = Lookup {
+            cache: self.cache.clone(),
+            prefer_cache,
+            usage: Cell::default(),
+        };
+        LOOKUP
+            .scope(context, async {
+                let result = lookup.await;
+                (result, LOOKUP.with(|scope| scope.usage.get()))
+            })
+            .await
+    }
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+fn record(increment: impl FnOnce(&mut SourceUsage)) {
+    let _ = LOOKUP.try_with(|lookup| {
+        let mut counts = lookup.usage.get();
+        increment(&mut counts);
+        lookup.usage.set(counts);
+    });
+}
+
+pub(super) fn network_request() {
+    record(|counts| counts.network_requests += 1);
+}
+
+pub(super) fn shared_request() {
+    record(|counts| counts.shared_requests += 1);
+}
+
+pub(crate) fn association_used() {
+    record(|counts| counts.associations += 1);
+}
+
+fn cache_hit() {
+    record(|counts| counts.cache_hits += 1);
+}
+
+/// Hash structured keys, including the provider origin, request variant and
+/// any authorization partition. Never retain URLs or credentials as key text.
+pub(super) fn key(parts: &impl Serialize) -> String {
+    let bytes = serde_json::to_vec(parts).expect("source cache key contains only scalar values");
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
+fn current() -> Option<(Cache, bool)> {
+    LOOKUP
+        .try_with(|lookup| {
+            lookup
+                .cache
+                .clone()
+                .map(|cache| (cache, lookup.prefer_cache))
+        })
+        .ok()
+        .flatten()
+}
+
+pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
+    key: &str,
+    query: impl Future<Output = Result<Option<T>>>,
+    valid: impl Fn(&T) -> bool,
+) -> Result<Option<T>> {
+    let Some((cache, prefer_cache)) = current() else {
+        return query.await;
+    };
+    let cache = cache.0;
+    let kind = SourceCacheKind::Metadata;
+    if prefer_cache {
+        match cache.store.source_cache_get(kind, key, now()).await {
+            Ok(Some(entry)) => {
+                if let Ok(data) = serde_json::from_value::<T>(entry.payload)
+                    && valid(&data)
+                {
+                    cache_hit();
+                    return Ok(Some(data));
+                }
+                let _ = cache
+                    .store
+                    .source_cache_invalidate(kind, key, &entry.revision)
+                    .await;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "source metadata cache unavailable"),
+        }
+    }
+    let result = query.await?;
+    if cache.ttl_days > 0
+        && let Some(data) = result.as_ref().filter(|item| valid(item))
+    {
+        let save = async {
+            let payload = serde_json::to_value(data)?;
+            cache
+                .store
+                .source_cache_put(kind, key, &payload, now(), cache.ttl_days)
+                .await
+        };
+        if let Err(error) = save.await {
+            tracing::debug!(%error, "could not store source metadata");
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reference {
+    Embedded(EmbeddedReference),
+    External(ExternalReference),
+}
+
+async fn read_asset(cache: &Resources, key: &str) -> Result<Option<Asset>> {
+    let Some(root_id) = &cache.root_key else {
+        return Ok(None);
+    };
+    let key = self::key(&(root_id, key));
+    let kind = SourceCacheKind::Asset;
+    let Some(entry) = cache.store.source_cache_get(kind, &key, now()).await? else {
+        return Ok(None);
+    };
+    let root = cache.root.clone();
+    let reference: Reference = serde_json::from_value(entry.payload)?;
+    let asset = match reference {
+        Reference::Embedded(reference) => {
+            let mut current = cache
+                .store
+                .inventory_input(root_id, &reference.file_id)
+                .await?;
+            let mut result = None;
+            // A simultaneous verified rename can commit between resolving the
+            // ID and opening the old path. Retry once at the new location.
+            for attempt in 0..2 {
+                let Some(input) = current else { break };
+                let read = {
+                    let root = root.clone();
+                    let reference = reference.clone();
+                    let input = input.clone();
+                    spawn_blocking(move || {
+                        source_assets::read_embedded(&root, &input.path, &input.file, &reference)
+                    })
+                    .await?
+                };
+                if read.as_ref().is_ok_and(Option::is_some) {
+                    result = read?;
+                    break;
+                }
+                current = cache
+                    .store
+                    .inventory_input(root_id, &reference.file_id)
+                    .await?;
+                if current.as_ref() == Some(&input) {
+                    if cache
+                        .store
+                        .inventory_path_pending(root_id, &input.path)
+                        .await?
+                    {
+                        return Ok(None);
+                    }
+                    result = read?;
+                    break;
+                }
+                if attempt == 1 {
+                    return Ok(None);
+                }
+            }
+            result
+        }
+        Reference::External(reference) => {
+            spawn_blocking(move || source_assets::read_external(&root, &reference)).await??
+        }
+    };
+    if asset.is_none() {
+        cache
+            .store
+            .source_cache_invalidate(kind, &key, &entry.revision)
+            .await?;
+    }
+    Ok(asset)
+}
+
+async fn cached_asset(key: &str) -> Option<Asset> {
+    let (cache, true) = current()? else {
+        return None;
+    };
+    match read_asset(&cache.0, key).await {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::debug!(%error, "could not verify cached provider asset");
+            None
+        }
+    }
+}
+
+pub(super) async fn artwork(
+    key: &str,
+    query: impl Future<Output = Result<Option<Artwork>>>,
+) -> Result<Option<Artwork>> {
+    if let Some(Asset::Artwork(artwork)) = cached_asset(key).await {
+        cache_hit();
+        return Ok(Some(artwork));
+    }
+    query.await
+}
+
+pub(super) async fn lyrics(
+    key: Option<&str>,
+    query: impl Future<Output = Result<Option<String>>>,
+) -> Result<Option<String>> {
+    if let Some(key) = key
+        && let Some(Asset::Lyrics(lyrics)) = cached_asset(key).await
+    {
+        cache_hit();
+        return Ok(Some(lyrics));
+    }
+    query.await
+}
+
+impl Providers {
+    /// Called after a verified audio replacement. A failed read-back or a cache
+    /// error cannot change the outcome of the user's completed write.
+    pub(crate) async fn record_assets(
+        &self,
+        file_id: String,
+        path: String,
+        published: FileIdentity,
+        proofs: Vec<AssetProof>,
+        fields: Vec<TagField>,
+    ) {
+        let Some(Cache(cache)) = &self.cache else {
+            return;
+        };
+        let Some(root_id) = &cache.root_key else {
+            return;
+        };
+        if proofs.is_empty() || cache.ttl_days == 0 {
+            return;
+        }
+        let root = cache.root.clone();
+        let receipts = spawn_blocking(move || {
+            let mut entries = Vec::new();
+            for proof in proofs {
+                if !fields.contains(&proof.field()) {
+                    continue;
+                }
+                match proof.capture(&root, &path, &file_id, &published) {
+                    Ok(Some(reference)) => {
+                        entries.push((proof.key, Reference::Embedded(reference)))
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "could not verify written provider asset")
+                    }
+                }
+            }
+            entries
+        })
+        .await;
+        let Ok(receipts) = receipts else { return };
+        for (id, reference) in receipts {
+            let save = async {
+                let payload = serde_json::to_value(reference)?;
+                let key = key(&(root_id, id));
+                cache
+                    .store
+                    .source_cache_put(
+                        SourceCacheKind::Asset,
+                        &key,
+                        &payload,
+                        now(),
+                        cache.ttl_days,
+                    )
+                    .await
+            };
+            if let Err(error) = save.await {
+                tracing::debug!(%error, "could not cache written provider asset");
+            }
+        }
+    }
+}

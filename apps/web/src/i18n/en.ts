@@ -23,6 +23,12 @@ export const en = {
     closeDialog: 'Close dialog',
     cancel: 'Cancel',
   },
+  sourceCache: {
+    prefer: 'Prefer cached source data',
+    description: 'Turn off to fetch fresh data. Successful results may still update the cache.',
+    enabled: 'Preferred',
+    bypassed: 'Bypassed',
+  },
   catalogNames: {
     musicbrainz: 'MusicBrainz',
     qqmusic: 'QQ Music',

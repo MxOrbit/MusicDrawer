@@ -55,11 +55,13 @@ describe('archive albums options', () => {
     ['with a date, looked up', { preset: 'album_date_artist', catalogs: ['discogs', 'musicbrainz'] }, {
       directory_template: '{album} ({date}) - {album_artist}',
       lookup_release_date: true,
+      prefer_cache: true,
       catalogs: ['discogs', 'musicbrainz'],
     }],
     ['with a date, defaulting to the configured sources', { preset: 'custom', customTemplate: '{date}/{album}' }, {
       directory_template: '{date}/{album}',
       lookup_release_date: true,
+      prefer_cache: true,
       catalogs: ['musicbrainz', 'discogs'],
     }],
     ['with a date, offline', { preset: 'album', lookupReleaseDate: false, catalogs: ['discogs'] }, {
@@ -102,6 +104,7 @@ describe('archive albums options', () => {
       preset: 'custom',
       customTemplate: '{date}/{album}',
       lookupReleaseDate: true,
+      preferCache: true,
       catalogs: null,
     });
   });
@@ -123,7 +126,7 @@ describe('archive albums options', () => {
   });
 
   it('remembers the destination, the preset and the lookup switch, and nothing else', () => {
-    const form = { ...chosen, preset: 'album' as const, lookupReleaseDate: false, customTemplate: '{date}', catalogs: ['discogs' as const] };
+    const form = { ...chosen, preset: 'album' as const, lookupReleaseDate: false, preferCache: false, customTemplate: '{date}', catalogs: ['discogs' as const] };
     expect(JSON.parse(serializeArchiveAlbumsForm(form))).toEqual({ destination: 'Shelf', preset: 'album', lookupReleaseDate: false });
     expect(parseStoredArchiveAlbumsForm(serializeArchiveAlbumsForm(form))).toEqual({
       ...DEFAULT_ARCHIVE_ALBUMS_FORM,

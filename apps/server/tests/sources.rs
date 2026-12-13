@@ -317,7 +317,9 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     });
     let (status, updated) = request(&primary, "PUT", &path, config.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    assert_eq!(updated, json!({"id":id,"config":config,"revision":2}));
+    let mut saved_config = config.clone();
+    saved_config["actions"][0]["action"]["tagging"]["prefer_cache"] = json!(true);
+    assert_eq!(updated, json!({"id":id,"config":saved_config,"revision":2}));
     assert_eq!(
         request(&primary, "GET", "/api/sources", Value::Null).await?,
         (StatusCode::OK, json!([updated]))

@@ -5,7 +5,7 @@ pub(crate) mod attachments;
 pub(crate) mod cue;
 mod directory;
 pub mod duplicate_delete;
-mod image_quality;
+pub(crate) mod image_quality;
 pub mod links;
 mod lyrics;
 pub(crate) mod merge_audio;

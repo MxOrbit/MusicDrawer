@@ -9,6 +9,7 @@ export type TagField = (typeof TAG_FIELDS)[number];
 export interface TaggingOptions {
   match_mode: MatchMode;
   overwrite: boolean;
+  prefer_cache?: boolean;
   catalogs: Catalog[];
   fields: TagField[];
 }
@@ -17,6 +18,7 @@ export function defaultTaggingOptions(available: readonly Catalog[] = []): Taggi
   return {
     match_mode: 'strict',
     overwrite: false,
+    prefer_cache: true,
     catalogs: available.includes('discogs') ? [DEFAULT_CATALOG, 'discogs'] : [DEFAULT_CATALOG],
     fields: [...TAG_FIELDS],
   };
@@ -30,6 +32,7 @@ export function normalizeTagging(
   return {
     match_mode: options?.match_mode ?? defaults.match_mode,
     overwrite: options?.overwrite ?? defaults.overwrite,
+    prefer_cache: options?.prefer_cache ?? defaults.prefer_cache,
     catalogs: options?.catalogs ?? defaults.catalogs,
     fields: options?.fields ?? defaults.fields,
   };

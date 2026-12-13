@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
@@ -15,6 +15,7 @@ use crate::domain::refinement::{
 };
 
 use super::{
+    cache,
     catalog::{SEARCH_LIMIT, metadata_text},
     http::{Http, Service, endpoint},
 };
@@ -99,10 +100,36 @@ impl Kuwo {
             .context("Kuwo search was not found")
     }
 
+    pub(super) fn origin(&self) -> &str {
+        self.base.as_str()
+    }
+
+    #[cfg(test)]
     pub async fn detail(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
-        Ok(self.album(http, id).await?.map(|album| ReleaseDetail {
-            release: album.release,
-            tracks: album.tracks.into_iter().map(|(_, tags)| tags).collect(),
+        Ok(self
+            .detail_with_ids(http, id)
+            .await?
+            .map(|(detail, _)| detail))
+    }
+
+    pub(super) async fn detail_with_ids(
+        &self,
+        http: &Http,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<Option<String>>)>> {
+        Ok(self.album(http, id).await?.map(|album| {
+            let (tracks, ids) = album
+                .tracks
+                .into_iter()
+                .map(|(rid, tags)| (tags, Some(rid.to_string())))
+                .unzip();
+            (
+                ReleaseDetail {
+                    release: album.release,
+                    tracks,
+                },
+                ids,
+            )
         }))
     }
 
@@ -111,17 +138,28 @@ impl Kuwo {
         http: &Http,
         id: &str,
         selected: &EditableTags,
+        expected_song: Option<&str>,
     ) -> Result<Option<String>> {
-        let Some(album) = self.album(http, id).await? else {
-            return Ok(None);
+        let rid = if let Some(expected) = expected_song {
+            decimal(id)
+                .filter(|id| *id != 0)
+                .context("invalid Kuwo album ID")?;
+            decimal(expected)
+                .filter(|id| *id != 0)
+                .context("invalid Kuwo track RID")?
+        } else {
+            let Some(album) = self.album(http, id).await? else {
+                return Ok(None);
+            };
+            let mut matches = album.tracks.iter().filter(|(_, tags)| tags == selected);
+            let Some((rid, _)) = matches.next() else {
+                return Ok(None);
+            };
+            if matches.next().is_some() {
+                return Ok(None);
+            }
+            *rid
         };
-        let mut matches = album.tracks.iter().filter(|(_, tags)| tags == selected);
-        let Some((rid, _)) = matches.next() else {
-            return Ok(None);
-        };
-        if matches.next().is_some() {
-            return Ok(None);
-        }
         let mut url = self.url(SONG_LYRICS);
         let music_id = rid.to_string();
         url.query_pairs_mut()
@@ -132,22 +170,47 @@ impl Kuwo {
             .append_pair("plat", "web_www");
         request::<Lyrics>(http, url, LYRIC_BYTES)
             .await?
-            .map(|lyrics| lyrics.lrc(*rid))
+            .map(|lyrics| lyrics.lrc(rid))
             .transpose()
             .map(Option::flatten)
     }
 
     pub async fn album_cover(&self, http: &Http, id: &str) -> Result<Option<Url>> {
-        Ok(self.album(http, id).await?.and_then(|album| album.cover))
+        Ok(self
+            .album(http, id)
+            .await?
+            .and_then(|album| album.cover.as_deref().and_then(cover_url)))
     }
 
     async fn album(&self, http: &Http, id: &str) -> Result<Option<Album>> {
         let parsed = decimal(id)
             .filter(|n| *n != 0)
             .context("invalid Kuwo album ID")?;
-        tokio::time::timeout(Duration::from_secs(15), self.fetch_album(http, parsed))
-            .await
-            .context("Kuwo album lookup timed out")?
+        let key = cache::key(&("kuwo.album", self.origin(), parsed));
+        cache::metadata(
+            &key,
+            async {
+                tokio::time::timeout(Duration::from_secs(15), self.fetch_album(http, parsed))
+                    .await
+                    .context("Kuwo album lookup timed out")?
+            },
+            |album| {
+                let mut seen = HashSet::new();
+                album.release.source == Catalog::Kuwo
+                    && album.release.id == parsed.to_string()
+                    && metadata_text(&album.release.title).is_some()
+                    && !album.tracks.is_empty()
+                    && album.tracks.len() <= ALBUM_PAGE_SIZE * ALBUM_PAGE_LIMIT
+                    && album.tracks.iter().all(|(rid, tags)| {
+                        *rid != 0
+                            && seen.insert(*rid)
+                            && tags.album.as_ref() == Some(&album.release.title)
+                            && tags.title.as_deref().and_then(metadata_text).is_some()
+                            && tags.lyrics.is_none()
+                    })
+            },
+        )
+        .await
     }
 
     async fn fetch_album(&self, http: &Http, id: u64) -> Result<Option<Album>> {
@@ -192,7 +255,7 @@ impl Kuwo {
                 .album
                 .summary(id)
                 .context("invalid Kuwo album metadata")?;
-            let cover = page.pic.as_deref().and_then(cover_url);
+            let cover = page.pic.as_deref().and_then(cover_url).map(String::from);
             if let Some((previous_release, previous_count)) = &previous {
                 ensure!(
                     previous_release == &release && *previous_count == count,
@@ -346,10 +409,11 @@ impl SearchPage {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct Album {
     release: ReleaseSummary,
     tracks: Vec<(u64, EditableTags)>,
-    cover: Option<Url>,
+    cover: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -168,6 +168,7 @@ fn complete_search_requires_counts_and_independent_raw_row_evidence() {
 
 #[tokio::test]
 async fn loads_album_detail_cover_and_id_backed_lyrics() {
+    use crate::infrastructure::storage::SourceCacheKind;
     let fixture = Fixture::serve(|url| {
         let query = url.query_pairs().collect::<HashMap<_, _>>();
         match url.path() {
@@ -201,12 +202,16 @@ async fn loads_album_detail_cover_and_id_backed_lyrics() {
         }
     })
     .await;
-    let detail = fixture
-        .kuwo
-        .detail(&fixture.http, ALBUM)
+    let mut providers = crate::infrastructure::providers::Providers::new().unwrap();
+    let store = crate::infrastructure::storage::Store::connect("sqlite::memory:")
         .await
-        .unwrap()
         .unwrap();
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let (result, _) = providers
+        .lookup_scope(true, fixture.kuwo.detail_with_ids(&fixture.http, ALBUM))
+        .await;
+    let (detail, ids) = result.unwrap().unwrap();
+    assert_eq!(ids, [Some("440614".into()), Some("440615".into())]);
     assert_eq!(detail.release.id, ALBUM);
     assert_eq!(detail.tracks.len(), 2);
     let track = &detail.tracks[0];
@@ -216,23 +221,83 @@ async fn loads_album_detail_cover_and_id_backed_lyrics() {
     assert_eq!(track.album.as_deref(), Some("跨时代"));
     assert_eq!(track.recording_id, None);
     assert_eq!(track.release_id, None);
-    let cover = fixture
-        .kuwo
-        .album_cover(&fixture.http, ALBUM)
-        .await
-        .unwrap()
-        .unwrap();
+    let (cover, usage) = providers
+        .lookup_scope(true, fixture.kuwo.album_cover(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(usage.cache_hits, 1);
+    let cover = cover.unwrap().unwrap();
     assert_eq!(
         cover.as_str(),
         "https://img1.kuwo.cn/star/albumcover/300/1.jpg"
     );
-    let lyrics = fixture
-        .kuwo
-        .track_lyrics(&fixture.http, ALBUM, track)
+    let (lyrics, usage) = providers
+        .lookup_scope(
+            true,
+            fixture.kuwo.track_lyrics(&fixture.http, ALBUM, track, None),
+        )
+        .await;
+    assert_eq!(usage.cache_hits, 1);
+    let lyrics = lyrics.unwrap().unwrap();
+    assert_eq!(lyrics, "[00:03.20]曲：周杰伦\n[01:17.73]你送我的眼泪\n");
+    let key = cache::key(&("kuwo.album", fixture.kuwo.origin(), decimal(ALBUM).unwrap()));
+    let mut entry = store
+        .source_cache_get(SourceCacheKind::Metadata, &key, 0)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(lyrics, "[00:03.20]曲：周杰伦\n[01:17.73]你送我的眼泪\n");
+    entry.payload["tracks"][1][0] = json!(440614);
+    store
+        .source_cache_put(
+            SourceCacheKind::Metadata,
+            &key,
+            &entry.payload,
+            jiff::Timestamp::now().as_second(),
+            1,
+        )
+        .await
+        .unwrap();
+    let (fresh, usage) = providers
+        .lookup_scope(true, fixture.kuwo.detail_with_ids(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(usage.cache_hits, 0);
+    assert_eq!(fresh.unwrap().unwrap().1, ids);
+}
+
+#[tokio::test]
+async fn confirmed_rid_requests_only_lyrics_and_checks_returned_identity() -> Result<()> {
+    let fixture = Fixture::serve(|url| {
+        assert_eq!(url.path(), SONG_LYRICS);
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["musicId"], query["mid"]);
+        assert!(matches!(query["musicId"].as_ref(), "440614" | "440615"));
+        Json(json!({"status":200, "data":{
+            "songinfo":{"id":440614},
+            "lrclist":[{"time":"1.25","lineLyric":"窗灯照水"}]
+        }}))
+        .into_response()
+    })
+    .await;
+    let tags = EditableTags {
+        title: Some("夜曲".into()),
+        ..Default::default()
+    };
+    let lookup = |expected| {
+        fixture
+            .kuwo
+            .track_lyrics(&fixture.http, ALBUM, &tags, Some(expected))
+    };
+    assert_eq!(
+        lookup("440614").await?.as_deref(),
+        Some("[00:01.25]窗灯照水\n")
+    );
+    let error = lookup("440615").await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("different or unidentified track")
+    );
+    assert!(lookup("0").await.is_err());
+    Ok(())
 }
 
 #[tokio::test]
@@ -289,7 +354,7 @@ async fn assembles_exact_album_pages_and_rejects_ambiguous_lyrics() {
     assert_eq!(detail.tracks.len(), 101);
     let lyrics = fixture
         .kuwo
-        .track_lyrics(&fixture.http, ALBUM, &detail.tracks[0])
+        .track_lyrics(&fixture.http, ALBUM, &detail.tracks[0], None)
         .await
         .unwrap();
     assert_eq!(lyrics, None);

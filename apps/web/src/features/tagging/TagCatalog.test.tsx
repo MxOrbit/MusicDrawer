@@ -52,6 +52,7 @@ describe('manual tag sources and fields', () => {
     expect(screen.getByRole('button', { name: 'Remove MusicBrainz' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Move Discogs earlier' })).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Select all fields' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Prefer cached source data' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Remember sources and order' })).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
@@ -84,7 +85,7 @@ describe('manual tag sources and fields', () => {
     await waitFor(() => expect(created).toEqual([{
       kind: 'tag',
       directory: '',
-      tagging: { catalogs: ['netease', 'musicbrainz'], fields: ['lyrics', 'artwork'], match_mode: 'strict', overwrite: false },
+      tagging: { catalogs: ['netease', 'musicbrainz'], fields: ['lyrics', 'artwork'], match_mode: 'strict', overwrite: false, prefer_cache: true },
     }]));
     expect(taggingPreference()).toBeNull();
   });
@@ -100,13 +101,14 @@ describe('manual tag sources and fields', () => {
     await user.click(screen.getByRole('button', { name: 'Move NetEase Cloud Music earlier' }));
     await user.click(screen.getByRole('checkbox', { name: 'Lyrics' }));
     await user.click(screen.getByRole('checkbox', { name: 'Overwrite existing tags' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Prefer cached source data' }));
     expect(first.taggingPreference()).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
     await waitFor(() => expect(first.created).toEqual([expect.objectContaining({
       kind: 'tag',
       remember_sources: true,
-      tagging: expect.objectContaining({ catalogs: ['netease', 'musicbrainz', 'discogs'], overwrite: true }),
+      tagging: expect.objectContaining({ catalogs: ['netease', 'musicbrainz', 'discogs'], overwrite: true, prefer_cache: false }),
     })]));
     expect(first.taggingPreference()).toEqual(['netease', 'musicbrainz', 'discogs']);
 
@@ -118,6 +120,7 @@ describe('manual tag sources and fields', () => {
     ]);
     expect(screen.getByRole('checkbox', { name: 'Remember sources and order' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Select all fields' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Prefer cached source data' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Overwrite existing tags' })).not.toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
     expect(second.taggingPreference()).toEqual(['netease', 'musicbrainz', 'discogs']);

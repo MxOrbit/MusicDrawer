@@ -2,13 +2,14 @@ use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
 use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
 
 use super::{
+    cache,
     catalog::{SEARCH_LIMIT, edition_values, metadata_text},
     http::{Http, Service, endpoint},
 };
@@ -119,15 +120,60 @@ impl QqMusic {
             .data()
     }
 
-    pub async fn detail(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
-        ensure!(valid_mid(id), "invalid QQ Music album MID");
-        tokio::time::timeout(ALBUM_TIMEOUT, self.fetch_album(http, id))
-            .await
-            .context("QQ Music album lookup timed out")?
+    pub(super) fn origin(&self) -> &str {
+        self.base.as_str()
     }
 
-    async fn fetch_album(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
+    #[cfg(test)]
+    pub async fn detail(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
+        Ok(self
+            .detail_with_ids(http, id)
+            .await?
+            .map(|(detail, _)| detail))
+    }
+
+    pub(super) async fn detail_with_ids(
+        &self,
+        http: &Http,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<Option<String>>)>> {
+        ensure!(valid_mid(id), "invalid QQ Music album MID");
+        let key = cache::key(&("qqmusic.album", self.origin(), id));
+        let album = cache::metadata(
+            &key,
+            async {
+                tokio::time::timeout(ALBUM_TIMEOUT, self.fetch_album(http, id))
+                    .await
+                    .context("QQ Music album lookup timed out")?
+            },
+            |(detail, ids)| {
+                detail.release.source == Catalog::Qqmusic
+                    && detail.release.id == id
+                    && metadata_text(&detail.release.title).is_some()
+                    && !detail.tracks.is_empty()
+                    && detail.tracks.len() <= ALBUM_PAGE_SIZE * MAX_ALBUM_REQUESTS
+                    && detail.tracks.len() == ids.len()
+                    && detail.tracks.iter().all(|track| {
+                        track.title.as_deref().and_then(metadata_text).is_some()
+                            && track.lyrics.is_none()
+                    })
+                    && valid_song_ids(ids)
+            },
+        )
+        .await?;
+        Ok(album.map(|(detail, ids)| {
+            let ids = ids.into_iter().map(SongIds::preferred).collect();
+            (detail, ids)
+        }))
+    }
+
+    async fn fetch_album(
+        &self,
+        http: &Http,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<SongIds>)>> {
         let mut tracks = Vec::new();
+        let mut ids = Vec::new();
         let mut album = None;
         for _ in 0..MAX_ALBUM_REQUESTS {
             let offset = tracks.len();
@@ -160,11 +206,16 @@ impl QqMusic {
                 );
             }
             for track in page.list {
+                ids.push(track.song_ids());
                 tracks.push(track.tags(&release)?);
             }
             if tracks.len() == total {
+                ensure!(
+                    valid_song_ids(&ids),
+                    "QQ Music repeated a song ID in an album"
+                );
                 normalize_positions(&mut tracks);
-                return Ok(Some(ReleaseDetail { release, tracks }));
+                return Ok(Some((ReleaseDetail { release, tracks }, ids)));
             }
             album = Some((release, total));
         }
@@ -348,6 +399,10 @@ impl AlbumPage {
 
 #[derive(Deserialize)]
 struct AlbumTrack {
+    #[serde(default)]
+    songmid: Value,
+    #[serde(default)]
+    songid: Value,
     songname: String,
     #[serde(default)]
     singer: Vec<Artist>,
@@ -357,7 +412,51 @@ struct AlbumTrack {
     position: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct SongIds {
+    mid: Option<String>,
+    number: Option<u64>,
+}
+
+impl SongIds {
+    fn preferred(self) -> Option<String> {
+        self.mid
+            .or_else(|| self.number.map(|number| number.to_string()))
+    }
+}
+
+fn valid_song_ids(ids: &[SongIds]) -> bool {
+    let mut seen = HashSet::new();
+    ids.iter().all(|song| {
+        song.mid
+            .as_ref()
+            .is_none_or(|mid| valid_mid(mid) && seen.insert(mid.clone()))
+            && song.number.is_none_or(|number| {
+                let value = number.to_string();
+                number != 0 && (song.mid.as_ref() == Some(&value) || seen.insert(value))
+            })
+    })
+}
+
 impl AlbumTrack {
+    fn song_ids(&self) -> SongIds {
+        let number = match &self.songid {
+            Value::Number(value) => value.as_u64(),
+            Value::String(value) if value.bytes().all(|digit| digit.is_ascii_digit()) => {
+                value.parse().ok()
+            }
+            _ => None,
+        };
+        SongIds {
+            mid: self
+                .songmid
+                .as_str()
+                .filter(|id| valid_mid(id))
+                .map(str::to_owned),
+            number: number.filter(|id| *id > 0),
+        }
+    }
+
     fn tags(self, album: &ReleaseSummary) -> Result<EditableTags> {
         let title = metadata_text(&self.songname).context("invalid QQ Music track title")?;
         Ok(EditableTags {

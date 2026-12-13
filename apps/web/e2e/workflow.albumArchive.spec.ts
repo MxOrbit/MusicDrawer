@@ -66,17 +66,26 @@ test('moves an album whose files are all selected and skips an album selected on
   await expect(panel.getByText(text('archiveAlbums.layoutDescriptions.album_date_artist'), { exact: true })).toBeVisible();
 
   const lookup = panel.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate') });
+  const cache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
   const sources = panel.getByText(text('tagging.catalogs'), { exact: true });
   await expect(lookup).toBeChecked();
   await expect(sources).toBeVisible();
+  await expect(cache).toBeChecked();
+  await cache.uncheck();
   await lookup.uncheck();
   await expect(sources).toBeHidden();
+  await expect(cache).toBeHidden();
   await lookup.check();
   await expect(sources).toBeVisible();
+  await expect(cache).not.toBeChecked();
 
   await albumOnly.check();
   const before = await knownJobIds(request);
-  await submitAction(panel, 'archive_albums');
+  const [submitted] = await Promise.all([
+    page.waitForRequest((entry) => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(panel, 'archive_albums'),
+  ]);
+  expect(submitted.postDataJSON()).toMatchObject({ archive_albums: { lookup_release_date: true, prefer_cache: false } });
   const jobId = await newJobSince(request, before, 'archive_albums');
 
   await expectJobCounts(request, jobId, { updated: complete.files.length, failed: 0 });

@@ -29,6 +29,8 @@ export function JobSettings({ job }: { job: Job }) {
     : job.kind === 'archive_albums' ? job.archive_albums : undefined;
   const albumOptions = job.kind === 'group_albums' ? job.group_albums
     : job.kind === 'archive_albums' ? job.archive_albums : undefined;
+  const preferCache = job.kind === 'tag' ? tagging.prefer_cache ?? true
+    : albumFolders !== null && usesDate(albumFolders) && albumFolders.lookupReleaseDate ? albumFolders.preferCache : undefined;
 
   return (
   <dl className={classes.facts}>
@@ -174,6 +176,12 @@ export function JobSettings({ job }: { job: Job }) {
         </div>
       </>
     ) : null}
+    {preferCache === undefined ? null : (
+      <div>
+        <dt>{t('sourceCache.prefer')}</dt>
+        <dd>{t(preferCache ? 'sourceCache.enabled' : 'sourceCache.bypassed')}</dd>
+      </div>
+    )}
   </dl>
   );
 }

@@ -945,15 +945,37 @@ fn archive_with_local_date_after_outage(
         anyhow::Ok((fixture._temp.clone(), initial, bytes))
     })?;
 
-    // The first runtime and its in-memory date cache and provider listener are gone.
+    // Reopen the same library and refresh against an unavailable provider.
     runtime()?.block_on(async {
-        let outage = Router::new().fallback(|| async { StatusCode::INTERNAL_SERVER_ERROR });
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let outage = Router::new().fallback({
+            let requests = requests.clone();
+            move |request: Request<Body>| {
+                let requests = requests.clone();
+                async move {
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(request.uri().path().to_owned());
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, outage).await });
         let fixture = Fixture::open(temp, local_providers(&base)?).await?;
         request["directory"] = json!("Library");
+        request["archive_albums"]["prefer_cache"] = json!(false);
         let (job, rows) = fixture.submit(request.clone()).await?;
+        let details = fixture.details(&job, target).await?;
+        assert_eq!(details.sources[0].outcome, LookupOutcome::Failed);
+        assert_eq!(details.sources[0].usage.network_requests, 1);
+        assert_eq!(details.sources[0].usage.cache_hits, 0);
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [format!("/ws/2/release/{RELEASE}")]
+        );
         assert_eq!(
             (job.unchanged, job.updated, job.skipped, job.failed),
             (1, 0, 0, 0),

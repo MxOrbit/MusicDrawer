@@ -136,7 +136,7 @@ async fn verifies_release_and_fetches_requested_artwork_and_timed_lyrics() {
         path if path == format!("/ws/2/release/{RELEASE}") => {
             assert!(
                 url.query_pairs()
-                    .any(|(key, value)| key == "inc" && value == "recordings+artist-credits")
+                    .any(|(key, value)| key == "inc" && value == "recordings+artist-credits+labels")
             );
             release(RELEASE, false, 180_000)
         }
@@ -412,4 +412,92 @@ async fn manual_musicbrainz_calls_return_during_a_shared_429_cooldown() {
         );
     }
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn instrumental_response_is_not_a_source_of_lyrics() -> Result<()> {
+    let fixture = Fixture::start(|_| {
+        Json(json!({
+            "instrumental":true,"plainLyrics":"unexpected","syncedLyrics":"[00:01.00]unexpected"
+        }))
+        .into_response()
+    })
+    .await;
+    let values = TagValues {
+        title: Some("Song".into()),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        ..Default::default()
+    };
+    assert!(
+        fixture
+            .providers
+            .lyrics(&values, Some(180_000))
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn lyrics_require_consistent_identity_and_a_track_scoped_cache_key() -> Result<()> {
+    use crate::domain::{
+        refinement::Catalog,
+        source_cache::{Confidence, MatchedSource},
+    };
+    let requests = Arc::new(AtomicUsize::new(0));
+    let calls = requests.clone();
+    let fixture = Fixture::start(move |_| {
+        let mut body = json!({"trackName":"Song", "artistName":"Artist", "albumName":"Album", "duration":180, "plainLyrics":"Words"});
+        if let Some(field) = ["trackName", "artistName", "albumName"].get(calls.fetch_add(1, Ordering::SeqCst)) {
+            body[*field] = json!("Other");
+        }
+        Json(body).into_response()
+    }).await;
+    let mut keys = Vec::new();
+    for (index, (album, song)) in [
+        (RELEASE, Some(RECORDING)),
+        (RELEASE, Some(RECORDING)),
+        (RELEASE, Some(RECORDING)),
+        (RELEASE, Some(RECORDING)),
+        (OTHER_RELEASE, Some(RECORDING)),
+        (RELEASE, Some("12345678-1234-4abc-8abc-123456789013")),
+        (RELEASE, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut lookup = TagLookup {
+            values: TagValues {
+                title: Some("Song".into()),
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                ..Default::default()
+            },
+            matched: Some(MatchedSource {
+                catalog: Catalog::Musicbrainz,
+                album_id: album.into(),
+                track_id: song.map(String::from),
+                confidence: Confidence::Strict,
+            }),
+            ..Default::default()
+        };
+        fixture
+            .providers
+            .enrich(&mut lookup, None, &[TagField::Lyrics], Some(180_000))
+            .await;
+        if index < 3 {
+            assert_eq!(lookup.asset_errors.len(), 1);
+            assert!(lookup.values.lyrics.is_none());
+            assert!(lookup.assets.lyrics.is_none());
+        } else {
+            assert_eq!(lookup.values.lyrics.as_deref(), Some("Words"));
+            assert_eq!(lookup.assets.lyrics.is_some(), song.is_some());
+            keys.extend(lookup.assets.lyrics);
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), 3);
+    Ok(())
 }

@@ -103,6 +103,10 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await editor.getByRole('button', { name: 'Filename rename No schedule', exact: true }).click();
   await editor.getByLabel('Enable Filename rename', { exact: true }).click();
   await expect(editor.getByRole('button', { name: 'Filename rename Disabled', exact: true })).toBeVisible();
+  await editor.getByRole('button', { name: 'Tag files No schedule', exact: true }).click();
+  const preferCache = editor.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
+  await expect(preferCache).toBeChecked();
+  await preferCache.uncheck();
   await editor.getByRole('button', { name: 'Save settings' }).click();
   await expect(editor).toBeHidden();
 
@@ -118,6 +122,11 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
     on_discovery: false,
     scope: 'incremental',
     schedules: [{ time: firstTime }, { time: secondTime }],
+  }, {
+    action: { kind: 'tag', tagging: { prefer_cache: false } },
+    enabled: true,
+    on_discovery: false,
+    schedules: [],
   }]);
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -126,6 +135,8 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await scanHeader.click();
   await expect(savedWatch).toBeDisabled();
   await expect(savedWatch).toBeChecked();
+  await editor.getByRole('button', { name: 'Tag files No schedule', exact: true }).click();
+  await expect(preferCache).not.toBeChecked();
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editor).toBeHidden();
 

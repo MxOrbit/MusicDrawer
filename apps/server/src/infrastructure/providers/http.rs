@@ -1,11 +1,17 @@
+mod flight;
+
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::BoxFuture;
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, header, redirect};
 use tokio::sync::{Notify, OnceCell};
 use tokio::time::{Instant, sleep_until, timeout};
 use url::Host;
+
+use super::cache;
+use flight::{Driver, Exchange, Flights, Retry};
 
 use crate::{
     application::telemetry::{
@@ -85,35 +91,22 @@ impl Default for GateState {
 }
 
 impl Gate {
-    async fn admit(
-        &self,
-        interval: Duration,
-        allow_short_cooldown: bool,
-        waiting: &mut RateWait,
-        admission: &mut HttpAdmission,
-    ) -> Result<()> {
+    async fn admit(&self, interval: Duration) -> Result<bool> {
         loop {
             let changed = self.changed.notified();
             let next = {
                 let mut state = self.state.lock().unwrap();
                 let now = Instant::now();
                 if state.cooldown.is_some_and(|deadline| deadline.is_live(now)) {
-                    None
+                    return Ok(false);
                 } else if state.next_request <= now {
                     // Pace admission from the request's start. The response can
                     // overlap independent requests admitted at later slots.
                     state.next_request = now + interval;
-                    return Ok(());
+                    return Ok(true);
                 } else {
-                    Some(state.next_request)
+                    state.next_request
                 }
-            };
-            let Some(next) = next else {
-                admission
-                    .wait(self.wait_for_cooldown(allow_short_cooldown, waiting))
-                    .await?;
-                waiting.hide();
-                continue;
             };
             ensure!(
                 next <= Instant::now() + REQUEST_TIMEOUT,
@@ -233,6 +226,7 @@ impl Deadline {
 pub(super) struct Http {
     client: Client,
     gates: Arc<[Gate; Provider::COUNT]>,
+    flights: Arc<Flights>,
     cooldowns: Option<Arc<PersistedCooldowns>>,
 }
 
@@ -254,6 +248,7 @@ impl Http {
         Ok(Self {
             client,
             gates: Arc::default(),
+            flights: Arc::default(),
             cooldowns: None,
         })
     }
@@ -352,70 +347,108 @@ impl Http {
 
     async fn fetch(
         &self,
-        mut url: Url,
+        url: Url,
         limit: usize,
         service: Service<'_>,
         form: Option<&str>,
         admission: &mut HttpAdmission,
     ) -> Result<Option<Vec<u8>>> {
-        let origin = url.origin();
-        let public_cover_art = service == Service::CoverArt
-            && url.as_str().starts_with("https://coverartarchive.org/");
-        let mut retry_available = service == Service::MusicBrainz;
-        let mut allow_short_cooldown = false;
-        let mut hops = 0;
+        let provider = service.provider();
+        let gate = &self.gates[provider as usize];
+        let flight = self.flights.join(&url, limit, service, form);
+        let joined = flight.retries();
         loop {
-            let client = self.client(&url, service).await?;
-            let mut request = match form {
-                Some(body) => client
-                    .post(url.clone())
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(body.to_owned()),
-                None => client.get(url.clone()),
+            let mut driver = match flight.driver.try_lock() {
+                Ok(driver) => driver,
+                Err(_) => admission.wait(flight.driver.lock()).await,
             };
-            if let Service::Discogs(authorization) = service {
-                request = request.header(header::AUTHORIZATION, authorization.clone());
+            let short = !telemetry::tracked() && flight.manual_retry(&driver, joined, service)?;
+            if let Some(result) = &driver.result {
+                return result.read();
             }
-            let attempt = self
-                .send(request, service, allow_short_cooldown, admission)
-                .await?;
-            allow_short_cooldown = false;
+            if driver.pending.is_none() {
+                let client = self.client(&driver.url, service).await?;
+                let mut waiting = RateWait::start(provider);
+                if !gate.admit(service.interval()).await? {
+                    drop(driver);
+                    let outcome = admission
+                        .wait(gate.wait_for_cooldown(short, &mut waiting))
+                        .await;
+                    if let Some(record) = waiting.finish() {
+                        let _ = record.await;
+                    }
+                    outcome?;
+                    continue;
+                }
+                let mut request = match form {
+                    Some(body) => client
+                        .post(driver.url.clone())
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(body.to_owned()),
+                    None => client.get(driver.url.clone()),
+                };
+                if let Service::Discogs(authorization) = service {
+                    request = request.header(header::AUTHORIZATION, authorization.clone());
+                }
+                driver.pending = Some(self.exchange(request, service, &driver, limit, waiting));
+            }
+            let result = driver.pending.as_mut().unwrap().await;
+            driver.pending = None;
+            match result {
+                Ok(Exchange::Redirect(next)) => {
+                    driver.url = next;
+                    driver.hops += 1;
+                }
+                Ok(Exchange::Retry(retry)) => flight.retry(&mut driver, retry),
+                Ok(Exchange::Done(data)) => return flight.finish(&mut driver, Ok(data)),
+                Err(error) => return flight.finish(&mut driver, Err(error)),
+            }
+        }
+    }
+
+    fn exchange(
+        &self,
+        request: RequestBuilder,
+        service: Service<'_>,
+        driver: &Driver,
+        limit: usize,
+        waiting: RateWait,
+    ) -> BoxFuture<'static, Result<Exchange>> {
+        let http = self.clone();
+        let url = driver.url.clone();
+        let origin = driver.origin.clone();
+        let public_cover_art = driver.public_cover_art;
+        let hops = driver.hops;
+        let retry_available = driver.retry_available;
+        let provider = service.provider();
+        let interval = service.interval();
+        let fixed = service.uses_fixed_endpoint();
+        Box::pin(async move {
+            let attempt = http.send(request, provider, interval, waiting).await?;
             let status = attempt.response.status();
             if status == StatusCode::TOO_MANY_REQUESTS
-                && attempt.retry.is_some()
-                && telemetry::tracked()
+                && let Some(delay) = attempt.retry
             {
-                // Repeat the exact operation, preserving the caller's selected
-                // catalog and the field precedence at the suspended await.
                 attempt.complete(RequestOutcome::RateLimited).await;
-                continue;
+                return Ok(Exchange::Retry(Retry::Cooldown(delay)));
             }
-            if retry_available && attempt.short_retry() {
-                retry_available = false;
-                allow_short_cooldown = true;
-                let outcome = if attempt.retry.is_some() && status == StatusCode::TOO_MANY_REQUESTS
-                {
-                    RequestOutcome::RateLimited
-                } else {
-                    RequestOutcome::HttpFailure(status.as_u16())
-                };
-                attempt.complete(outcome).await;
-                continue;
+            if retry_available && attempt.ordinary_short_retry {
+                attempt
+                    .complete(RequestOutcome::HttpFailure(status.as_u16()))
+                    .await;
+                return Ok(Exchange::Retry(Retry::Temporary(status)));
             }
             match status {
-                StatusCode::NOT_FOUND if form.is_none() => {
+                StatusCode::NOT_FOUND if provider != Provider::Acoustid => {
                     attempt.complete(RequestOutcome::Success).await;
-                    return Ok(None);
+                    Ok(Exchange::Done(None))
                 }
                 StatusCode::TOO_MANY_REQUESTS => {
-                    let outcome = if attempt.retry.is_some() {
-                        RequestOutcome::RateLimited
-                    } else {
-                        RequestOutcome::HttpFailure(status.as_u16())
-                    };
-                    attempt.complete(outcome).await;
-                    return Err(CatalogAccessError::RateLimited)
-                        .context("provider returned HTTP 429 Too Many Requests");
+                    attempt
+                        .complete(RequestOutcome::HttpFailure(status.as_u16()))
+                        .await;
+                    Err(CatalogAccessError::RateLimited)
+                        .context("provider returned HTTP 429 Too Many Requests")
                 }
                 StatusCode::MOVED_PERMANENTLY
                 | StatusCode::FOUND
@@ -427,7 +460,7 @@ impl Http {
                         &url,
                         &origin,
                         public_cover_art,
-                        service,
+                        fixed,
                         hops,
                     );
                     attempt
@@ -437,11 +470,10 @@ impl Http {
                             RequestOutcome::Failed("redirect")
                         })
                         .await;
-                    url = next?;
-                    hops += 1;
+                    next.map(Exchange::Redirect)
                 }
                 status if status.is_success() => {
-                    return attempt.body(limit).await.map(Some);
+                    Ok(Exchange::Done(Some(attempt.body(limit).await?)))
                 }
                 status => {
                     attempt
@@ -450,7 +482,7 @@ impl Http {
                     bail!("provider returned HTTP {status}");
                 }
             }
-        }
+        })
     }
 
     async fn client(&self, url: &Url, service: Service<'_>) -> Result<&Client> {
@@ -472,17 +504,13 @@ impl Http {
     async fn send(
         &self,
         request: RequestBuilder,
-        service: Service<'_>,
-        allow_short_cooldown: bool,
-        admission: &mut HttpAdmission,
+        provider: Provider,
+        interval: Duration,
+        waiting: RateWait,
     ) -> Result<Attempt> {
-        let provider = service.provider();
-        let interval = service.interval();
         let gate = &self.gates[provider as usize];
-        let mut waiting = RateWait::start(provider);
-        gate.admit(interval, allow_short_cooldown, &mut waiting, admission)
-            .await?;
         let wait_record = waiting.finish();
+        cache::network_request();
         let timer = RequestTimer::start(provider);
         let result = request.send().await;
         let now = Instant::now();
@@ -494,7 +522,7 @@ impl Http {
             match response.status() {
                 StatusCode::TOO_MANY_REQUESTS => {
                     retry = retry_delay(response, received);
-                    ordinary_short_retry = service == Service::MusicBrainz
+                    ordinary_short_retry = provider == Provider::Musicbrainz
                         && !response.headers().contains_key(header::RETRY_AFTER);
                     if let Some(delay) = retry {
                         cooldown_write = self
@@ -502,7 +530,7 @@ impl Http {
                     }
                 }
                 StatusCode::SERVICE_UNAVAILABLE
-                    if !interval.is_zero() && service != Service::AcoustId =>
+                    if !interval.is_zero() && provider != Provider::Acoustid =>
                 {
                     // Preserve ordinary error handling and the legacy short
                     // retry. Only a 429 can park a scoped lookup indefinitely.
@@ -513,7 +541,7 @@ impl Http {
                     };
                     if let Some(delay) = delay {
                         ordinary_short_retry =
-                            service == Service::MusicBrainz && delay <= MAX_SHORT_RETRY;
+                            provider == Provider::Musicbrainz && delay <= MAX_SHORT_RETRY;
                         let next = now
                             .checked_add(delay)
                             .unwrap_or_else(|| now + Duration::from_secs(86_400));
@@ -551,10 +579,6 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn short_retry(&self) -> bool {
-        self.ordinary_short_retry || self.retry.is_some_and(|delay| delay <= MAX_SHORT_RETRY)
-    }
-
     async fn complete(self, outcome: RequestOutcome) {
         drop(self.response);
         complete(self.timer, self.wait_record, outcome).await;
@@ -625,11 +649,11 @@ fn redirect_target(
     url: &Url,
     origin: &url::Origin,
     public_cover_art: bool,
-    service: Service<'_>,
+    fixed: bool,
     hop: usize,
 ) -> Result<Url> {
     ensure!(
-        !service.uses_fixed_endpoint(),
+        !fixed,
         "provider redirected its request with HTTP {}",
         response.status()
     );

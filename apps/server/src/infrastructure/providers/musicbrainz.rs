@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
+use jiff::civil::Date;
 use reqwest::Url;
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeOwned, Error},
 };
 use uuid::Uuid;
@@ -12,9 +13,15 @@ use crate::domain::tagging::{
     AMBIGUOUS_MATCH, MatchCriteria, NO_MATCH, TagValues, text, unique_candidate,
 };
 
-use super::{Providers, http::Service};
+use super::{
+    Providers, cache,
+    catalog::{MAX_RELEASE_TRACKS, metadata_text},
+    http::Service,
+};
 
 mod catalog;
+#[cfg(test)]
+mod tests;
 
 const METADATA_BYTES: usize = 4 * 1024 * 1024;
 const SEARCH_PAGE_SIZE: usize = 100;
@@ -28,9 +35,10 @@ impl Providers {
         criteria: &MatchCriteria<'_>,
     ) -> Result<Result<TrackMatch, &'static str>> {
         if let Some(release_id) = criteria.release_id {
-            let Some(release) = self.release(release_id).await? else {
+            let Some(release) = self.musicbrainz_release(release_id).await? else {
                 return Ok(Err(NO_MATCH));
             };
+            release.require_tagging_tracks()?;
             return Ok(unique_candidate(
                 release.matching_tracks(criteria, None).into_iter(),
             ));
@@ -110,9 +118,10 @@ impl Providers {
         let mut matches = Vec::new();
         for (id, expected) in releases {
             let release = self
-                .release(id)
+                .musicbrainz_release(id)
                 .await?
                 .context("MusicBrainz release from recording search returned HTTP 404")?;
+            release.require_tagging_tracks()?;
             matches.extend(release.matching_tracks(criteria, Some(&expected)));
             if matches.len() > 1 {
                 return Ok(Err(AMBIGUOUS_MATCH));
@@ -122,6 +131,24 @@ impl Providers {
     }
 
     async fn browse_releases(&self, recording_id: Uuid) -> Result<Option<Vec<ReleaseSummary>>> {
+        let key = cache::key(&(
+            "musicbrainz-recording-releases-v1",
+            self.musicbrainz.as_str(),
+            recording_id.to_string(),
+        ));
+        cache::metadata(&key, self.fetch_recording_releases(recording_id), |rows| {
+            !rows.is_empty()
+                && rows.len() <= SEARCH_PAGE_SIZE * MAX_SEARCH_PAGES
+                && rows.iter().all(|row| valid_title(&row.title))
+                && rows.windows(2).all(|pair| pair[0].id < pair[1].id)
+        })
+        .await
+    }
+
+    async fn fetch_recording_releases(
+        &self,
+        recording_id: Uuid,
+    ) -> Result<Option<Vec<ReleaseSummary>>> {
         let mut releases = Vec::new();
         let mut count = None;
         for page in 0..MAX_SEARCH_PAGES {
@@ -139,6 +166,7 @@ impl Providers {
             if found.release_offset != offset
                 || count.is_some_and(|total| total != found.release_count)
                 || found.release_count > SEARCH_PAGE_SIZE * MAX_SEARCH_PAGES
+                || found.releases.len() > SEARCH_PAGE_SIZE
             {
                 return Ok(None);
             }
@@ -159,12 +187,24 @@ impl Providers {
         Ok(None)
     }
 
-    async fn release(&self, release_id: Uuid) -> Result<Option<Release>> {
+    async fn musicbrainz_release(&self, release_id: Uuid) -> Result<Option<Release>> {
+        let key = cache::key(&(
+            "musicbrainz-release-with-recordings-credits-labels-v1",
+            self.musicbrainz.as_str(),
+            release_id.to_string(),
+        ));
+        cache::metadata(&key, self.fetch_release(release_id), |release| {
+            release.id == release_id && release.cacheable()
+        })
+        .await
+    }
+
+    async fn fetch_release(&self, release_id: Uuid) -> Result<Option<Release>> {
         let mut url = self
             .musicbrainz
             .join(&format!("/ws/2/release/{release_id}"))?;
         url.query_pairs_mut()
-            .append_pair("inc", "recordings+artist-credits")
+            .append_pair("inc", "recordings+artist-credits+labels")
             .append_pair("fmt", "json");
         let release: Option<Release> = self.musicbrainz_json(url).await?;
         if let Some(release) = &release {
@@ -221,9 +261,9 @@ struct RecordingSearch {
     recordings: Vec<Recording>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ReleaseSummary {
-    #[serde(deserialize_with = "deserialize_id")]
+    #[serde(deserialize_with = "deserialize_id", serialize_with = "serialize_id")]
     id: Uuid,
     title: String,
 }
@@ -236,10 +276,10 @@ struct ReleaseBrowse {
     releases: Vec<ReleaseSummary>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Recording {
-    #[serde(deserialize_with = "deserialize_id")]
+    #[serde(deserialize_with = "deserialize_id", serialize_with = "serialize_id")]
     id: Uuid,
     title: String,
     length: Option<u64>,
@@ -247,25 +287,37 @@ struct Recording {
     artist_credit: Vec<ArtistCredit>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Release {
-    #[serde(deserialize_with = "deserialize_id")]
+    #[serde(deserialize_with = "deserialize_id", serialize_with = "serialize_id")]
     id: Uuid,
     title: String,
     date: Option<String>,
+    country: Option<String>,
     #[serde(default)]
     artist_credit: Vec<ArtistCredit>,
-    media: Vec<Medium>,
+    #[serde(default)]
+    label_info: Vec<LabelInfo>,
+    media: Option<Vec<Medium>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct LabelInfo {
+    catalog_number: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 struct Medium {
-    position: u32,
-    tracks: Vec<Track>,
+    position: Option<u32>,
+    format: Option<String>,
+    track_count: Option<usize>,
+    tracks: Option<Vec<Track>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Track {
     position: u32,
@@ -276,7 +328,7 @@ struct Track {
     recording: Recording,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ArtistCredit {
     name: String,
     #[serde(default)]
@@ -300,6 +352,43 @@ fn deserialize_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Uuid, D:
     Ok(id)
 }
 
+fn serialize_id<S: Serializer>(id: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(id)
+}
+
+fn valid_metadata(value: &str) -> bool {
+    (value.trim().is_empty() || metadata_text(value).is_some())
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_title(value: &str) -> bool {
+    !value.trim().is_empty() && valid_metadata(value)
+}
+
+fn valid_credits(credits: &[ArtistCredit]) -> bool {
+    credits
+        .iter()
+        .all(|credit| valid_title(&credit.name) && valid_metadata(&credit.joinphrase))
+        && artist_name(credits).is_none_or(|name| valid_metadata(&name))
+}
+
+fn valid_date(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return true;
+    }
+    let full_date = match value.len() {
+        4 => format!("{value}-01-01"),
+        7 => format!("{value}-01"),
+        10 => value.to_owned(),
+        _ => return false,
+    };
+    !full_date.starts_with("0000-")
+        && full_date
+            .parse::<Date>()
+            .is_ok_and(|date| date.to_string() == full_date)
+}
+
 pub(super) struct TrackMatch {
     pub release_id: Uuid,
     pub duration_ms: Option<u64>,
@@ -307,20 +396,82 @@ pub(super) struct TrackMatch {
 }
 
 impl Release {
+    fn require_tagging_tracks(&self) -> Result<()> {
+        ensure!(
+            self.media.as_ref().is_some_and(|media| media
+                .iter()
+                .all(|medium| { medium.position.is_some() && medium.tracks.is_some() })),
+            "invalid MusicBrainz response: release is missing media or tracks"
+        );
+        Ok(())
+    }
+
+    fn cacheable(&self) -> bool {
+        let Some(media) = &self.media else {
+            return false;
+        };
+        valid_title(&self.title)
+            && self
+                .date
+                .as_deref()
+                .is_none_or(|date| valid_metadata(date) && valid_date(date))
+            && self.country.as_deref().is_none_or(valid_metadata)
+            && valid_credits(&self.artist_credit)
+            && self
+                .label_info
+                .iter()
+                .all(|label| label.catalog_number.as_deref().is_none_or(valid_metadata))
+            && self.complete_tracks()
+            && media
+                .iter()
+                .flat_map(|medium| medium.tracks.iter().flatten())
+                .nth(MAX_RELEASE_TRACKS)
+                .is_none()
+            && media.iter().all(|medium| {
+                medium.format.as_deref().is_none_or(valid_metadata)
+                    && medium.tracks.iter().flatten().all(Track::cacheable)
+            })
+    }
+
+    fn complete_tracks(&self) -> bool {
+        let Some(media) = self.media.as_ref().filter(|media| !media.is_empty()) else {
+            return false;
+        };
+        let mut discs = HashSet::new();
+        media.iter().all(|medium| {
+            medium
+                .position
+                .is_some_and(|disc| disc > 0 && discs.insert(disc))
+                && medium.tracks.as_ref().is_some_and(|tracks| {
+                    let mut positions = HashSet::new();
+                    !tracks.is_empty()
+                        && medium.track_count.is_none_or(|count| count == tracks.len())
+                        && tracks.iter().all(|track| positions.insert(track.position))
+                })
+        })
+    }
+
     fn matching_tracks(
         &self,
         criteria: &MatchCriteria<'_>,
         expected: Option<&BTreeMap<Uuid, &Recording>>,
     ) -> Vec<TrackMatch> {
-        if !criteria.matches_album(&self.title) {
+        if !criteria.matches_album(&self.title)
+            || (criteria.release_id.is_none()
+                && !crate::domain::source_cache::compatible_dates(
+                    criteria.release_date,
+                    self.date.as_deref(),
+                ))
+        {
             return Vec::new();
         }
 
         let mut matches = Vec::new();
-        for medium in &self.media {
-            for track in &medium.tracks {
-                if let Some(track_match) =
-                    self.match_track(medium.position, track, criteria, expected)
+        for medium in self.media.iter().flatten() {
+            for track in medium.tracks.iter().flatten() {
+                if let Some(track_match) = medium
+                    .position
+                    .and_then(|disc| self.match_track(disc, track, criteria, expected))
                 {
                     matches.push(track_match);
                 }
@@ -404,5 +555,16 @@ impl Release {
                 ..Default::default()
             },
         })
+    }
+}
+
+impl Track {
+    fn cacheable(&self) -> bool {
+        self.position > 0
+            && valid_metadata(&self.title)
+            && valid_metadata(&self.recording.title)
+            && (valid_title(&self.title) || valid_title(&self.recording.title))
+            && valid_credits(&self.artist_credit)
+            && valid_credits(&self.recording.artist_credit)
     }
 }

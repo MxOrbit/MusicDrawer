@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::{Timestamp, tz::TimeZone};
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
@@ -12,6 +12,7 @@ use crate::domain::refinement::{
 };
 
 use super::{
+    cache,
     catalog::{MAX_RELEASE_TRACKS, SEARCH_LIMIT, edition_values, metadata_text},
     http::{Http, Service, endpoint},
 };
@@ -110,22 +111,53 @@ impl NetEase {
         Ok(search.result)
     }
 
+    pub(super) fn origin(&self) -> &str {
+        self.base.as_str()
+    }
+
+    #[cfg(test)]
     pub async fn detail(&self, http: &Http, id: &str) -> Result<Option<ReleaseDetail>> {
-        Ok(self.album(http, id).await?.map(|album| ReleaseDetail {
-            release: album.release,
-            tracks: album.tracks.into_iter().map(|track| track.tags).collect(),
+        Ok(self
+            .detail_with_ids(http, id)
+            .await?
+            .map(|(detail, _)| detail))
+    }
+
+    pub(super) async fn detail_with_ids(
+        &self,
+        http: &Http,
+        id: &str,
+    ) -> Result<Option<(ReleaseDetail, Vec<Option<String>>)>> {
+        Ok(self.album(http, id).await?.map(|album| {
+            let (tracks, ids) = album
+                .tracks
+                .into_iter()
+                .map(|track| (track.tags, Some(track.id.to_string())))
+                .unzip();
+            (
+                ReleaseDetail {
+                    release: album.release,
+                    tracks,
+                },
+                ids,
+            )
         }))
     }
 
     pub(super) async fn cover_url(&self, http: &Http, id: &str) -> Result<Option<Url>> {
-        let Some(album) = self.fetch_album(http, id).await? else {
-            return Ok(None);
-        };
-        Ok(album
-            .album
-            .pic_url
-            .as_deref()
-            .and_then(|value| self.cover_location(value)))
+        let mut fetched = None;
+        let result = self.load_album(http, id, &mut fetched).await;
+        if let Some(cover) = fetched {
+            return Ok(cover);
+        }
+        match result?.and_then(|album| album.cover) {
+            Some(value) => Ok(self.cover_location(&value)),
+            None => Ok(self
+                .fetch_album(http, id)
+                .await?
+                .and_then(|response| response.album.pic_url)
+                .and_then(|value| self.cover_location(&value))),
+        }
     }
 
     pub(super) async fn track_lyrics(
@@ -133,24 +165,27 @@ impl NetEase {
         http: &Http,
         album_id: &str,
         selected: &EditableTags,
+        expected_song: Option<&str>,
     ) -> Result<Option<String>> {
-        let Some(album) = self.album(http, album_id).await? else {
-            return Ok(None);
+        let song_id = if let Some(expected) = expected_song {
+            parse_id(album_id).context("invalid NetEase album ID")?;
+            parse_id(expected).context("invalid NetEase song ID")?
+        } else {
+            let Some(album) = self.album(http, album_id).await? else {
+                return Ok(None);
+            };
+            let mut matches = album.tracks.iter().filter(|track| &track.tags == selected);
+            let Some(track) = matches.next() else {
+                return Ok(None);
+            };
+            if matches.next().is_some() {
+                return Ok(None);
+            }
+            track.id
         };
-        // Verify that the selected tags still identify one row within this exact edition.
-        let mut matches = album
-            .tracks
-            .into_iter()
-            .filter(|track| &track.tags == selected);
-        let Some(track) = matches.next() else {
-            return Ok(None);
-        };
-        if matches.next().is_some() {
-            return Ok(None);
-        }
         let mut url = self.url(LYRICS_PATH);
         url.query_pairs_mut()
-            .append_pair("id", &track.id.to_string())
+            .append_pair("id", &song_id.to_string())
             .append_pair("lv", "-1")
             .append_pair("kv", "-1")
             .append_pair("tv", "-1");
@@ -158,7 +193,12 @@ impl NetEase {
         else {
             return Ok(None);
         };
-        if lyrics.nolyric || lyrics.uncollected {
+        if lyrics.nolyric
+            || lyrics.uncollected
+            || lyrics
+                .song_id
+                .is_some_and(|id| id.positive() != Some(song_id))
+        {
             return Ok(None);
         }
         let lyric = lyrics.lrc.and_then(|lrc| lrc.lyric);
@@ -170,10 +210,61 @@ impl NetEase {
     }
 
     async fn album(&self, http: &Http, id: &str) -> Result<Option<AlbumDetail>> {
-        self.fetch_album(http, id)
-            .await?
-            .map(AlbumResponse::detail)
-            .transpose()
+        self.load_album(http, id, &mut None).await
+    }
+
+    async fn load_album(
+        &self,
+        http: &Http,
+        id: &str,
+        fetched: &mut Option<Option<Url>>,
+    ) -> Result<Option<AlbumDetail>> {
+        let number = parse_id(id).context("invalid NetEase album ID")?;
+        let key = cache::key(&("netease.album", self.origin(), number));
+        cache::metadata(
+            &key,
+            async {
+                let Some(response) = self.fetch_album(http, id).await? else {
+                    *fetched = Some(None);
+                    return Ok(None);
+                };
+                let cover = response
+                    .album
+                    .pic_url
+                    .as_deref()
+                    .and_then(|value| self.cover_location(value));
+                let public = cover
+                    .as_ref()
+                    .filter(|url| url.query().is_none())
+                    .map(|url| url.to_string());
+                *fetched = Some(cover);
+                response.detail(public).map(Some)
+            },
+            |album| {
+                album.release.source == Catalog::Netease
+                    && album.release.id == number.to_string()
+                    && metadata_text(&album.release.title).is_some()
+                    && album.cover.as_deref().is_none_or(|value| {
+                        self.cover_location(value)
+                            .is_some_and(|url| url.query().is_none())
+                    })
+                    && !album.tracks.is_empty()
+                    && album.tracks.len() <= MAX_RELEASE_TRACKS
+                    && distinct_song_ids(&album.tracks)
+                    && album.tracks.iter().all(|track| {
+                        track.id != 0
+                            && track.tags.album.as_ref() == Some(&album.release.title)
+                            && track
+                                .tags
+                                .title
+                                .as_deref()
+                                .and_then(metadata_text)
+                                .is_some()
+                            && track.tags.lyrics.is_none()
+                    })
+            },
+        )
+        .await
     }
 
     async fn fetch_album(&self, http: &Http, id: &str) -> Result<Option<AlbumResponse>> {
@@ -381,7 +472,7 @@ struct Album {
 }
 
 impl AlbumResponse {
-    fn detail(self) -> Result<AlbumDetail> {
+    fn detail(self, cover: Option<String>) -> Result<AlbumDetail> {
         let release = self
             .album
             .metadata
@@ -392,10 +483,10 @@ impl AlbumResponse {
         if let (Some(top), Some(embedded)) = (&top, &embedded) {
             ensure!(
                 top.len() == embedded.len()
-                    && top
-                        .iter()
-                        .zip(embedded)
-                        .all(|(a, b)| a.id.positive() == b.id.positive()),
+                    && top.iter().zip(embedded).all(|(a, b)| {
+                        a.id.positive() == b.id.positive()
+                            && metadata_text(&a.name) == metadata_text(&b.name)
+                    }),
                 "NetEase album returned conflicting track lists"
             );
         }
@@ -411,18 +502,34 @@ impl AlbumResponse {
             .into_iter()
             .map(|song| song.tags(&release))
             .collect::<Result<Vec<_>>>()?;
-        Ok(AlbumDetail { release, tracks })
+        ensure!(
+            distinct_song_ids(&tracks),
+            "NetEase repeated a song ID in an album"
+        );
+        Ok(AlbumDetail {
+            release,
+            tracks,
+            cover,
+        })
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct AlbumDetail {
     release: ReleaseSummary,
     tracks: Vec<AlbumTrack>,
+    cover: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct AlbumTrack {
     id: u64,
     tags: EditableTags,
+}
+
+fn distinct_song_ids(tracks: &[AlbumTrack]) -> bool {
+    let mut seen = HashSet::with_capacity(tracks.len());
+    tracks.iter().all(|track| seen.insert(track.id))
 }
 
 #[derive(Deserialize)]
@@ -517,6 +624,8 @@ fn release_date(epoch_millis: i64) -> Option<String> {
 
 #[derive(Deserialize)]
 struct LyricsResponse {
+    #[serde(rename = "songId", alias = "song_id")]
+    song_id: Option<Number>,
     #[serde(default)]
     nolyric: bool,
     #[serde(default)]

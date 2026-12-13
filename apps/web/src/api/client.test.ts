@@ -178,6 +178,21 @@ describe('file listing and selection', () => {
 describe('manual edit and resume endpoints', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('asks the server for searches and release details without using the browser HTTP cache', async () => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse([]));
+    await api.searchReleases({ source: 'musicbrainz', kind: 'album', q: 'Example Album' });
+    const search = fetchStub.mock.calls[0]![0];
+    expect(search.cache).toBe('no-store');
+    expect(Object.fromEntries(new URL(search.url).searchParams)).toEqual({ source: 'musicbrainz', kind: 'album', q: 'Example Album' });
+
+    fetchStub.mockImplementation(async () => jsonResponse({ release: { source: 'musicbrainz', id: 'edition', title: 'Example Album' }, tracks: [], revision: 'current' }));
+    await expect(api.getRelease('musicbrainz', 'edition', false)).resolves.toMatchObject({ revision: 'current' });
+    const detail = fetchStub.mock.calls[1]![0];
+    expect(detail.cache).toBe('no-store');
+    expect(new URL(detail.url).searchParams.get('prefer_cache')).toBe('false');
+  });
+
   it('previews a bulk edit and confirms it with the confirmation ID only', async () => {
     const api = createApi('http://localhost');
     const preview = { confirmation_id: 'c-1', selected_count: 2, target_count: 2, matched_count: 0, unavailable_file_ids: [], field_counts: [{ field: 'album', count: 2, replaced_count: 1 }] };

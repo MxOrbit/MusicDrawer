@@ -7,6 +7,7 @@ use sqlx::{ColumnIndex, Database, Decode, Encode, Executor, IntoArguments, Row, 
 use crate::domain::{
     inventory::{FileVersion, InventoryInput, InventoryObservation, ObservationChange, Publish},
     jobs::{Job, JobItem, JobKind},
+    source_cache::SourceLink,
     sources::{Source, SourceRunMode, contains_path},
 };
 use crate::infrastructure::discovery;
@@ -24,6 +25,7 @@ struct FileTransition<'a> {
 struct InventoryResult<'a> {
     observation: Option<&'a InventoryObservation>,
     file_id: Option<&'a str>,
+    links: &'a [SourceLink],
 }
 
 struct ClaimCandidate<'a> {
@@ -1576,13 +1578,14 @@ impl Store {
             None,
             true,
             InventoryResult {
-                observation: None,
                 file_id,
+                ..Default::default()
             },
         )
         .await
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(crate) async fn complete_inventory_replacement(
         &self,
         id: &str,
@@ -1591,6 +1594,7 @@ impl Store {
         original: &FileIdentity,
         replacement: &FileObservation,
         observation: &InventoryObservation,
+        links: &[SourceLink],
     ) -> Result<()> {
         let ObservationChange::Write { version, .. } = &observation.change else {
             anyhow::bail!("invalid inventory replacement receipt");
@@ -1610,6 +1614,7 @@ impl Store {
             InventoryResult {
                 observation: Some(observation),
                 file_id,
+                links,
             },
         )
         .await
@@ -1644,6 +1649,7 @@ impl Store {
             InventoryResult {
                 observation,
                 file_id,
+                ..Default::default()
             },
         )
         .await
@@ -1709,6 +1715,10 @@ impl Store {
                     .bind(id)
                     .fetch_optional(&mut *tx)
                     .await?;
+            ensure!(
+                inventory.links.is_empty() || root.as_ref().is_some_and(Option::is_some),
+                "source links require a root-scoped inventory publication",
+            );
             if let Some(root) = root.flatten() {
                 lock_root!(tx, pg, &root);
                 if let Some(observation) = inventory.observation {
@@ -1720,6 +1730,14 @@ impl Store {
                     else {
                         anyhow::bail!("inventory changed before publishing verified mutation");
                     };
+                    if !inventory.links.is_empty() {
+                        let published = published
+                            .as_deref()
+                            .context("verified tag output has no inventory ID for source links")?;
+                        for link in inventory.links {
+                            super::source_links::upsert(&mut tx, &root, published, link).await?;
+                        }
+                    }
                     let prior = match &observation.change {
                         ObservationChange::Move { source, prior, .. } => {
                             Some((source.as_str(), prior))
@@ -1958,6 +1976,8 @@ mod tests {
         application::queued,
         domain::{
             jobs::{ItemStatus, JobStatus},
+            refinement::Catalog,
+            source_cache::{Confidence, MatchedSource},
             sources::{JobOrigin, Trigger},
         },
         infrastructure::filesystem::observe_identity,
@@ -2003,6 +2023,116 @@ mod tests {
             ),
             (0, "", "")
         );
+    }
+
+    #[tokio::test]
+    async fn verified_tag_source_link_rolls_back_with_result_and_replays() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        let prior = register_file(&store, "prior-inode", "prior-version").await?;
+        let writer = queued(JobKind::Tag, String::new())?;
+        store.create_scoped(&writer, ROOT).await?;
+        store.save_intent(&writer.id, PATH, "checkpoint").await?;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        std::fs::write(root.join(PATH), b"original")?;
+        std::fs::write(root.join("staged.wav"), b"replacement")?;
+        let original = observe_identity(&root, PATH)?;
+        let output = observe_identity(&root, "staged.wav")?;
+        let media = crate::domain::media::Media {
+            album: Some("Record".into()),
+            ..Default::default()
+        };
+        let link = SourceLink::new(
+            MatchedSource {
+                catalog: Catalog::Musicbrainz,
+                album_id: "release".into(),
+                track_id: Some("recording".into()),
+                confidence: Confidence::Relaxed,
+            },
+            &media,
+        );
+        let old_link = SourceLink::new(
+            MatchedSource {
+                catalog: Catalog::Musicbrainz,
+                album_id: "previous-release".into(),
+                track_id: None,
+                confidence: Confidence::Strict,
+            },
+            &Default::default(),
+        );
+        assert!(store.save_source_link(ROOT, &prior, &old_link).await?);
+        let observation = InventoryObservation {
+            path: PATH.into(),
+            expected: Some(prior.clone()),
+            change: ObservationChange::Write {
+                identity: "replacement-inode".into(),
+                version: "replacement-version".into(),
+                media,
+            },
+        };
+        let item = updated_item(PATH);
+        let links = std::slice::from_ref(&link);
+        sqlx::raw_sql(
+            "CREATE TRIGGER block_linked_result BEFORE INSERT ON job_items
+             WHEN EXISTS (SELECT 1 FROM source_links WHERE file_id = NEW.file_id AND album_id = 'release')
+             BEGIN SELECT RAISE(ABORT, 'linked result rejected'); END",
+        )
+        .execute(pool)
+        .await?;
+        let error = store
+            .complete_inventory_replacement(
+                &writer.id,
+                &item,
+                PATH,
+                &original.identity,
+                &output,
+                &observation,
+                links,
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("linked result rejected"));
+        assert_eq!(store.inventory_path(ROOT, PATH).await?, Some(prior.clone()));
+        assert_eq!(
+            store
+                .source_links(ROOT, &prior.id, Catalog::Musicbrainz)
+                .await?,
+            [old_link]
+        );
+        assert_eq!(
+            store.file_intent(&writer.id, PATH).await?.as_deref(),
+            Some("checkpoint")
+        );
+
+        sqlx::raw_sql("DROP TRIGGER block_linked_result")
+            .execute(pool)
+            .await?;
+        store
+            .complete_inventory_replacement(
+                &writer.id,
+                &item,
+                PATH,
+                &original.identity,
+                &output,
+                &observation,
+                links,
+            )
+            .await?;
+        let published = store.inventory_path(ROOT, PATH).await?.unwrap();
+        assert_eq!(published.id, prior.id);
+        assert_eq!(published.identity, "replacement-inode");
+        assert_eq!(
+            store
+                .source_links(ROOT, &published.id, Catalog::Musicbrainz)
+                .await?,
+            [link]
+        );
+        assert!(store.file_intent(&writer.id, PATH).await?.is_none());
+        Ok(())
     }
 
     #[tokio::test]
@@ -2057,6 +2187,7 @@ mod tests {
                         media: Default::default(),
                     },
                 },
+                &[],
             )
             .await?;
         for (job, should_bind) in inputs {
@@ -2277,6 +2408,7 @@ mod tests {
                         media: Default::default(),
                     },
                 },
+                &[],
             )
             .await?;
         let early = store
@@ -2388,6 +2520,7 @@ mod tests {
                 &observation.identity,
                 &observation,
                 &publication,
+                &[],
             )
             .await?;
         assert!(

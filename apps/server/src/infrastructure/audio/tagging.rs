@@ -50,7 +50,7 @@ pub(crate) fn embedded_fields(file: &TaggedFile) -> Vec<TagField> {
     present_fields(file, false, &TagField::ALL)
 }
 
-const COVER_BYTES: usize = 5 * 1024 * 1024;
+pub(super) const COVER_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Plan {
@@ -130,6 +130,10 @@ pub struct TagIntent {
     pub(crate) inventory: Option<crate::domain::inventory::FileVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) details: Option<Box<JobFileDetails>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) source_links: Vec<crate::domain::source_cache::MatchedSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) assets: Vec<super::source_assets::AssetProof>,
 }
 
 impl TagIntent {
@@ -352,7 +356,7 @@ fn result(
 
 // An LRC line can apply to more than one timestamp. Only convert complete timed
 // lyrics. Keep a provider's other text intact if it doesn't have that structure.
-fn timed_lyrics(lyrics: &str) -> Option<Vec<(u32, String)>> {
+pub(super) fn timed_lyrics(lyrics: &str) -> Option<Vec<(u32, String)>> {
     fn timestamp(value: &str) -> Option<u32> {
         let (minutes, rest) = value.split_once(':')?;
         let (seconds, fraction) = rest.split_once('.').unwrap_or((rest, ""));
@@ -645,7 +649,7 @@ pub fn plan(
     values: &TagValues,
     overwrite: bool,
 ) -> Result<Plan> {
-    plan_inner(root, path, expected_identity, values, overwrite, None)
+    plan_inner(root, path, expected_identity, values, overwrite, None, None)
 }
 
 pub(crate) fn plan_selected(
@@ -654,6 +658,7 @@ pub(crate) fn plan_selected(
     inspected: &Inspection,
     values: &TagValues,
     options: &TaggingOptions,
+    assets: Option<&crate::domain::source_cache::AssetKeys>,
 ) -> Result<Plan> {
     plan_inner(
         root,
@@ -662,6 +667,7 @@ pub(crate) fn plan_selected(
         values,
         options.overwrite,
         Some((inspected, options)),
+        assets,
     )
 }
 
@@ -672,6 +678,7 @@ fn plan_inner(
     values: &TagValues,
     overwrite: bool,
     selection: Option<(&Inspection, &TaggingOptions)>,
+    assets: Option<&crate::domain::source_cache::AssetKeys>,
 ) -> Result<Plan> {
     let (directory, name) =
         open_parent(root, path).context("open parent directory for tag planning")?;
@@ -764,6 +771,11 @@ fn plan_inner(
         source: expected_identity.clone(),
         change_time: timestamp,
         token: uuid::Uuid::new_v4().to_string(),
+        assets: assets
+            .map(|keys| {
+                super::source_assets::AssetProof::planned(keys, &values, tagged.primary_tag_type())
+            })
+            .unwrap_or_default(),
         values: Box::new(values),
         phase: Phase::Planned,
         overwrite,
@@ -772,6 +784,7 @@ fn plan_inner(
         local_sidecar: sidecar_selected.then_some(sidecar),
         inventory: None,
         details: None,
+        source_links: Vec::new(),
     }))
 }
 

@@ -1,5 +1,6 @@
 mod albums;
 pub mod duplicates;
+pub(crate) mod source_assets;
 pub mod tagging;
 pub(crate) mod viewer;
 

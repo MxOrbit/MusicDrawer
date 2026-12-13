@@ -1992,6 +1992,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "prefer_cache",
+            "in": "query",
+            "description": "Use a valid cached release detail before requesting a fresh copy. Defaults to true.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -2907,6 +2916,10 @@
           "lookup_release_date": {
             "type": "boolean",
             "description": "Look up a missing album release date for folder naming only. Defaults to true."
+          },
+          "prefer_cache": {
+            "type": "boolean",
+            "description": "Read valid source cache entries first. Defaults to true."
           },
           "update_cue": {
             "type": "boolean",
@@ -4913,6 +4926,10 @@
                   "$ref": "#/components/schemas/ReleaseMatch"
                 }
               },
+              "prefer_cache": {
+                "type": "boolean",
+                "description": "Use a valid cached release detail before requesting a fresh copy. Defaults to true."
+              },
               "release": {
                 "$ref": "#/components/schemas/ReleaseReference"
               },
@@ -5429,6 +5446,9 @@
               "string",
               "null"
             ]
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SourceUsage"
           }
         }
       },
@@ -5466,6 +5486,38 @@
           "incremental",
           "whole_directory"
         ]
+      },
+      "SourceUsage": {
+        "type": "object",
+        "description": "Counts at the point where a lookup actually obtained its data. Using a\nknown ID can lead to a hit, a joined request, or an independent refresh.",
+        "required": [
+          "network_requests",
+          "cache_hits",
+          "shared_requests",
+          "associations"
+        ],
+        "properties": {
+          "associations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cache_hits": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "network_requests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "shared_requests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "StageTimings": {
         "type": "object",
@@ -5583,6 +5635,10 @@
             "type": "boolean",
             "description": "Defaults to filling missing tags only.",
             "default": false
+          },
+          "prefer_cache": {
+            "type": "boolean",
+            "description": "Read valid source cache entries first. Defaults to true."
           }
         },
         "additionalProperties": false

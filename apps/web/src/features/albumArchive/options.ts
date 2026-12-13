@@ -31,6 +31,7 @@ export interface ArchiveAlbumsForm {
   customTemplate: string;
   /** Whether a folder name that carries the date may ask the online sources for it. Only dated templates use this. */
   lookupReleaseDate: boolean;
+  preferCache: boolean;
   /** The sources to ask, in order. Null leaves the choice to the defaults of the sources that are set up. */
   catalogs: Catalog[] | null;
 }
@@ -40,6 +41,7 @@ export const DEFAULT_ARCHIVE_ALBUMS_FORM: ArchiveAlbumsForm = {
   preset: 'artist_album',
   customTemplate: '{album_artist}/{date} - {album}',
   lookupReleaseDate: true,
+  preferCache: true,
   catalogs: null,
 };
 
@@ -88,16 +90,16 @@ export function isArchiveAlbumsFormValid(form: ArchiveAlbumsForm, available?: re
 }
 
 export function toArchiveAlbumsOptions(form: ArchiveAlbumsForm, available?: readonly Catalog[]): ArchiveAlbumsOptions {
-  const options = {
+  const lookup = usesDate(form) ? form.lookupReleaseDate : undefined;
+  return {
     destination: form.destination,
     directory_template: albumFolderTemplate(form),
     ...(form.updateCue === undefined ? {} : { update_cue: form.updateCue }),
     ...(form.attachmentPolicy === undefined ? {} : { attachment_policy: form.attachmentPolicy }),
+    ...(lookup === undefined ? {} : { lookup_release_date: lookup }),
+    ...(lookup ? { catalogs: archiveCatalogs(form, available) } : {}),
+    ...(lookup || !form.preferCache ? { prefer_cache: form.preferCache } : {}),
   };
-  if (!usesDate(form)) return options;
-  return form.lookupReleaseDate
-    ? { ...options, lookup_release_date: true, catalogs: archiveCatalogs(form, available) }
-    : { ...options, lookup_release_date: false };
 }
 
 /** Rebuilds the form a saved set of API options was made from. */
@@ -111,6 +113,7 @@ export function toArchiveAlbumsForm(options: ArchiveAlbumsOptions): ArchiveAlbum
     preset: preset ?? 'custom',
     customTemplate: preset === undefined ? template : DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
     lookupReleaseDate: options.lookup_release_date ?? DEFAULT_ARCHIVE_ALBUMS_FORM.lookupReleaseDate,
+    preferCache: options.prefer_cache ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
     catalogs: options.catalogs ?? DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
   };
 }
@@ -143,6 +146,7 @@ export function parseStoredArchiveAlbumsForm(raw: string | undefined): ArchiveAl
         preset: ALBUM_FOLDER_PRESETS.find((preset) => preset === stored.preset) ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preset,
         customTemplate: DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
         lookupReleaseDate: typeof stored.lookupReleaseDate === 'boolean' ? stored.lookupReleaseDate : DEFAULT_ARCHIVE_ALBUMS_FORM.lookupReleaseDate,
+        preferCache: DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
         catalogs: DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
       };
     }

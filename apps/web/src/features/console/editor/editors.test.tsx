@@ -317,6 +317,45 @@ describe('release match', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
   });
 
+  it('repeats keyword searches and reviews only the release fetched with the current cache choice', async () => {
+    const user = userEvent.setup();
+    const fake = createFakeEditor({ records, releases: { [`musicbrainz:${RELEASE_ID}`]: release } });
+    const search = vi.spyOn(fake.api, 'searchReleases');
+    const detail = vi.spyOn(fake.api, 'getRelease').mockImplementation(async (_source, _id, preferCache) => ({
+      ...release,
+      revision: preferCache ? release.revision : `fresh-${detail.mock.calls.length}`,
+    }));
+    renderEditor(<EditorInspector request={{ mode: 'release', fileIds: ['a', 'b', 'c'] }} onClose={() => undefined} onSubmitted={() => undefined} />, fake);
+
+    const cache = await screen.findByRole('checkbox', { name: 'Prefer cached source data' });
+    expect(cache).toBeChecked();
+    const searchButton = screen.getByRole('button', { name: 'Search' });
+    await user.click(searchButton);
+    await screen.findByRole('button', { name: 'Use Blue Train' });
+    await user.click(searchButton);
+    await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls.map(([params]) => params)).toEqual([
+      { source: 'musicbrainz', kind: 'album', q: 'Old Album' },
+      { source: 'musicbrainz', kind: 'album', q: 'Old Album' },
+    ]);
+
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next).toBeEnabled());
+    for (const count of [2, 3, 4]) {
+      await user.click(cache);
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(count));
+      await waitFor(() => expect(next).toBeEnabled());
+    }
+    expect(detail.mock.calls.map(([, , preferCache]) => preferCache)).toEqual([true, false, true, false]);
+    await user.click(next);
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Apply to all 3 selected files' }));
+    await waitFor(() => expect(fake.previews[0]).toMatchObject({
+      kind: 'release', prefer_cache: false, release: { revision: 'fresh-4' },
+    }));
+  });
+
   it('offers two explicit scopes with per-field reach and sends the chosen one', async () => {
     const user = userEvent.setup();
     const onSubmitted = vi.fn();
@@ -338,6 +377,7 @@ describe('release match', () => {
     const request = fake.previews[0]!;
     expect(request).toMatchObject({
       kind: 'release',
+      prefer_cache: true,
       file_ids: ['a', 'b'],
       scope: 'matched',
       release: { source: 'musicbrainz', id: RELEASE_ID, revision: 'rel-1' },
@@ -410,6 +450,7 @@ describe('release match', () => {
     expect(fake.previews).toEqual([
       {
         kind: 'release',
+        prefer_cache: true,
         file_ids: ['a', 'b', 'c'],
         release: { source: 'musicbrainz', id: RELEASE_ID, revision: 'rel-1' },
         matches: [],

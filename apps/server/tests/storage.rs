@@ -56,6 +56,9 @@ macro_rules! with_fixture {
     };
 }
 
+#[path = "storage_source_cache/contract.rs"]
+mod source_cache;
+
 impl Fixture {
     async fn execute(&mut self, script: &'static str) -> Result<()> {
         with_fixture!(self, conn, {
@@ -206,6 +209,25 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     fixture
         .execute("DROP INDEX album_directories_by_title")
         .await?;
+    fixture
+        .execute("CREATE TABLE source_links (old_shape TEXT NOT NULL)")
+        .await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("a conflicting source links table should abort the source cache upgrade")?;
+    assert!(format!("{rejected:#}").contains("initializing source cache and bindings"));
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT payload FROM source_cache")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP TABLE source_links").await?;
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
@@ -314,6 +336,7 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
     by_path.tagging = TaggingOptions {
         match_mode: MatchMode::Relaxed,
         overwrite: true,
+        prefer_cache: false,
         catalogs: vec![Catalog::Qqmusic, Catalog::Musicbrainz],
         fields: vec![TagField::Lyrics, TagField::Artwork],
     };
@@ -1379,6 +1402,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
         directory_template: "{date}/{album}".into(),
         lookup_release_date: false,
         catalogs: vec![Catalog::Netease, Catalog::Musicbrainz],
+        prefer_cache: false,
         update_cue: false,
         attachment_policy: AttachmentPolicy::KeepAll,
     });
@@ -3582,6 +3606,10 @@ async fn storage_contract() -> Result<()> {
         None => Fixture::Sqlite(SqliteConnection::connect(url).await?),
     };
     let store = initialization_contract(url, &mut fixture).await?;
+    source_cache::contract(url, &store, &mut fixture).await?;
+    // The two retired files from the cache contract have no history. Their
+    // former provider associations must not keep either tombstone alive.
+    assert_eq!(store.prune_inventory(10).await?, 2);
     if let Fixture::Sqlite(conn) = &mut fixture {
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(conn)
@@ -4100,6 +4128,18 @@ async fn sqlite_album_directory_upgrade_and_confirmation() -> Result<()> {
     let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
     let store = initialization_contract(&url, &mut fixture).await?;
     verified_album_directory_contract(&url, &store).await
+}
+
+#[tokio::test]
+async fn sqlite_source_cache_upgrade_and_contract() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join("cache.db").display()
+    );
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    source_cache::contract(&url, &store, &mut fixture).await
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use axum::{Json, extract::Query, routing::get};
 use musicdrawer::domain::{
     refinement::{EditableTags, ReleaseDetail, ReleaseSummary},
+    source_cache::Confidence,
     sources::{JobOrigin, Trigger},
 };
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -69,6 +70,7 @@ async fn select_release(
     fixture: &Fixture,
     catalog: &str,
     id: &str,
+    track_id: &str,
     position: (Option<u32>, Option<u32>),
 ) -> Result<()> {
     let uri = format!(
@@ -80,6 +82,7 @@ async fn select_release(
     let releases: Vec<ReleaseSummary> = serde_json::from_value(body)?;
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].id, id);
+    let source = releases[0].source;
     let uri = format!("/api/refinement/releases/{catalog}/{}", releases[0].id);
     let (status, body) = fixture.json("GET", &uri, Value::Null).await?;
     ensure!(status == StatusCode::OK, "catalog detail: {status} {body}");
@@ -105,6 +108,13 @@ async fn select_release(
         "{rows:?}"
     );
     assert_tags(&fixture.file(SECOND).await?.tags, position);
+    assert!(job.tagging.prefer_cache);
+    assert_eq!(job.tagging.catalogs, [source]);
+    let links = fixture.source_links(&file_id, source).await?;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].matched.confidence, Confidence::Manual);
+    assert_eq!(links[0].matched.album_id, id);
+    assert_eq!(links[0].matched.track_id.as_deref(), Some(track_id));
     Ok(())
 }
 
@@ -222,7 +232,7 @@ async fn migu_source_tags_a_loose_wav_and_manual_selection_can_be_applied() -> R
             .is_some_and(|lyrics| lyrics.contains("窗灯照水"))
     );
     seed(fixture, SECOND, "未选定")?;
-    select_release(fixture, "migu", MIGU_ID, (Some(1), Some(3))).await
+    select_release(fixture, "migu", MIGU_ID, "MiguSong701", (Some(1), Some(3))).await
 }
 
 fn kuwo_routes(_base: &str) -> Router {
@@ -287,7 +297,7 @@ async fn kuwo_tags_an_exact_track_and_preserves_a_nonmatch_until_manually_select
             .as_deref()
             .is_some_and(|lyrics| lyrics.contains("窗灯照水"))
     );
-    select_release(fixture, "kuwo", KUWO_ID, (Some(2), Some(5))).await
+    select_release(fixture, "kuwo", KUWO_ID, "901", (Some(2), Some(5))).await
 }
 
 fn kugou(data: Value) -> Json<Value> {
@@ -369,5 +379,5 @@ async fn kugou_tags_a_loose_wav_and_exposes_the_same_album_for_manual_selection(
             .is_some_and(|lyrics| lyrics.contains("窗灯照水"))
     );
     seed(fixture, SECOND, "未选定")?;
-    select_release(fixture, "kugou", KUGOU_ID, (None, Some(1))).await
+    select_release(fixture, "kugou", KUGOU_ID, "19", (None, Some(1))).await
 }

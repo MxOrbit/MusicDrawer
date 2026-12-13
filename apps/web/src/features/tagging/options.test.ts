@@ -7,6 +7,7 @@ describe('tagging options', () => {
     expect(defaultTaggingOptions(['musicbrainz', 'qqmusic'])).toEqual({
       match_mode: 'strict',
       overwrite: false,
+      prefer_cache: true,
       catalogs: ['musicbrainz'],
       fields,
     });
@@ -14,9 +15,10 @@ describe('tagging options', () => {
   });
 
   it('preserves saved arrays and fills in only omitted settings', () => {
-    expect(normalizeTagging({ catalogs: ['qqmusic', 'musicbrainz'], fields: ['lyrics'] }, ['musicbrainz', 'discogs'])).toEqual({
+    expect(normalizeTagging({ catalogs: ['qqmusic', 'musicbrainz'], fields: ['lyrics'], prefer_cache: false }, ['musicbrainz', 'discogs'])).toEqual({
       match_mode: 'strict',
       overwrite: false,
+      prefer_cache: false,
       catalogs: ['qqmusic', 'musicbrainz'],
       fields: ['lyrics'],
     });

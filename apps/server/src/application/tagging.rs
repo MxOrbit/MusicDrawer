@@ -3,6 +3,7 @@ use super::{
     diagnostics::error_message,
     queue::{Deferred, check_cancelled, interruptible},
     root_key,
+    tagging_match::MatchInput,
     telemetry::Stage,
 };
 use crate::{
@@ -11,9 +12,10 @@ use crate::{
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{ItemStatus, Job, JobItem, JobKind},
         refinement::{Catalog, CatalogAccessError},
+        source_cache::{AssetKeys, Confidence, release_date},
         tagging::{
             AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagField, TagValues,
-            TaggingOptions, lyrics_have_body, text,
+            TaggingOptions, text,
         },
     },
     infrastructure::{
@@ -156,7 +158,7 @@ impl Application {
                             }
                             _ => None,
                         };
-                        anyhow::Ok((step, replacement, evidence))
+                        anyhow::Ok((step, replacement, evidence, intent))
                     })
                     .await
                     .context("joining tag write")
@@ -164,20 +166,21 @@ impl Application {
                 })
                 .await;
             match outcome {
-                Ok((tagging::Step::Checkpoint(next), _, before)) => {
+                Ok((tagging::Step::Checkpoint(next), _, before, _)) => {
                     self.store
                         .save_intent(&job.id, &path, &serde_json::to_string(&next)?)
                         .await?;
                     intent = next;
                     evidence = before;
                 }
-                Ok((tagging::Step::Done(mut item), replacement, _)) => {
+                Ok((tagging::Step::Done(mut item), replacement, _, receipt)) => {
                     item.path = path;
                     if let Some((replacement, observed, mut media)) = replacement {
                         // Automatic tagging writes the matched edition date to the format's
                         // common date tag. Only the verified output of that write has this
                         // provenance. A fresh read of an external file cannot assume it.
                         if job.kind == JobKind::Tag
+                            && job.tagging.match_mode == crate::domain::tagging::MatchMode::Strict
                             && item.updated_fields.contains(&TagField::Date)
                             && let Some(cache) = &mut media.cache
                             && cache.albums.albums.len() == 1
@@ -187,6 +190,19 @@ impl Application {
                         {
                             dates.push(date.clone());
                         }
+                        let file_id = &expected.as_ref().context("missing tag input receipt")?.id;
+                        let previous =
+                            if job.kind == JobKind::Tag && !receipt.source_links.is_empty() {
+                                let (version, cached) =
+                                    self.store.inventory_read(&key, &physical_path).await?;
+                                cached.filter(|_| version == expected)
+                            } else {
+                                None
+                            };
+                        let before = previous.as_ref().map_or(&media, |entry| &entry.media);
+                        let links = self
+                            .confirmed_links(file_id, &media, &receipt.source_links, before)
+                            .await?;
                         let observation = InventoryObservation {
                             path: physical_path.clone(),
                             expected: expected.clone(),
@@ -205,15 +221,28 @@ impl Application {
                                 &original_identity,
                                 &replacement,
                                 &observation,
+                                &links,
                             )
                             .await;
-                        return saved.map_err(|error| {
+                        saved.map_err(|error| {
                             tag_reconciliation(
                                 FileErrorStage::Verify,
                                 &physical_path,
                                 error.context("commit verified tag output to inventory"),
                             )
-                        });
+                        })?;
+                        if !receipt.assets.is_empty() {
+                            self.providers
+                                .record_assets(
+                                    file_id.clone(),
+                                    physical_path,
+                                    replacement.identity,
+                                    receipt.assets,
+                                    item.updated_fields,
+                                )
+                                .await;
+                        }
+                        return Ok(());
                     }
                     return self
                         .complete_tag_item(
@@ -298,6 +327,7 @@ impl Application {
                     fields: Vec::new(),
                     reason: None,
                     errors: Vec::new(),
+                    usage: Default::default(),
                 })
                 .collect(),
             ..Default::default()
@@ -333,6 +363,7 @@ impl Application {
                 return Ok(());
             }
         };
+        let observed_identity = observed.identity.clone();
         let file_id = match self
             .register_file_read(
                 &job.id,
@@ -348,6 +379,9 @@ impl Application {
             Publish::Stale => return Err(TagBusy::Changed.into()),
         };
 
+        let stable_id = file_id
+            .as_deref()
+            .context("verified track has no inventory ID")?;
         let options = &job.tagging;
         let mut pending = inspected.pending(options);
         if pending.is_empty() {
@@ -368,6 +402,8 @@ impl Application {
         track.end_file_wait().await?;
         let lookup_start = std::time::Instant::now();
         let mut values = TagValues::default();
+        let mut matches = Vec::new();
+        let mut assets = AssetKeys::default();
         let mut accepted = false;
         let mut error_reason = None;
         let mut asset_errors = Vec::new();
@@ -389,15 +425,37 @@ impl Application {
                 continue;
             }
             // Keep the provider response machinery out of the per-file scheduler future.
-            let lookup = track.scope(Box::pin(
-                self.lookup_for_file(&path, &inspected, &hints, source, options, &pending),
-            ));
-            match interruptible(lookup).await? {
+            let lookup = self.lookup_for_file(
+                (&job.id, &path, stable_id),
+                &inspected,
+                &hints,
+                source,
+                options,
+                &pending,
+            );
+            let (result, usage) = interruptible(
+                track.scope(Box::pin(
+                    self.providers
+                        .lookup_scope(options.prefer_cache, Box::pin(lookup)),
+                )),
+            )
+            .await?;
+            diagnostic.usage = usage;
+            match result {
                 Ok(Ok(incoming)) => {
                     accepted = true;
                     diagnostic.fields.clone_from(&pending);
                     values.fill(incoming.values, &mut pending);
                     diagnostic.fields.retain(|field| !pending.contains(field));
+                    if diagnostic.fields.contains(&TagField::Artwork) {
+                        assets.artwork = incoming.assets.artwork;
+                    }
+                    if diagnostic.fields.contains(&TagField::Lyrics) {
+                        assets.lyrics = incoming.assets.lyrics;
+                    }
+                    if let Some(matched) = incoming.matched {
+                        matches.push(matched);
+                    }
                     let mut asset_failure = None;
                     for (field, error) in incoming.asset_errors {
                         let (detail, reason) =
@@ -451,10 +509,18 @@ impl Application {
         let source = path.clone();
         let root = self.root.clone();
         let options = options.clone();
+        let inspected_media = inspected.media.clone();
         let planned = track
             .stage(Stage::Read, async {
                 spawn_blocking(move || {
-                    tagging::plan_selected(&root, &source, &inspected, &values, &options)
+                    tagging::plan_selected(
+                        &root,
+                        &source,
+                        &inspected,
+                        &values,
+                        &options,
+                        Some(&assets),
+                    )
                 })
                 .await
                 .context("joining tag planning")
@@ -484,12 +550,19 @@ impl Application {
                 }
                 self.put_observed_item(&job.id, &original, file_id.as_deref(), item.clone())
                     .await?;
+                if item.status == ItemStatus::Unchanged
+                    || item.reason.as_deref() == Some("tag_no_data")
+                {
+                    self.remember_links(stable_id, &observed_identity, &inspected_media, &matches)
+                        .await;
+                }
                 log_tag_file_errors(job, &path, &item);
                 Ok(())
             }
             Ok(Plan::Write(mut intent)) => {
                 check_cancelled()?;
                 intent.details = Some(details);
+                intent.source_links = matches;
                 self.store
                     .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
@@ -512,20 +585,108 @@ impl Application {
 
     async fn lookup_for_file(
         &self,
-        path: &str,
+        (job_id, path, file_id): (&str, &str, &str),
         inspected: &Inspection,
         hints: &SearchHints,
         source: Catalog,
         options: &TaggingOptions,
         fields: &[TagField],
     ) -> Result<Result<TagLookup, &'static str>> {
-        let mode = options.match_mode;
-        if source != Catalog::Musicbrainz {
-            return self
-                .lookup_catalog_track(source, hints, inspected.media.disc, options, fields)
-                .await;
+        if !self.catalogs().contains(&source) {
+            return Ok(Err("catalog_unavailable"));
         }
-        let original = self.providers.lookup_fields(hints, mode, fields).await?;
+        let mode = options.match_mode;
+        let media = &inspected.media;
+        let links = self.source_links(file_id, source).await?;
+        let mut hints = hints.clone();
+        if source == Catalog::Musicbrainz {
+            for id in [&mut hints.release_id, &mut hints.recording_id] {
+                *id = id
+                    .as_deref()
+                    .and_then(|raw| uuid::Uuid::parse_str(raw.trim()).ok())
+                    .filter(|id| !id.is_nil())
+                    .map(|id| id.to_string());
+            }
+            for link in &links {
+                // A user may apply just the title of a different edition.
+                // Older ID tags left on disk don't override that decision.
+                if link.slot == 0 && link.matched.confidence == Confidence::Manual {
+                    hints.release_id = None;
+                    hints.recording_id = None;
+                    break;
+                }
+                // Automatically written identifiers are not independent proof
+                // after an edit or when switching from relaxed to strict.
+                if hints.recording_id.is_some()
+                    && hints.recording_id == link.matched.track_id
+                    && !link.trusted_track(media, mode)
+                {
+                    hints.recording_id = None;
+                }
+                if hints.release_id.as_ref() == Some(&link.matched.album_id)
+                    && (!link.album_current(media) || !link.matched.confidence.permits(mode))
+                {
+                    hints.release_id = None;
+                }
+            }
+        }
+        let input = MatchInput {
+            catalog: source,
+            media,
+            hints: &hints,
+            mode,
+        };
+        let (lead, shared) = if source == Catalog::Musicbrainz {
+            self.album_lookups
+                .join(
+                    job_id,
+                    media,
+                    hints.release_id.is_some() || !links.is_empty(),
+                )
+                .await
+        } else {
+            (None, None)
+        };
+        match Box::pin(self.associated_track(&input, &links, shared)).await? {
+            Ok(candidate) => {
+                if let Some(lead) = &lead {
+                    lead.confirm(candidate.matched.album_id.clone());
+                }
+                return Ok(Ok(Box::pin(self.providers.enrich_track(
+                    candidate.matched,
+                    candidate.track,
+                    fields,
+                    hints.duration_ms,
+                ))
+                .await));
+            }
+            Err(AMBIGUOUS_MATCH) => return Ok(Err(AMBIGUOUS_MATCH)),
+            Err(_) => {}
+        }
+        if source != Catalog::Musicbrainz {
+            return Box::pin(self.lookup_catalog_track(&input, fields)).await;
+        }
+        if links
+            .iter()
+            .any(|link| link.slot == 0 && hints.release_id.as_ref() == Some(&link.matched.album_id))
+        {
+            // The saved edition did not identify this song. Do not constrain
+            // the fallback search to the same failed candidate.
+            hints.release_id = None;
+        }
+        let original = Box::pin(self.providers.lookup_recording(
+            &hints,
+            mode,
+            fields,
+            release_date(media),
+            |id| {
+                if let Some(lead) = &lead {
+                    lead.confirm(id);
+                }
+            },
+        ))
+        .await?;
+        drop(lead);
         let Some(service) = &self.providers.acoustid else {
             return Ok(original);
         };
@@ -554,23 +715,22 @@ impl Application {
         else {
             return Ok(original);
         };
-        let mut hints = hints.clone();
         hints.recording_id = Some(recording.to_string());
         hints.duration_ms.get_or_insert(u64::from(duration) * 1000);
-        self.providers.lookup_fields(&hints, mode, fields).await
+        Box::pin(
+            self.providers
+                .lookup_recording(&hints, mode, fields, release_date(media), |_| {}),
+        )
+        .await
     }
 
     async fn lookup_catalog_track(
         &self,
-        source: Catalog,
-        hints: &SearchHints,
-        disc: Option<u32>,
-        options: &TaggingOptions,
+        input: &MatchInput<'_>,
         fields: &[TagField],
     ) -> Result<Result<TagLookup, &'static str>> {
-        if !self.catalogs().contains(&source) {
-            return Ok(Err("catalog_unavailable"));
-        }
+        let source = input.catalog;
+        let hints = input.hints;
         let (Some(title), Some(artist)) = (
             hints.title.as_deref().and_then(text),
             hints.artist.as_deref().and_then(text),
@@ -589,7 +749,7 @@ impl Application {
         let Some(releases) = releases else {
             return Ok(Err(AMBIGUOUS_MATCH));
         };
-        let mode = options.match_mode;
+        let mode = input.mode;
         let editions: Vec<_> = releases
             .into_iter()
             .filter(|r| album.is_none_or(|album| mode.same_text(album, &r.title)))
@@ -601,7 +761,11 @@ impl Application {
         }
         let mut matched = None;
         for edition in editions {
-            let Some(detail) = self.providers.release_detail(source, &edition.id).await? else {
+            let Some((detail, ids)) = self
+                .providers
+                .release_detail_with_ids(source, &edition.id)
+                .await?
+            else {
                 return Ok(Err(AMBIGUOUS_MATCH));
             };
             if detail.release.id != edition.id
@@ -610,59 +774,34 @@ impl Application {
             {
                 return Ok(Err(AMBIGUOUS_MATCH));
             }
-            for track in detail.tracks {
-                if !mode.matches_catalog_track(&track, title, artist, disc, hints.track) {
+            if !crate::domain::source_cache::compatible_dates(
+                release_date(input.media),
+                detail.release.date.as_deref(),
+            ) {
+                continue;
+            }
+            for (track, id) in detail.tracks.into_iter().zip(ids) {
+                if !input.matches_track(&track) {
                     continue;
                 }
-                if matched.replace((edition.id.clone(), track)).is_some() {
+                if matched
+                    .replace(input.candidate(&edition.id, track, id))
+                    .is_some()
+                {
                     return Ok(Err(AMBIGUOUS_MATCH));
                 }
             }
         }
-        let Some((id, track)) = matched else {
+        let Some(candidate) = matched else {
             return Ok(Err(NO_MATCH));
         };
-        let (native_lyrics, artwork) = tokio::join!(
-            async {
-                if fields.contains(&TagField::Lyrics) {
-                    self.providers.catalog_lyrics(source, &id, &track).await
-                } else {
-                    Ok(None)
-                }
-            },
-            async {
-                if fields.contains(&TagField::Artwork) {
-                    self.providers.catalog_artwork(source, &id).await
-                } else {
-                    Ok(None)
-                }
-            },
-        );
-        let mut lookup = TagLookup {
-            values: TagValues {
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                album_artist: track.album_artist,
-                date: track.date,
-                track: track.track,
-                disc: track.disc,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        lookup.values.lyrics = lookup
-            .optional_asset(TagField::Lyrics, "catalog", native_lyrics)
-            .filter(|value| lyrics_have_body(value));
-        if fields.contains(&TagField::Lyrics) && lookup.values.lyrics.is_none() {
-            let fallback = self
-                .providers
-                .lyrics(&lookup.values, hints.duration_ms)
-                .await;
-            lookup.values.lyrics = lookup.optional_asset(TagField::Lyrics, "LRCLIB", fallback);
-        }
-        lookup.values.artwork = lookup.optional_asset(TagField::Artwork, "catalog", artwork);
-        Ok(Ok(lookup))
+        Ok(Ok(Box::pin(self.providers.enrich_track(
+            candidate.matched,
+            candidate.track,
+            fields,
+            hints.duration_ms,
+        ))
+        .await))
     }
 }
 

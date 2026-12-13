@@ -23,6 +23,12 @@
     "closeDialog": "關閉對話框",
     "cancel": "取消"
   },
+  "sourceCache": {
+    "prefer": "優先使用來源快取",
+    "description": "關閉後將取得最新資料。成功取得的資料仍可更新快取。",
+    "enabled": "優先使用",
+    "bypassed": "略過讀取"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ 音樂",

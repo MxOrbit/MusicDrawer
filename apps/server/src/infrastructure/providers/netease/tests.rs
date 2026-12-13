@@ -1,4 +1,8 @@
 use std::collections::HashMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use axum::{
     Json, Router,
@@ -10,6 +14,10 @@ use serde_json::json;
 use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::*;
+use crate::infrastructure::{
+    providers::Providers,
+    storage::{SourceCacheKind, Store},
+};
 
 const ALBUM: &str = "136681729";
 const OTHER: &str = "18875";
@@ -260,7 +268,7 @@ async fn reads_legacy_and_newer_details_and_uses_exact_song_id_for_lyrics() {
     assert_eq!(cover.as_str(), "https://p1.music.126.net/public/cover.jpg");
     let lyric = fixture
         .provider
-        .track_lyrics(&fixture.http, ALBUM, &old.tracks[0])
+        .track_lyrics(&fixture.http, ALBUM, &old.tracks[0], None)
         .await
         .unwrap();
     assert_eq!(lyric.as_deref(), Some(LYRICS));
@@ -269,11 +277,221 @@ async fn reads_legacy_and_newer_details_and_uses_exact_song_id_for_lyrics() {
     assert!(
         fixture
             .provider
-            .track_lyrics(&fixture.http, ALBUM, &unrelated)
+            .track_lyrics(&fixture.http, ALBUM, &unrelated, None)
             .await
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn caches_song_ids_and_public_cover_but_only_fetches_lyrics_on_demand() -> Result<()> {
+    let albums = Arc::new(AtomicUsize::new(0));
+    let count = albums.clone();
+    let fixture = Fixture::serve(move |url| match url.path() {
+        "/api/album/136681729" => {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Json(old_album()).into_response()
+            } else {
+                Json(json!({"code": -462})).into_response()
+            }
+        }
+        LYRICS_PATH => {
+            assert_eq!(
+                url.query_pairs().collect::<HashMap<_, _>>()["id"],
+                SONG.to_string()
+            );
+            Json(json!({"code": 200, "lrc": {"lyric": LYRICS}})).into_response()
+        }
+        path => panic!("unexpected request {path}"),
+    })
+    .await;
+    let store = Store::connect("sqlite::memory:").await?;
+    let mut providers = Providers::new()?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let provider = &fixture.provider;
+    let lookup = || provider.detail_with_ids(&fixture.http, ALBUM);
+    let (detail, _) = providers.lookup_scope(true, lookup()).await;
+    let (release, ids) = detail?.unwrap();
+    assert_eq!(ids, [Some(SONG.to_string()), Some("200".into())]);
+    let (cover, hits) = providers
+        .lookup_scope(true, provider.cover_url(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(hits.cache_hits, 1);
+    assert_eq!(cover?.unwrap().path(), "/public/cover.jpg");
+    let (lyrics, hits) = providers
+        .lookup_scope(
+            true,
+            provider.track_lyrics(&fixture.http, ALBUM, &release.tracks[0], None),
+        )
+        .await;
+    assert_eq!(hits.cache_hits, 1);
+    assert_eq!(lyrics?.as_deref(), Some(LYRICS));
+    assert_eq!(albums.load(Ordering::SeqCst), 1);
+    let (refresh, _) = providers.lookup_scope(false, lookup()).await;
+    assert!(refresh.is_err());
+    let (reused, hits) = providers.lookup_scope(true, lookup()).await;
+    assert_eq!(hits.cache_hits, 1);
+    assert_eq!(reused?.unwrap(), (release, ids));
+    assert_eq!(albums.load(Ordering::SeqCst), 2);
+    let key = cache::key(&("netease.album", provider.origin(), parse_id(ALBUM).unwrap()));
+    let row = store
+        .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+        .await?
+        .unwrap();
+    assert!(!row.payload.to_string().contains("夜色落在街灯上"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_song_id_bypasses_album_and_rejects_conflicting_lyrics() -> Result<()> {
+    let fixture = Fixture::serve(|url| {
+        assert_eq!(url.path(), LYRICS_PATH);
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        let id = query["id"].parse::<u64>().unwrap();
+        assert!(matches!(id, SONG | 200));
+        Json(json!({"code":200, "songId":SONG, "lrc":{"lyric":LYRICS}})).into_response()
+    })
+    .await;
+    let tags = EditableTags {
+        title: Some("夜曲".into()),
+        ..Default::default()
+    };
+    let lookup = |expected| {
+        fixture
+            .provider
+            .track_lyrics(&fixture.http, ALBUM, &tags, Some(expected))
+    };
+    let song = SONG.to_string();
+    assert_eq!(lookup(&song).await?.as_deref(), Some(LYRICS));
+    assert_eq!(lookup("200").await?, None);
+    assert!(lookup("0").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_repeated_song_ids_from_the_network_and_persistent_cache() -> Result<()> {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let fixture = Fixture::serve(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let mut response = old_album();
+        response["album"]["songs"][1]["id"] = json!(SONG.to_string());
+        Json(response).into_response()
+    })
+    .await;
+    let store = Store::connect("sqlite::memory:").await?;
+    let mut providers = Providers::new()?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let key = cache::key(&(
+        "netease.album",
+        fixture.provider.origin(),
+        parse_id(ALBUM).unwrap(),
+    ));
+    let mut cached = serde_json::from_value::<AlbumResponse>(old_album())?.detail(None)?;
+    cached.tracks[1].id = cached.tracks[0].id;
+    store
+        .source_cache_put(
+            SourceCacheKind::Metadata,
+            &key,
+            &json!(cached),
+            Timestamp::now().as_second(),
+            1,
+        )
+        .await?;
+    for _ in 0..2 {
+        let (result, usage) = providers
+            .lookup_scope(true, fixture.provider.detail(&fixture.http, ALBUM))
+            .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("repeated a song ID")
+        );
+        assert_eq!(usage.cache_hits, 0);
+        assert!(
+            store
+                .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+                .await?
+                .is_none()
+        );
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cover_survives_an_incomplete_track_list_without_caching_it() -> Result<()> {
+    let fixture = Fixture::serve(|_| {
+        let mut response = old_album();
+        response["album"]["size"] = json!(3);
+        Json(response).into_response()
+    })
+    .await;
+    let store = Store::connect("sqlite::memory:").await?;
+    let mut providers = Providers::new()?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let (cover, _) = providers
+        .lookup_scope(true, fixture.provider.cover_url(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(cover?.unwrap().path(), "/public/cover.jpg");
+    let (detail, _) = providers
+        .lookup_scope(true, fixture.provider.detail(&fixture.http, ALBUM))
+        .await;
+    assert!(detail.is_err());
+    let key = cache::key(&(
+        "netease.album",
+        fixture.provider.origin(),
+        parse_id(ALBUM).unwrap(),
+    ));
+    assert!(
+        store
+            .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn temporary_cover_location_is_refetched_without_persisting_its_signature() -> Result<()> {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let fixture = Fixture::serve(move |_| {
+        let suffix = count.fetch_add(1, Ordering::SeqCst);
+        let mut response = old_album();
+        response["album"]["picUrl"] = json!(format!(
+            "https://p1.music.126.net/cover.jpg?sig=temporary{suffix}"
+        ));
+        Json(response).into_response()
+    })
+    .await;
+    let store = Store::connect("sqlite::memory:").await?;
+    let mut providers = Providers::new()?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    for request in 0..2 {
+        let (url, _) = providers
+            .lookup_scope(true, fixture.provider.cover_url(&fixture.http, ALBUM))
+            .await;
+        assert_eq!(
+            url?.unwrap().query().unwrap(),
+            format!("sig=temporary{request}")
+        );
+    }
+    let key = cache::key(&(
+        "netease.album",
+        fixture.provider.origin(),
+        parse_id(ALBUM).unwrap(),
+    ));
+    let row = store
+        .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+        .await?
+        .unwrap();
+    assert!(!row.payload.to_string().contains("cover.jpg"));
+    assert!(!row.payload.to_string().contains("temporary"));
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    Ok(())
 }
 
 #[tokio::test]

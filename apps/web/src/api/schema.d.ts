@@ -702,6 +702,8 @@ export interface components {
             directory_template: string;
             /** @description Look up a missing album release date for folder naming only. Defaults to true. */
             lookup_release_date?: boolean;
+            /** @description Read valid source cache entries first. Defaults to true. */
+            prefer_cache?: boolean;
             /** @description Keep CUE file references in sync with final paths. Defaults to true. */
             update_cue?: boolean;
         };
@@ -1183,6 +1185,8 @@ export interface components {
             /** @enum {string} */
             kind: "release";
             matches: components["schemas"]["ReleaseMatch"][];
+            /** @description Use a valid cached release detail before requesting a fresh copy. Defaults to true. */
+            prefer_cache?: boolean;
             release: components["schemas"]["ReleaseReference"];
             scope: components["schemas"]["ReleaseScope"];
         } | {
@@ -1319,6 +1323,7 @@ export interface components {
             fields: components["schemas"]["TagField"][];
             outcome: components["schemas"]["LookupOutcome"];
             reason?: string | null;
+            usage?: components["schemas"]["SourceUsage"];
         };
         SourceRule: {
             action: components["schemas"]["SourceAction"];
@@ -1330,6 +1335,20 @@ export interface components {
         };
         /** @enum {string} */
         SourceScope: "incremental" | "whole_directory";
+        /**
+         * @description Counts at the point where a lookup actually obtained its data. Using a
+         *     known ID can lead to a hit, a joined request, or an independent refresh.
+         */
+        SourceUsage: {
+            /** Format: int32 */
+            associations: number;
+            /** Format: int32 */
+            cache_hits: number;
+            /** Format: int32 */
+            network_requests: number;
+            /** Format: int32 */
+            shared_requests: number;
+        };
         /** @description Cumulative across files. Several files may be in a stage simultaneously. */
         StageTimings: {
             /** Format: int64 */
@@ -1391,6 +1410,8 @@ export interface components {
              * @default false
              */
             overwrite: boolean;
+            /** @description Read valid source cache entries first. Defaults to true. */
+            prefer_cache?: boolean;
         };
         TaggingPreferences: {
             /** @description Sources in priority order for manual tagging. Null uses the default sources. */
@@ -2702,7 +2723,10 @@ export interface operations {
     };
     get_refinement_release: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use a valid cached release detail before requesting a fresh copy. Defaults to true. */
+                prefer_cache?: boolean;
+            };
             header?: never;
             path: {
                 source: components["schemas"]["Catalog"];

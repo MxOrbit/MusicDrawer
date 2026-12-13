@@ -23,6 +23,12 @@
     "closeDialog": "Cerrar cuadro de diálogo",
     "cancel": "Cancelar"
   },
+  "sourceCache": {
+    "prefer": "Preferir datos de fuentes en caché",
+    "description": "Desactiva esta opción para obtener datos actualizados. Las consultas correctas pueden seguir actualizando la caché.",
+    "enabled": "Preferidos",
+    "bypassed": "Omitida"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

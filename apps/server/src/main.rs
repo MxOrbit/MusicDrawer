@@ -33,6 +33,10 @@ async fn main() -> Result<()> {
     anyhow::ensure!(root.is_dir(), "MUSIC_ROOT must be a directory");
     let retention_days =
         history_retention_days(&service_origin("JOB_HISTORY_RETENTION_DAYS", "30")?)?;
+    let cache_ttl_days = source_cache_ttl_days(
+        &service_origin("SOURCE_CACHE_TTL_DAYS", "30")?,
+        jiff::Timestamp::now().as_second(),
+    )?;
     let busy_minutes = service_origin("FILE_BUSY_TIMEOUT_MINUTES", "30")?
         .parse::<u64>()
         .context("FILE_BUSY_TIMEOUT_MINUTES must be a non-negative integer")?;
@@ -50,6 +54,7 @@ async fn main() -> Result<()> {
         &env::var("COVER_ART_BASE_URL").unwrap_or_else(|_| DEFAULT_COVER_ART.into()),
         &env::var("LRCLIB_BASE_URL").unwrap_or_else(|_| DEFAULT_LRCLIB.into()),
     )?
+    .with_cache_ttl_days(cache_ttl_days)
     .with_qqmusic(&service_origin("QQMUSIC_BASE_URL", DEFAULT_QQMUSIC)?)?
     .with_netease(&service_origin("NETEASE_BASE_URL", NETEASE)?)?
     .with_kugou(&service_origin("KUGOU_BASE_URL", DEFAULT_KUGOU)?)?
@@ -105,6 +110,18 @@ fn history_retention_days(value: &str) -> Result<u64> {
     Ok(days)
 }
 
+fn source_cache_ttl_days(value: &str, now: i64) -> Result<u64> {
+    let days = value
+        .parse::<u64>()
+        .context("SOURCE_CACHE_TTL_DAYS must be a non-negative integer")?;
+    i64::try_from(days)
+        .ok()
+        .and_then(|days| days.checked_mul(86_400))
+        .and_then(|seconds| now.checked_add(seconds))
+        .context("SOURCE_CACHE_TTL_DAYS exceeds the supported timestamp range")?;
+    Ok(days)
+}
+
 fn optional_credential(name: &str) -> Result<Option<String>> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
@@ -118,5 +135,36 @@ fn service_origin(name: &str, default: &str) -> Result<String> {
         Ok(value) => Ok(value),
         Err(env::VarError::NotPresent) => Ok(default.into()),
         Err(env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid UTF-8"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_cache_ttl_days;
+
+    #[test]
+    fn source_cache_ttl_accepts_zero_and_positive_days() {
+        let now = 1_800_000_000;
+        assert_eq!(source_cache_ttl_days("0", now).unwrap(), 0);
+        assert_eq!(source_cache_ttl_days("30", now).unwrap(), 30);
+        for value in ["", "-1", "1.5", "invalid", "18446744073709551616"] {
+            let error = source_cache_ttl_days(value, now).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "SOURCE_CACHE_TTL_DAYS must be a non-negative integer"
+            );
+        }
+        let max_days = ((i64::MAX - now) / 86_400) as u64;
+        assert_eq!(
+            source_cache_ttl_days(&max_days.to_string(), now).unwrap(),
+            max_days
+        );
+        for days in [max_days + 1, i64::MAX as u64, u64::MAX] {
+            let error = source_cache_ttl_days(&days.to_string(), now).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "SOURCE_CACHE_TTL_DAYS exceeds the supported timestamp range"
+            );
+        }
     }
 }

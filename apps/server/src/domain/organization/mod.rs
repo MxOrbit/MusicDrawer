@@ -19,6 +19,7 @@ pub use archive_albums::{
     album_root_for, archive_release_track, valid_archive_albums_options,
 };
 
+pub(crate) use release::normalized_date;
 pub use release::{ReleaseIdentity, album_candidate, release_identities};
 
 #[derive(

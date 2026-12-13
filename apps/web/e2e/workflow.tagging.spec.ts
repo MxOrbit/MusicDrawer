@@ -38,15 +38,22 @@ test('tags only the files selected in the library', async ({ page, request }) =>
 });
 
 test('tags a whole folder with the chosen match mode', async ({ page, request }) => {
+  const submitted = page.waitForRequest((entry) => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'
+    && entry.postDataJSON().kind === 'tag');
   const tagJobId = await startFolderJob(page, request, SINGLES_DIRECTORY, 'tag', async (panel) => {
     await expect(panel.getByRole('checkbox', { name: text('tagging.overwrite') })).not.toBeChecked();
     await panel.getByRole('radiogroup', { name: text('tagging.matchMode') }).getByText(text('tagging.matchModes.relaxed'), { exact: true }).click();
+    const cache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
+    await expect(cache).toBeChecked();
+    await cache.uncheck();
   });
+  expect((await submitted).postDataJSON()).toMatchObject({ tagging: { match_mode: 'relaxed', prefer_cache: false } });
   await expectJobCounts(request, tagJobId, { failed: 0 });
 
   await openJob(page, tagJobId);
   await page.getByRole('button', { name: text('inspector.details') }).click();
   await expect(inspector(page).locator('dd', { hasText: text('tagging.matchModes.relaxed') })).toBeVisible();
+  await expect(inspector(page).locator('dd', { hasText: text('sourceCache.bypassed') })).toBeVisible();
 
   const items = await allItems(request, tagJobId);
   const statusOf = (title: string) => items.find((item) => item.path.endsWith(single(title).file))?.status;

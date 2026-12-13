@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useApi } from '../../../api/ApiProvider';
 import { isJobActive } from '../../../api/types';
 import type { Catalog, EditorApi, EditorFile, EditorRelease, FileRecord, Job } from './types';
@@ -13,7 +13,6 @@ export const editorKeys = {
   file: (fileId: string) => ['console', 'editor', 'file', fileId] as const,
   job: (jobId: string) => ['console', 'editor', 'job', jobId] as const,
   catalogs: ['console', 'editor', 'catalogs'] as const,
-  release: (source: Catalog, id: string) => ['console', 'editor', 'release', source, id] as const,
 };
 
 /**
@@ -57,15 +56,19 @@ export function useCatalogOptions() {
   });
 }
 
-export function useEditorRelease(source: Catalog | null, id: string | null) {
+export function useEditorRelease(source: Catalog | null, id: string | null, preferCache: boolean, attempt: number) {
   const api = useEditorApi();
+  const editorId = useId();
   return useQuery<EditorRelease>({
-    queryKey: editorKeys.release(source ?? 'musicbrainz', id ?? ''),
-    queryFn: ({ signal }) => api.getRelease(source as Catalog, id as string, signal),
+    queryKey: ['console', 'editor', 'release', editorId, source, id, preferCache, attempt],
+    queryFn: ({ signal }) => api.getRelease(source as Catalog, id as string, preferCache, signal),
     enabled: source !== null && id !== null,
+    // Keep the version reviewed in this attempt while editing. Every new attempt goes to the server.
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

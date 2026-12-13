@@ -193,12 +193,13 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       query: { source: Catalog; q: string; kind: SearchKind },
       signal?: AbortSignal,
     ): Promise<ReleaseSummary[]> {
-      return unwrap(await client.GET('/api/refinement/releases', { params: { query }, signal }));
+      return unwrap(await client.GET('/api/refinement/releases', { params: { query }, signal, cache: 'no-store' }));
     },
 
-    async getRelease(source: Catalog, id: string, signal?: AbortSignal): Promise<ReleaseDetail> {
+    async getRelease(source: Catalog, id: string, preferCache = true, signal?: AbortSignal): Promise<ReleaseDetail> {
+      const query = { prefer_cache: preferCache };
       return normalizeDetail(
-        unwrap(await client.GET('/api/refinement/releases/{source}/{id}', { params: { path: { source, id } }, signal })),
+        unwrap(await client.GET('/api/refinement/releases/{source}/{id}', { params: { path: { source, id }, query }, signal, cache: 'no-store' })),
       );
     },
 

@@ -23,6 +23,7 @@ export function useTaggingOptions(enabled: boolean) {
       ...current,
       match_mode: next.match_mode,
       overwrite: next.overwrite,
+      prefer_cache: next.prefer_cache,
       fields: next.fields,
       ...(next.catalogs === value.catalogs ? {} : { catalogs: next.catalogs }),
     }));

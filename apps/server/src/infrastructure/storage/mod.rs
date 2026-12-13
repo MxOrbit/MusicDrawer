@@ -18,6 +18,8 @@ pub use admission::AdmissionEntry;
 pub use album_directories::AlbumDirectory;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
+pub use source_cache::{SourceCacheEntry, SourceCacheKind};
+pub use source_links::SourceAlbumCandidate;
 pub(crate) use statistics::RequestOutcome;
 pub use statistics::Stage;
 
@@ -328,6 +330,8 @@ mod preferences;
 mod queue;
 mod refinement;
 mod sidecars;
+mod source_cache;
+mod source_links;
 mod sources;
 mod statistics;
 mod timeouts;

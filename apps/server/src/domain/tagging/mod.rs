@@ -2,7 +2,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
-use utoipa::ToSchema;
+use utoipa::{
+    ToSchema,
+    openapi::{ObjectBuilder, RefOr, Schema, Type},
+};
 use uuid::Uuid;
 
 use super::refinement::{Catalog, EditableTags};
@@ -78,6 +81,19 @@ pub struct TaggingOptions {
     /// Defaults to filling missing tags only.
     #[serde(default)]
     pub overwrite: bool,
+    #[schema(schema_with = prefer_cache_schema)]
+    pub prefer_cache: bool,
+}
+
+// Keep the field optional in generated clients. A schema default makes
+// openapi-typescript treat an otherwise optional property as required.
+fn prefer_cache_schema() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Boolean)
+        .description(Some(
+            "Read valid source cache entries first. Defaults to true.",
+        ))
+        .into()
 }
 
 impl Default for TaggingOptions {
@@ -97,6 +113,7 @@ impl TaggingOptions {
             fields: TagField::ALL.to_vec(),
             match_mode: MatchMode::Strict,
             overwrite: false,
+            prefer_cache: true,
         }
     }
 
@@ -281,6 +298,7 @@ fn is_track_prefix(value: &str) -> bool {
 }
 
 pub(crate) struct MatchCriteria<'a> {
+    pub release_date: Option<&'a str>,
     pub title: Option<&'a str>,
     pub artist: Option<&'a str>,
     pub album: Option<&'a str>,
@@ -294,6 +312,7 @@ pub(crate) struct MatchCriteria<'a> {
 impl<'a> MatchCriteria<'a> {
     pub fn new(hints: &'a SearchHints, mode: MatchMode) -> Result<Self, &'static str> {
         let criteria = Self {
+            release_date: None,
             title: hints.title.as_deref().and_then(text),
             artist: hints.artist.as_deref().and_then(text),
             album: hints.album.as_deref().and_then(text),
@@ -437,6 +456,32 @@ mod tests {
         assert_eq!(encoded["fields"], serde_json::json!(TagField::ALL));
         assert_eq!(encoded["match_mode"], "strict");
         assert_eq!(encoded["overwrite"], false);
+        assert_eq!(encoded["prefer_cache"], true);
+    }
+
+    #[test]
+    fn cache_preference_is_optional_on_input_and_serializes_false() {
+        use utoipa::PartialSchema;
+
+        let schema = serde_json::to_value(TaggingOptions::schema()).unwrap();
+        assert!(
+            schema["required"]
+                .as_array()
+                .is_none_or(|fields| !fields.iter().any(|field| field == "prefer_cache"))
+        );
+        assert_eq!(schema["properties"]["prefer_cache"]["type"], "boolean");
+        assert!(
+            schema["properties"]["prefer_cache"]
+                .get("default")
+                .is_none()
+        );
+
+        let options: TaggingOptions = serde_json::from_str(r#"{"prefer_cache":false}"#).unwrap();
+        assert!(!options.prefer_cache);
+        assert_eq!(
+            serde_json::to_value(options).unwrap()["prefer_cache"],
+            false
+        );
     }
 
     #[test]

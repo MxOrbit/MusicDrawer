@@ -23,6 +23,12 @@
     "closeDialog": "ダイアログを閉じる",
     "cancel": "キャンセル"
   },
+  "sourceCache": {
+    "prefer": "ソースのキャッシュを優先する",
+    "description": "オフにすると最新のデータを取得します。取得に成功したデータはキャッシュに反映されることがあります。",
+    "enabled": "優先",
+    "bypassed": "読み取りをスキップ"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

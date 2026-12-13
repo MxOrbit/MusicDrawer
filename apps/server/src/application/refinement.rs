@@ -154,8 +154,9 @@ impl Application {
         );
         Ok(self
             .providers
-            .search_releases(source, kind, query)
+            .lookup_scope(true, self.providers.search_releases(source, kind, query))
             .await
+            .0
             .map_err(|error| catalog_failure(source, "search releases", error))?)
     }
 
@@ -163,6 +164,7 @@ impl Application {
         &self,
         source: Catalog,
         id: &str,
+        prefer_cache: bool,
     ) -> Result<VersionedRelease> {
         ensure!(
             self.catalogs().contains(&source),
@@ -183,11 +185,16 @@ impl Application {
             Catalog::Qqmusic => id.len() == 14 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
         };
         ensure!(valid, RefinementError::Invalid);
-        self.providers
-            .release_detail(source, id)
+        let (detail, track_ids) = self
+            .providers
+            .lookup_scope(
+                prefer_cache,
+                self.providers.release_detail_with_ids(source, id),
+            )
             .await
+            .0
             .map_err(|error| catalog_failure(source, "read release details", error))?
-            .ok_or(RefinementError::ReleaseNotFound)?
-            .versioned()
+            .ok_or(RefinementError::ReleaseNotFound)?;
+        detail.versioned(track_ids)
     }
 }

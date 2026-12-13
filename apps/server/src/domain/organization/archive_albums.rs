@@ -31,6 +31,9 @@ pub struct ArchiveAlbumsOptions {
     /// Catalogs in priority order for album release date lookups.
     #[serde(default = "default_catalogs")]
     pub catalogs: Vec<Catalog>,
+    /// Read valid source cache entries first. Defaults to true.
+    #[serde(default = "default_prefer_cache")]
+    pub prefer_cache: bool,
     /// Keep CUE file references in sync with final paths. Defaults to true.
     #[serde(default = "super::update_cue_by_default")]
     pub update_cue: bool,
@@ -51,6 +54,10 @@ fn default_lookup_release_date() -> bool {
     true
 }
 
+fn default_prefer_cache() -> bool {
+    true
+}
+
 fn default_catalogs() -> Vec<Catalog> {
     vec![Catalog::Musicbrainz]
 }
@@ -64,6 +71,12 @@ pub struct ArchiveReleaseTrack {
     release: ReleaseIdentity,
     artist_ambiguous: bool,
     date_ambiguous: bool,
+}
+
+impl ArchiveReleaseTrack {
+    pub(crate) fn release_id(&self) -> Option<Uuid> {
+        self.release.mbid()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -234,7 +247,6 @@ fn album_artist(tracks: &[ArchiveReleaseTrack]) -> Result<Option<&str>, ()> {
 }
 
 pub(crate) struct ArchiveAlbum<'a> {
-    pub release_id: Option<Uuid>,
     pub title: &'a str,
     pub artist: Option<&'a str>,
     pub date: Option<&'a str>,
@@ -253,7 +265,7 @@ pub(crate) fn archive_album<'a>(
     if compatibility == Err(ReleaseConflict::Metadata) {
         return Err(Skipped("album_mixed_releases"));
     }
-    let release_id = tracks.iter().find_map(|track| track.release.mbid());
+    let release_id = tracks.iter().find_map(ArchiveReleaseTrack::release_id);
     let date = match album_date(tracks) {
         Err(error) if compatibility.is_err() || options.directory_template.contains("{date}") => {
             return Err(error);
@@ -264,7 +276,6 @@ pub(crate) fn archive_album<'a>(
     let artist_ambiguous = artist.is_err();
     let artist = artist.unwrap_or_default();
     Ok(ArchiveAlbum {
-        release_id,
         title: first.release.title(),
         artist,
         date,
@@ -368,6 +379,61 @@ mod tests {
 
     fn options() -> ArchiveAlbumsOptions {
         from_value(json!({"destination": "Archive"})).unwrap()
+    }
+
+    #[test]
+    fn source_rules_round_trip_cache_preferences_with_legacy_defaults() {
+        use crate::domain::sources::SourceConfig;
+        use utoipa::PartialSchema;
+
+        let schema = serde_json::to_value(ArchiveAlbumsOptions::schema()).unwrap();
+        assert!(
+            schema["required"]
+                .as_array()
+                .is_none_or(|fields| !fields.iter().any(|field| field == "prefer_cache"))
+        );
+        assert_eq!(schema["properties"]["prefer_cache"]["type"], "boolean");
+        assert!(
+            schema["properties"]["prefer_cache"]
+                .get("default")
+                .is_none()
+        );
+
+        for (tag_preference, archive_preference) in [
+            (None, None),
+            (Some(false), Some(true)),
+            (Some(true), Some(false)),
+        ] {
+            let mut tagging = json!({});
+            let mut archive_albums = json!({"destination": "Archive"});
+            if let Some(prefer_cache) = tag_preference {
+                tagging["prefer_cache"] = json!(prefer_cache);
+            }
+            if let Some(prefer_cache) = archive_preference {
+                archive_albums["prefer_cache"] = json!(prefer_cache);
+            }
+            let config: SourceConfig = from_value(json!({
+                "directory": "Inbox",
+                "watch": true,
+                "actions": [
+                    {"on_discovery": true, "action": {"kind": "tag", "tagging": tagging}},
+                    {"schedules": [{"time": "02:15"}], "action": {
+                        "kind": "archive_albums", "archive_albums": archive_albums
+                    }}
+                ]
+            }))
+            .unwrap();
+            let encoded = serde_json::to_value(&config).unwrap();
+            assert_eq!(
+                encoded["actions"][0]["action"]["tagging"]["prefer_cache"],
+                tag_preference.unwrap_or(true)
+            );
+            assert_eq!(
+                encoded["actions"][1]["action"]["archive_albums"]["prefer_cache"],
+                archive_preference.unwrap_or(true)
+            );
+            assert_eq!(from_value::<SourceConfig>(encoded).unwrap(), config);
+        }
     }
 
     fn tags(album: &str, artist: &str, date: &str, id: &str) -> AlbumTags {
@@ -481,6 +547,13 @@ mod tests {
         let mut tags = tags("Album", "Artist", "2001", FIRST);
         tags.albums.push("Collection".into());
         tags.release_ids.push(SECOND.into());
+        let secondary =
+            archive_release_track("Album/Track.FLAC", &tags, Some(&format!("mb:{SECOND}")))
+                .unwrap();
+        assert_eq!(
+            secondary.release_id(),
+            Some(Uuid::parse_str(SECOND).unwrap())
+        );
         assert_eq!(
             archive_albums_target(&[release(&tags).unwrap()], &options()),
             directory("Archive/Artist/Album", format!("mb:{FIRST}")),

@@ -621,7 +621,8 @@ fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage()
         ..Default::default()
     };
     let song = inspect_current(&root, "song.wav", &options)?;
-    let Plan::Write(intent) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
+    let Plan::Write(intent) = plan_selected(&root, "song.wav", &song, &values, &options, None)?
+    else {
         panic!("expected write intent");
     };
     let reserved = checkpoint(&root, &intent)?;
@@ -641,7 +642,8 @@ fn locked_write_replays_and_changed_source_discards_only_the_unpublished_stage()
     assert_eq!(disk::read_dir(&root)?.count(), 2);
     assert!(inspect(&root, "song.wav")?.0.artist.is_none());
     let song = inspect_current(&root, "song.wav", &options)?;
-    let Plan::Write(fresh) = plan_selected(&root, "song.wav", &song, &values, &options)? else {
+    let Plan::Write(fresh) = plan_selected(&root, "song.wav", &song, &values, &options, None)?
+    else {
         panic!("expected write intent");
     };
     let ready = checkpoint(&root, &checkpoint(&root, &fresh)?)?;

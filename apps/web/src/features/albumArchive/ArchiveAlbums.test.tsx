@@ -90,7 +90,7 @@ describe('archive albums', () => {
         {
           kind: 'archive_albums',
           directory: '',
-          archive_albums: { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, catalogs: ['musicbrainz'] },
+          archive_albums: { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, prefer_cache: true, catalogs: ['musicbrainz'] },
         },
       ]),
     );
@@ -102,10 +102,12 @@ describe('archive albums', () => {
     renderApp('/', { jobs: [], items: {}, directories: {} });
     const hint = (key: string) => screen.queryAllByText(appI18n.t(key)).length;
     const lookup = () => screen.queryByRole('checkbox', { name: 'Look up album release dates online' });
+    const cache = () => screen.queryByRole('checkbox', { name: 'Prefer cached source data' });
     const template = () => screen.getByRole('textbox', { name: 'Album folder template' });
 
     await runFromMenu(user, 'Archive albums');
     expect([lookup(), hint('archiveAlbums.dateHint')]).toEqual([null, 0]);
+    expect(cache()).toBeNull();
     for (const preset of ['Album artist / Album (Date)', 'Album (Release date) - Album artist', 'Album (Release date)']) {
       await user.click(screen.getByRole('radio', { name: preset }));
       expect(lookup()).toBeChecked();
@@ -114,9 +116,15 @@ describe('archive albums', () => {
     expect(await screen.findByRole('combobox', { name: 'Metadata sources' })).toBeInTheDocument();
     expect(screen.getByText(appI18n.t('archiveAlbums.catalogOrder'))).toBeInTheDocument();
 
+    expect(cache()).toBeChecked();
+    await user.click(cache()!);
     await user.click(lookup()!);
     expect([hint('archiveAlbums.dateHint'), hint('archiveAlbums.offlineDateHint')]).toEqual([0, 1]);
     expect(screen.queryByRole('combobox', { name: 'Metadata sources' })).not.toBeInTheDocument();
+    expect(cache()).toBeNull();
+    await user.click(lookup()!);
+    expect(cache()).not.toBeChecked();
+    await user.click(lookup()!);
 
     await user.click(screen.getByRole('radio', { name: 'Custom' }));
     fireEvent.change(template(), { target: { value: '{date}/{album}' } });
@@ -136,6 +144,7 @@ describe('archive albums', () => {
     await runFromMenu(user, 'Archive albums');
     await user.click(screen.getByRole('radio', { name: 'Album (Release date)' }));
     expect(await screen.findByRole('checkbox', { name: appI18n.t('archiveAlbums.rememberSources') })).toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: 'Prefer cached source data' }));
     await user.click(screen.getByRole('button', { name: 'Move MusicBrainz earlier' }));
     await user.click(screen.getByRole('button', { name: 'Start archiving albums' }));
 
@@ -143,11 +152,13 @@ describe('archive albums', () => {
       expect(created).toEqual([{
         kind: 'archive_albums',
         directory: '',
-        archive_albums: { destination: '', directory_template: '{album} ({date})', lookup_release_date: true, catalogs: ['musicbrainz', 'discogs'] },
+        archive_albums: { destination: '', directory_template: '{album} ({date})', lookup_release_date: true, prefer_cache: false, catalogs: ['musicbrainz', 'discogs'] },
         remember_sources: true,
       }]),
     );
     expect(taggingPreference()).toEqual(['musicbrainz', 'discogs']);
+    await runFromMenu(user, 'Archive albums');
+    expect(screen.getByRole('checkbox', { name: 'Prefer cached source data' })).toBeChecked();
   });
 
   it('sends no sources and leaves the remembered ones alone while offline or without a date', async () => {
@@ -361,11 +372,11 @@ describe('archive albums', () => {
     }
   });
 
-  it.each<[Partial<ArchiveAlbumsOptions>, string]>([
-    [{ lookup_release_date: true, catalogs: ['discogs', 'musicbrainz'] }, 'Discogs and MusicBrainz'],
-    [{ lookup_release_date: false }, 'Disabled'],
-    [{}, 'MusicBrainz'],
-  ])('shows whether a dated job looked the date up, and the order of its sources (%j)', async (lookup, expected) => {
+  it.each<[Partial<ArchiveAlbumsOptions>, string, string | null]>([
+    [{ lookup_release_date: true, catalogs: ['discogs', 'musicbrainz'], prefer_cache: false }, 'Discogs and MusicBrainz', 'Bypassed'],
+    [{ lookup_release_date: false }, 'Disabled', null],
+    [{}, 'MusicBrainz', 'Preferred'],
+  ])('shows the dated job’s lookup, source order and cache setting (%j)', async (lookup, expected, cache) => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
       jobs: [{ ...archiveJob(), archive_albums: { destination: 'Shelf', directory_template: '{album} ({date})', ...lookup } }],
@@ -376,6 +387,9 @@ describe('archive albums', () => {
     const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
     const row = within(inspector).getByText(appI18n.t('archiveAlbums.lookupReleaseDate')).parentElement as HTMLElement;
     expect(within(row).getByText(expected, { selector: 'dd' })).toBeInTheDocument();
+    const cacheSetting = within(inspector).queryByText(appI18n.t('sourceCache.prefer'));
+    if (cache === null) expect(cacheSetting).toBeNull();
+    else expect(cacheSetting?.nextElementSibling).toHaveTextContent(cache);
   });
 
   it('offers the missing-tags follow-up with the job folder', async () => {

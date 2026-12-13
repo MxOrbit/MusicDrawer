@@ -464,6 +464,11 @@ where
     for<'a> &'a str: Encode<'a, DB> + Type<DB>,
     for<'a> i64: Encode<'a, DB> + Type<DB>,
 {
+    // Retired rows remain for history. Their provider links must retire with them.
+    sqlx::query("DELETE FROM source_links WHERE file_id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "UPDATE inventory_files SET revision = $2, availability = $3,
             identity = NULL, version = NULL, media = NULL, title = NULL, artist = NULL,

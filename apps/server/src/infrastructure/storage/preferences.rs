@@ -355,6 +355,7 @@ mod tests {
             directory_template: "{date}/{album}".into(),
             lookup_release_date: true,
             catalogs: vec![Catalog::Musicbrainz, Catalog::Netease],
+            prefer_cache: true,
             update_cue: false,
             attachment_policy: Default::default(),
         });

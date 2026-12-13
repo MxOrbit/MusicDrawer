@@ -14,6 +14,8 @@ use crate::{
     infrastructure::storage::Store,
 };
 
+mod singleflight;
+
 struct Fixture {
     url: Url,
     attempts: Arc<AtomicUsize>,
@@ -151,7 +153,8 @@ async fn seconds_cooldown_is_shared_and_scoped_requests_resume_in_place() {
             Some(b"done".to_vec())
         );
     }
-    for (job, requests) in [("one", 2), ("two", 1)] {
+    let mut requests = 0;
+    for job in ["one", "two"] {
         let snapshot = metrics.snapshot(job).await.unwrap().unwrap();
         assert!(snapshot.provider_waiting.is_empty());
         let qqmusic = snapshot
@@ -159,12 +162,13 @@ async fn seconds_cooldown_is_shared_and_scoped_requests_resume_in_place() {
             .iter()
             .find(|row| row.provider == Provider::Qqmusic)
             .unwrap();
-        assert_eq!(qqmusic.requests, requests);
+        requests += qqmusic.requests;
         assert!(qqmusic.rate_wait_ms >= 1_500);
-        assert!(qqmusic.average_request_ms.is_some());
+        assert_eq!(qqmusic.average_request_ms.is_some(), qqmusic.requests > 0);
     }
-    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 3);
-    assert!(began.elapsed() >= Duration::from_secs(3));
+    assert_eq!(requests, 2);
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 2);
+    assert!(began.elapsed() >= Duration::from_secs(2));
 }
 
 #[tokio::test]

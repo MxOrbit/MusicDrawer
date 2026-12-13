@@ -4,7 +4,10 @@ use serde::Deserialize;
 use url::{Host, form_urlencoded};
 use uuid::Uuid;
 
-use super::http::{Http, endpoint};
+use super::{
+    cache,
+    http::{Http, endpoint},
+};
 
 pub const DEFAULT_ACOUSTID: &str = "https://api.acoustid.org";
 
@@ -20,6 +23,7 @@ pub struct AcoustId {
     lookup_url: Url,
     client_key: String,
     user_key: String,
+    credential_scope: blake3::Hash,
 }
 
 impl AcoustId {
@@ -46,6 +50,12 @@ impl AcoustId {
             "AcoustID requires HTTPS"
         );
 
+        let mut credentials =
+            blake3::Hasher::new_derive_key("MusicDrawer AcoustID cache credentials v1");
+        for key in [&client_key, &user_key] {
+            credentials.update(&(key.len() as u64).to_le_bytes());
+            credentials.update(key.as_bytes());
+        }
         let mut lookup_url = base;
         lookup_url.set_path("/v2/lookup");
         Ok(Self {
@@ -53,6 +63,7 @@ impl AcoustId {
             lookup_url,
             client_key,
             user_key,
+            credential_scope: credentials.finalize(),
         })
     }
 
@@ -63,6 +74,31 @@ impl AcoustId {
                 && fingerprint.len() <= MAX_FINGERPRINT_BYTES,
             "invalid AcoustID lookup input"
         );
+        let origin = self.lookup_url.origin().ascii_serialization();
+        let fingerprint_hash = blake3::hash(fingerprint.as_bytes()).to_hex();
+        let credentials = self.credential_scope.to_hex();
+        let key = cache::key(&(
+            "acoustid-fingerprint-recording-v1",
+            origin.as_str(),
+            credentials.as_str(),
+            fingerprint_hash.as_str(),
+            duration_secs,
+        ));
+        let result = cache::metadata(
+            &key,
+            async {
+                Ok(self
+                    .fetch_recording(fingerprint, duration_secs)
+                    .await?
+                    .map(|id| id.to_string()))
+            },
+            |id: &String| recording_id(id).is_some(),
+        )
+        .await?;
+        Ok(result.as_deref().and_then(recording_id))
+    }
+
+    async fn fetch_recording(&self, fingerprint: &str, duration_secs: u32) -> Result<Option<Uuid>> {
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("client", &self.client_key)
             .append_pair("user", &self.user_key)
@@ -125,10 +161,7 @@ fn unique_recording(results: &[Match]) -> Result<Option<Uuid>> {
             return Ok(None);
         }
         for candidate in &result.recordings {
-            let Some(id) = Uuid::parse_str(&candidate.id)
-                .ok()
-                .filter(|id| !id.is_nil())
-            else {
+            let Some(id) = recording_id(&candidate.id) else {
                 return Ok(None);
             };
             if recording.replace(id).is_some_and(|previous| previous != id) {
@@ -137,6 +170,10 @@ fn unique_recording(results: &[Match]) -> Result<Option<Uuid>> {
         }
     }
     Ok(recording)
+}
+
+fn recording_id(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value).ok().filter(|id| !id.is_nil())
 }
 
 #[cfg(test)]

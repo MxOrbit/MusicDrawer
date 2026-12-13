@@ -41,7 +41,7 @@ export interface EditorApi {
   getJob(id: string, signal?: AbortSignal): Promise<Job>;
   listCatalogs(signal?: AbortSignal): Promise<Catalog[]>;
   searchReleases(query: { source: Catalog; q: string; kind: SearchKind }, signal?: AbortSignal): Promise<ReleaseSummary[]>;
-  getRelease(source: Catalog, id: string, signal?: AbortSignal): Promise<EditorRelease>;
+  getRelease(source: Catalog, id: string, preferCache: boolean, signal?: AbortSignal): Promise<EditorRelease>;
 }
 
 /** Compile-time proof that the shared client provides everything the editor calls. */

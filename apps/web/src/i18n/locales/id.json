@@ -23,6 +23,12 @@
     "closeDialog": "Tutup dialog",
     "cancel": "Batal"
   },
+  "sourceCache": {
+    "prefer": "Utamakan data sumber dari cache",
+    "description": "Nonaktifkan untuk mengambil data terbaru. Hasil yang berhasil tetap dapat memperbarui cache.",
+    "enabled": "Diutamakan",
+    "bypassed": "Dilewati"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

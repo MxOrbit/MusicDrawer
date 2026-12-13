@@ -1,9 +1,12 @@
 use std::{collections::BTreeMap, path::Path};
 
 use super::super::album_planning::{ArchiveSource, FolderPlan, normalized};
-use super::order::{AlbumOrder, Dependency};
 use super::{
     ARCHIVE_CONFLICT, Application, Member, MemberVersion, SavedAlbum, archive_reason, queue,
+};
+use super::{
+    date::AlbumMembers,
+    order::{AlbumOrder, Dependency},
 };
 use crate::{
     application::{albums::read_album_media, diagnostics::error_message, queue::Deferred},
@@ -305,6 +308,7 @@ pub(super) async fn prepare(
     inspection: Inspection,
     options: &ArchiveAlbumsOptions,
     order: &AlbumOrder,
+    file_ids: &BTreeMap<String, Option<String>>,
 ) -> Result<Preparation> {
     let InspectedAlbum {
         inventory,
@@ -346,8 +350,12 @@ pub(super) async fn prepare(
                         job,
                         inventory.album_root(),
                         &album,
-                        &members,
-                        &options.catalogs,
+                        AlbumMembers {
+                            members: &members,
+                            tracks: &tracks,
+                            file_ids,
+                        },
+                        options,
                     )
                     .await?;
                 app.activity.exclude_lookup(

@@ -23,6 +23,12 @@
     "closeDialog": "Закрыть диалог",
     "cancel": "Отмена"
   },
+  "sourceCache": {
+    "prefer": "Предпочитать данные источников из кеша",
+    "description": "Отключите, чтобы запрашивать свежие данные. Успешные запросы по-прежнему могут обновлять кеш.",
+    "enabled": "Предпочтительно",
+    "bypassed": "Чтение пропущено"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

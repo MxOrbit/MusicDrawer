@@ -23,6 +23,12 @@
     "closeDialog": "Chiudi finestra di dialogo",
     "cancel": "Annulla"
   },
+  "sourceCache": {
+    "prefer": "Preferisci i dati delle fonti in cache",
+    "description": "Disattiva per recuperare dati aggiornati. Le risposte valide possono comunque aggiornare la cache.",
+    "enabled": "Preferiti",
+    "bypassed": "Ignorata"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

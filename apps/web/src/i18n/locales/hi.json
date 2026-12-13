@@ -23,6 +23,12 @@
     "closeDialog": "डायलॉग बंद करें",
     "cancel": "रद्द करें"
   },
+  "sourceCache": {
+    "prefer": "स्रोत का कैश किया हुआ डेटा इस्तेमाल करने को प्राथमिकता दें",
+    "description": "नया डेटा पाने के लिए इसे बंद करें। सफल अनुरोध अब भी कैश को अपडेट कर सकते हैं।",
+    "enabled": "प्राथमिकता दी गई",
+    "bypassed": "कैश पढ़ना छोड़ा गया"
+  },
   "catalogNames": {
     "musicbrainz": "MusicBrainz",
     "qqmusic": "QQ Music",

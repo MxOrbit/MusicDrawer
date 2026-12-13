@@ -288,12 +288,15 @@ async fn native_cover_and_lyrics_bind_to_album_and_exact_selected_track() {
         _ => panic!("unexpected media endpoint"),
     })
     .await;
-    let cover = fixture
-        .provider
-        .album_cover(&fixture.http, ALBUM)
+    let mut providers = crate::infrastructure::providers::Providers::new().unwrap();
+    let store = crate::infrastructure::storage::Store::connect("sqlite::memory:")
         .await
-        .unwrap()
         .unwrap();
+    providers.use_cache(store, std::env::temp_dir());
+    let (cover, _) = providers
+        .lookup_scope(true, fixture.provider.album_cover(&fixture.http, ALBUM))
+        .await;
+    let cover = cover.unwrap().unwrap();
     assert_eq!(cover.origin(), fixture.provider.base.origin());
     assert_eq!(cover.path(), "/stdmusic/150/200506/cover.jpg");
 
@@ -305,18 +308,27 @@ async fn native_cover_and_lyrics_bind_to_album_and_exact_selected_track() {
         .unwrap()
         .into_track(ALBUM.parse().unwrap(), &release, 1)
         .unwrap();
-    let lyric = fixture
-        .provider
-        .track_lyrics(&fixture.http, ALBUM, &row.tags)
-        .await
-        .unwrap()
-        .unwrap();
+    let (detail, usage) = providers
+        .lookup_scope(true, fixture.provider.detail_with_ids(&fixture.http, ALBUM))
+        .await;
+    assert_eq!(usage.cache_hits, 1);
+    assert_eq!(detail.unwrap().unwrap().1, [Some("1".into())]);
+    let (lyric, usage) = providers
+        .lookup_scope(
+            true,
+            fixture
+                .provider
+                .track_lyrics(&fixture.http, ALBUM, &row.tags, Some("1")),
+        )
+        .await;
+    assert_eq!(usage.cache_hits, 2);
+    let lyric = lyric.unwrap().unwrap();
     assert_eq!(lyric.lines().last(), Some("[00:01.23]歌词"));
     assert!(!lyric.contains(['\u{feff}', '\r']));
     assert!(
         fixture
             .provider
-            .track_lyrics(&fixture.http, ALBUM, &EditableTags::default())
+            .track_lyrics(&fixture.http, ALBUM, &EditableTags::default(), None)
             .await
             .unwrap()
             .is_none()
@@ -324,11 +336,131 @@ async fn native_cover_and_lyrics_bind_to_album_and_exact_selected_track() {
     assert!(
         native_lrc(
             b"[hash:00000000000000000000000000000001]\n[00:01.00]wrong\n",
-            &row
+            &row.hash,
+            &row.tags,
         )
         .unwrap()
         .is_none()
     );
     assert!(cover_path("https://example.org/stdmusic/{size}/cover.jpg").is_none());
     assert!(cover_path("https://imge.kugou.com/stdmusic/{size}/cover.jpg?x=1").is_none());
+}
+
+#[tokio::test]
+async fn refuses_contradictory_track_ids_and_hashes_from_cache_and_network() -> Result<()> {
+    use crate::infrastructure::{
+        providers::Providers,
+        storage::{SourceCacheKind, Store},
+    };
+    let fixture = Fixture::serve(|url| match url.path() {
+        ALBUM_INFO_PATH => ok(album()),
+        ALBUM_TRACKS_PATH => {
+            let mut second = track(2, &HASH.to_ascii_lowercase());
+            second["songname"] = json!("Different title");
+            ok(json!({"total":2,"info":[track(1,HASH),second]}))
+        }
+        _ => panic!("unexpected request"),
+    })
+    .await;
+    let mut providers = Providers::new()?;
+    let store = Store::connect("sqlite::memory:").await?;
+    providers.use_cache(store.clone(), std::env::temp_dir());
+    let release = serde_json::from_value::<AlbumMetadata>(album())?
+        .summary()
+        .unwrap();
+    let key = cache::key(&("kugou.tracks", fixture.provider.origin(), &release));
+    let first = serde_json::from_value::<AlbumSong>(track(1, HASH))?.into_track(
+        ALBUM.parse()?,
+        &release,
+        1,
+    )?;
+    let mut second =
+        serde_json::from_value::<AlbumSong>(track(2, "00000000000000000000000000000001"))?
+            .into_track(ALBUM.parse()?, &release, 2)?;
+    second.tags.title = Some("Different title".into());
+    second.audio_id = first.audio_id;
+    store
+        .source_cache_put(
+            SourceCacheKind::Metadata,
+            &key,
+            &json!([first, second]),
+            jiff::Timestamp::now().as_second(),
+            1,
+        )
+        .await?;
+    let (result, usage) = providers
+        .lookup_scope(true, fixture.provider.detail(&fixture.http, ALBUM))
+        .await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("repeated an album track identity")
+    );
+    assert_eq!(usage.cache_hits, 0);
+    assert!(
+        store
+            .source_cache_get(SourceCacheKind::Metadata, &key, 0)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_hash_requests_only_matching_native_lyrics() -> Result<()> {
+    let fixture = Fixture::serve(|url| {
+        assert_eq!(url.path(), LYRICS_PATH);
+        assert_eq!(url.query_pairs().collect::<HashMap<_, _>>()["hash"], HASH);
+        format!("[hash:{HASH}]\n[ti:发如雪]\n[00:01.23]歌词").into_response()
+    })
+    .await;
+    let mut tags = EditableTags {
+        title: Some("发如雪".into()),
+        ..Default::default()
+    };
+    assert!(
+        fixture
+            .provider
+            .track_lyrics(&fixture.http, ALBUM, &tags, Some(HASH))
+            .await?
+            .is_some()
+    );
+    tags.title = Some("另一首".into());
+    assert!(
+        fixture
+            .provider
+            .track_lyrics(&fixture.http, ALBUM, &tags, Some(HASH))
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn changed_audio_id_with_identical_tags_never_requests_the_new_hash() -> Result<()> {
+    let fixture = Fixture::serve(|url| match url.path() {
+        ALBUM_INFO_PATH => ok(album()),
+        ALBUM_TRACKS_PATH => {
+            let mut changed = track(1, HASH);
+            changed["album_audio_id"] = json!(2);
+            ok(json!({"total":1, "info":[changed]}))
+        }
+        _ => panic!("song ID mismatch must stop before requesting lyrics"),
+    })
+    .await;
+    let release = serde_json::from_value::<AlbumMetadata>(album())?
+        .summary()
+        .unwrap();
+    let original = serde_json::from_value::<AlbumSong>(track(1, HASH))?.into_track(
+        ALBUM.parse()?,
+        &release,
+        1,
+    )?;
+    let lyrics = fixture
+        .provider
+        .track_lyrics(&fixture.http, ALBUM, &original.tags, Some("1"))
+        .await?;
+    assert_eq!(lyrics, None);
+    Ok(())
 }
