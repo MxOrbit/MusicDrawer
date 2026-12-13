@@ -1,6 +1,6 @@
 use crate::domain::{
+    matching::{Candidate, Contributions},
     refinement::{Catalog, EditableTags},
-    source_cache::MatchedSource,
     tagging::{TagField, TagValues, lyrics_have_body},
 };
 use uuid::Uuid;
@@ -22,30 +22,30 @@ impl Providers {
 
     pub(crate) async fn enrich_track(
         &self,
-        matched: MatchedSource,
-        track: EditableTags,
+        candidate: Candidate,
         fields: &[TagField],
         duration_ms: Option<u64>,
-    ) -> TagLookup {
+        prior: &Contributions,
+        confirmed: impl FnOnce(&str),
+    ) -> Result<TagLookup, &'static str> {
+        let Candidate {
+            matched,
+            track,
+            table,
+        } = candidate;
+        let values = TagValues::from(&track);
+        prior.check(matched.confidence, &values)?;
+        prior.check_table(table.as_ref())?;
+        confirmed(&matched.album_id);
         let mut lookup = TagLookup {
             matched: Some(matched),
-            values: TagValues {
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                album: track.album.clone(),
-                album_artist: track.album_artist.clone(),
-                date: track.date.clone(),
-                recording_id: track.recording_id.clone(),
-                release_id: track.release_id.clone(),
-                track: track.track,
-                disc: track.disc,
-                ..Default::default()
-            },
+            values,
+            table,
             ..Default::default()
         };
         self.enrich(&mut lookup, Some(&track), fields, duration_ms)
             .await;
-        lookup
+        Ok(lookup)
     }
 
     pub(super) async fn enrich(

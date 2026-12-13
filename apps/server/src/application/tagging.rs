@@ -11,11 +11,12 @@ use crate::{
         diagnostics::{FileErrorStage, JobFileDetails, LookupError, LookupOutcome, SourceLookup},
         inventory::{InventoryObservation, ObservationChange, Publish},
         jobs::{ItemStatus, Job, JobItem, JobKind},
+        matching::{Contributions, TrackTable},
         refinement::{Catalog, CatalogAccessError},
         source_cache::{AssetKeys, Confidence, release_date},
         tagging::{
-            AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, NO_MATCH, SearchHints, TagField, TagValues,
-            TaggingOptions, text,
+            AMBIGUOUS_MATCH, INSUFFICIENT_EVIDENCE, MatchCriteria, MatchMode, NO_MATCH, TagField,
+            TagValues, TrackChoices, text,
         },
     },
     infrastructure::{
@@ -180,8 +181,16 @@ impl Application {
                         // common date tag. Only the verified output of that write has this
                         // provenance. A fresh read of an external file cannot assume it.
                         if job.kind == JobKind::Tag
-                            && job.tagging.match_mode == crate::domain::tagging::MatchMode::Strict
                             && item.updated_fields.contains(&TagField::Date)
+                            && item.details.as_ref().is_some_and(|details| {
+                                details.sources.iter().any(|source| {
+                                    source.fields.contains(&TagField::Date)
+                                        && matches!(
+                                            source.confidence,
+                                            Some(Confidence::Strict | Confidence::Manual)
+                                        )
+                                })
+                            })
                             && let Some(cache) = &mut media.cache
                             && cache.albums.albums.len() == 1
                             && let Some(dates) = &mut cache.albums.release_dates
@@ -323,6 +332,7 @@ impl Application {
                 .iter()
                 .map(|&catalog| SourceLookup {
                     catalog,
+                    confidence: None,
                     outcome: LookupOutcome::NotQueried,
                     fields: Vec::new(),
                     reason: None,
@@ -402,6 +412,7 @@ impl Application {
         track.end_file_wait().await?;
         let lookup_start = std::time::Instant::now();
         let mut values = TagValues::default();
+        let mut contributions = Contributions::default();
         let mut matches = Vec::new();
         let mut assets = AssetKeys::default();
         let mut accepted = false;
@@ -411,6 +422,10 @@ impl Application {
         for diagnostic in &mut details.sources {
             if pending.is_empty() {
                 diagnostic.reason = Some("fields_filled_by_previous_sources".into());
+                continue;
+            }
+            if contributions.locked() {
+                diagnostic.reason = Some("relaxed_release_locked".into());
                 continue;
             }
             let source = diagnostic.catalog;
@@ -425,13 +440,18 @@ impl Application {
                 continue;
             }
             // Keep the provider response machinery out of the per-file scheduler future.
+            let input = MatchInput {
+                catalog: source,
+                media: &inspected.media,
+                hints: &hints,
+                mode: options.match_mode,
+            };
             let lookup = self.lookup_for_file(
                 (&job.id, &path, stable_id),
                 &inspected,
-                &hints,
-                source,
-                options,
+                &input,
                 &pending,
+                &contributions,
             );
             let (result, usage) = interruptible(
                 track.scope(Box::pin(
@@ -443,19 +463,32 @@ impl Application {
             diagnostic.usage = usage;
             match result {
                 Ok(Ok(incoming)) => {
+                    let matched = incoming
+                        .matched
+                        .context("provider returned an unidentified track")?;
+                    diagnostic.confidence = Some(matched.confidence);
+                    diagnostic.fields = match contributions.take_fields(
+                        matched.confidence,
+                        incoming.values,
+                        incoming.table,
+                        &mut values,
+                        &mut pending,
+                    ) {
+                        Ok(fields) => fields,
+                        Err(rejected) => {
+                            diagnostic.outcome = LookupOutcome::NoMatch;
+                            diagnostic.reason = Some(rejected.into());
+                            continue;
+                        }
+                    };
                     accepted = true;
-                    diagnostic.fields.clone_from(&pending);
-                    values.fill(incoming.values, &mut pending);
-                    diagnostic.fields.retain(|field| !pending.contains(field));
                     if diagnostic.fields.contains(&TagField::Artwork) {
                         assets.artwork = incoming.assets.artwork;
                     }
                     if diagnostic.fields.contains(&TagField::Lyrics) {
                         assets.lyrics = incoming.assets.lyrics;
                     }
-                    if let Some(matched) = incoming.matched {
-                        matches.push(matched);
-                    }
+                    matches.push(matched);
                     let mut asset_failure = None;
                     for (field, error) in incoming.asset_errors {
                         let (detail, reason) =
@@ -475,6 +508,9 @@ impl Application {
                     }
                 }
                 Ok(Err(rejected)) => {
+                    if rejected == "strict_match_required" {
+                        diagnostic.confidence = Some(Confidence::Relaxed);
+                    }
                     if rejected != "catalog_unavailable" {
                         diagnostic.outcome = LookupOutcome::NoMatch;
                     }
@@ -587,18 +623,18 @@ impl Application {
         &self,
         (job_id, path, file_id): (&str, &str, &str),
         inspected: &Inspection,
-        hints: &SearchHints,
-        source: Catalog,
-        options: &TaggingOptions,
+        request: &MatchInput<'_>,
         fields: &[TagField],
+        prior: &Contributions,
     ) -> Result<Result<TagLookup, &'static str>> {
+        let source = request.catalog;
         if !self.catalogs().contains(&source) {
             return Ok(Err("catalog_unavailable"));
         }
-        let mode = options.match_mode;
-        let media = &inspected.media;
+        let mode = request.mode;
+        let media = request.media;
         let links = self.source_links(file_id, source).await?;
-        let mut hints = hints.clone();
+        let mut hints = request.hints.clone();
         if source == Catalog::Musicbrainz {
             for id in [&mut hints.release_id, &mut hints.recording_id] {
                 *id = id
@@ -608,33 +644,35 @@ impl Application {
                     .map(|id| id.to_string());
             }
             for link in &links {
-                // A user may apply just the title of a different edition.
-                // Older ID tags left on disk don't override that decision.
-                if link.slot == 0 && link.matched.confidence == Confidence::Manual {
+                if link.slot == 0 {
                     hints.release_id = None;
-                    hints.recording_id = None;
-                    break;
+                    if link.matched.confidence == Confidence::Manual
+                        || hints.recording_id != link.matched.track_id
+                        || !link.trusted_track(media, MatchMode::Strict)
+                    {
+                        hints.recording_id = None;
+                    }
+                    continue;
                 }
                 // Automatically written identifiers are not independent proof
                 // after an edit or when switching from relaxed to strict.
                 if hints.recording_id.is_some()
                     && hints.recording_id == link.matched.track_id
-                    && !link.trusted_track(media, mode)
+                    && !link.trusted_track(media, MatchMode::Strict)
                 {
                     hints.recording_id = None;
                 }
                 if hints.release_id.as_ref() == Some(&link.matched.album_id)
-                    && (!link.album_current(media) || !link.matched.confidence.permits(mode))
+                    && (!link.album_current(media)
+                        || link.matched.confidence == Confidence::Relaxed)
                 {
                     hints.release_id = None;
                 }
             }
         }
         let input = MatchInput {
-            catalog: source,
-            media,
             hints: &hints,
-            mode,
+            ..*request
         };
         let (lead, shared) = if source == Catalog::Musicbrainz {
             self.album_lookups
@@ -649,42 +687,35 @@ impl Application {
         };
         match Box::pin(self.associated_track(&input, &links, shared)).await? {
             Ok(candidate) => {
-                if let Some(lead) = &lead {
-                    lead.confirm(candidate.matched.album_id.clone());
-                }
-                return Ok(Ok(Box::pin(self.providers.enrich_track(
-                    candidate.matched,
-                    candidate.track,
+                return Ok(Box::pin(self.providers.enrich_track(
+                    candidate,
                     fields,
                     hints.duration_ms,
+                    prior,
+                    |id| {
+                        if let Some(lead) = &lead {
+                            lead.confirm(id.to_owned());
+                        }
+                    },
                 ))
-                .await));
+                .await);
             }
             Err(AMBIGUOUS_MATCH) => return Ok(Err(AMBIGUOUS_MATCH)),
             Err(_) => {}
         }
         if source != Catalog::Musicbrainz {
-            return Box::pin(self.lookup_catalog_track(&input, fields)).await;
+            return Box::pin(self.lookup_catalog_track(&input, fields, prior)).await;
         }
-        if links
-            .iter()
-            .any(|link| link.slot == 0 && hints.release_id.as_ref() == Some(&link.matched.album_id))
-        {
-            // The saved edition did not identify this song. Do not constrain
-            // the fallback search to the same failed candidate.
-            hints.release_id = None;
-        }
-        let original = Box::pin(self.providers.lookup_recording(
-            &hints,
-            mode,
-            fields,
-            release_date(media),
-            |id| {
-                if let Some(lead) = &lead {
-                    lead.confirm(id);
-                }
-            },
-        ))
+        let criteria = MatchCriteria::new(&hints, mode)
+            .map(|criteria| criteria.with_edition(media, release_date(media)));
+        let original = Box::pin(
+            self.providers
+                .lookup_recording(criteria, fields, prior, |id| {
+                    if let Some(lead) = &lead {
+                        lead.confirm(id);
+                    }
+                }),
+        )
         .await?;
         drop(lead);
         let Some(service) = &self.providers.acoustid else {
@@ -717,9 +748,11 @@ impl Application {
         };
         hints.recording_id = Some(recording.to_string());
         hints.duration_ms.get_or_insert(u64::from(duration) * 1000);
+        let criteria = MatchCriteria::new(&hints, mode)
+            .map(|criteria| criteria.with_edition(media, release_date(media)));
         Box::pin(
             self.providers
-                .lookup_recording(&hints, mode, fields, release_date(media), |_| {}),
+                .lookup_recording(criteria, fields, prior, |_| {}),
         )
         .await
     }
@@ -728,6 +761,7 @@ impl Application {
         &self,
         input: &MatchInput<'_>,
         fields: &[TagField],
+        prior: &Contributions,
     ) -> Result<Result<TagLookup, &'static str>> {
         let source = input.catalog;
         let hints = input.hints;
@@ -759,7 +793,7 @@ impl Application {
         if editions.len() > 8 {
             return Ok(Err(AMBIGUOUS_MATCH));
         }
-        let mut matched = None;
+        let mut choices = TrackChoices::new();
         for edition in editions {
             let Some((detail, ids)) = self
                 .providers
@@ -768,40 +802,27 @@ impl Application {
             else {
                 return Ok(Err(AMBIGUOUS_MATCH));
             };
-            if detail.release.id != edition.id
-                || detail.release.source != source
-                || album.is_some_and(|album| !mode.same_text(album, &detail.release.title))
+            let table = TrackTable::from_tracks(&detail.tracks);
+            if album.is_some_and(|album| !mode.same_text(album, &detail.release.title))
+                || input
+                    .consider(&mut choices, &edition.id, (detail, table), ids, None, false)
+                    .is_err()
             {
                 return Ok(Err(AMBIGUOUS_MATCH));
             }
-            if !crate::domain::source_cache::compatible_dates(
-                release_date(input.media),
-                detail.release.date.as_deref(),
-            ) {
-                continue;
-            }
-            for (track, id) in detail.tracks.into_iter().zip(ids) {
-                if !input.matches_track(&track) {
-                    continue;
-                }
-                if matched
-                    .replace(input.candidate(&edition.id, track, id))
-                    .is_some()
-                {
-                    return Ok(Err(AMBIGUOUS_MATCH));
-                }
-            }
         }
-        let Some(candidate) = matched else {
-            return Ok(Err(NO_MATCH));
+        let candidate = match choices.finish() {
+            Ok(candidate) => candidate,
+            Err(reason) => return Ok(Err(reason)),
         };
-        Ok(Ok(Box::pin(self.providers.enrich_track(
-            candidate.matched,
-            candidate.track,
+        Ok(Box::pin(self.providers.enrich_track(
+            candidate,
             fields,
             hints.duration_ms,
+            prior,
+            |_| {},
         ))
-        .await))
+        .await)
     }
 }
 

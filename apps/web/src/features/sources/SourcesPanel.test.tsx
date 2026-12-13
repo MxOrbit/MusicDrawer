@@ -305,18 +305,21 @@ describe('folder automation', () => {
     ]);
   });
 
-  it('saves the cache choice independently for each source rule', async () => {
+  it('saves cache and matching choices per rule independently of manual preferences', async () => {
     const user = userEvent.setup();
     const { sourceRequests } = renderSources({
       refinement: { catalogs: ['musicbrainz', 'discogs'] },
       taggingPreference: ['discogs'],
+      taggingMatchMode: 'relaxed',
     });
     const dialog = await clickAdd(user);
     await chooseFolder(user, 'Inbox');
     const albums = await openRule(user, dialog, 'Archive albums');
     expect(albums.getByText(appI18n.t('albumPlanning.archivePolicy'))).toBeInTheDocument();
-    await user.click(albums.getByRole('radio', { name: 'Album (Release date)' }));
-    expect(albums.getByRole('checkbox', { name: 'Look up album release dates online' })).toBeChecked();
+    expect(albums.getByRole('radio', { name: 'Album artist / Album' })).toBeChecked();
+    expect(albums.getByRole('checkbox', { name: appI18n.t('archiveAlbums.lookupReleaseDate') })).toBeChecked();
+    expect(albums.getByRole('radio', { name: 'Strict' })).toBeChecked();
+    await user.click(albums.getByRole('radio', { name: 'Relaxed' }));
     expect(albums.queryByRole('checkbox', { name: appI18n.t('archiveAlbums.rememberSources') })).not.toBeInTheDocument();
     await user.click(await albums.findByRole('button', { name: 'Move Discogs earlier' }));
     const cacheName = appI18n.t('sourceCache.prefer');
@@ -324,6 +327,7 @@ describe('folder automation', () => {
     await user.click(albums.getByRole('checkbox', { name: cacheName }));
     const tag = await openRule(user, dialog, 'Tag files');
     expect(tag.getByRole('checkbox', { name: cacheName })).toBeChecked();
+    expect(tag.getByRole('radio', { name: 'Strict' })).toBeChecked();
     expect(tag.queryByRole('checkbox', { name: 'Remember sources and order' })).not.toBeInTheDocument();
     await user.click(tag.getByRole('checkbox', { name: cacheName }));
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
@@ -331,19 +335,21 @@ describe('folder automation', () => {
     expect(sourceRequests[0]).toMatchObject({
       method: 'create',
       config: { actions: [
-        { action: { tagging: { prefer_cache: false, catalogs: ['musicbrainz', 'discogs'] } } },
-        { action: { archive_albums: { lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'] } } },
+        { action: { tagging: { prefer_cache: false, catalogs: ['musicbrainz', 'discogs'], match_mode: 'strict' } } },
+        { action: { archive_albums: { lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'], match_mode: 'relaxed' } } },
       ] },
     });
 
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
     const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
     const again = await openRule(user, reopened, 'Archive albums');
-    expect(again.getByRole('checkbox', { name: 'Look up album release dates online' })).toBeChecked();
+    expect(again.getByRole('checkbox', { name: appI18n.t('archiveAlbums.lookupReleaseDate') })).toBeChecked();
     expect(again.getByRole('checkbox', { name: cacheName })).not.toBeChecked();
+    expect(again.getByRole('radio', { name: 'Relaxed' })).toBeChecked();
     expect(await again.findByRole('button', { name: 'Move MusicBrainz earlier' })).toBeInTheDocument();
     const tagAgain = await openRule(user, reopened, 'Tag files');
     expect(tagAgain.getByRole('checkbox', { name: cacheName })).not.toBeChecked();
+    expect(tagAgain.getByRole('radio', { name: 'Strict' })).toBeChecked();
   });
 
   it('reports a failed backfill separately and retries it without saving the folder again', async () => {

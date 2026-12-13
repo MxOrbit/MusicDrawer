@@ -33,8 +33,9 @@ import {
   type Source,
   type SourceAction,
   type SourceConfig,
+  type TaggingPreferences,
 } from '../api/types';
-import { DEFAULT_ALBUM_FOLDER_TEMPLATE } from '../features/albumArchive/options';
+import { DEFAULT_ALBUM_FOLDER_TEMPLATE, needsCatalogs, toArchiveAlbumsForm } from '../features/albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
@@ -214,6 +215,7 @@ export interface FakeApiState {
   refinement?: FakeRefinementState;
   /** The sources the server remembers for one-off tag jobs. Without them none are remembered. */
   taggingPreference?: Catalog[] | null;
+  taggingMatchMode?: TaggingPreferences['match_mode'];
   /** Makes reading the remembered sources fail. */
   taggingPreferenceFailure?: Error;
   archivePreferences?: Partial<ArchivePreferences>;
@@ -312,6 +314,7 @@ export function createFakeApi(state: FakeApiState) {
   const jobLookupRequests: { jobId: string; ids: string[] }[] = [];
   const created: unknown[] = [];
   let taggingPreference: Catalog[] | null = state.taggingPreference ?? null;
+  let taggingMatchMode = state.taggingMatchMode;
   let taggingPreferenceReads = 0;
   const archivePreferences: ArchivePreferences = {
     album_directory_template: null,
@@ -658,11 +661,20 @@ export function createFakeApi(state: FakeApiState) {
         group_albums: body.group_albums ?? null,
         archive_albums: body.archive_albums ?? null,
       });
-      if (body.kind === 'tag' && body.remember_sources != null) {
-        taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
+      if (body.kind === 'tag') {
+        taggingMatchMode = tagging.match_mode;
+        if (body.remember_sources != null) {
+          taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
+        }
       }
-      if (body.archive_albums?.catalogs && body.remember_sources != null) {
-        taggingPreference = body.remember_sources ? [...body.archive_albums.catalogs] : null;
+      if (body.kind === 'archive_albums' && body.archive_albums) {
+        const albumForm = toArchiveAlbumsForm(body.archive_albums);
+        if (needsCatalogs(albumForm)) {
+          archivePreferences.match_mode = albumForm.matchMode;
+          if (body.archive_albums.catalogs && body.remember_sources != null) {
+            taggingPreference = body.remember_sources ? [...body.archive_albums.catalogs] : null;
+          }
+        }
       }
       if (body.archive_albums && body.remember_directory_template != null) {
         archivePreferences.album_directory_template = body.remember_directory_template
@@ -831,7 +843,7 @@ export function createFakeApi(state: FakeApiState) {
     async getTaggingPreferences() {
       taggingPreferenceReads += 1;
       if (state.taggingPreferenceFailure !== undefined) throw state.taggingPreferenceFailure;
-      return { catalogs: taggingPreference };
+      return { catalogs: taggingPreference, ...(taggingMatchMode == null ? {} : { match_mode: taggingMatchMode }) };
     },
     async listCatalogs() {
       return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];

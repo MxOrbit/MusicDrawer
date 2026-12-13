@@ -91,7 +91,7 @@ impl Default for GateState {
 }
 
 impl Gate {
-    async fn admit(&self, interval: Duration) -> Result<bool> {
+    async fn admit(&self, interval: Duration, admission: &mut HttpAdmission) -> Result<bool> {
         loop {
             let changed = self.changed.notified();
             let next = {
@@ -113,10 +113,14 @@ impl Gate {
                 anyhow::Error::new(CatalogAccessError::RateLimited)
                     .context("provider Retry-After exceeds the request timeout")
             );
-            tokio::select! {
-                _ = sleep_until(next) => {}
-                _ = changed => {}
-            }
+            admission
+                .wait_interval(async {
+                    tokio::select! {
+                        _ = sleep_until(next) => {}
+                        _ = changed => {}
+                    }
+                })
+                .await;
         }
     }
 
@@ -331,6 +335,7 @@ impl Http {
         service: Service<'_>,
         form: Option<&str>,
     ) -> Result<Option<Vec<u8>>> {
+        telemetry::admit_lookup(service.provider()).await;
         self.hydrate_cooldowns().await?;
         let mut admission = HttpAdmission::start().await;
         let fetch = self.fetch(url, limit, service, form, &mut admission);
@@ -369,7 +374,7 @@ impl Http {
             if driver.pending.is_none() {
                 let client = self.client(&driver.url, service).await?;
                 let mut waiting = RateWait::start(provider);
-                if !gate.admit(service.interval()).await? {
+                if !gate.admit(service.interval(), admission).await? {
                     drop(driver);
                     let outcome = admission
                         .wait(gate.wait_for_cooldown(short, &mut waiting))

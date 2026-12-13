@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
+import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { ALBUM_ARCHIVE_FIXTURE } from './support/fixture.ts';
 import { allItems, fileText, pathExists, readFolder, scanFolder } from './support/jobs.ts';
 import { text } from './support/text.ts';
@@ -11,6 +11,8 @@ test('archives a complete two-disc album whole and leaves a folder with mixed re
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_albums');
   await expect(panel.getByText(text('albumPlanning.archivePolicy'), { exact: true })).toBeVisible();
+  await expect(panel.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true })).toBeChecked();
+  await expect(panel.getByRole('radiogroup', { name: text('tagging.matchMode') })).toBeVisible();
 
   await expect(panel.getByRole('textbox', { name: text('archiveAlbums.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await chooseDestination(panel, page, destination);
@@ -68,6 +70,7 @@ test('moves an album whose files are all selected and skips an album selected on
   const lookup = panel.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate') });
   const cache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
   const sources = panel.getByText(text('tagging.catalogs'), { exact: true });
+  const mode = panel.getByRole('radiogroup', { name: text('tagging.matchMode'), exact: true });
   await expect(lookup).toBeChecked();
   await expect(sources).toBeVisible();
   await expect(cache).toBeChecked();
@@ -75,9 +78,12 @@ test('moves an album whose files are all selected and skips an album selected on
   await lookup.uncheck();
   await expect(sources).toBeHidden();
   await expect(cache).toBeHidden();
+  await expect(mode).toBeHidden();
   await lookup.check();
   await expect(sources).toBeVisible();
   await expect(cache).not.toBeChecked();
+  await mode.getByText(text('tagging.matchModes.relaxed'), { exact: true }).click();
+  await expect(panel.getByText(text('archiveAlbums.matchModeDescription.relaxed'), { exact: true })).toBeVisible();
 
   await albumOnly.check();
   const before = await knownJobIds(request);
@@ -85,7 +91,7 @@ test('moves an album whose files are all selected and skips an album selected on
     page.waitForRequest((entry) => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
     submitAction(panel, 'archive_albums'),
   ]);
-  expect(submitted.postDataJSON()).toMatchObject({ archive_albums: { lookup_release_date: true, prefer_cache: false } });
+  expect(submitted.postDataJSON()).toMatchObject({ archive_albums: { lookup_release_date: true, prefer_cache: false, match_mode: 'relaxed' } });
   const jobId = await newJobSince(request, before, 'archive_albums');
 
   await expectJobCounts(request, jobId, { updated: complete.files.length, failed: 0 });
@@ -96,6 +102,9 @@ test('moves an album whose files are all selected and skips an album selected on
   const filtered = fileBrowser(page).getByRole('listitem');
   await expect(filtered).toHaveCount(1);
   await expect(filtered.first()).toContainText(partial.files[0]);
+  await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();
+  await expect(inspector(page).locator('dd', { hasText: text('tagging.matchModes.relaxed') })).toBeVisible();
+  await expect(inspector(page).locator('dd', { hasText: text('sourceCache.bypassed') })).toBeVisible();
 
   const archived = await readFolder(request, picksDestination);
   expect([...archived.keys()].sort()).toEqual(complete.files.map((file) => `${picksDestination}/${completeFolder}/${file}`));

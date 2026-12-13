@@ -750,7 +750,7 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
 }
 
 #[tokio::test]
-async fn remembers_tagging_sources_only_on_accepted_job_submission() -> Result<()> {
+async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Result<()> {
     const PREFERENCES: &str = "/api/tagging/preferences";
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("music");
@@ -774,11 +774,16 @@ async fn remembers_tagging_sources_only_on_accepted_job_submission() -> Result<(
         &app,
         "POST",
         "/api/jobs",
-        json!({"kind":"tag", "remember_sources":true, "tagging":{"catalogs":ordered,"fields":["title"]}}),
+        json!({"kind":"tag", "remember_sources":true,
+            "tagging":{"catalogs":ordered,"fields":["title"],"match_mode":"relaxed"}}),
     )
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED);
-    let remembered = (StatusCode::OK, json!({"catalogs":ordered}));
+    let remembered = (
+        StatusCode::OK,
+        json!({"catalogs":ordered,"match_mode":"relaxed"}),
+    );
+    assert_eq!(job["tagging"]["match_mode"], "relaxed");
     assert_eq!(read_preferences(&app).await?, remembered);
     let job: Job = serde_json::from_value(job)?;
     assert_eq!(finish(&app, &job.id).await?.unchanged, 1);
@@ -802,26 +807,38 @@ async fn remembers_tagging_sources_only_on_accepted_job_submission() -> Result<(
         json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
     )
     .await?;
-    assert_eq!(read_preferences(&app).await?, remembered);
+    let strict = (
+        StatusCode::OK,
+        json!({"catalogs":ordered,"match_mode":"strict"}),
+    );
+    assert_eq!(read_preferences(&app).await?, strict);
 
     let reopened = router(
         Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
         root.join("web"),
     );
-    assert_eq!(read_preferences(&reopened).await?, remembered);
+    assert_eq!(read_preferences(&reopened).await?, strict);
 
     submit_job(&reopened, json!({"kind":"scan"})).await?;
+    assert_eq!(read_preferences(&reopened).await?, strict);
     let ids = library_ids(&reopened, json!({})).await?;
     assert_eq!(ids.len(), 1);
     let selected = submit_job(
         &reopened,
         json!({"kind":"tag", "remember_sources":false, "selection":{"mode":"files","ids":ids},
-            "tagging":{"catalogs":ordered, "fields":["title"]}}),
+            "tagging":{"catalogs":ordered, "fields":["title"], "match_mode":"relaxed"}}),
     )
     .await?;
     assert_eq!(selected.unchanged, 1);
     assert_eq!(json!(selected.tagging.catalogs), ordered);
-    assert_eq!(read_preferences(&app).await?, defaults);
+    assert_eq!(json!(selected.tagging.match_mode), "relaxed");
+    assert_eq!(
+        read_preferences(&app).await?,
+        (
+            StatusCode::OK,
+            json!({"catalogs":null, "match_mode":"relaxed"})
+        )
+    );
     Ok(())
 }
 

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle, time::Instant};
 
 use super::*;
+use crate::domain::source_cache::Confidence;
 
 const RECORDING: &str = "12345678-1234-4abc-8abc-123456789012";
 const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
@@ -201,6 +202,113 @@ async fn identical_releases_are_ambiguous_in_relaxed_mode() {
             .unwrap_err(),
         "ambiguous_match",
     );
+}
+
+#[tokio::test]
+async fn relaxed_permission_still_prefers_strict_over_a_nearby_edition() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => search(&[RELEASE]),
+        "/ws/2/release" => browse(&url, &[RELEASE, OTHER_RELEASE]),
+        path if path == format!("/ws/2/release/{RELEASE}") => release(RELEASE, false, 184_000),
+        path if path == format!("/ws/2/release/{OTHER_RELEASE}") => {
+            release(OTHER_RELEASE, false, 180_000)
+        }
+        _ => panic!("date lookup requested an asset"),
+    })
+    .await;
+    let result = fixture
+        .providers
+        .lookup_fields(&hints(), MatchMode::Relaxed, &[TagField::Date])
+        .await
+        .unwrap()
+        .unwrap();
+    let matched = result.matched.unwrap();
+    assert_eq!(matched.album_id, OTHER_RELEASE);
+    assert_eq!(matched.confidence, Confidence::Strict);
+}
+
+#[tokio::test]
+async fn recording_search_cannot_authorize_a_different_release_track_or_disc() {
+    let fixture = Fixture::start(|url| match url.path() {
+        "/ws/2/recording" => search(&[RELEASE]),
+        "/ws/2/release" => browse(&url, &[RELEASE, OTHER_RELEASE]),
+        path if path == format!("/ws/2/release/{RELEASE}") => Json(json!({
+            "id":RELEASE, "title":"Album", "media":[{"position":1, "tracks":[{
+                "title":"La \"Lune\" (Live)", "position":2, "recording":recording(&[])
+            }]}]
+        }))
+        .into_response(),
+        path if path == format!("/ws/2/release/{OTHER_RELEASE}") => {
+            release(OTHER_RELEASE, false, 180_000)
+        }
+        _ => panic!("requested assets for an unrelated track"),
+    })
+    .await;
+    let hints = hints();
+    let mut criteria = MatchCriteria::new(&hints, MatchMode::Relaxed).unwrap();
+    criteria.disc = Some(1);
+    assert_eq!(
+        fixture
+            .providers
+            .lookup_recording(
+                Ok(criteria),
+                &TagField::ALL,
+                &Contributions::default(),
+                |_| panic!("unmatched release")
+            )
+            .await
+            .unwrap()
+            .unwrap_err(),
+        "no_match"
+    );
+}
+
+#[tokio::test]
+async fn incompatible_edition_and_relaxed_track_do_not_request_assets() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let fixture = Fixture::start(move |url| {
+        count.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(url.path(), format!("/ws/2/release/{RELEASE}"));
+        release(RELEASE, false, 180_000)
+    })
+    .await;
+    let mut prior = Contributions::default();
+    prior
+        .take_fields(
+            Confidence::Strict,
+            TagValues {
+                album: Some("Album".into()),
+                date: Some("2010".into()),
+                ..Default::default()
+            },
+            None,
+            &mut TagValues::default(),
+            &mut vec![TagField::Date],
+        )
+        .unwrap();
+    for (artist, reason) in [
+        ("Artist & Guest", "different_release"),
+        ("Artist", "strict_match_required"),
+    ] {
+        let hints = SearchHints {
+            release_id: Some(RELEASE.into()),
+            artist: Some(artist.into()),
+            ..hints()
+        };
+        let result = fixture
+            .providers
+            .lookup_recording(
+                MatchCriteria::new(&hints, MatchMode::Relaxed),
+                &[TagField::Artwork, TagField::Lyrics],
+                &prior,
+                |_| panic!("shared an incompatible edition"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err(), reason);
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

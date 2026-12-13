@@ -76,8 +76,8 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
     assert_eq!(still_waiting.totals.failed, 0);
     assert_eq!(f.items(&tag).await?.len(), 1);
 
-    // Same locked inode, new match evidence and a local value that must win in fill mode.
-    tags(NEW_TITLE, Some("Local edit"), None).save_to(&mut lock, WriteOptions::default())?;
+    // The local spelling identifies the same release but must survive fill mode.
+    tags(NEW_TITLE, Some("ARTIST"), None).save_to(&mut lock, WriteOptions::default())?;
     drop(lock);
 
     let done = f.finished(&tag, JobStatus::Completed).await?;
@@ -99,7 +99,7 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
         .and_then(|file| file.media.as_ref())
         .context("updated media")?;
     assert_eq!(media.title.as_deref(), Some(NEW_TITLE));
-    assert_eq!(media.album_artist.as_deref(), Some("Local edit"));
+    assert_eq!(media.album_artist.as_deref(), Some("ARTIST"));
     assert_eq!(media.date.as_deref(), Some(DATE));
     let final_stats = f.stats(&tag).await?;
     assert_eq!(final_stats.file_waiting.count, 0);

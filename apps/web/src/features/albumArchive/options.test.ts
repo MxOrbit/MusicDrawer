@@ -11,14 +11,14 @@ import {
   serializeArchiveAlbumsForm,
   toArchiveAlbumsForm,
   toArchiveAlbumsOptions,
-  usesDate,
+  supportsAlbumLookup,
   hasOptionalDate,
 } from './options';
 
 const chosen = { ...DEFAULT_ARCHIVE_ALBUMS_FORM, destination: 'Shelf' };
 
 describe('archive albums options', () => {
-  it('starts from the music root and checks only the template', () => {
+  it('starts from the music root with a valid template and default sources', () => {
     expect(DEFAULT_ARCHIVE_ALBUMS_FORM.destination).toBe('');
     expect(isArchiveAlbumsFormValid(DEFAULT_ARCHIVE_ALBUMS_FORM)).toBe(true);
   });
@@ -51,43 +51,55 @@ describe('archive albums options', () => {
   });
 
   it.each([
-    ['without a date', { preset: 'artist_album' }, { directory_template: '{album_artist}/{album}' }],
+    ['artist without a date', { preset: 'artist_album', matchMode: 'relaxed' }, {
+      directory_template: '{album_artist}/{album}',
+      lookup_release_date: true,
+      prefer_cache: true,
+      catalogs: ['musicbrainz', 'discogs'],
+      match_mode: 'relaxed',
+    }],
     ['with a date, looked up', { preset: 'album_date_artist', catalogs: ['discogs', 'musicbrainz'] }, {
       directory_template: '{album} ({date}) - {album_artist}',
       lookup_release_date: true,
       prefer_cache: true,
       catalogs: ['discogs', 'musicbrainz'],
+      match_mode: 'strict',
     }],
     ['with a date, defaulting to the configured sources', { preset: 'custom', customTemplate: '{date}/{album}' }, {
       directory_template: '{date}/{album}',
       lookup_release_date: true,
       prefer_cache: true,
       catalogs: ['musicbrainz', 'discogs'],
+      match_mode: 'strict',
     }],
-    ['with a date, offline', { preset: 'album', lookupReleaseDate: false, catalogs: ['discogs'] }, {
+    ['with a date, offline', { preset: 'album', lookupAlbumInfo: false, matchMode: 'relaxed', catalogs: ['discogs'] }, {
       directory_template: '{album} ({date})',
       lookup_release_date: false,
     }],
-  ] as const)('sends the sources only for a dated template that looks the date up: %s', (_, form, expected) => {
+    ['with neither information field', { preset: 'custom', customTemplate: '{album}', matchMode: 'relaxed' }, {
+      directory_template: '{album}',
+    }],
+  ] as const)('sends sources and mode only when the template enables online lookup: %s', (_, form, expected) => {
     const options = toArchiveAlbumsOptions({ ...chosen, ...form, catalogs: 'catalogs' in form ? [...form.catalogs] : null }, ['musicbrainz', 'discogs']);
     expect(options).toEqual({ destination: 'Shelf', ...expected });
     expect(toArchiveAlbumsOptions(toArchiveAlbumsForm(options), ['musicbrainz', 'discogs'])).toEqual(options);
   });
 
-  it('needs a usable choice of sources only while a dated template looks the date up', () => {
+  it('needs a usable choice of sources only while online lookup is relevant', () => {
     const dated = { ...chosen, preset: 'album' as const };
     expect(isArchiveAlbumsFormValid(dated, ['musicbrainz'])).toBe(true);
     for (const catalogs of [[], ['musicbrainz', 'musicbrainz'], ['discogs']] as const) {
       expect(isArchiveAlbumsFormValid({ ...dated, catalogs: [...catalogs] }, ['musicbrainz'])).toBe(false);
     }
-    expect(isArchiveAlbumsFormValid({ ...dated, catalogs: [], lookupReleaseDate: false })).toBe(true);
-    expect(isArchiveAlbumsFormValid({ ...chosen, catalogs: [] })).toBe(true);
+    expect(isArchiveAlbumsFormValid({ ...dated, catalogs: [], lookupAlbumInfo: false })).toBe(true);
+    expect(isArchiveAlbumsFormValid({ ...chosen, catalogs: [] })).toBe(false);
+    expect(isArchiveAlbumsFormValid({ ...chosen, preset: 'custom', customTemplate: '{album}', catalogs: [] })).toBe(true);
   });
 
-  it('finds the dated templates, and gives the date hint only to the dated presets or their exact copies', () => {
-    expect(usesDate({ ...chosen, preset: 'custom', customTemplate: '{album}/{date}' })).toBe(true);
-    expect(usesDate({ ...chosen, preset: 'custom', customTemplate: '{date}/{title}' })).toBe(false);
-    expect(usesDate(chosen)).toBe(false);
+  it('detects either lookup field and gives the date hint only to the dated presets or their exact copies', () => {
+    expect(supportsAlbumLookup({ ...chosen, preset: 'custom', customTemplate: '{album}/{date}' })).toBe(true);
+    expect(supportsAlbumLookup({ ...chosen, preset: 'custom', customTemplate: '{date}/{title}' })).toBe(false);
+    expect(supportsAlbumLookup(chosen)).toBe(true);
     for (const preset of ['artist_album_date', 'album_date_artist', 'album'] as const) {
       const copy = { ...chosen, preset: 'custom' as const, customTemplate: albumFolderTemplate({ ...chosen, preset }) };
       expect([hasOptionalDate({ ...chosen, preset }), hasOptionalDate(copy)]).toEqual([true, true]);
@@ -103,8 +115,9 @@ describe('archive albums options', () => {
       destination: 'Shelf',
       preset: 'custom',
       customTemplate: '{date}/{album}',
-      lookupReleaseDate: true,
+      lookupAlbumInfo: true,
       preferCache: true,
+      matchMode: 'strict',
       catalogs: null,
     });
   });
@@ -126,15 +139,15 @@ describe('archive albums options', () => {
   });
 
   it('remembers the destination, the preset and the lookup switch, and nothing else', () => {
-    const form = { ...chosen, preset: 'album' as const, lookupReleaseDate: false, preferCache: false, customTemplate: '{date}', catalogs: ['discogs' as const] };
+    const form = { ...chosen, preset: 'album' as const, lookupAlbumInfo: false, matchMode: 'relaxed' as const, preferCache: false, customTemplate: '{date}', catalogs: ['discogs' as const] };
     expect(JSON.parse(serializeArchiveAlbumsForm(form))).toEqual({ destination: 'Shelf', preset: 'album', lookupReleaseDate: false });
     expect(parseStoredArchiveAlbumsForm(serializeArchiveAlbumsForm(form))).toEqual({
       ...DEFAULT_ARCHIVE_ALBUMS_FORM,
       destination: 'Shelf',
       preset: 'album',
-      lookupReleaseDate: false,
+      lookupAlbumInfo: false,
     });
-    expect(parseStoredArchiveAlbumsForm('{"destination":"Shelf"}').lookupReleaseDate).toBe(true);
-    expect(parseStoredArchiveAlbumsForm('{"lookupReleaseDate":"no"}').lookupReleaseDate).toBe(true);
+    expect(parseStoredArchiveAlbumsForm('{"destination":"Shelf"}').lookupAlbumInfo).toBe(true);
+    expect(parseStoredArchiveAlbumsForm('{"lookupReleaseDate":"no"}').lookupAlbumInfo).toBe(true);
   });
 });

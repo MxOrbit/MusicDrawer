@@ -142,24 +142,30 @@ describe('manual tag sources and fields', () => {
     expect(taggingPreference()).toEqual(['discogs', 'musicbrainz']);
   });
 
-  it('keeps the saved preference when the form is cancelled or the job fails', async () => {
+  it('keeps the saved source and mode preferences when the form is cancelled or the job fails', async () => {
     const user = userEvent.setup();
-    const { created, taggingPreference } = renderApp(['musicbrainz', 'netease'], undefined, {
+    const { api, created, taggingPreference } = renderApp(['musicbrainz', 'netease'], undefined, {
       createFailure: new ApiError(500, 'internal', 'Boom'),
+      taggingMatchMode: 'relaxed',
     });
 
     await openTagging(user);
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Relaxed' })).toBeChecked());
+    await user.click(screen.getByRole('radio', { name: 'Strict' }));
     await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(taggingPreference()).toBeNull();
 
     await openTagging(user);
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Relaxed' })).toBeChecked());
+    await user.click(screen.getByRole('radio', { name: 'Strict' }));
     expect(screen.getByRole('checkbox', { name: 'Remember sources and order' })).not.toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: 'Remember sources and order' }));
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(created).toHaveLength(1);
+    expect(created).toMatchObject([{ tagging: { match_mode: 'strict' } }]);
     expect(taggingPreference()).toBeNull();
+    expect((await api.getTaggingPreferences()).match_mode).toBe('relaxed');
   });
 
   it('runs with default sources when the preference cannot be read and never clears it unasked', async () => {

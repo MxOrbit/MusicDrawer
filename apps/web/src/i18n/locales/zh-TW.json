@@ -90,6 +90,9 @@
     "insufficient_evidence": "可供搜尋的標籤不足",
     "no_match": "找不到相符的結果",
     "ambiguous_match": "有多筆相符的結果",
+    "different_release": "此來源比對到另一個發行版本。",
+    "relaxed_release_locked": "先前的寬鬆比對已提供欄位值，後續只能使用該來源的同一發行版本。",
+    "strict_match_required": "先前的嚴格比對已提供欄位值，後續來源也必須嚴格相符。",
     "provider_failed": "查詢標籤失敗",
     "catalog_verification_required": "資料庫要求驗證。請改用其他資料庫，或稍後再試",
     "catalog_rate_limited": "資料庫限制請求頻率。請稍後再試",
@@ -383,9 +386,10 @@
       "relaxed": "寬鬆"
     },
     "matchModeDescription": {
-      "strict": "只有曲名和演出者能確定唯一錄音時，才會填寫標籤。",
-      "relaxed": "曲名或演出者僅近似相符時，也可填寫標籤。"
+      "strict": "比對曲名與演出者，並以已知的專輯資訊及曲目位置確認唯一相符的結果。已儲存的寬鬆比對須依嚴格規則重新驗證。",
+      "relaxed": "允許曲名或演出者名稱略有差異。證據不足或難以區分多個發行版本時，改查下一個來源。"
     },
+    "matchingPolicy": "每個來源都先嘗試嚴格比對。確認是同一發行版本的嚴格比對可互相補齊不同欄位。寬鬆比對一旦提供欄位值，其餘欄位只能取自該來源的同一發行版本。",
     "catalogMissing": "{{name}}（無法使用）",
     "overwrite": "覆寫現有標籤",
     "overwriteDescription": "關閉後，只補上已選取且缺漏的欄位。",
@@ -394,7 +398,7 @@
     "scopeMissing_one": "補上 {{folder}} 中 {{count, number}} 個檔案缺少的標籤。",
     "scopeMissing_other": "補上 {{folder}} 中 {{count, number}} 個檔案缺少的標籤。",
     "catalogs": "中繼資料來源",
-    "catalogOrder": "依此順序查詢來源。每個欄位採用最先找到的值。",
+    "catalogOrder": "依此順序查詢來源，直到填齊所選欄位。",
     "selectCatalog": "請至少選擇一個來源。",
     "removeCatalog": "移除 {{name}}",
     "moveCatalogEarlier": "將 {{name}} 往前移",
@@ -508,18 +512,22 @@
       "custom": "自訂"
     },
     "layoutDescriptions": {
-      "artist_album": "先按專輯演出者分資料夾，再為每張專輯建立子資料夾。",
-      "artist_album_date": "按專輯演出者分資料夾，有發行日期時在專輯名稱後附上日期。",
+      "artist_album": "依專輯演出者建立資料夾，每張專輯各有子資料夾。無法確認專輯演出者時使用 Various Artists。",
+      "artist_album_date": "依專輯演出者建立資料夾。無法確認專輯演出者時使用 Various Artists。可靠的發行日期會附在專輯名稱後。",
       "album_date_artist": "專輯直接放入目標資料夾。缺少日期或專輯藝術家時，省略對應的括號或分隔符號。",
       "album": "專輯直接放入目標資料夾，有發行日期時在專輯名稱後附上日期。",
       "custom": "使用專輯標籤 {album_artist}、{album} 和 {date} 組成資料夾路徑。"
     },
-    "lookupReleaseDate": "線上查詢專輯發行日期",
-    "lookupReleaseDateHint": "缺少專輯發行日期時才查詢。僅用於資料夾命名。",
-    "catalogOrder": "依序查詢能確認發行版本的來源，找到日期後停止。",
+    "lookupReleaseDate": "線上查詢專輯資訊",
+    "lookupReleaseDateHint": "資料夾範本需要專輯演出者或發行日期，而本機標籤無法提供時才查詢。查詢結果只用於資料夾命名。",
+    "matchModeDescription": {
+      "strict": "比對專輯名稱、曲目清單與曲目位置。需要藉由演出者確認唯一發行版本時，也會核對其名稱。已儲存的寬鬆比對須依嚴格規則重新驗證。",
+      "relaxed": "允許名稱略有差異、使用演出者別名或曲目清單不完整。證據不足或難以區分多個發行版本時，改查下一個來源。"
+    },
+    "catalogOrder": "依此順序查詢來源，直到取得所需的專輯資訊。",
     "rememberSources": "記住來源和順序（與補標籤共用）",
-    "dateHint": "查不到日期時省略日期和括號。檔案中的專輯發行日期互相衝突時，跳過整張專輯。",
-    "offlineDateHint": "僅使用檔案中的專輯發行日期。沒有日期時省略日期和括號，日期不一致時跳過整張專輯。",
+    "dateHint": "找不到可靠的發行日期時，會省略日期與括號。",
+    "offlineDateHint": "僅採用可靠的本機發行日期。若無可靠日期，便省略日期與括號。",
     "folderTemplate": "專輯資料夾範本",
     "rememberFolderTemplate": "記住專輯資料夾範本",
     "example": "目標資料夾範例 · {{path}}",
@@ -949,6 +957,11 @@
       "no_match": "無相符項目",
       "failed": "失敗",
       "not_queried": "未查詢"
+    },
+    "confidence": {
+      "manual": "手動確認",
+      "strict": "嚴格比對",
+      "relaxed": "寬鬆比對"
     },
     "fields": "欄位：{{fields}}",
     "noCause": "此失敗結果沒有記錄原因。",

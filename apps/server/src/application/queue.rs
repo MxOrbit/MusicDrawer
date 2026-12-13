@@ -24,19 +24,41 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinSet,
     time::{Instant, sleep_until},
 };
 
 type DeleteReplies = HashMap<String, oneshot::Sender<Result<DuplicateGroup>>>;
 
+pub(super) const ACTIVE_FILES: usize = 12;
+
+async fn admit_file(
+    lanes: &Arc<Semaphore>,
+    interval_waits: &mut watch::Receiver<usize>,
+) -> OwnedSemaphorePermit {
+    loop {
+        interval_waits
+            .wait_for(|count| *count < ACTIVE_FILES)
+            .await
+            .expect("dispatch stays open");
+        let permit = lanes
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("dispatch lanes stay open");
+        if *interval_waits.borrow() < ACTIVE_FILES {
+            return permit;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Queue {
     cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
-    active_files: Arc<Semaphore>,
+    pub(super) active_files: Arc<Semaphore>,
     pub(super) file_busy_timeout: Duration,
     pub(super) delete_replies: Arc<Mutex<DeleteReplies>>,
     ready: Arc<watch::Sender<bool>>,
@@ -48,7 +70,7 @@ impl Queue {
             cancellations: Default::default(),
             scopes: Default::default(),
             scope_changed: Default::default(),
-            active_files: Arc::new(Semaphore::new(12)),
+            active_files: Arc::new(Semaphore::new(ACTIVE_FILES)),
             file_busy_timeout,
             delete_replies: Default::default(),
             ready: Arc::new(watch::Sender::new(false)),
@@ -87,6 +109,12 @@ impl Drop for Lease {
 }
 
 impl Queue {
+    /// Single-item executors bypass the streaming dispatcher. They still
+    /// share its per-application budget, acquiring before any writer lock.
+    pub(super) async fn active_slot(&self) -> Result<OwnedSemaphorePermit> {
+        Ok(interruptible(self.active_files.clone().acquire_owned()).await??)
+    }
+
     pub(super) async fn wait_ready(&self) {
         let _ = self.ready.subscribe().wait_for(|ready| *ready).await;
     }
@@ -181,7 +209,7 @@ impl std::error::Error for Cancelled {}
 
 tokio::task_local! {
     static CANCEL: watch::Receiver<bool>;
-    static DISPATCH_ABORT: watch::Receiver<bool>;
+    pub(super) static DISPATCH_ABORT: watch::Receiver<bool>;
 }
 
 pub(super) fn check_cancelled() -> Result<()> {
@@ -520,6 +548,7 @@ impl Application {
     {
         let (sender, receiver) = mpsc::channel(64);
         let (abort, signal) = watch::channel(false);
+        let (waiting, pressure) = watch::channel(0);
         let produce = async {
             let result = feed(sender).await;
             if result.is_err() {
@@ -529,7 +558,11 @@ impl Application {
         };
         let (produced, processed) = tokio::join!(
             produce,
-            DISPATCH_ABORT.scope(signal, self.finish_files(job, receiver, &abort))
+            DISPATCH_ABORT.scope(
+                signal,
+                telemetry::INTERVAL_WAITS
+                    .scope(waiting, self.finish_files(job, receiver, &abort, pressure),)
+            )
         );
         produced.and(processed)
     }
@@ -664,6 +697,7 @@ impl Application {
         job: &Job,
         mut incoming: mpsc::Receiver<String>,
         abort: &watch::Sender<bool>,
+        mut interval_waits: watch::Receiver<usize>,
     ) -> Result<()> {
         const RETRY_PAGE: u32 = 128;
         let parallel = matches!(job.kind, JobKind::Tag | JobKind::Scan);
@@ -705,11 +739,11 @@ impl Application {
                     input_open = path.is_some();
                     next = path.map(|path| (path, false));
                 }
-                permit = lanes.clone().acquire_owned(), if next.is_some() && error.is_none() && (parallel || running.is_empty()) => {
+                permit = admit_file(lanes, &mut interval_waits), if next.is_some() && error.is_none() && (parallel || running.is_empty()) => {
                     let (path, retry) = next.take().unwrap();
                     dispatched.insert(path.clone());
                     running.push(telemetry::dispatch_slot(lanes.clone(),
-                        permit.expect("dispatch lanes stay open"),
+                        permit,
                         async move {
                             let result = async {
                                 check_cancelled()?;
@@ -781,6 +815,42 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ordinary_rate_waits_bound_new_file_work_but_release_every_shared_slot() {
+        let lanes = Queue::new(Duration::ZERO).active_files;
+        let (waiting, mut pressure) = watch::channel(0);
+        let (resume, signal) = watch::channel(false);
+        let mut running = FuturesUnordered::new();
+        for _ in 0..ACTIVE_FILES {
+            let permit = lanes.clone().try_acquire_owned().unwrap();
+            let mut signal = signal.clone();
+            running.push(telemetry::INTERVAL_WAITS.scope(
+                waiting.clone(),
+                telemetry::dispatch_slot(lanes.clone(), permit, async move {
+                    let mut admission = telemetry::HttpAdmission::start().await;
+                    admission.wait_interval(signal.changed()).await.unwrap();
+                    admission.wait(std::future::pending::<()>()).await;
+                }),
+            ));
+        }
+        assert!(running.next().now_or_never().is_none());
+        assert_eq!(*pressure.borrow(), ACTIVE_FILES);
+        assert!(admit_file(&lanes, &mut pressure).now_or_never().is_none());
+        let other_job = lanes
+            .clone()
+            .try_acquire_many_owned(ACTIVE_FILES as u32)
+            .unwrap();
+        resume.send_replace(true);
+        assert!(running.next().now_or_never().is_none());
+        assert_eq!(*pressure.borrow(), ACTIVE_FILES);
+        drop(other_job);
+        assert!(running.next().now_or_never().is_none());
+        assert_eq!(*pressure.borrow(), 0);
+        assert!(admit_file(&lanes, &mut pressure).now_or_never().is_some());
+        drop(running);
+        assert_eq!(lanes.available_permits(), ACTIVE_FILES);
+    }
 
     #[test]
     fn only_live_cross_job_conflicts_are_reported() -> Result<()> {

@@ -35,6 +35,28 @@ fn plan(root: &Path, target: &str) -> Result<Intent> {
 }
 
 #[test]
+fn final_merge_guard_rejects_changed_audio_but_reconciles_the_published_pair() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let mut intent = plan(&root, "out/Release/Track.FLAC")?;
+    intent.require_source_stamp((-1, 0));
+    let result = apply(&root, &intent, None, &mut |_| unreachable!())?;
+    assert_eq!(result.reason.as_deref(), Some("album_archive_conflict"));
+    assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
+    assert_eq!(fs::read(root.join(LYRIC))?, b"lyrics");
+    assert!(!root.join(intent.target_path()).exists());
+    let current =
+        crate::infrastructure::discovery::observe_file(&root, SOURCE, intent.output_identity())?;
+    intent.require_source_stamp(current.changed);
+    assert_eq!(
+        apply(&root, &intent, None, &mut |_| unreachable!())?.status,
+        ItemStatus::Updated
+    );
+    intent.require_source_stamp((-1, 0));
+    assert_eq!(reconcile(&root, &intent, None)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
 fn preserves_identical_audio_and_selects_one_free_stem_for_the_pair() -> Result<()> {
     let (_temp, root) = fixture()?;
     fs::write(root.join("out/Release/Track.FLAC"), b"audio")?;
@@ -288,6 +310,7 @@ fn missing_proof_never_trusts_a_stage_or_identical_foreign_output() -> Result<()
     assert_eq!(fs::read(root.join("in").join(stage))?, b"foreign");
     let saved = saved.context("expected checkpoint")?;
     assert!(!saved.still_at_source(&root)?);
+    assert!(saved.unpublished(&root)?);
     assert!(
         reconcile(&root, &saved, None)
             .unwrap_err()
@@ -322,7 +345,10 @@ fn shared_copy_replays_only_the_checkpointed_inode_after_audio_publication() -> 
     let saved = saved.context("expected checkpoint")?;
     let stage = relative_path("in", &saved.settings().shared.as_ref().unwrap().stage);
     let staged = identity(&root, &stage)?;
+    assert!(saved.unpublished(&root)?);
     fs::rename(root.join(SOURCE), root.join(saved.target_path()))?;
+    assert!(!saved.unpublished(&root)?);
+    assert!(saved.retire_stage(&root).is_err());
     let lyric = saved.lyric_target().unwrap();
     fs::write(root.join(&lyric), b"foreign lyric")?;
     let error = reconcile(&root, &saved, None).unwrap_err();

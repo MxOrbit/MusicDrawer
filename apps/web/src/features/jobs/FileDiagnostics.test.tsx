@@ -221,6 +221,31 @@ describe('why a job result came out as it did', () => {
     expect(section.querySelector('[title]')).toBeNull();
   });
 
+  it('shows actual match confidence and why other sources did not contribute', async () => {
+    const user = userEvent.setup();
+    const sources: JobFileDetails['sources'] = [
+      { catalog: 'musicbrainz', outcome: 'found', fields: ['album_artist'], errors: [], confidence: 'manual' },
+      { catalog: 'discogs', outcome: 'no_match', fields: [], errors: [], confidence: 'strict', reason: 'different_release' },
+      { catalog: 'qqmusic', outcome: 'no_match', fields: [], errors: [], confidence: 'relaxed', reason: 'strict_match_required' },
+      { catalog: 'kugou', outcome: 'not_queried', fields: [], errors: [], reason: 'relaxed_release_locked' },
+    ];
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_albums' })],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { status: 'updated' })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [], sources } },
+    });
+
+    const panel = await openRow(user, 'View a.flac');
+    const heading = await panel.findByRole('heading', { name: 'Sources' });
+    const rows = within(heading.parentElement as HTMLElement).getAllByRole('listitem');
+    expect(rows).toHaveLength(sources.length);
+    sources.forEach(({ confidence, reason }, index) => {
+      const row = within(rows[index]!);
+      if (confidence) expect(row.getByText(appI18n.t(`diagnostics.confidence.${confidence}`))).toBeInTheDocument();
+      if (reason) expect(row.getByText(appI18n.t(`reasons.${reason}`))).toBeInTheDocument();
+    });
+  });
+
   it('does not say again what the outcome already says', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {

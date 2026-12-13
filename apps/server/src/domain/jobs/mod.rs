@@ -1,7 +1,8 @@
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
 use crate::domain::organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions};
-use crate::domain::tagging::{TagField, TaggingOptions};
+use crate::domain::refinement::Catalog;
+use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -23,6 +24,17 @@ pub(crate) struct PreferenceUpdate {
     pub sources: Option<bool>,
     pub directory_template: Option<bool>,
     pub filename_template: Option<bool>,
+    pub remember_match_mode: bool,
+}
+
+#[derive(Default, Serialize, ToSchema)]
+pub(crate) struct TaggingPreferences {
+    /// Shared source order for manual tagging and online album archiving. Null uses the defaults.
+    #[schema(required = true)]
+    pub catalogs: Option<Vec<Catalog>>,
+    /// Last accepted manual tagging mode. Omitted until a job has set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_mode: Option<MatchMode>,
 }
 
 #[derive(Default, Serialize, ToSchema)]
@@ -33,6 +45,9 @@ pub(crate) struct ArchivePreferences {
     pub track_directory_template: Option<String>,
     #[schema(required = true)]
     pub track_filename_template: Option<String>,
+    /// Last accepted manual archive mode for a template that uses online album information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_mode: Option<MatchMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

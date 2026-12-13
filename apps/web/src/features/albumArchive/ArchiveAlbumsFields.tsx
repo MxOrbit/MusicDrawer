@@ -8,7 +8,9 @@ import { useCatalogs } from '../refinement/queries';
 import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useFolderLabel } from '../shell/labels';
 import { CatalogOrderField } from '../tagging/CatalogOrderField';
+import { MatchModeField } from '../tagging/MatchModeField';
 import { PreferSourceCache } from '../tagging/PreferSourceCache';
+import taggingClasses from '../tagging/TaggingFields.module.css';
 import classes from './ArchiveAlbumsFields.module.css';
 import {
   ALBUM_FOLDER_FIELDS,
@@ -16,7 +18,7 @@ import {
   archiveCatalogs,
   getArchiveAlbumsErrors,
   sampleAlbumPath,
-  usesDate,
+  supportsAlbumLookup,
   hasOptionalDate,
   type AlbumFolderPreset,
   type ArchiveAlbumsForm,
@@ -39,7 +41,7 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
   const folderLabel = useFolderLabel();
 
   return (
-    <Stack gap="md">
+    <Stack gap="md" className={taggingClasses.lookupSettings}>
       <Group gap="xs" align="flex-end" wrap="nowrap">
         <TextInput
           flex={1}
@@ -86,15 +88,15 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
         />
       ) : null}
 
-      {usesDate(value) ? (
+      {supportsAlbumLookup(value) ? (
         <Stack gap="xs">
           <Checkbox
             label={t('archiveAlbums.lookupReleaseDate')}
             description={t('archiveAlbums.lookupReleaseDateHint')}
-            checked={value.lookupReleaseDate}
-            onChange={(event) => onChange({ ...value, lookupReleaseDate: event.currentTarget.checked })}
+            checked={value.lookupAlbumInfo}
+            onChange={(event) => onChange({ ...value, lookupAlbumInfo: event.currentTarget.checked })}
           />
-          {value.lookupReleaseDate ? (
+          {value.lookupAlbumInfo ? (
             <>
               <CatalogOrderField
                 value={archiveCatalogs(value, catalogs.data)}
@@ -103,10 +105,11 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
                 remember={rememberSources === undefined ? undefined : { ...rememberSources, label: t('archiveAlbums.rememberSources') }}
               />
               <PreferSourceCache checked={value.preferCache} onChange={(preferCache) => onChange({ ...value, preferCache })} />
+              <MatchModeField context="archiveAlbums" value={value.matchMode} onChange={(matchMode) => onChange({ ...value, matchMode })} />
             </>
           ) : null}
           {hasOptionalDate(value) ? (
-            <Text size="xs" c="dimmed">{t(value.lookupReleaseDate ? 'archiveAlbums.dateHint' : 'archiveAlbums.offlineDateHint')}</Text>
+            <Text size="xs" c="dimmed">{t(value.lookupAlbumInfo ? 'archiveAlbums.dateHint' : 'archiveAlbums.offlineDateHint')}</Text>
           ) : null}
         </Stack>
       ) : null}

@@ -90,6 +90,9 @@
     "insufficient_evidence": "Tag insufficienti per la ricerca",
     "no_match": "Nessuna corrispondenza",
     "ambiguous_match": "Più corrispondenze trovate",
+    "different_release": "Questa fonte ha trovato un’edizione diversa.",
+    "relaxed_release_locked": "Una corrispondenza flessibile ha già fornito un valore. Gli altri valori devono provenire dalla stessa fonte e dalla stessa edizione.",
+    "strict_match_required": "Una corrispondenza rigorosa ha già fornito un valore. Anche le fonti successive devono corrispondere in modo rigoroso.",
     "provider_failed": "Ricerca dei tag non riuscita",
     "catalog_verification_required": "Il catalogo richiede una verifica. Usa un altro catalogo o riprova più tardi",
     "catalog_rate_limited": "Il catalogo sta limitando le richieste. Riprova più tardi",
@@ -390,9 +393,10 @@
       "relaxed": "Flessibile"
     },
     "matchModeDescription": {
-      "strict": "Compila i tag solo quando titolo e artista identificano una sola registrazione.",
-      "relaxed": "Compila i tag anche se la corrispondenza del titolo o dell’artista è approssimativa."
+      "strict": "Confronta il titolo e l’artista del brano. Usa i dati noti dell’album e la posizione del brano per confermare una sola corrispondenza. Le corrispondenze flessibili salvate vengono ricontrollate con criteri rigorosi.",
+      "relaxed": "Ammette lievi differenze nei titoli e nei nomi degli artisti. Se gli indizi sono insufficienti o le edizioni sono difficili da distinguere, passa alla fonte successiva."
     },
+    "matchingPolicy": "Per ogni fonte si prova prima la corrispondenza rigorosa. Le fonti che confermano rigorosamente la stessa edizione possono completare campi diversi. Quando una corrispondenza flessibile fornisce un valore, i campi rimanenti possono essere completati solo dalla stessa fonte e dalla stessa edizione.",
     "catalogMissing": "{{name}} (non disponibile)",
     "overwrite": "Sovrascrivi i tag esistenti",
     "overwriteDescription": "Se l’opzione è disattivata, vengono compilati solo i campi selezionati che sono vuoti.",
@@ -403,7 +407,7 @@
     "scopeMissing_other": "Compila i tag dei {{count, number}} file con tag mancanti in {{folder}}.",
     "scopeMissing_many": "Compila i tag dei {{count, number}} file con tag mancanti in {{folder}}.",
     "catalogs": "Fonti di metadati",
-    "catalogOrder": "Le fonti vengono consultate in questo ordine. Per ogni campo viene usato il primo valore trovato.",
+    "catalogOrder": "Le fonti vengono consultate in quest’ordine fino a compilare i campi selezionati.",
     "selectCatalog": "Scegli almeno una fonte.",
     "removeCatalog": "Rimuovi {{name}}",
     "moveCatalogEarlier": "Sposta {{name}} prima",
@@ -517,18 +521,22 @@
       "custom": "Personalizzato"
     },
     "layoutDescriptions": {
-      "artist_album": "Una cartella per artista dell’album, con una sottocartella per ogni album.",
-      "artist_album_date": "Una cartella per artista dell’album. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
+      "artist_album": "Una cartella per artista dell’album, con una sottocartella per album. Se non è possibile confermare l’artista dell’album, si usa Various Artists.",
+      "artist_album_date": "Una cartella per artista dell’album. Se non è possibile confermare l’artista dell’album, si usa Various Artists. La data di uscita, se affidabile, segue il nome dell’album.",
       "album_date_artist": "Le cartelle degli album vanno direttamente nella destinazione. Se mancano la data o l’artista dell’album, vengono omesse le parentesi o il separatore corrispondenti.",
       "album": "Le cartelle degli album vanno direttamente nella destinazione. Se c’è la data di uscita, viene aggiunta dopo il nome dell’album.",
       "custom": "Componi il percorso delle cartelle con i tag dell’album {album_artist}, {album} e {date}."
     },
-    "lookupReleaseDate": "Cerca online la data di uscita dell’album",
-    "lookupReleaseDateHint": "Solo se manca la data di uscita dell’album. Serve solo a nominare le cartelle.",
-    "catalogOrder": "Le fonti vengono interrogate in ordine finché una conferma l’edizione. La ricerca si ferma appena trova una data.",
+    "lookupReleaseDate": "Cerca online le informazioni sull’album",
+    "lookupReleaseDateHint": "Cerca l’artista dell’album o la data di uscita se il modello della cartella richiede il dato e i tag locali non bastano. Le informazioni servono solo per assegnare i nomi alle cartelle.",
+    "matchModeDescription": {
+      "strict": "Confronta il titolo dell’album, l’elenco delle tracce e il loro ordine. Controlla i nomi degli artisti quando aiutano a identificare una sola edizione. Le corrispondenze flessibili salvate vengono ricontrollate con criteri rigorosi.",
+      "relaxed": "Ammette lievi differenze nei titoli, alias degli artisti ed elenchi di tracce incompleti. Se gli indizi sono insufficienti o le edizioni sono difficili da distinguere, passa alla fonte successiva."
+    },
+    "catalogOrder": "Le fonti vengono consultate in quest’ordine fino a trovare le informazioni necessarie sull’album.",
     "rememberSources": "Ricorda fonti e ordine per archiviazione e tagging",
-    "dateHint": "Se non si trova una data, data e parentesi vengono omesse. Se le date di uscita dell’album nei file sono in conflitto, l’intero album viene saltato.",
-    "offlineDateHint": "Si usa solo la data di uscita dell’album presente nei file. Se manca, data e parentesi vengono omesse. Se le date non coincidono, l’intero album viene saltato.",
+    "dateHint": "Se non si trova una data di uscita affidabile, la data e le parentesi vengono omesse.",
+    "offlineDateHint": "Si usa soltanto una data di uscita affidabile ricavata dai tag locali. Se manca, la data e le parentesi vengono omesse.",
     "folderTemplate": "Modello per le cartelle degli album",
     "rememberFolderTemplate": "Ricorda il modello per le cartelle degli album",
     "example": "Esempio di cartella di destinazione · {{path}}",
@@ -974,6 +982,11 @@
       "no_match": "Nessuna corrispondenza",
       "failed": "Errore",
       "not_queried": "Non interrogata"
+    },
+    "confidence": {
+      "manual": "Confermato manualmente",
+      "strict": "Corrispondenza rigorosa",
+      "relaxed": "Corrispondenza flessibile"
     },
     "fields": "Campi: {{fields}}",
     "noCause": "Nessuna causa è stata registrata per questo risultato non riuscito.",

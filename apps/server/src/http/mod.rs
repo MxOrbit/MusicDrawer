@@ -14,7 +14,10 @@ use crate::{
             DuplicatePreview, DuplicateState,
         },
         inventory::{FileFilter, JobFile, JobOutcomeCount},
-        jobs::{ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, RenameOptions},
+        jobs::{
+            ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, RenameOptions,
+            TaggingPreferences,
+        },
         media::Media,
         organization::{
             ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, valid_archive_albums_options,
@@ -63,7 +66,7 @@ struct CreateJob {
     options: RenameOptions,
     #[serde(default)]
     tagging: Option<TaggingOptions>,
-    /// For `tag` jobs and `archive_albums` jobs with release date lookup enabled.
+    /// For `tag` jobs and `archive_albums` jobs with online album information enabled for the template.
     /// True remembers the chosen source order, false clears it and omission keeps it.
     /// The change takes effect when the job is accepted.
     remember_sources: Option<bool>,
@@ -84,13 +87,6 @@ struct CreateJob {
 enum JobSelection {
     Files { ids: Vec<String> },
     MissingTags { job_id: String },
-}
-
-#[derive(Serialize, ToSchema)]
-struct TaggingPreferences {
-    /// Sources in priority order for manual tagging. Null uses the default sources.
-    #[schema(required = true)]
-    catalogs: Option<Vec<Catalog>>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -164,21 +160,14 @@ async fn directories(
     }))
 }
 
-/// Read the source order remembered for manual tagging and album release date lookup.
+/// Read the manual tagging mode and shared source order.
 #[utoipa::path(get, path="/api/tagging/preferences", responses(
     (status=200, body=TaggingPreferences), (status=500, body=ErrorBody)))]
 async fn tagging_preferences(
     State(app): State<Application>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let catalogs = app
-        .store
-        .remembered_tagging_catalogs()
-        .await
-        .map_err(internal)?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(TaggingPreferences { catalogs }),
-    ))
+    let preferences = app.store.tagging_preferences().await.map_err(internal)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(preferences)))
 }
 
 #[utoipa::path(get, path="/api/archive/preferences", responses(
@@ -199,7 +188,7 @@ async fn create_job(
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
-    let can_remember_sources = match input.kind {
+    let uses_matching = match input.kind {
         JobKind::Tag => true,
         JobKind::ArchiveAlbums => input
             .archive_albums
@@ -209,7 +198,7 @@ async fn create_job(
     };
     if input.kind == JobKind::Refine
         || input.kind != JobKind::Tag && input.tagging.is_some()
-        || input.remember_sources.is_some() && !can_remember_sources
+        || input.remember_sources.is_some() && !uses_matching
         || !matches!(input.kind, JobKind::ArchiveTracks | JobKind::ArchiveAlbums)
             && input.remember_directory_template.is_some()
         || input.kind != JobKind::ArchiveTracks && input.remember_filename_template.is_some()
@@ -287,6 +276,7 @@ async fn create_job(
         sources: input.remember_sources,
         directory_template: input.remember_directory_template,
         filename_template: input.remember_filename_template,
+        remember_match_mode: uses_matching,
     };
     let job = app
         .submit_manual(job, selected.as_deref(), preferences)

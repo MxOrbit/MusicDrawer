@@ -612,7 +612,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the source order remembered for manual tagging and album release date lookup. */
+        /** Read the manual tagging mode and shared source order. */
         get: operations["tagging_preferences"];
         put?: never;
         post?: never;
@@ -691,7 +691,7 @@ export interface components {
         ArchiveAlbumsOptions: {
             /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
             attachment_policy?: components["schemas"]["AttachmentPolicy"];
-            /** @description Catalogs in priority order for album release date lookups. */
+            /** @description Catalogs in priority order for album information lookups. */
             catalogs?: components["schemas"]["Catalog"][];
             /** @description An existing directory relative to the music root. Empty selects the root. */
             destination: string;
@@ -700,8 +700,10 @@ export interface components {
              * @default {album_artist}/{album}
              */
             directory_template: string;
-            /** @description Look up a missing album release date for folder naming only. Defaults to true. */
+            /** @description Look up missing album artist and release date for folder naming only. Defaults to true. */
             lookup_release_date?: boolean;
+            /** @description Match strictly first. Defaults to strict matching only. */
+            match_mode?: components["schemas"]["MatchMode"];
             /** @description Read valid source cache entries first. Defaults to true. */
             prefer_cache?: boolean;
             /** @description Keep CUE file references in sync with final paths. Defaults to true. */
@@ -720,6 +722,7 @@ export interface components {
         };
         ArchivePreferences: {
             album_directory_template: string | null;
+            match_mode?: null | components["schemas"]["MatchMode"];
             track_directory_template: string | null;
             track_filename_template: string | null;
         };
@@ -762,6 +765,8 @@ export interface components {
         };
         /** @enum {string} */
         Catalog: "musicbrainz" | "discogs" | "qqmusic" | "netease" | "kugou" | "migu" | "kuwo";
+        /** @enum {string} */
+        Confidence: "manual" | "strict" | "relaxed";
         CreateJob: {
             archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
@@ -773,7 +778,7 @@ export interface components {
             remember_directory_template?: boolean | null;
             remember_filename_template?: boolean | null;
             /**
-             * @description For `tag` jobs and `archive_albums` jobs with release date lookup enabled.
+             * @description For `tag` jobs and `archive_albums` jobs with online album information enabled for the template.
              *     True remembers the chosen source order, false clears it and omission keeps it.
              *     The change takes effect when the job is accepted.
              */
@@ -1319,6 +1324,7 @@ export interface components {
         };
         SourceLookup: {
             catalog: components["schemas"]["Catalog"];
+            confidence?: null | components["schemas"]["Confidence"];
             errors: components["schemas"]["LookupError"][];
             fields: components["schemas"]["TagField"][];
             outcome: components["schemas"]["LookupOutcome"];
@@ -1414,8 +1420,9 @@ export interface components {
             prefer_cache?: boolean;
         };
         TaggingPreferences: {
-            /** @description Sources in priority order for manual tagging. Null uses the default sources. */
+            /** @description Shared source order for manual tagging and online album archiving. Null uses the defaults. */
             catalogs: components["schemas"]["Catalog"][] | null;
+            match_mode?: null | components["schemas"]["MatchMode"];
         };
         /** @enum {string} */
         Trigger: "manual" | "watch" | "schedule" | "discovery";

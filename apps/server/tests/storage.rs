@@ -1403,6 +1403,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
         lookup_release_date: false,
         catalogs: vec![Catalog::Netease, Catalog::Musicbrainz],
         prefer_cache: false,
+        match_mode: MatchMode::Relaxed,
         update_cue: false,
         attachment_policy: AttachmentPolicy::KeepAll,
     });
@@ -3643,6 +3644,90 @@ async fn storage_contract() -> Result<()> {
     job_failure_contract(url, &store).await?;
     album_work_contract(url, &store, &mut fixture).await?;
     album_result_contract(&store).await?;
+    matching_preferences_contract(&store).await?;
+    Ok(())
+}
+
+async fn matching_preferences_contract(store: &Store) -> Result<()> {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use musicdrawer::{
+        application::Application, http::router, infrastructure::providers::Providers,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn request(
+        app: &Router,
+        method: &str,
+        path: &str,
+        body: Value,
+        status: StatusCode,
+    ) -> Result<Value> {
+        let reply = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let actual = reply.status();
+        let result: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 1024 * 1024).await?)?;
+        assert_eq!(actual, status, "{result}");
+        Ok(result)
+    }
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    std::fs::create_dir(root.join("Inbox"))?;
+    std::fs::create_dir(root.join("Library"))?;
+    let endpoint = "http://127.0.0.1:1";
+    let app = router(
+        Application::start(
+            root.clone(),
+            store.clone(),
+            Providers::with_endpoints(endpoint, endpoint, endpoint)?,
+        ),
+        root.join("web"),
+    );
+    let tagging = request(&app, "POST", "/api/jobs", json!({"kind":"tag", "directory":"Inbox",
+        "remember_sources":true, "tagging":{"catalogs":["musicbrainz"],"fields":["title"],"match_mode":"relaxed"}
+    }), StatusCode::ACCEPTED).await?;
+    let archive = request(&app, "POST", "/api/jobs", json!({"kind":"archive_albums", "directory":"Inbox",
+        "archive_albums":{"destination":"Library", "directory_template":"{album_artist}/{album}"}
+    }), StatusCode::ACCEPTED).await?;
+    assert_eq!(tagging["tagging"]["match_mode"], "relaxed");
+    assert_eq!(archive["archive_albums"]["match_mode"], "strict");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/api/tagging/preferences",
+            Value::Null,
+            StatusCode::OK
+        )
+        .await?,
+        json!({"catalogs":["musicbrainz"], "match_mode":"relaxed"})
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/api/archive/preferences",
+            Value::Null,
+            StatusCode::OK
+        )
+        .await?,
+        json!({"album_directory_template":null, "track_directory_template":null,
+            "track_filename_template":null, "match_mode":"strict"})
+    );
     Ok(())
 }
 

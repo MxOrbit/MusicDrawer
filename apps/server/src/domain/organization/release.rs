@@ -19,6 +19,8 @@ pub struct ReleaseIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     naming_date: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    naming_artist: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_key: Option<Box<str>>,
 }
 
@@ -69,6 +71,17 @@ impl ReleaseIdentity {
             result.naming_date = Some(value.into());
         }
         result
+    }
+
+    pub(crate) fn with_artist(mut self, artist: Option<&str>) -> Self {
+        if self.artist.is_none() {
+            self.naming_artist = artist.and_then(clean).map(Into::into);
+        }
+        self
+    }
+
+    pub(crate) fn naming_artist(&self) -> Option<&str> {
+        self.artist.as_deref().or(self.naming_artist.as_deref())
     }
 
     pub fn same_release(&self, other: &Self) -> bool {
@@ -165,6 +178,7 @@ impl ReleaseIdentity {
             track_artist: self.track_artist.clone(),
             title: self.title.clone(),
             naming_date: None,
+            naming_artist: None,
             legacy_key: self.legacy_key.clone(),
         }
     }
@@ -204,12 +218,12 @@ pub(super) fn clean(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
-fn normalize(value: &str) -> String {
+pub(crate) fn normalize(value: &str) -> String {
     let normalized: String = value.nfkc().flat_map(char::to_lowercase).collect();
     normalized.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn normalized_artist(value: &str) -> String {
+pub(crate) fn normalized_artist(value: &str) -> String {
     let normalized = normalize(value).replace(" / ", ";").replace(" + ", ";");
     normalized
         .split([',', ';', '、', '&', '×'])
@@ -395,6 +409,7 @@ pub(super) fn release_evidence(
                     track_artist: track_artist.map(Into::into),
                     legacy_key,
                     naming_date: None,
+                    naming_artist: None,
                 },
             }
         })
@@ -460,7 +475,7 @@ pub fn album_candidate(
     let minimum_stem = original.chars().next()?.len_utf8();
     let artist_stem = minimum_stem.max(original.len().min(limit / 2));
     let artist = release
-        .album_artist()
+        .naming_artist()
         .filter(|artist| !contains_artist(proposed, artist))
         .map(sanitize);
     let artist = artist.as_deref().map(trim_component).filter(|artist| {

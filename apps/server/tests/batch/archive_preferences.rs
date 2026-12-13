@@ -172,7 +172,8 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
 }
 
 #[tokio::test]
-async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()> {
+async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_independently()
+-> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("music");
     for directory in ["Inbox", "Library"] {
@@ -188,33 +189,44 @@ async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()
         ),
         root.join("web"),
     );
-    let read_sources = || request(&app, "GET", "/api/tagging/preferences", Value::Null);
+    let read_tagging = || request(&app, "GET", "/api/tagging/preferences", Value::Null);
+    let read_archive = || request(&app, "GET", "/api/archive/preferences", Value::Null);
     let manual =
         |options| json!({"kind":"archive_albums", "directory":"Inbox", "archive_albums":options});
     let automation = |options| {
-        json!({"directory":"Inbox", "actions":[{"enabled":false, "action":{
-            "kind":"archive_albums", "archive_albums":options
-        }}]})
+        json!({"directory":"Inbox", "actions":[
+            {"enabled":false, "action":{"kind":"archive_albums", "archive_albums":options}},
+            {"enabled":false, "action":{"kind":"tag", "tagging":{
+                "catalogs":["musicbrainz"], "fields":["title"], "match_mode":"relaxed"
+            }}}
+        ]})
     };
     let ordered = json!(["netease", "musicbrainz"]);
     let remembered = (StatusCode::OK, json!({"catalogs":ordered}));
     let empty = (StatusCode::OK, json!({"catalogs":null}));
-    assert_eq!(read_sources().await?, empty);
+    assert_eq!(read_tagging().await?, empty);
+    assert_preferences(&app, [None; 3]).await?;
 
     let mut options = json!({"destination":"Library", "directory_template":"{date}/{album}"});
     let defaults = submit_job(&app, manual(options.clone())).await?;
     let defaults = serde_json::to_value(defaults.archive_albums)?;
     assert_eq!(defaults["lookup_release_date"], true);
     assert_eq!(defaults["catalogs"], json!(["musicbrainz"]));
-    assert_eq!(read_sources().await?, empty);
+    assert_eq!(defaults["match_mode"], "strict");
+    assert_eq!(read_archive().await?.1["match_mode"], "strict");
+    assert_eq!(read_tagging().await?, empty);
 
+    options["directory_template"] = "Artists/{album_artist}/{album}".into();
     options["catalogs"] = ordered.clone();
+    options["match_mode"] = "relaxed".into();
     let mut job = manual(options.clone());
     job["remember_sources"] = true.into();
     let (status, accepted) = request(&app, "POST", "/api/jobs", job).await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
     assert_eq!(accepted["archive_albums"]["catalogs"], ordered);
-    assert_eq!(read_sources().await?, remembered);
+    assert_eq!(accepted["archive_albums"]["match_mode"], "relaxed");
+    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
+    assert_eq!(read_tagging().await?, remembered);
     finish(&app, accepted["id"].as_str().unwrap()).await?;
 
     for (catalogs, status, code) in [
@@ -236,6 +248,7 @@ async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()
     ] {
         let mut invalid = options.clone();
         invalid["catalogs"] = catalogs;
+        invalid["match_mode"] = "strict".into();
         let mut job = manual(invalid.clone());
         job["remember_sources"] = true.into();
         for (path, body) in [("/api/jobs", job), ("/api/sources", automation(invalid))] {
@@ -244,13 +257,15 @@ async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()
                 (status, json!({"code":code}))
             );
         }
-        assert_eq!(read_sources().await?, remembered);
+        assert_eq!(read_tagging().await?, remembered);
+        assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
     }
 
     for inactive in [
-        json!({"destination":"Library", "directory_template":ALBUM, "catalogs":[]}),
-        json!({"destination":"Library", "directory_template":"{date}/{album}",
-            "lookup_release_date":false, "catalogs":["discogs"]}),
+        json!({"destination":"Library", "directory_template":"album_artist/{album}",
+            "catalogs":[], "match_mode":"strict"}),
+        json!({"destination":"Library", "directory_template":"{album_artist}/{album}",
+            "lookup_release_date":false, "catalogs":["discogs"], "match_mode":"strict"}),
     ] {
         submit_job(&app, manual(inactive.clone())).await?;
         for remember in [true, false] {
@@ -261,23 +276,50 @@ async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()
                 (StatusCode::BAD_REQUEST, json!({"code":"invalid_job"}))
             );
         }
-        assert_eq!(read_sources().await?, remembered);
+        assert_eq!(read_tagging().await?, remembered);
+        assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
     }
 
     let mut rejected = manual(options.clone());
+    rejected["archive_albums"]["match_mode"] = "strict".into();
     rejected["remember_sources"] = false.into();
     rejected["selection"] = json!({"mode":"files", "ids":[uuid::Uuid::nil().to_string()]});
     assert_eq!(
         request(&app, "POST", "/api/jobs", rejected).await?,
         (StatusCode::CONFLICT, json!({"code":"selection_changed"}))
     );
-    assert_eq!(read_sources().await?, remembered);
+    assert_eq!(read_tagging().await?, remembered);
+    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
 
-    let rules = json!({"destination":"Library", "directory_template":"{date}/{album}", "catalogs":["musicbrainz"]});
+    submit_job(
+        &app,
+        json!({"kind":"tag", "directory":"Inbox", "tagging":{
+            "catalogs":["musicbrainz"], "fields":["title"]
+        }}),
+    )
+    .await?;
+    let tagged = (
+        StatusCode::OK,
+        json!({"catalogs":ordered, "match_mode":"strict"}),
+    );
+    assert_eq!(read_tagging().await?, tagged);
+    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
+
+    let rules = json!({"destination":"Library", "directory_template":"{album_artist}/{album}",
+        "catalogs":["musicbrainz"]});
     submit_job(&app, manual(rules.clone())).await?;
-    assert_eq!(read_sources().await?, remembered);
+    assert_eq!(read_archive().await?.1["match_mode"], "strict");
+    assert_eq!(read_tagging().await?, tagged);
     let (status, source) = request(&app, "POST", "/api/sources", automation(rules.clone())).await?;
     assert_eq!(status, StatusCode::CREATED, "{source}");
+    assert_eq!(
+        source["config"]["actions"][0]["action"]["archive_albums"]["match_mode"],
+        "strict"
+    );
+    assert_eq!(
+        source["config"]["actions"][1]["action"]["tagging"]["match_mode"],
+        "relaxed"
+    );
     let id = source["id"].as_str().unwrap();
     let mut invalid = rules.clone();
     invalid["catalogs"] = json!([]);
@@ -294,21 +336,70 @@ async fn album_date_lookup_shares_the_manual_tagging_source_order() -> Result<()
             json!({"code":"invalid_tagging_options"})
         )
     );
-    let (status, job) = request(
+    let mut updated = rules;
+    updated["match_mode"] = "relaxed".into();
+    let (status, source) = request(
         &app,
-        "POST",
-        &format!("/api/sources/{id}/run/archive_albums"),
+        "PUT",
+        &format!("/api/sources/{id}"),
+        automation(updated),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{source}");
+    assert_eq!(
+        source["config"]["actions"][0]["action"]["archive_albums"]["match_mode"],
+        "relaxed"
+    );
+    for (kind, settings) in [("archive_albums", "archive_albums"), ("tag", "tagging")] {
+        let (status, job) = request(
+            &app,
+            "POST",
+            &format!("/api/sources/{id}/run/{kind}"),
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+        assert_eq!(job[settings]["catalogs"], json!(["musicbrainz"]));
+        assert_eq!(job[settings]["match_mode"], "relaxed");
+        let finished = serde_json::to_value(finish(&app, job["id"].as_str().unwrap()).await?)?;
+        assert_eq!(finished[settings]["match_mode"], "relaxed");
+    }
+    assert_eq!(read_tagging().await?, tagged);
+    assert_eq!(read_archive().await?.1["match_mode"], "strict");
+
+    fs::create_dir(root.join("Selected"))?;
+    write_wav(&root.join("Selected/song.wav"), Some("Song"))?;
+    write_wav(&root.join("Selected/other.wav"), Some("Other"))?;
+    submit_job(&app, json!({"kind":"scan", "directory":"Selected"})).await?;
+    let ids = library_ids(&app, json!({"q":"song.wav"})).await?;
+    assert_eq!(ids.len(), 1);
+    let mut clear = manual(options);
+    clear["directory"] = "Selected".into();
+    clear["remember_sources"] = false.into();
+    clear["selection"] = json!({"mode":"files", "ids":ids});
+    let selected = submit_job(&app, clear).await?;
+    let (status, rows) = request(
+        &app,
+        "GET",
+        &format!("/api/jobs/{}/items", selected.id),
         Value::Null,
     )
     .await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
-    assert_eq!(job["archive_albums"]["catalogs"], rules["catalogs"]);
-    finish(&app, job["id"].as_str().unwrap()).await?;
-    assert_eq!(read_sources().await?, remembered);
-
-    let mut clear = manual(options);
-    clear["remember_sources"] = false.into();
-    submit_job(&app, clear).await?;
-    assert_eq!(read_sources().await?, empty);
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let rows: Vec<JobFile> = serde_json::from_value(rows)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].result.path, "Selected/song.wav");
+    assert_eq!(
+        json!(selected.archive_albums.unwrap().match_mode),
+        "relaxed"
+    );
+    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
+    assert_eq!(
+        read_tagging().await?,
+        (
+            StatusCode::OK,
+            json!({"catalogs":null, "match_mode":"strict"})
+        )
+    );
     Ok(())
 }

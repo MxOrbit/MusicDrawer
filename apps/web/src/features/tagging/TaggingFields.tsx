@@ -1,10 +1,10 @@
-import { Checkbox, Fieldset, SegmentedControl, SimpleGrid, Stack, Text } from '@mantine/core';
-import { useId } from 'react';
+import { Checkbox, Fieldset, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import type { MatchMode } from '../../api/types';
 import { CatalogOrderField } from './CatalogOrderField';
-import { MATCH_MODES, TAG_FIELDS, type TaggingOptions } from './options';
+import { MatchModeField } from './MatchModeField';
+import { TAG_FIELDS, type TaggingOptions } from './options';
 import { PreferSourceCache } from './PreferSourceCache';
+import classes from './TaggingFields.module.css';
 
 interface TaggingFieldsProps {
   value: TaggingOptions;
@@ -16,10 +16,9 @@ interface TaggingFieldsProps {
 
 export function TaggingFields({ value, onChange, rememberSources, rememberPending, onRememberSourcesChange }: TaggingFieldsProps) {
   const { t } = useTranslation();
-  const labelId = useId();
 
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" className={classes.lookupSettings}>
       <CatalogOrderField
         value={value.catalogs}
         onChange={(catalogs) => onChange({ ...value, catalogs })}
@@ -54,21 +53,7 @@ export function TaggingFields({ value, onChange, rememberSources, rememberPendin
         </SimpleGrid>
         {value.fields.length === 0 ? <Text size="xs" c="red" mt="xs" role="alert">{t('tagging.selectField')}</Text> : null}
       </Fieldset>
-      <Stack gap={6}>
-        <Text size="sm" fw={500} id={labelId}>
-          {t('tagging.matchMode')}
-        </Text>
-        <SegmentedControl
-          fullWidth
-          aria-labelledby={labelId}
-          value={value.match_mode}
-          onChange={(mode) => onChange({ ...value, match_mode: mode as MatchMode })}
-          data={MATCH_MODES.map((mode) => ({ value: mode, label: t(`tagging.matchModes.${mode}`) }))}
-        />
-        <Text size="xs" c="dimmed">
-          {t(`tagging.matchModeDescription.${value.match_mode}`)}
-        </Text>
-      </Stack>
+      <MatchModeField context="tagging" value={value.match_mode} onChange={(match_mode) => onChange({ ...value, match_mode })} />
       <Checkbox
         label={t('tagging.overwrite')}
         description={t('tagging.overwriteDescription')}

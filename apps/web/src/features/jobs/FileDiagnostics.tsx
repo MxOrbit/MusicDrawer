@@ -263,6 +263,7 @@ function SourceRow({ source }: { source: SourceDiagnostic }) {
         <span className={classes.name}>{catalogName(t, source.catalog)}</span>
         <Badge variant="light" color={SOURCE_COLORS[source.outcome]} size="sm">{t(`diagnostics.outcome.${source.outcome}`)}</Badge>
       </div>
+      {source.confidence == null ? null : <span className={classes.detail}>{t(`diagnostics.confidence.${source.confidence}`)}</span>}
       {showReason ? <span className={classes.detail}>{reasonLabel(t, reason)}</span> : null}
       {source.fields.length > 0 ? (
         <span className={classes.detail}>{t('diagnostics.fields', { fields: source.fields.map((field) => selectedTagFieldLabel(t, field)).join(', ') })}</span>

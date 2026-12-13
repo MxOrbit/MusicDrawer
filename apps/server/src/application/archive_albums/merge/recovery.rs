@@ -320,6 +320,7 @@ impl Application {
             .queue
             .wait_reserve(&job.id, source, &[source, target])
             .await?;
+        let _slot = self.queue.active_slot().await?;
         let root = self.inventory_root_key()?;
         let Some(payload) = self.store.album_work(root, KIND, source, target).await? else {
             return Ok(false);

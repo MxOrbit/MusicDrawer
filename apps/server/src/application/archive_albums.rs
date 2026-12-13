@@ -3,12 +3,14 @@ mod date;
 mod merge;
 pub(super) mod order;
 mod plan;
+mod scheduler;
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use super::album_planning::FolderPlan;
+use super::album_planning::{ArchiveSource, FolderPlan, normalized};
 use anyhow::{Context, Result, anyhow, ensure};
-use order::{AlbumOrder, Dependency};
+use order::{AlbumOrder, Cycle, Dependency, Schedule};
+use scheduler::ColdLookup;
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
@@ -85,6 +87,34 @@ struct MemberVersion {
 }
 
 impl Member {
+    async fn changed_source(app: &Application, members: &[Self]) -> Result<Option<String>> {
+        let proof: Vec<_> = members
+            .iter()
+            .map(|member| {
+                (
+                    member.path.clone(),
+                    member.identity.clone(),
+                    member.version.clone(),
+                )
+            })
+            .collect();
+        let root = app.root.clone();
+        Ok(spawn_blocking(move || {
+            proof.into_iter().find_map(|(path, identity, version)| {
+                let current = version.is_some_and(|version| {
+                    crate::infrastructure::discovery::observe_file(&root, &path, &identity)
+                        .is_ok_and(|seen| {
+                            seen.identity == version.physical_identity
+                                && seen.version == version.version
+                                && seen.changed == version.changed
+                        })
+                });
+                (!current).then_some(path)
+            })
+        })
+        .await?)
+    }
+
     fn result_identity(
         &self,
         root: &Path,
@@ -216,76 +246,103 @@ impl Application {
                 .await;
         }
         let groups = self.store.archive_schedule(&job.id).await?;
-        let mut order = AlbumOrder::new(groups);
-        loop {
-            while let Some(album) = order.next() {
-                self.run_ready_album(job, &mut order, album).await?;
-            }
-            let Some(due) = self.store.earliest_deferred(&job.id).await? else {
-                break;
-            };
-            let delay = due.saturating_sub(now_millis()?).max(0) as u64;
-            queue::interruptible(tokio::time::sleep(Duration::from_millis(delay))).await?;
-            for album in self
-                .store
-                .next_deferred(&job.id, None, now_millis()?, 128)
-                .await?
-            {
-                self.run_ready_album(job, &mut order, album).await?;
-            }
-        }
+        Box::pin(self.schedule_albums(job, Schedule::new(groups))).await?;
+        queue::check_cancelled()?;
         self.retry_album_companions(job).await?;
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await
     }
 
-    async fn run_ready_album(
-        &self,
-        job: &Job,
-        order: &mut AlbumOrder,
-        album: String,
-    ) -> Result<()> {
-        queue::check_cancelled()?;
-        match Box::pin(self.work_album_group(job, &album, order)).await {
-            Ok(true) => order.finish(&album),
-            Ok(false) => {} // The durable external retry will wake this album.
-            Err(error) => {
-                let dependency = error.downcast::<Dependency>()?;
-                self.store.clear_deferred(&job.id, &album).await?;
-                self.activity.reset_busy(&job.id, &album);
-                for (source, edge) in order.wait(album, dependency) {
-                    let sources = edge.sources.clone();
-                    let plan = edge.cycle_plan(source.clone());
-                    let paths = self.store.archive_group_paths(&job.id, &source).await?;
-                    for path in paths {
-                        let mut item = skipped(&path, "album_dependency_cycle");
-                        if manually_selected(job)
-                            && let Some(input) =
-                                self.store.job_inventory_input(&job.id, &path).await?
-                            && let Some(file) = self
-                                .store
-                                .inventory_file(self.inventory_root_key()?, &input.file.id)
-                                .await?
-                        {
-                            item.actual_path = file.path;
-                        }
-                        plan::attach_sources(&mut item, &sources);
-                        item.details.get_or_insert_with(Box::default).album_plan =
-                            Some(plan.clone());
-                        self.store.put_item(&job.id, &item).await?;
-                        self.telemetry.track(&job.id, &path).finish().await?;
-                    }
-                    self.store.finish_archive_group(&job.id, &source).await?;
-                    self.activity.forget_path(&job.id, &source, true);
-                    order.finish(&source);
+    async fn cycle_is_current(&self, job: &Job, order: &AlbumOrder, cycle: &Cycle) -> Result<bool> {
+        let options = job
+            .archive_albums
+            .as_ref()
+            .context("missing album archive options")?;
+        for (album, edge) in cycle {
+            queue::check_cancelled()?;
+            if let Err(error) = self.check_commit_grace(job, album, true).await {
+                if error.is::<queue::Deferred>() {
+                    return Ok(false);
                 }
+                return Err(error);
+            }
+            if !edge.current_members(self.root.clone(), album).await? {
+                return Ok(false);
+            }
+            let registration = self
+                .store
+                .album_by_path(self.inventory_root_key()?, &normalized(album))
+                .await?
+                .filter(|row| row.directory == *album);
+            if registration.as_ref().map(|row| &row.revision) != edge.revision.as_ref() {
+                return Ok(false);
+            }
+            let current = if let Some(release) = &edge.adjusted_release {
+                let source = ArchiveSource {
+                    path: album,
+                    template: &options.directory_template,
+                    order,
+                    registration,
+                    witness: String::new(),
+                };
+                self.archive_folder(&options.destination, &edge.proposed, release, source)
+                    .await
+                    .err()
+                    .and_then(|error| error.downcast::<Dependency>().ok())
+            } else {
+                order.dependency(album, &edge.proposed, &edge.target)
+            };
+            if !current.is_some_and(|now| now.blocker == edge.blocker && now.target == edge.target)
+            {
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    async fn work_album_cycle(&self, job: &Job, order: &AlbumOrder, cycle: Cycle) -> Result<bool> {
+        order.enter_commit().await?;
+        let guard = self.mutation.lock().await;
+        if !Box::pin(self.cycle_is_current(job, order, &cycle)).await? {
+            drop(guard);
+            order.leave_commit();
+            for (album, _) in cycle {
+                self.store
+                    .defer_file(&job.id, &album, "waiting_for_task", 100)
+                    .await?;
+            }
+            return Ok(false);
+        }
+        queue::check_cancelled()?;
+        for (album, mut edge) in cycle {
+            let paths = self.store.archive_group_paths(&job.id, &album).await?;
+            let sources = std::mem::take(&mut edge.sources);
+            let plan = edge.cycle_plan(album.clone());
+            for path in paths {
+                let mut item = skipped(&path, "album_dependency_cycle");
+                if manually_selected(job)
+                    && let Some(input) = self.store.job_inventory_input(&job.id, &path).await?
+                    && let Some(file) = self
+                        .store
+                        .inventory_file(self.inventory_root_key()?, &input.file.id)
+                        .await?
+                {
+                    item.actual_path = file.path;
+                }
+                plan::attach_sources(&mut item, &sources);
+                item.details.get_or_insert_with(Box::default).album_plan = Some(plan.clone());
+                self.store.put_item(&job.id, &item).await?;
+                self.telemetry.track(&job.id, &path).finish().await?;
+            }
+            self.store.finish_archive_group(&job.id, &album).await?;
+            self.activity.forget_path(&job.id, &album, true);
+        }
+        Ok(true)
     }
 
     async fn work_album_group(&self, job: &Job, album: &str, order: &AlbumOrder) -> Result<bool> {
+        queue::check_cancelled()?;
         let paths = self.store.archive_group_paths(&job.id, album).await?;
         for path in &paths {
             let track = self.telemetry.track(&job.id, path);
@@ -295,10 +352,11 @@ impl Application {
         queue::check_cancelled()?;
         let track = self.telemetry.track(&job.id, album);
         let result = async {
-            let _lease = self.queue.reserve(&job.id, album, &[album])?;
             let mut payload = self.store.archive_group_intent(&job.id, album).await?;
             let replaying = payload.is_some();
-            if payload.is_none() {
+            if replaying {
+                order.enter_commit().await?;
+            } else {
                 if !album.is_empty()
                     && (manually_selected(job) || Path::new(album).starts_with(&job.directory))
                 {
@@ -319,6 +377,7 @@ impl Application {
             anyhow::Ok(())
         }
         .await;
+        order.leave_commit();
         if let Err(error) = result {
             if let Some(wait) = error.downcast_ref::<queue::Deferred>() {
                 if wait.reason == "file_busy" {
@@ -329,7 +388,10 @@ impl Application {
                 self.defer_error(job, album, &error).await?;
                 return Ok(false);
             }
-            if !error.is::<Dependency>() {
+            if error.is::<Dependency>() {
+                self.store.clear_deferred(&job.id, album).await?;
+                self.activity.reset_busy(&job.id, album);
+            } else if !error.is::<ColdLookup>() && queue::check_cancelled().is_ok() {
                 tracing::warn!(job=%job.id, %album, error=%error_message(&error), "album archive interrupted");
             }
             return Err(error);
@@ -486,9 +548,10 @@ impl Application {
             let inspection_paths = selected.clone();
             let registration = self
                 .store
-                .album_by_path(&key, &super::album_planning::normalized(album))
+                .album_by_path(&key, &normalized(album))
                 .await?
                 .filter(|row| row.directory == album);
+            let revision = registration.as_ref().map(|row| row.revision.clone());
             let inspection = spawn_blocking(move || {
                 let mut observed = Vec::new();
                 let result = plan::inspect(
@@ -537,9 +600,14 @@ impl Application {
             };
             queue::check_cancelled()?;
             match planned {
+                Ok(Preparation::Wait(mut dependency)) => {
+                    dependency.revision = revision;
+                    Preparation::Wait(dependency)
+                }
                 Ok(plan) => plan,
-                Err(error) if error.is::<queue::Deferred>() => return Err(error),
-                Err(error) if error.is::<Dependency>() => Preparation::Wait(error.downcast()?),
+                Err(error) if error.is::<queue::Deferred>() || error.is::<ColdLookup>() => {
+                    return Err(error);
+                }
                 Err(error) => {
                     let detail = failure(FileErrorStage::Plan, error);
                     Preparation::Done(
@@ -608,7 +676,8 @@ impl Application {
         payload: &str,
         replaying: bool,
     ) -> Result<()> {
-        self.apply_ordered_album(job, album, payload, replaying, &AlbumOrder::default())
+        let order = Schedule::new(Vec::new()).worker(None);
+        self.apply_ordered_album(job, album, payload, replaying, &order)
             .await
     }
 
@@ -748,10 +817,19 @@ impl Application {
                 .clear_archive_inventory_scope(&job.id, album)
                 .await?;
             drop(guard);
-            if Box::pin(self.plan_album_group(job, album, Some(saved), order)).await? {
-                return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
-            }
-            return Ok(());
+            drop(_lease);
+            order.leave_commit();
+            return match Box::pin(self.plan_album_group(job, album, Some(saved), order)).await {
+                Ok(true) => Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into()),
+                Ok(false) => Ok(()),
+                Err(error) if error.is::<Dependency>() => {
+                    self.store
+                        .clear_unpublished_album_intent(&job.id, album, payload)
+                        .await?;
+                    Err(error)
+                }
+                Err(error) => Err(error),
+            };
         }
         let (moved, status, reason) = match outcome.result {
             Outcome::Moved => (true, ItemStatus::Updated, None),

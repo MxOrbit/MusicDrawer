@@ -29,6 +29,7 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     let first = "Inbox/A waiting/first.wav";
     let later = "Inbox/Z later/second.wav";
+    let archived = "Albums/Later release (2005)/second.wav";
     let stolen_target = "Tracks/Taken/second.wav";
     f.wav(first, TITLE, Some("Artist"), None)?;
     f.wav(later, TITLE, Some("Artist"), None)?;
@@ -52,7 +53,14 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
         Ok((f.catalog.requests() == 1).then_some(()))
     })
     .await?;
-    assert!(f.root.join(later).is_file());
+    // The same job may publish the ready album while the first one is still
+    // looking up its date. Both paths remain reserved against other jobs.
+    eventually("the ready album to move during the lookup", || async {
+        Ok(f.root.join(archived).is_file().then_some(()))
+    })
+    .await?;
+    assert!(!f.root.join(later).exists());
+    assert!(f.root.join(first).is_file());
 
     let tracks = f
         .submit(json!({
@@ -62,15 +70,13 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
             }
         }))
         .await?;
-    // A separate non-conflicting job cannot be used as a barrier for two root jobs.
-    // Either the scheduler reports the blocker, or the old worker moves the later file.
     let observation = eventually("a root blocker or an out-of-order physical move", || async {
         let tracks_status = f.status(&tracks).await?.status;
-        if !f.root.join(later).is_file() || tracks_status.is_terminal() {
+        if !f.root.join(archived).is_file() || !f.root.join(first).is_file() || tracks_status.is_terminal() {
             anyhow::bail!(
-                "root tracks became {tracks_status:?} while album is {:?}; original={} target={}; tracks={:?}",
+                "root tracks became {tracks_status:?} while album is {:?}; archived={} target={}; tracks={:?}",
                 f.status(&album).await?.status,
-                f.root.join(later).exists(),
+                f.root.join(archived).exists(),
                 f.root.join(stolen_target).exists(),
                 f.items(&tracks).await?
             );
@@ -98,7 +104,7 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
         .into_iter()
         .find(|item| item.result.path == later)
         .context("earlier album processed its later member")?;
-    assert!(moved.result.actual_path.starts_with("Albums/"));
+    assert_eq!(moved.result.actual_path, archived);
 
     let done = f.finished(&tracks, JobStatus::Completed).await?;
     assert_eq!(done.updated, 3, "{:?}", f.items(&tracks).await?);

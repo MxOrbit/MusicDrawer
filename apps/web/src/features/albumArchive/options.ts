@@ -1,5 +1,5 @@
 import type { Catalog } from '../../api/refinement';
-import type { ArchiveAlbumsOptions, AttachmentPolicy } from '../../api/types';
+import type { ArchiveAlbumsOptions, AttachmentPolicy, MatchMode } from '../../api/types';
 import { validateFolderTemplate, type ArchiveTemplateError } from '../archive/options';
 import { defaultTaggingOptions, isCatalogChoiceValid } from '../tagging/options';
 
@@ -29,8 +29,9 @@ export interface ArchiveAlbumsForm {
   destination: string;
   preset: AlbumFolderPreset;
   customTemplate: string;
-  /** Whether a folder name that carries the date may ask the online sources for it. Only dated templates use this. */
-  lookupReleaseDate: boolean;
+  /** Allow online lookups for missing album artist or release date used by the template. */
+  lookupAlbumInfo: boolean;
+  matchMode: MatchMode;
   preferCache: boolean;
   /** The sources to ask, in order. Null leaves the choice to the defaults of the sources that are set up. */
   catalogs: Catalog[] | null;
@@ -40,7 +41,8 @@ export const DEFAULT_ARCHIVE_ALBUMS_FORM: ArchiveAlbumsForm = {
   destination: '',
   preset: 'artist_album',
   customTemplate: '{album_artist}/{date} - {album}',
-  lookupReleaseDate: true,
+  lookupAlbumInfo: true,
+  matchMode: 'strict',
   preferCache: true,
   catalogs: null,
 };
@@ -61,13 +63,14 @@ export function hasOptionalDate(form: ArchiveAlbumsForm): boolean {
   return DATED_PRESET_TEMPLATES.includes(albumFolderTemplate(form));
 }
 
-export function usesDate(form: ArchiveAlbumsForm): boolean {
+export function supportsAlbumLookup(form: ArchiveAlbumsForm): boolean {
   const template = albumFolderTemplate(form);
-  return template.includes('{date}') && validateFolderTemplate(template, ALBUM_FOLDER_FIELDS) === null;
+  return (template.includes('{album_artist}') || template.includes('{date}'))
+    && validateFolderTemplate(template, ALBUM_FOLDER_FIELDS) === null;
 }
 
 export function needsCatalogs(form: ArchiveAlbumsForm): boolean {
-  return usesDate(form) && form.lookupReleaseDate;
+  return form.lookupAlbumInfo && supportsAlbumLookup(form);
 }
 
 export function archiveCatalogs(form: ArchiveAlbumsForm, available?: readonly Catalog[]): Catalog[] {
@@ -90,14 +93,14 @@ export function isArchiveAlbumsFormValid(form: ArchiveAlbumsForm, available?: re
 }
 
 export function toArchiveAlbumsOptions(form: ArchiveAlbumsForm, available?: readonly Catalog[]): ArchiveAlbumsOptions {
-  const lookup = usesDate(form) ? form.lookupReleaseDate : undefined;
+  const lookup = supportsAlbumLookup(form) ? form.lookupAlbumInfo : undefined;
   return {
     destination: form.destination,
     directory_template: albumFolderTemplate(form),
     ...(form.updateCue === undefined ? {} : { update_cue: form.updateCue }),
     ...(form.attachmentPolicy === undefined ? {} : { attachment_policy: form.attachmentPolicy }),
     ...(lookup === undefined ? {} : { lookup_release_date: lookup }),
-    ...(lookup ? { catalogs: archiveCatalogs(form, available) } : {}),
+    ...(lookup ? { catalogs: archiveCatalogs(form, available), match_mode: form.matchMode } : {}),
     ...(lookup || !form.preferCache ? { prefer_cache: form.preferCache } : {}),
   };
 }
@@ -112,7 +115,8 @@ export function toArchiveAlbumsForm(options: ArchiveAlbumsOptions): ArchiveAlbum
     ...(options.attachment_policy === undefined ? {} : { attachmentPolicy: options.attachment_policy }),
     preset: preset ?? 'custom',
     customTemplate: preset === undefined ? template : DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
-    lookupReleaseDate: options.lookup_release_date ?? DEFAULT_ARCHIVE_ALBUMS_FORM.lookupReleaseDate,
+    lookupAlbumInfo: options.lookup_release_date ?? DEFAULT_ARCHIVE_ALBUMS_FORM.lookupAlbumInfo,
+    matchMode: options.match_mode ?? DEFAULT_ARCHIVE_ALBUMS_FORM.matchMode,
     preferCache: options.prefer_cache ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
     catalogs: options.catalogs ?? DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
   };
@@ -133,7 +137,7 @@ export function sampleAlbumPath(form: ArchiveAlbumsForm): string {
 }
 
 export function serializeArchiveAlbumsForm(form: ArchiveAlbumsForm): string {
-  return JSON.stringify({ destination: form.destination, preset: form.preset, lookupReleaseDate: form.lookupReleaseDate });
+  return JSON.stringify({ destination: form.destination, preset: form.preset, lookupReleaseDate: form.lookupAlbumInfo });
 }
 
 export function parseStoredArchiveAlbumsForm(raw: string | undefined): ArchiveAlbumsForm {
@@ -145,7 +149,8 @@ export function parseStoredArchiveAlbumsForm(raw: string | undefined): ArchiveAl
         destination: typeof stored.destination === 'string' ? stored.destination : DEFAULT_ARCHIVE_ALBUMS_FORM.destination,
         preset: ALBUM_FOLDER_PRESETS.find((preset) => preset === stored.preset) ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preset,
         customTemplate: DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
-        lookupReleaseDate: typeof stored.lookupReleaseDate === 'boolean' ? stored.lookupReleaseDate : DEFAULT_ARCHIVE_ALBUMS_FORM.lookupReleaseDate,
+        lookupAlbumInfo: typeof stored.lookupReleaseDate === 'boolean' ? stored.lookupReleaseDate : DEFAULT_ARCHIVE_ALBUMS_FORM.lookupAlbumInfo,
+        matchMode: DEFAULT_ARCHIVE_ALBUMS_FORM.matchMode,
         preferCache: DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
         catalogs: DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
       };

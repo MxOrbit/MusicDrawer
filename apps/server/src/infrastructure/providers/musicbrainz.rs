@@ -10,8 +10,9 @@ use serde::{
 use uuid::Uuid;
 
 use crate::domain::tagging::{
-    AMBIGUOUS_MATCH, MatchCriteria, NO_MATCH, TagValues, text, unique_candidate,
+    AMBIGUOUS_MATCH, MatchCriteria, NO_MATCH, TagValues, TrackChoices, TrackGrade, text,
 };
+use crate::domain::{matching::TrackTable, organization::normalized_artist};
 
 use super::{
     Providers, cache,
@@ -39,9 +40,11 @@ impl Providers {
                 return Ok(Err(NO_MATCH));
             };
             release.require_tagging_tracks()?;
-            return Ok(unique_candidate(
-                release.matching_tracks(criteria, None).into_iter(),
-            ));
+            let mut choices = TrackChoices::new();
+            for track in release.matching_tracks(criteria, None) {
+                choices.consider(track.grade, track);
+            }
+            return Ok(choices.finish());
         }
 
         let query = recording_query(criteria);
@@ -62,6 +65,7 @@ impl Providers {
             if found.offset.is_some_and(|actual| actual != offset)
                 || count.is_some_and(|total| total != found.count)
                 || found.count > SEARCH_PAGE_SIZE * MAX_SEARCH_PAGES
+                || found.recordings.len() > SEARCH_PAGE_SIZE
             {
                 break;
             }
@@ -85,7 +89,11 @@ impl Providers {
         recordings: &[Recording],
     ) -> Result<Result<TrackMatch, &'static str>> {
         let mut eligible_recordings = BTreeMap::new();
+        let mut seen = HashSet::new();
         for recording in recordings {
+            if !seen.insert(recording.id) {
+                return Ok(Err(AMBIGUOUS_MATCH));
+            }
             let artist = artist_name(&recording.artist_credit);
             if criteria.matches_recording(recording.id, &recording.title, artist.as_deref()) {
                 eligible_recordings.insert(recording.id, recording);
@@ -115,19 +123,18 @@ impl Providers {
             }
         }
 
-        let mut matches = Vec::new();
+        let mut choices = TrackChoices::new();
         for (id, expected) in releases {
             let release = self
                 .musicbrainz_release(id)
                 .await?
                 .context("MusicBrainz release from recording search returned HTTP 404")?;
             release.require_tagging_tracks()?;
-            matches.extend(release.matching_tracks(criteria, Some(&expected)));
-            if matches.len() > 1 {
-                return Ok(Err(AMBIGUOUS_MATCH));
+            for track in release.matching_tracks(criteria, Some(&expected)) {
+                choices.consider(track.grade, track);
             }
         }
-        Ok(unique_candidate(matches.into_iter()))
+        Ok(choices.finish())
     }
 
     async fn browse_releases(&self, recording_id: Uuid) -> Result<Option<Vec<ReleaseSummary>>> {
@@ -391,17 +398,33 @@ fn valid_date(value: &str) -> bool {
 
 pub(super) struct TrackMatch {
     pub release_id: Uuid,
+    pub table: Option<TrackTable>,
+    pub grade: TrackGrade,
     pub duration_ms: Option<u64>,
     pub tags: TagValues,
 }
 
 impl Release {
+    fn track_table(&self) -> Option<TrackTable> {
+        TrackTable::from_rows(self.media.as_ref()?.iter().flat_map(|medium| {
+            medium.tracks.iter().flatten().map(move |track| {
+                let title = text(&track.title).or_else(|| text(&track.recording.title));
+                let credit = artist_name(&track.artist_credit)
+                    .or_else(|| artist_name(&track.recording.artist_credit));
+                (
+                    medium.position,
+                    Some(track.position),
+                    title,
+                    credit.as_deref().map(normalized_artist),
+                )
+            })
+        }))
+    }
+
     fn require_tagging_tracks(&self) -> Result<()> {
         ensure!(
-            self.media.as_ref().is_some_and(|media| media
-                .iter()
-                .all(|medium| { medium.position.is_some() && medium.tracks.is_some() })),
-            "invalid MusicBrainz response: release is missing media or tracks"
+            self.complete_tracks() && valid_title(&self.title),
+            "invalid MusicBrainz response: incomplete release or invalid track positions"
         );
         Ok(())
     }
@@ -446,7 +469,9 @@ impl Release {
                     let mut positions = HashSet::new();
                     !tracks.is_empty()
                         && medium.track_count.is_none_or(|count| count == tracks.len())
-                        && tracks.iter().all(|track| positions.insert(track.position))
+                        && tracks
+                            .iter()
+                            .all(|track| track.position > 0 && positions.insert(track.position))
                 })
         })
     }
@@ -456,13 +481,7 @@ impl Release {
         criteria: &MatchCriteria<'_>,
         expected: Option<&BTreeMap<Uuid, &Recording>>,
     ) -> Vec<TrackMatch> {
-        if !criteria.matches_album(&self.title)
-            || (criteria.release_id.is_none()
-                && !crate::domain::source_cache::compatible_dates(
-                    criteria.release_date,
-                    self.date.as_deref(),
-                ))
-        {
+        if !criteria.matches_album(&self.title) {
             return Vec::new();
         }
 
@@ -480,14 +499,21 @@ impl Release {
 
         // With both known IDs, the stored position may distinguish two appearances
         // of the same recording. A stale position cannot override a unique ID pair.
-        if criteria.recording_id.is_some()
-            && criteria.release_id.is_some()
-            && let Some(track) = criteria.track
-            && matches
-                .iter()
-                .any(|candidate| candidate.tags.track == Some(track))
-        {
-            matches.retain(|candidate| candidate.tags.track == Some(track));
+        if criteria.recording_id.is_some() && criteria.release_id.is_some() && matches.len() > 1 {
+            matches.retain(|candidate| {
+                criteria
+                    .track
+                    .is_none_or(|track| candidate.tags.track == Some(track))
+                    && criteria
+                        .disc
+                        .is_none_or(|disc| candidate.tags.disc == Some(disc))
+            });
+        }
+        if !matches.is_empty() {
+            let table = self.track_table();
+            for candidate in &mut matches {
+                candidate.table.clone_from(&table);
+            }
         }
         matches
     }
@@ -499,32 +525,20 @@ impl Release {
         criteria: &MatchCriteria<'_>,
         expected: Option<&BTreeMap<Uuid, &Recording>>,
     ) -> Option<TrackMatch> {
-        if disc == 0 || track.position == 0 || !criteria.matches_track(track.position) {
+        let recording = &track.recording;
+        if criteria.recording_id.is_some_and(|id| recording.id != id) {
             return None;
         }
-        let recording = &track.recording;
         let search_recording = match expected {
             Some(expected) => Some(*expected.get(&recording.id)?),
             None => None,
         };
         let title = text(&track.title).or_else(|| text(&recording.title))?;
-        let recording_artist = artist_name(&recording.artist_credit);
         let artist = artist_name(&track.artist_credit)
-            .or_else(|| recording_artist.clone())
+            .or_else(|| artist_name(&recording.artist_credit))
             .or_else(|| {
                 search_recording.and_then(|candidate| artist_name(&candidate.artist_credit))
             });
-        if expected.is_none()
-            && !criteria.matches_recording(recording.id, title, artist.as_deref())
-            && !criteria.matches_recording(
-                recording.id,
-                &recording.title,
-                recording_artist.as_deref(),
-            )
-        {
-            return None;
-        }
-
         let duration_ms = [
             track.length,
             recording.length,
@@ -533,27 +547,30 @@ impl Release {
         .into_iter()
         .flatten()
         .find(|&duration| duration > 0);
-        if !criteria.matches_duration(duration_ms)
-            || (duration_ms.is_none() && criteria.requires_track_duration())
-        {
-            return None;
-        }
-
+        let tags = TagValues {
+            title: Some(title.to_owned()),
+            artist,
+            album: text(&self.title).map(str::to_owned),
+            album_artist: artist_name(&self.artist_credit),
+            date: self.date.as_deref().and_then(text).map(str::to_owned),
+            recording_id: Some(recording.id.to_string()),
+            release_id: Some(self.id.to_string()),
+            track: Some(track.position),
+            disc: Some(disc),
+            ..Default::default()
+        };
+        let grade = criteria.grade(
+            &tags,
+            duration_ms,
+            criteria.release_id.is_some(),
+            criteria.recording_id.is_some(),
+        )?;
         Some(TrackMatch {
             release_id: self.id,
+            table: None,
             duration_ms,
-            tags: TagValues {
-                title: Some(title.to_owned()),
-                artist,
-                album: text(&self.title).map(str::to_owned),
-                album_artist: artist_name(&self.artist_credit),
-                date: self.date.as_deref().and_then(text).map(str::to_owned),
-                recording_id: Some(recording.id.to_string()),
-                release_id: Some(self.id.to_string()),
-                track: Some(track.position),
-                disc: Some(disc),
-                ..Default::default()
-            },
+            tags,
+            grade,
         })
     }
 }

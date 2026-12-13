@@ -342,41 +342,63 @@ pub(super) async fn prepare(
     let mut release = None;
     let target = match archive_album(&tracks, options) {
         Ok(album) => {
-            let mut date = None;
-            if options.lookup_enabled() && album.date.is_none() {
-                let lookup_start = std::time::Instant::now();
-                let result = app
-                    .lookup_album_date(
-                        job,
-                        inventory.album_root(),
-                        &album,
-                        AlbumMembers {
-                            members: &members,
-                            tracks: &tracks,
-                            file_ids,
-                        },
-                        options,
-                    )
-                    .await?;
-                app.activity.exclude_lookup(
-                    &job.id,
+            let prior = source.confirmed_naming(&album.release)?;
+            let lookup_start = std::time::Instant::now();
+            let result = app
+                .lookup_album_info(
+                    job,
                     inventory.album_root(),
-                    lookup_start.elapsed(),
-                );
-                date = result.date;
-                sources = result.sources;
-                queue::check_cancelled()?;
+                    &album,
+                    AlbumMembers {
+                        members: &members,
+                        tracks: &tracks,
+                        file_ids,
+                        order,
+                        prior: prior.as_ref(),
+                    },
+                    options,
+                )
+                .await?;
+            app.activity
+                .exclude_lookup(&job.id, inventory.album_root(), lookup_start.elapsed());
+            queue::check_cancelled()?;
+            let date = result.values.date.as_deref();
+            let artist = result.values.album_artist.as_deref();
+            let relaxed = result.relaxed();
+            let mut confirmed = album.release.with_date(date.filter(|_| !relaxed));
+            if let Some(previous) = &prior {
+                confirmed = confirmed.with_date(previous.date());
             }
-            let mut confirmed = album.release.with_date(date.as_deref());
-            if let Some(prior) = source.confirmed_date(&confirmed)? {
-                confirmed = confirmed.with_date(Some(&prior));
-            }
-            let target = archive_albums_target(&album, options, confirmed.date());
+            confirmed = confirmed.with_artist(
+                artist
+                    .filter(|_| !relaxed)
+                    .or_else(|| prior.as_ref().and_then(|release| release.naming_artist())),
+            );
+            // A relaxed result can fill a gap for this run, but cannot replace
+            // verified naming evidence or be promoted into future strict proof.
+            let target = archive_albums_target(
+                &album,
+                options,
+                confirmed.date().or(date),
+                confirmed.naming_artist().or(artist),
+            );
+            sources = result.sources;
             release = Some(confirmed);
             target
         }
         Err(reason) => reason,
     };
+    order.enter_commit().await?;
+    let _lease = app
+        .queue
+        .reserve(&job.id, inventory.album_root(), &[inventory.album_root()])?;
+    // A single-file edit can finish during the lookup. Check the observation
+    // again even when the writer preserved the file size and mtime.
+    if !sources.is_empty()
+        && let Some(path) = Member::changed_source(app, &members).await?
+    {
+        return Err(Deferred::busy_path(&path));
+    }
     for item in &mut items {
         attach_sources(item, &sources);
     }
@@ -421,6 +443,7 @@ pub(super) async fn prepare(
         Ok(plan) => plan,
         Err(error) if error.is::<Dependency>() => {
             let mut edge = error.downcast::<Dependency>()?;
+            edge.capture(&members, release)?;
             edge.sources = sources;
             return Ok(Preparation::Wait(edge));
         }

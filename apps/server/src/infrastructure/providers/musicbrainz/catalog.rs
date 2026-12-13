@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::domain::matching::TrackTable;
 use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
 
 use super::super::catalog::{MAX_RELEASE_TRACKS, SEARCH_LIMIT, edition_values, metadata_text};
@@ -100,34 +101,45 @@ impl Providers {
         &self,
         id: Uuid,
     ) -> Result<Option<ReleaseDetail>> {
-        self.musicbrainz_edition_detail(id, false, None).await
+        self.musicbrainz_edition_detail(id, false).await
     }
 
     pub(in super::super) async fn musicbrainz_date_detail(
         &self,
         id: Uuid,
     ) -> Result<Option<ReleaseDetail>> {
-        self.musicbrainz_edition_detail(id, true, None).await
+        self.musicbrainz_edition_detail(id, true).await
     }
 
     pub(crate) async fn musicbrainz_candidate_detail(
         &self,
         id: &str,
-        criteria: Option<&crate::domain::tagging::MatchCriteria<'_>>,
-    ) -> Result<Option<ReleaseDetail>> {
-        self.musicbrainz_edition_detail(Uuid::parse_str(id)?, true, criteria)
-            .await
+        criteria: &crate::domain::tagging::MatchCriteria<'_>,
+    ) -> Result<Option<(ReleaseDetail, Option<TrackTable>)>> {
+        let Some(edition) = self.musicbrainz_release(Uuid::parse_str(id)?).await? else {
+            return Ok(None);
+        };
+        // Duration filters the song candidates, never the edition evidence.
+        let table = edition.track_table();
+        Ok(Self::project_detail(edition, true, Some(criteria))?.map(|detail| (detail, table)))
     }
 
     async fn musicbrainz_edition_detail(
         &self,
         id: Uuid,
         require_complete_tracks: bool,
-        criteria: Option<&crate::domain::tagging::MatchCriteria<'_>>,
     ) -> Result<Option<ReleaseDetail>> {
         let Some(edition) = self.musicbrainz_release(id).await? else {
             return Ok(None);
         };
+        Self::project_detail(edition, require_complete_tracks, None)
+    }
+
+    fn project_detail(
+        edition: Release,
+        require_complete_tracks: bool,
+        criteria: Option<&crate::domain::tagging::MatchCriteria<'_>>,
+    ) -> Result<Option<ReleaseDetail>> {
         if require_complete_tracks && !edition.complete_tracks() {
             return Ok(None);
         }

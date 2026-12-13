@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use musicdrawer::domain::{
     refinement::Catalog,
     source_cache::{Confidence, MatchedSource, SourceLink},
+    tagging::TagField,
 };
 
 use super::*;
@@ -331,7 +332,11 @@ async fn competing_album_associations_need_a_unique_verified_edition() -> Result
         ],
     );
     let details = fixture.details(&job, FIRST).await?;
-    assert_eq!(details.sources[0].outcome, LookupOutcome::NoData);
+    assert_eq!(details.sources[0].outcome, LookupOutcome::NoMatch);
+    assert_eq!(
+        details.sources[0].reason.as_deref(),
+        Some("ambiguous_match")
+    );
     assert_eq!(details.sources[0].usage.associations, 2);
     assert_eq!(details.sources[1].catalog, Catalog::Qqmusic);
     for (id, expected) in ids.iter().zip([RELEASE, OTHER_RELEASE]) {
@@ -342,6 +347,76 @@ async fn competing_album_associations_need_a_unique_verified_edition() -> Result
         assert_eq!(links.len(), 1, "{links:?}");
         assert_eq!(links[0].matched.album_id, expected);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn artist_disagreement_needs_independent_edition_evidence_before_lookup() -> Result<()> {
+    for release in [None, Some(RELEASE)] {
+        let provider = DateProvider::start(["Song 1", "Song 2"]).await?;
+        let fixture = provider.fixture().await?;
+        for (path, disc, credit) in [(FIRST, 1, "Credit A"), (LAST, 2, "Credit B")] {
+            write_track(
+                &fixture.root.join(path),
+                "Record",
+                disc,
+                release,
+                None,
+                Some(credit),
+            )?;
+        }
+        let before = fs::read(fixture.root.join(FIRST))?;
+        let mut request = archive("Inbox");
+        request["archive_albums"]["directory_template"] = json!("Custom/{album_artist}/{album}");
+        let (job, rows) = fixture.submit(request).await?;
+        if release.is_some() {
+            assert_eq!((job.updated, job.skipped), (2, 0), "{rows:?}");
+            assert_eq!(provider.paths(), [format!("/ws/2/release/{RELEASE}")]);
+            let target = "Library/Custom/Album Artist/Record/first.wav";
+            assert_eq!(row(&rows, FIRST).actual_path, target);
+            assert_eq!(fs::read(fixture.root.join(target))?, before);
+            let details = fixture.details(&job, FIRST).await?;
+            assert_eq!(details.sources[0].fields, [TagField::AlbumArtist]);
+            assert_eq!(details.sources[0].confidence, Some(Confidence::Strict));
+
+            provider.outage.store(true, Ordering::Relaxed);
+            let mut retry = archive("Library");
+            retry["archive_albums"]["directory_template"] = json!("Custom/{album_artist}/{album}");
+            retry["archive_albums"]["prefer_cache"] = json!(false);
+            let (job, rows) = fixture.submit(retry).await?;
+            assert_eq!(job.unchanged, 2, "{rows:?}");
+            assert_eq!(row(&rows, target).actual_path, target);
+            let details = fixture.details(&job, target).await?;
+            assert_eq!(details.sources[0].outcome, LookupOutcome::Failed);
+        } else {
+            assert_eq!(job.skipped, 2);
+            assert_reason(row(&rows, FIRST), "album_mixed_releases");
+            assert!(provider.paths().is_empty());
+            assert_eq!(fs::read(fixture.root.join(FIRST))?, before);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn known_local_date_does_not_trigger_a_search_for_an_unused_artist() -> Result<()> {
+    let provider = DateProvider::start(["Song 1", "Song 2"]).await?;
+    let fixture = provider.fixture().await?;
+    write_track(
+        &fixture.root.join(FIRST),
+        "Record",
+        1,
+        Some(RELEASE),
+        Some((ItemKey::ReleaseDate, "2004-03")),
+        None,
+    )?;
+    let (job, rows) = fixture.submit(lookup("Inbox")).await?;
+    assert_eq!(job.updated, 1);
+    assert_eq!(
+        row(&rows, FIRST).actual_path,
+        "Library/Record (2004-03)/first.wav"
+    );
+    assert!(provider.paths().is_empty());
     Ok(())
 }
 

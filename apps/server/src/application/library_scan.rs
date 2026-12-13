@@ -600,6 +600,7 @@ impl Scan<'_> {
         track: &Track,
         since: &mut Option<Instant>,
     ) -> Result<FileProgress> {
+        let _slot = self.app.queue.active_slot().await?;
         let mut last_verification_error = None;
         for _ in 0..RECHECK_ATTEMPTS {
             check_cancelled()?;
@@ -939,6 +940,7 @@ impl Scan<'_> {
         let path = row.path;
         let root = self.root.clone();
         let selected = path.clone();
+        let _slot = self.app.queue.active_slot().await?;
         let _mutation = interruptible(self.app.mutation.lock()).await?;
         if self
             .app

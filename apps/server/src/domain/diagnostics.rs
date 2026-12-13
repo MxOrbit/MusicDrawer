@@ -123,6 +123,9 @@ pub enum FileErrorStage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SourceLookup {
     pub catalog: Catalog,
+    /// How this specific candidate was identified, independently of the allowed mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<super::source_cache::Confidence>,
     pub outcome: LookupOutcome,
     pub fields: Vec<TagField>,
     pub reason: Option<String>,

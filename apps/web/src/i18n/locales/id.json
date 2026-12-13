@@ -90,6 +90,9 @@
     "insufficient_evidence": "Tag yang ada tidak cukup untuk pencarian",
     "no_match": "Tidak ada kecocokan",
     "ambiguous_match": "Ditemukan beberapa kecocokan",
+    "different_release": "Sumber ini menemukan kecocokan untuk edisi rilis yang berbeda.",
+    "relaxed_release_locked": "Kecocokan longgar sebelumnya sudah memberikan nilai. Nilai yang tersisa harus berasal dari sumber dan edisi yang sama.",
+    "strict_match_required": "Kecocokan ketat sebelumnya sudah memberikan nilai. Sumber berikutnya juga harus cocok secara ketat.",
     "provider_failed": "Pencarian tag gagal",
     "catalog_verification_required": "Katalog meminta verifikasi. Gunakan katalog lain atau coba lagi nanti",
     "catalog_rate_limited": "Katalog membatasi jumlah permintaan. Coba lagi nanti",
@@ -383,9 +386,10 @@
       "relaxed": "Longgar"
     },
     "matchModeDescription": {
-      "strict": "Beri tag hanya jika judul dan artis file mengarah ke satu rekaman.",
-      "relaxed": "Beri tag juga pada file yang judul atau artisnya hanya mendekati hasil pencarian."
+      "strict": "Membandingkan judul dan artis trek. Informasi album serta posisi trek yang diketahui membantu memastikan satu kecocokan. Kecocokan longgar yang disimpan diperiksa kembali dengan aturan ketat.",
+      "relaxed": "Mengizinkan sedikit perbedaan pada judul dan nama artis. Jika buktinya kurang atau edisinya sulit dibedakan, lanjut ke sumber berikutnya."
     },
+    "matchingPolicy": "Pencocokan ketat dicoba lebih dulu di setiap sumber. Sumber yang mengonfirmasi edisi rilis yang sama secara ketat dapat mengisi kolom yang berbeda. Setelah kecocokan longgar memberikan nilai, kolom yang tersisa hanya boleh diisi dari sumber dan edisi yang sama.",
     "catalogMissing": "{{name}} (tidak tersedia)",
     "overwrite": "Timpa tag yang sudah ada",
     "overwriteDescription": "Jika dimatikan, hanya kolom terpilih yang kosong yang akan diisi.",
@@ -394,7 +398,7 @@
     "scopeMissing_one": "Beri tag pada {{count, number}} file yang tagnya belum lengkap di {{folder}}.",
     "scopeMissing_other": "Beri tag pada {{count, number}} file yang tagnya belum lengkap di {{folder}}.",
     "catalogs": "Sumber metadata",
-    "catalogOrder": "Sumber diperiksa dalam urutan ini. Setiap kolom memakai nilai pertama yang ditemukan.",
+    "catalogOrder": "Sumber diperiksa dalam urutan ini sampai kolom yang dipilih terisi.",
     "selectCatalog": "Pilih setidaknya satu sumber.",
     "removeCatalog": "Hapus {{name}}",
     "moveCatalogEarlier": "Majukan {{name}}",
@@ -508,18 +512,22 @@
       "custom": "Kustom"
     },
     "layoutDescriptions": {
-      "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap albumnya.",
-      "artist_album_date": "Satu folder untuk setiap artis album. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
+      "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap album. Jika artis album tidak dapat dikonfirmasi, digunakan Various Artists.",
+      "artist_album_date": "Satu folder untuk setiap artis album. Jika artis album tidak dapat dikonfirmasi, digunakan Various Artists. Tanggal rilis yang tepercaya ditambahkan setelah nama album.",
       "album_date_artist": "Folder album langsung masuk ke folder tujuan. Jika tanggal atau artis album tidak ada, tanda kurung atau pemisah yang terkait dihilangkan.",
       "album": "Folder album langsung masuk ke folder tujuan. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
       "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
     },
-    "lookupReleaseDate": "Cari tanggal rilis album secara online",
-    "lookupReleaseDateHint": "Hanya jika tanggal rilis album tidak ada. Hanya untuk menamai folder.",
-    "catalogOrder": "Sumber dicari berurutan sampai ada yang memastikan rilisannya. Pencarian berhenti begitu tanggal ditemukan.",
+    "lookupReleaseDate": "Cari informasi album secara daring",
+    "lookupReleaseDateHint": "Mencari artis album atau tanggal rilis ketika templat folder membutuhkannya dan tag lokal tidak dapat menyediakannya. Informasi ini hanya digunakan untuk nama folder.",
+    "matchModeDescription": {
+      "strict": "Membandingkan judul album, daftar trek, dan urutan trek. Nama artis diperiksa jika membantu mengidentifikasi satu edisi rilis. Kecocokan longgar yang disimpan diperiksa kembali dengan aturan ketat.",
+      "relaxed": "Mengizinkan sedikit perbedaan judul, nama lain artis, dan daftar trek yang tidak lengkap. Jika buktinya kurang atau edisinya sulit dibedakan, lanjut ke sumber berikutnya."
+    },
+    "catalogOrder": "Sumber diperiksa dalam urutan ini sampai informasi album yang diperlukan ditemukan.",
     "rememberSources": "Ingat sumber dan urutan untuk pengarsipan dan penandaan",
-    "dateHint": "Jika tanggal tidak ditemukan, tanggal dan tanda kurung dihilangkan. Jika tanggal rilis album di file saling bertentangan, seluruh album dilewati.",
-    "offlineDateHint": "Hanya tanggal rilis album di file yang dipakai. Jika tidak ada, tanggal dan tanda kurung dihilangkan. Jika tidak konsisten, seluruh album dilewati.",
+    "dateHint": "Jika tanggal rilis yang tepercaya tidak ditemukan, tanggal dan tanda kurung dihilangkan.",
+    "offlineDateHint": "Hanya tanggal rilis yang tepercaya dari tag lokal yang digunakan. Jika tidak ada, tanggal dan tanda kurung dihilangkan.",
     "folderTemplate": "Templat folder album",
     "rememberFolderTemplate": "Ingat templat folder album",
     "example": "Contoh folder tujuan · {{path}}",
@@ -949,6 +957,11 @@
       "no_match": "Tidak cocok",
       "failed": "Gagal",
       "not_queried": "Tidak ditanya"
+    },
+    "confidence": {
+      "manual": "Dikonfirmasi secara manual",
+      "strict": "Kecocokan ketat",
+      "relaxed": "Kecocokan longgar"
     },
     "fields": "Kolom: {{fields}}",
     "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini.",

@@ -53,7 +53,7 @@ describe('source form', () => {
         archive: { destination: 'Shelf', directory_template: '{artist}/{album}', filename_template: '{title}', include_album_tracks: true },
       },
       { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: '' } },
-      { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}' } },
+      { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: true, catalogs: ['musicbrainz'], match_mode: 'relaxed' } },
       { kind: 'find_duplicates', duplicates: { include_weak: true } },
     ];
     const source = makeSource({
@@ -75,10 +75,10 @@ describe('source form', () => {
     expect(form.includeExisting).toBe(false);
   });
 
-  it('keeps the lookup choice and source order of a dated album rule through saving and reopening, and checks them', () => {
+  it('keeps lookup, mode and source order of an album rule through saving and reopening, and checks them', () => {
     const available: Catalog[] = ['musicbrainz', 'discogs'];
     for (const archive_albums of [
-      { destination: 'Shelf', directory_template: '{album} ({date})', lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'] },
+      { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'], match_mode: 'relaxed' },
       { destination: 'Shelf', directory_template: '{album} ({date}) - {album_artist}', lookup_release_date: false },
     ] satisfies ArchiveAlbumsOptions[]) {
       const rule = { action: { kind: 'archive_albums' as const, archive_albums }, enabled: true, schedules: [], on_discovery: false, scope: 'incremental' as const };
@@ -95,7 +95,7 @@ describe('source form', () => {
     expect(needsSourceList(form)).toBe(true);
     const errors = (archiveAlbums: Partial<typeof form.archiveAlbums>) =>
       getSourceFormErrors({ ...form, archiveAlbums: { ...form.archiveAlbums, ...archiveAlbums } }, tagging, ['musicbrainz']).actions;
-    expect([errors({}), errors({ catalogs: [] }), errors({ catalogs: ['kugou'] }), errors({ lookupReleaseDate: false, catalogs: [] })])
+    expect([errors({}), errors({ catalogs: [] }), errors({ catalogs: ['kugou'] }), errors({ lookupAlbumInfo: false, catalogs: [] })])
       .toEqual([[], ['archive_albums'], ['archive_albums'], []]);
   });
 

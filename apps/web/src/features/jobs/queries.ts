@@ -62,6 +62,7 @@ export function useJob(id: string) {
   const queryClient = useQueryClient();
   return useQuery<Job, Error, Job, ReturnType<typeof jobKeys.detail>>({
     queryKey: jobKeys.detail(id),
+    enabled: id.length > 0,
     queryFn: ({ signal }) => api.getJob(id, signal),
     placeholderData: () => queryClient.getQueryData<Job[]>(jobKeys.list)?.find((job) => job.id === id),
     retry: false,
@@ -203,10 +204,10 @@ export function useCreateJob(onCreated: (job: Job) => void) {
     onSuccess: (job, request) => {
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
-      if (request.remember_sources != null) {
+      if (job.kind === 'tag' || request.remember_sources != null) {
         void queryClient.invalidateQueries({ queryKey: taggingPreferenceKey });
       }
-      if (request.remember_directory_template != null || request.remember_filename_template != null) {
+      if (job.kind === 'archive_albums' || request.remember_directory_template != null || request.remember_filename_template != null) {
         void queryClient.invalidateQueries({ queryKey: archivePreferenceKey });
       }
       onCreated(job);

@@ -90,6 +90,9 @@
     "insufficient_evidence": "No hay suficientes etiquetas para buscar",
     "no_match": "No se encontró ninguna coincidencia",
     "ambiguous_match": "Se encontraron varias coincidencias",
+    "different_release": "Esta fuente encontró una edición diferente.",
+    "relaxed_release_locked": "Una coincidencia flexible anterior ya aportó un valor. Los valores restantes deben proceder de esa misma fuente y edición.",
+    "strict_match_required": "Una coincidencia estricta anterior ya aportó un valor. Las demás fuentes también deben coincidir de forma estricta.",
     "provider_failed": "Falló la búsqueda de etiquetas",
     "catalog_verification_required": "El catálogo solicitó una verificación. Usa otro catálogo o vuelve a intentarlo más tarde",
     "catalog_rate_limited": "El catálogo está limitando las solicitudes. Vuelve a intentarlo más tarde",
@@ -390,9 +393,10 @@
       "relaxed": "Flexible"
     },
     "matchModeDescription": {
-      "strict": "Etiqueta un archivo solo si su título y artista identifican una única grabación.",
-      "relaxed": "También etiqueta archivos cuyo título o artista coincide solo de forma aproximada."
+      "strict": "Compara el título y el artista de la pista. Usa los datos conocidos del álbum y el orden de las pistas para confirmar un único resultado. Las coincidencias flexibles guardadas se vuelven a comprobar con criterios estrictos.",
+      "relaxed": "Admite pequeñas diferencias en los títulos y los nombres de los artistas. Si faltan pruebas o es difícil distinguir entre ediciones, pasa a la siguiente fuente."
     },
+    "matchingPolicy": "Primero se intenta una coincidencia estricta en cada fuente. Las coincidencias estrictas de la misma edición pueden completar campos distintos. Si una coincidencia flexible aporta un valor, los demás campos solo pueden completarse con datos de esa misma fuente y edición.",
     "catalogMissing": "{{name}} (no disponible)",
     "overwrite": "Sobrescribir etiquetas existentes",
     "overwriteDescription": "Si se desactiva, solo se rellenan los campos seleccionados que estén vacíos.",
@@ -403,7 +407,7 @@
     "scopeMissing_other": "Etiquetar los {{count, number}} archivos con etiquetas faltantes en {{folder}}.",
     "scopeMissing_many": "Etiquetar los {{count, number}} archivos con etiquetas faltantes en {{folder}}.",
     "catalogs": "Fuentes de metadatos",
-    "catalogOrder": "Las fuentes se consultan en este orden. Para cada campo se usa el primer valor encontrado.",
+    "catalogOrder": "Las fuentes se consultan en este orden hasta completar los campos seleccionados.",
     "selectCatalog": "Selecciona al menos una fuente.",
     "removeCatalog": "Quitar {{name}}",
     "moveCatalogEarlier": "Adelantar {{name}}",
@@ -517,18 +521,22 @@
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
-      "artist_album": "Una carpeta por artista del álbum, con una subcarpeta por álbum.",
-      "artist_album_date": "Una carpeta por artista del álbum. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
+      "artist_album": "Una carpeta por artista del álbum, con una subcarpeta por álbum. Si no se puede confirmar el artista, se usa Various Artists.",
+      "artist_album_date": "Una carpeta por artista del álbum. Si no se puede confirmar el artista, se usa Various Artists. La fecha de lanzamiento se añade tras el nombre del álbum si es fiable.",
       "album_date_artist": "Las carpetas de álbum van directamente al destino. Si falta la fecha o el artista del álbum, se omiten los paréntesis o el separador correspondientes.",
       "album": "Las carpetas de álbum van directamente al destino. Si hay fecha de lanzamiento, se añade después del nombre del álbum.",
       "custom": "Crea la ruta de la carpeta a partir de las etiquetas de álbum {album_artist}, {album} y {date}."
     },
-    "lookupReleaseDate": "Buscar en línea la fecha de lanzamiento del álbum",
-    "lookupReleaseDateHint": "Solo si falta la fecha de lanzamiento del álbum. Solo para nombrar carpetas.",
-    "catalogOrder": "Se consultan las fuentes por orden hasta que una confirme la edición. La búsqueda termina al encontrar una fecha.",
+    "lookupReleaseDate": "Consultar información del álbum en línea",
+    "lookupReleaseDateHint": "Busca el artista del álbum o la fecha de lanzamiento si la plantilla de carpetas necesita el dato y no se puede obtener de las etiquetas locales. Solo se usa para nombrar carpetas.",
+    "matchModeDescription": {
+      "strict": "Compara el título del álbum, la lista de pistas y su orden. Comprueba los nombres de los artistas cuando ayudan a identificar una sola edición. Las coincidencias flexibles guardadas se vuelven a comprobar con criterios estrictos.",
+      "relaxed": "Admite pequeñas diferencias en los títulos, alias de los artistas y listas de pistas incompletas. Si faltan pruebas o es difícil distinguir entre ediciones, pasa a la siguiente fuente."
+    },
+    "catalogOrder": "Las fuentes se consultan en este orden hasta encontrar la información necesaria del álbum.",
     "rememberSources": "Recordar fuentes y orden para archivar y etiquetar",
-    "dateHint": "Si no se encuentra una fecha, se omiten la fecha y los paréntesis. Si las fechas del álbum en los archivos se contradicen, se omite el álbum completo.",
-    "offlineDateHint": "Solo se usa la fecha de lanzamiento del álbum que figura en los archivos. Si falta, se omiten la fecha y los paréntesis. Si no coinciden, se omite el álbum completo.",
+    "dateHint": "Si no se encuentra una fecha de lanzamiento fiable, se omiten la fecha y los paréntesis.",
+    "offlineDateHint": "Solo se usa una fecha de lanzamiento fiable de las etiquetas locales. Si no la hay, se omiten la fecha y los paréntesis.",
     "folderTemplate": "Plantilla de carpeta de álbum",
     "rememberFolderTemplate": "Recordar la plantilla de carpeta de álbum",
     "example": "Ejemplo de carpeta de destino · {{path}}",
@@ -974,6 +982,11 @@
       "no_match": "Sin coincidencia",
       "failed": "Fallido",
       "not_queried": "No consultada"
+    },
+    "confidence": {
+      "manual": "Confirmado manualmente",
+      "strict": "Coincidencia estricta",
+      "relaxed": "Coincidencia flexible"
     },
     "fields": "Campos: {{fields}}",
     "noCause": "No se registró ninguna causa para este resultado fallido.",

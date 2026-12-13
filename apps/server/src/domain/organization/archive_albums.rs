@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::domain::refinement::Catalog;
+use crate::domain::{refinement::Catalog, tagging::MatchMode};
 
 use super::albums::{AlbumTags, join, valid_directory};
 use super::release::{
@@ -25,10 +25,13 @@ pub struct ArchiveAlbumsOptions {
     #[serde(default = "default_directory_template")]
     #[schema(default = "{album_artist}/{album}")]
     pub directory_template: String,
-    /// Look up a missing album release date for folder naming only. Defaults to true.
+    /// Look up missing album artist and release date for folder naming only. Defaults to true.
     #[serde(default = "default_lookup_release_date")]
     pub lookup_release_date: bool,
-    /// Catalogs in priority order for album release date lookups.
+    /// Match strictly first. Defaults to strict matching only.
+    #[serde(default)]
+    pub match_mode: MatchMode,
+    /// Catalogs in priority order for album information lookups.
     #[serde(default = "default_catalogs")]
     pub catalogs: Vec<Catalog>,
     /// Read valid source cache entries first. Defaults to true.
@@ -46,7 +49,9 @@ const ALBUM_DATE_ARTIST: &str = "{album} ({date}) - {album_artist}";
 
 impl ArchiveAlbumsOptions {
     pub fn lookup_enabled(&self) -> bool {
-        self.lookup_release_date && self.directory_template.contains("{date}")
+        self.lookup_release_date
+            && (self.directory_template.contains("{date}")
+                || self.directory_template.contains("{album_artist}"))
     }
 }
 
@@ -69,6 +74,7 @@ fn default_directory_template() -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArchiveReleaseTrack {
     release: ReleaseIdentity,
+    pub(crate) slot: usize,
     artist_ambiguous: bool,
     date_ambiguous: bool,
 }
@@ -195,6 +201,7 @@ pub fn archive_release_track(
     }
     Ok(ArchiveReleaseTrack {
         release: selected.identity,
+        slot: index,
         artist_ambiguous: selected.artist_ambiguous,
         date_ambiguous: selected.date_ambiguous,
     })
@@ -285,22 +292,23 @@ pub(crate) fn archive_album<'a>(
     })
 }
 
-/// The optional provider date contributes to the proposed name. The key keeps
-/// the release identity determined from the locally verified album.
+/// Online values can fill gaps in the proposal without changing the local key.
 pub(crate) fn archive_albums_target(
     album: &ArchiveAlbum<'_>,
     options: &ArchiveAlbumsOptions,
     naming_date: Option<&str>,
+    naming_artist: Option<&str>,
 ) -> ArchiveAlbumsTarget {
     use ArchiveAlbumsTarget::{Directory, Missing, Skipped};
     let mut values = HashMap::new();
     let date = naming_date.or(album.date);
     let template = options.directory_template.as_str();
+    let artist = album.artist.or(naming_artist);
     let artist = match template {
         "{album_artist}/{album}" | "{album_artist}/{album} ({date})" => {
-            Some(album.artist.unwrap_or("Various Artists"))
+            Some(artist.unwrap_or("Various Artists"))
         }
-        _ => album.artist,
+        _ => artist,
     };
     let template = match (template, date, artist) {
         ("{album_artist}/{album} ({date})", None, _) => "{album_artist}/{album}",
@@ -456,7 +464,7 @@ mod tests {
         options: &ArchiveAlbumsOptions,
     ) -> ArchiveAlbumsTarget {
         match archive_album(tracks, options) {
-            Ok(album) => super::archive_albums_target(&album, options, None),
+            Ok(album) => super::archive_albums_target(&album, options, None, None),
             Err(reason) => reason,
         }
     }
@@ -757,7 +765,7 @@ mod tests {
         assert!(!album.release.usable());
         assert!(!album.release.same_release(&album.release));
         assert_eq!(
-            super::archive_albums_target(&album, &options, None),
+            super::archive_albums_target(&album, &options, None, None),
             directory("Archive/Various Artists/Greatest Hits", album.release.key())
         );
         assert_eq!(

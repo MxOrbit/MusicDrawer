@@ -90,6 +90,9 @@
     "insufficient_evidence": "검색에 필요한 태그가 부족함",
     "no_match": "일치하는 결과 없음",
     "ambiguous_match": "일치하는 결과가 여러 개임",
+    "different_release": "이 소스에서는 다른 발매 버전이 일치했습니다.",
+    "relaxed_release_locked": "앞선 유사 결과에서 값을 가져왔으므로 이후에는 해당 소스의 같은 발매 버전만 사용합니다.",
+    "strict_match_required": "앞선 정확한 일치 결과에서 값을 가져왔으므로 이후 소스에서도 정확히 일치해야 합니다.",
     "provider_failed": "태그 검색 실패",
     "catalog_verification_required": "카탈로그에서 인증을 요구합니다. 다른 카탈로그를 사용하거나 나중에 다시 시도하세요.",
     "catalog_rate_limited": "카탈로그의 요청 한도에 도달했습니다. 나중에 다시 시도하세요.",
@@ -383,9 +386,10 @@
       "relaxed": "유사한 결과 허용"
     },
     "matchModeDescription": {
-      "strict": "제목과 아티스트로 녹음을 하나만 특정할 수 있는 파일에만 태그를 씁니다.",
-      "relaxed": "제목이나 아티스트가 비슷하게 일치하는 파일에도 태그를 씁니다."
+      "strict": "곡 제목과 아티스트를 비교하고, 확인된 앨범 정보와 곡 순서를 바탕으로 결과를 하나로 좁힙니다. 저장된 유사 결과도 정확한 일치 기준으로 다시 확인합니다.",
+      "relaxed": "곡 제목과 아티스트 이름에 약간의 차이가 있어도 허용합니다. 근거가 부족하거나 발매 버전을 구분하기 어려우면 다음 소스를 확인합니다."
     },
+    "matchingPolicy": "각 소스에서 먼저 정확한 일치를 찾습니다. 같은 발매 버전을 정확히 확인한 소스끼리는 다른 필드를 채울 수 있습니다. 유사한 결과에서 값을 가져오면 나머지 필드도 해당 소스의 같은 발매 버전에서만 가져옵니다.",
     "catalogMissing": "{{name}} (사용할 수 없음)",
     "overwrite": "기존 태그 덮어쓰기",
     "overwriteDescription": "끄면 선택한 필드 중 값이 없는 필드만 채웁니다.",
@@ -394,7 +398,7 @@
     "scopeMissing_one": "{{folder}}에서 누락된 태그가 있는 파일 {{count, number}}개에 태그를 지정합니다.",
     "scopeMissing_other": "{{folder}}에서 누락된 태그가 있는 파일 {{count, number}}개에 태그를 지정합니다.",
     "catalogs": "메타데이터 소스",
-    "catalogOrder": "이 순서대로 소스를 조회합니다. 각 필드에는 처음 찾은 값을 사용합니다.",
+    "catalogOrder": "선택한 필드가 모두 채워질 때까지 이 순서로 소스를 확인합니다.",
     "selectCatalog": "소스를 하나 이상 선택하세요.",
     "removeCatalog": "{{name}} 제거",
     "moveCatalogEarlier": "{{name}}을(를) 앞으로 이동",
@@ -508,18 +512,22 @@
       "custom": "사용자 지정"
     },
     "layoutDescriptions": {
-      "artist_album": "앨범 아티스트별 폴더를 만들고 그 안에 앨범별 폴더를 둡니다.",
-      "artist_album_date": "앨범 아티스트별로 폴더를 나눕니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
+      "artist_album": "앨범 아티스트별 폴더 안에 앨범별 폴더를 만듭니다. 앨범 아티스트를 확인할 수 없으면 Various Artists를 사용합니다.",
+      "artist_album_date": "앨범 아티스트별로 폴더를 나눕니다. 앨범 아티스트를 확인할 수 없으면 Various Artists를 사용합니다. 신뢰할 수 있는 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
       "album_date_artist": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 날짜나 앨범 아티스트가 없으면 해당 괄호나 구분 기호를 생략합니다.",
       "album": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
       "custom": "앨범 태그 {album_artist}, {album}, {date}로 폴더 경로를 구성합니다."
     },
-    "lookupReleaseDate": "앨범 발매일 온라인 조회",
-    "lookupReleaseDateHint": "앨범 발매일이 없을 때만 조회합니다. 폴더 이름에만 사용합니다.",
-    "catalogOrder": "발매 버전을 확인할 수 있는 출처를 순서대로 조회하고, 날짜를 찾으면 멈춥니다.",
+    "lookupReleaseDate": "온라인으로 앨범 정보 찾기",
+    "lookupReleaseDateHint": "폴더 템플릿에 필요한 앨범 아티스트나 발매일을 파일 태그에서 확인할 수 없을 때 조회합니다. 조회한 정보는 폴더 이름에만 사용합니다.",
+    "matchModeDescription": {
+      "strict": "앨범 제목, 트랙 목록, 곡 순서를 비교합니다. 발매 버전을 하나로 좁히는 데 필요한 경우 아티스트 이름도 확인합니다. 저장된 유사 결과도 정확한 일치 기준으로 다시 확인합니다.",
+      "relaxed": "제목의 사소한 차이, 아티스트의 다른 이름, 불완전한 트랙 목록을 허용합니다. 근거가 부족하거나 발매 버전을 구분하기 어려우면 다음 소스를 확인합니다."
+    },
+    "catalogOrder": "필요한 앨범 정보를 찾을 때까지 이 순서로 소스를 확인합니다.",
     "rememberSources": "보관과 태그 지정에 쓸 출처와 순서 기억",
-    "dateHint": "날짜를 찾지 못하면 날짜와 괄호를 뺍니다. 파일의 앨범 발매일이 서로 충돌하면 앨범 전체를 건너뜁니다.",
-    "offlineDateHint": "파일에 있는 앨범 발매일만 사용합니다. 날짜가 없으면 날짜와 괄호를 빼고, 날짜가 서로 다르면 앨범 전체를 건너뜁니다.",
+    "dateHint": "신뢰할 수 있는 발매일을 찾지 못하면 날짜와 괄호를 생략합니다.",
+    "offlineDateHint": "파일 태그에 있는 신뢰할 수 있는 발매일만 사용합니다. 확인할 수 없으면 날짜와 괄호를 생략합니다.",
     "folderTemplate": "앨범 폴더 템플릿",
     "rememberFolderTemplate": "앨범 폴더 템플릿 기억하기",
     "example": "대상 폴더 예시 · {{path}}",
@@ -949,6 +957,11 @@
       "no_match": "일치 없음",
       "failed": "실패",
       "not_queried": "조회 안 함"
+    },
+    "confidence": {
+      "manual": "수동 확인",
+      "strict": "정확히 일치",
+      "relaxed": "유사한 결과"
     },
     "fields": "항목: {{fields}}",
     "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다.",

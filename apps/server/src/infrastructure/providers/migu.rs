@@ -293,7 +293,11 @@ impl Migu {
         http: &Http,
         id: &str,
     ) -> Result<Option<(ReleaseSummary, Vec<ReleaseTrack>)>> {
-        tokio::time::timeout(ALBUM_TIMEOUT, self.fetch_release(http, id))
+        let release = self.fetch_release(http, id);
+        if crate::application::telemetry::tracked() {
+            return release.await;
+        }
+        tokio::time::timeout(ALBUM_TIMEOUT, release)
             .await
             .context("Migu album lookup timed out")?
     }

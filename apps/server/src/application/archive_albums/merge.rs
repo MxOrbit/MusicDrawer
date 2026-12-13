@@ -148,10 +148,35 @@ impl Application {
         if !repair {
             let _guard = self.mutation.lock().await;
             queue::check_cancelled()?;
-            if !journal.work.has_effects() {
+            if journal.work.wholly_unpublished(&self.root)? {
                 self.check_commit_grace(job, album, true).await?;
+                let root = self.root.clone();
+                let source = album.to_owned();
+                let current =
+                    spawn_blocking(move || super::fs::inventory_observed(&root, &source)).await?;
+                let same_members = current.as_ref().is_ok_and(|inventory| {
+                    inventory
+                        .audio()
+                        .iter()
+                        .map(|(path, _)| path)
+                        .eq(journal.work.audio.keys())
+                });
+                let changed = if same_members {
+                    Member::changed_source(self, &checkpoint.members).await?
+                } else {
+                    Some(album.to_owned())
+                };
+                if let Some(path) = changed {
+                    journal.retire_stages(&self.root).await?;
+                    self.store
+                        .clear_unpublished_album_intent(&job.id, album, payload)
+                        .await?;
+                    journal.remove().await?;
+                    return Err(queue::Deferred::busy_path(&path));
+                }
                 let verified = self.merge_target_valid(&checkpoint.merge).await;
                 if matches!(verified, Ok(false)) {
+                    journal.retire_stages(&self.root).await?;
                     self.store
                         .clear_unpublished_album_intent(&job.id, album, payload)
                         .await?;
@@ -166,6 +191,7 @@ impl Application {
                     if error.is::<queue::Deferred>() {
                         return Err(error);
                     }
+                    journal.retire_stages(&self.root).await?;
                     return self
                         .fail_unstarted_merge(job, &checkpoint, &journal, error)
                         .await;
@@ -205,6 +231,9 @@ impl Application {
                     Ok(()) => true,
                     Err(error) if error.is::<queue::Deferred>() => return Err(error),
                     Err(error) => {
+                        if let Some(intent) = &journal.work.audio[&member.path].intent {
+                            retire_stage(intent, &self.root)?;
+                        }
                         let item = member_failure(&member.path, FileErrorStage::Verify, error);
                         self.acknowledge_member(job, &checkpoint, &mut journal, member, item)
                             .await?;
@@ -282,7 +311,7 @@ impl Application {
         );
         let entry = &journal.work.audio[&member.path];
         if let Some(intent) = &entry.intent
-            && !intent.still_at_source(&self.root)?
+            && !intent.unpublished(&self.root)?
         {
             // A previously started pair must be reconciled using its own proof.
             return Ok(());
@@ -365,7 +394,25 @@ fn member_failure(path: &str, stage: FileErrorStage, error: anyhow::Error) -> Jo
         .with_file_error(stage, error_message(&error))
 }
 
+fn retire_stage(intent: &merge_audio::Intent, root: &Path) -> Result<()> {
+    intent.retire_stage(root).map_err(|error| {
+        queue::Deferred::reconciliation(FileErrorStage::Verify, error_message(&error)).into()
+    })
+}
+
 impl Journal {
+    async fn retire_stages(&mut self, root: &Path) -> Result<()> {
+        if !self.work.has_effects() {
+            return Ok(());
+        }
+        for track in self.work.audio.values_mut() {
+            if let Some(intent) = track.intent.take() {
+                retire_stage(&intent, root)?;
+            }
+        }
+        self.save().await
+    }
+
     fn move_member(&mut self, app: &Application, member: &Member, repair: bool) -> Result<JobItem> {
         let path = &member.path;
         let root = &app.root;
@@ -373,7 +420,7 @@ impl Journal {
         let relative = Path::new(path).strip_prefix(&self.source)?;
         let proposed = Path::new(&self.target).join(relative);
         let proposed = proposed.to_str().context("Invalid album member path")?;
-        let intent = if let Some(intent) = self.work.audio[path].intent.as_deref() {
+        let mut intent = if let Some(intent) = self.work.audio[path].intent.as_deref() {
             intent.clone()
         } else {
             ensure!(!repair, "Cannot start a new move during reconciliation");
@@ -398,6 +445,9 @@ impl Journal {
             })?;
             *intent
         };
+        if let Some(version) = &member.version {
+            intent.require_source_stamp(version.changed);
+        }
         let mut evidence = intent.activity(root).ok().map(|(evidence, _)| evidence);
         let outcome = if repair {
             merge_audio::reconcile(root, &intent, evidence.as_mut())

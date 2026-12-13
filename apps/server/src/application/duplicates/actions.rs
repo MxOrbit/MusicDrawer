@@ -357,6 +357,7 @@ impl Application {
             .queue
             .wait_reserve(operation, operation, &scope)
             .await?;
+        let _slot = self.queue.active_slot().await?;
         let (job_id, group_id, serialized) = self
             .store
             .claim_deletion(operation)

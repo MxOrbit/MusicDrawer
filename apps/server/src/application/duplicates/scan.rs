@@ -233,6 +233,7 @@ impl Application {
         let mut evidence = HashMap::new();
         let mut waits = ReadWaits::new(self.queue.file_busy_timeout);
         while let Some(work) = waits.next(&mut rx).await? {
+            let _slot = self.queue.active_slot().await?;
             let (original, walk_error, mut since, mut directory_input) = match work {
                 ReadWork::New(Ok(path)) => (path, None, None, None),
                 ReadWork::New(Err(error)) => (error.path, Some(error.detail), None, None),
@@ -489,6 +490,7 @@ impl Application {
                 )
                 .await;
         }
+        let _slot = self.queue.active_slot().await?;
         let groups = spawn_blocking(move || -> Result<Vec<_>> {
             matching::groups(&candidates)
                 .into_iter()

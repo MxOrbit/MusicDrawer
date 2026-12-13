@@ -90,6 +90,9 @@
     "insufficient_evidence": "Não há tags suficientes para a busca",
     "no_match": "Nenhuma correspondência encontrada",
     "ambiguous_match": "Foram encontradas várias correspondências",
+    "different_release": "Esta fonte encontrou uma edição diferente.",
+    "relaxed_release_locked": "Uma correspondência flexível anterior já forneceu um valor. Os demais valores devem vir dessa mesma fonte e edição.",
+    "strict_match_required": "Uma correspondência exata anterior já forneceu um valor. As próximas fontes também precisam corresponder exatamente.",
     "provider_failed": "A busca de tags falhou",
     "catalog_verification_required": "O catálogo solicitou uma verificação. Use outro catálogo ou tente novamente mais tarde",
     "catalog_rate_limited": "O catálogo está limitando as solicitações. Tente novamente mais tarde",
@@ -390,9 +393,10 @@
       "relaxed": "Flexível"
     },
     "matchModeDescription": {
-      "strict": "Grava tags apenas quando o título e o artista do arquivo identificam uma única gravação.",
-      "relaxed": "Também grava tags quando o título ou o artista só corresponde aproximadamente."
+      "strict": "Compara o título e o artista da faixa. Usa os dados conhecidos do álbum e a posição da faixa para confirmar uma única correspondência. As correspondências flexíveis salvas são verificadas novamente pelos critérios do modo exato.",
+      "relaxed": "Aceita pequenas diferenças nos títulos e nos nomes dos artistas. Se faltarem indícios ou for difícil distinguir as edições, passa para a próxima fonte."
     },
+    "matchingPolicy": "Cada fonte é consultada primeiro no modo exato. Fontes que confirmam exatamente a mesma edição podem preencher campos diferentes. Se uma correspondência flexível fornecer um valor, os campos restantes só podem ser preenchidos com dados dessa mesma fonte e edição.",
     "catalogMissing": "{{name}} (indisponível)",
     "overwrite": "Substituir tags existentes",
     "overwriteDescription": "Quando desativado, só são preenchidos os campos selecionados que estiverem vazios.",
@@ -403,7 +407,7 @@
     "scopeMissing_many": "Preencher tags dos {{count, number}} arquivos com tags ausentes em {{folder}}.",
     "scopeMissing_other": "Preencher tags dos {{count, number}} arquivos com tags ausentes em {{folder}}.",
     "catalogs": "Fontes de metadados",
-    "catalogOrder": "As fontes são consultadas nesta ordem. Para cada campo, é usado o primeiro valor encontrado.",
+    "catalogOrder": "As fontes são consultadas nesta ordem até preencher os campos selecionados.",
     "selectCatalog": "Escolha pelo menos uma fonte.",
     "removeCatalog": "Remover {{name}}",
     "moveCatalogEarlier": "Mover {{name}} para antes",
@@ -517,18 +521,22 @@
       "custom": "Personalizado"
     },
     "layoutDescriptions": {
-      "artist_album": "Uma pasta por artista do álbum, com uma subpasta para cada álbum.",
-      "artist_album_date": "Uma pasta por artista do álbum. Se houver data de lançamento, ela vem depois do nome do álbum.",
+      "artist_album": "Uma pasta por artista do álbum, com uma subpasta por álbum. Se não for possível confirmar o artista do álbum, é usado Various Artists.",
+      "artist_album_date": "Uma pasta por artista do álbum. Se não for possível confirmar o artista do álbum, é usado Various Artists. Uma data de lançamento confiável aparece depois do nome do álbum.",
       "album_date_artist": "As pastas de álbum vão direto para o destino. Se faltar a data ou o artista do álbum, os parênteses ou o separador correspondentes são omitidos.",
       "album": "As pastas de álbum vão direto para o destino. Se houver data de lançamento, ela vem depois do nome do álbum.",
       "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
     },
-    "lookupReleaseDate": "Buscar online a data de lançamento do álbum",
-    "lookupReleaseDateHint": "Só consulta se faltar a data de lançamento do álbum. Usada apenas para nomear pastas.",
-    "catalogOrder": "As fontes são consultadas em ordem até uma confirmar a edição. A busca para assim que uma data é encontrada.",
+    "lookupReleaseDate": "Buscar informações do álbum on-line",
+    "lookupReleaseDateHint": "Busca o artista do álbum ou a data de lançamento quando o modelo da pasta precisa do dado e as tags locais não são suficientes. Essas informações servem apenas para nomear pastas.",
+    "matchModeDescription": {
+      "strict": "Compara o título do álbum, a lista de faixas e a ordem delas. Confere os nomes dos artistas quando ajudam a identificar uma única edição. As correspondências flexíveis salvas são verificadas novamente pelos critérios do modo exato.",
+      "relaxed": "Aceita pequenas diferenças nos títulos, nomes alternativos de artistas e listas de faixas incompletas. Se faltarem indícios ou for difícil distinguir as edições, passa para a próxima fonte."
+    },
+    "catalogOrder": "As fontes são consultadas nesta ordem até encontrar as informações necessárias do álbum.",
     "rememberSources": "Lembrar fontes e ordem para arquivamento e marcação",
-    "dateHint": "Se nenhuma data for encontrada, a data e os parênteses são omitidos. Se as datas de lançamento do álbum nos arquivos entrarem em conflito, o álbum inteiro é ignorado.",
-    "offlineDateHint": "Usa apenas a data de lançamento do álbum que está nos arquivos. Se faltar, a data e os parênteses são omitidos. Se forem diferentes, o álbum inteiro é ignorado.",
+    "dateHint": "Se não for possível encontrar uma data de lançamento confiável, a data e os parênteses são omitidos.",
+    "offlineDateHint": "Só é usada uma data de lançamento confiável das tags locais. Se não houver, a data e os parênteses são omitidos.",
     "folderTemplate": "Modelo de pasta do álbum",
     "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
     "example": "Exemplo de pasta de destino · {{path}}",
@@ -974,6 +982,11 @@
       "no_match": "Sem correspondência",
       "failed": "Falhou",
       "not_queried": "Não consultada"
+    },
+    "confidence": {
+      "manual": "Confirmado manualmente",
+      "strict": "Correspondência exata",
+      "relaxed": "Correspondência flexível"
     },
     "fields": "Campos: {{fields}}",
     "noCause": "Nenhuma causa foi registrada para este resultado com falha.",

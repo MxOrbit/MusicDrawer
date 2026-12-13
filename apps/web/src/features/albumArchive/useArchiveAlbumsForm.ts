@@ -15,7 +15,7 @@ import {
 } from './options';
 
 /** What the user changed in this form. Nothing reaches the server until a job is submitted. */
-interface Draft extends Pick<ArchiveAlbumsForm, 'updateCue' | 'attachmentPolicy'> {
+interface Draft extends Partial<Pick<ArchiveAlbumsForm, 'updateCue' | 'attachmentPolicy' | 'matchMode'>> {
   customTemplate?: string;
   remember?: boolean;
   catalogs?: Catalog[];
@@ -41,6 +41,7 @@ export function useArchiveAlbumsForm(enabled: boolean) {
     ...stored,
     updateCue: draft.updateCue,
     attachmentPolicy: draft.attachmentPolicy,
+    matchMode: draft.matchMode ?? preferences.data?.match_mode ?? DEFAULT_ARCHIVE_ALBUMS_FORM.matchMode,
     preferCache: draft.preferCache ?? DEFAULT_ARCHIVE_ALBUMS_FORM.preferCache,
     customTemplate: draft.customTemplate ?? saved ?? DEFAULT_ARCHIVE_ALBUMS_FORM.customTemplate,
     catalogs: draft.catalogs ?? savedSources ?? DEFAULT_ARCHIVE_ALBUMS_FORM.catalogs,
@@ -50,7 +51,7 @@ export function useArchiveAlbumsForm(enabled: boolean) {
   const sourcesNeeded = needsCatalogs(form);
 
   function setForm(next: ArchiveAlbumsForm) {
-    if (next.destination !== stored.destination || next.preset !== stored.preset || next.lookupReleaseDate !== stored.lookupReleaseDate) {
+    if (next.destination !== stored.destination || next.preset !== stored.preset || next.lookupAlbumInfo !== stored.lookupAlbumInfo) {
       setStored(next);
     }
     setDraft((current) => ({
@@ -58,6 +59,7 @@ export function useArchiveAlbumsForm(enabled: boolean) {
       updateCue: next.updateCue,
       attachmentPolicy: next.attachmentPolicy,
       preferCache: next.preferCache,
+      ...(next.matchMode === form.matchMode ? {} : { matchMode: next.matchMode }),
       ...(next.customTemplate === form.customTemplate ? {} : { customTemplate: next.customTemplate }),
       ...(next.catalogs === form.catalogs || next.catalogs === null ? {} : { catalogs: next.catalogs }),
     }));
@@ -75,13 +77,13 @@ export function useArchiveAlbumsForm(enabled: boolean) {
     onChange: (checked) => setDraft((current) => ({ ...current, rememberSources: checked })),
   };
 
-  // A failed or pending read never changes what the server remembers, unless the user asks for it.
+  // If the saved source order is unavailable, only send an explicit opt-in or opt-out.
   const sourcesRequest = draft.rememberSources ?? (savedSources === undefined ? undefined : true);
   const rememberRequest: Pick<CreateJobRequest, 'remember_directory_template' | 'remember_sources'> = {
     ...(form.preset === 'custom' && template.request !== undefined ? { remember_directory_template: template.request } : {}),
     ...(sourcesNeeded && sourcesRequest !== undefined ? { remember_sources: sourcesRequest } : {}),
   };
-  const awaitingPreferences = (preferencesPending && form.preset === 'custom')
+  const awaitingPreferences = (preferencesPending && (form.preset === 'custom' || sourcesNeeded))
     || (sourcesNeeded && (sourcePreferences.isPending || !catalogs.isSuccess));
 
   return { form, setForm, remember, sources, rememberRequest, awaitingPreferences, available: catalogs.data };

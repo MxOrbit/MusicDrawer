@@ -1,8 +1,12 @@
 pub mod acoustid;
 mod cache;
-use crate::domain::source_cache::AssetKeys;
+use crate::domain::{
+    matching::{Contributions, TrackTable},
+    source_cache::AssetKeys,
+};
 pub(crate) use cache::association_used;
 mod catalog;
+pub(crate) use catalog::AlbumQuery;
 mod discogs;
 mod enrichment;
 mod http;
@@ -18,8 +22,10 @@ use reqwest::Url;
 use serde::Deserialize;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::domain::tagging::SearchHints;
 use crate::domain::tagging::{
-    Artwork, MatchCriteria, MatchMode, SearchHints, TagField, TagValues, lyrics_have_body,
+    Artwork, MatchCriteria, MatchMode, TagField, TagValues, lyrics_have_body,
 };
 
 use self::http::{Http, Service, endpoint};
@@ -60,6 +66,7 @@ pub struct Providers {
 #[derive(Debug, Default)]
 pub(crate) struct TagLookup {
     pub values: TagValues,
+    pub table: Option<TrackTable>,
     pub matched: Option<crate::domain::source_cache::MatchedSource>,
     pub assets: AssetKeys,
     pub asset_errors: Vec<(TagField, anyhow::Error)>,
@@ -170,41 +177,51 @@ impl Providers {
         mode: MatchMode,
         fields: &[TagField],
     ) -> Result<Result<TagLookup, &'static str>> {
-        self.lookup_recording(hints, mode, fields, None, |_| {})
-            .await
+        self.lookup_recording(
+            MatchCriteria::new(hints, mode),
+            fields,
+            &Contributions::default(),
+            |_| {},
+        )
+        .await
     }
 
     pub(crate) async fn lookup_recording(
         &self,
-        hints: &SearchHints,
-        mode: MatchMode,
+        criteria: Result<MatchCriteria<'_>, &'static str>,
         fields: &[TagField],
-        release_date: Option<&str>,
+        prior: &Contributions,
         confirmed: impl FnOnce(String),
     ) -> Result<Result<TagLookup, &'static str>> {
-        let mut criteria = match MatchCriteria::new(hints, mode) {
+        let criteria = match criteria {
             Ok(criteria) => criteria,
             Err(reason) => return Ok(Err(reason)),
         };
-        criteria.release_date = release_date;
         let track = match self.musicbrainz_match(&criteria).await? {
             Ok(track) => track,
             Err(reason) => return Ok(Err(reason)),
         };
 
         let duration_ms = criteria.duration_ms.or(track.duration_ms);
-        confirmed(track.release_id.to_string());
         let matched = crate::domain::source_cache::MatchedSource {
             catalog: crate::domain::refinement::Catalog::Musicbrainz,
             album_id: track.release_id.to_string(),
             track_id: track.tags.recording_id.clone(),
-            confidence: mode.into(),
+            confidence: track.grade.confidence(),
         };
+        if let Err(reason) = prior
+            .check(matched.confidence, &track.tags)
+            .and_then(|()| prior.check_table(track.table.as_ref()))
+        {
+            return Ok(Err(reason));
+        }
         let mut lookup = TagLookup {
             values: track.tags,
+            table: track.table,
             matched: Some(matched),
             ..Default::default()
         };
+        confirmed(track.release_id.to_string());
         self.enrich(&mut lookup, None, fields, duration_ms).await;
         Ok(Ok(lookup))
     }

@@ -90,6 +90,9 @@
     "insufficient_evidence": "Zu wenige Tags für die Suche",
     "no_match": "Kein Treffer",
     "ambiguous_match": "Mehrere Treffer gefunden",
+    "different_release": "Diese Quelle hat eine andere Veröffentlichung gefunden.",
+    "relaxed_release_locked": "Aus einem toleranten Treffer wurde bereits ein Wert übernommen. Weitere Werte müssen aus derselben Quelle und Veröffentlichung stammen.",
+    "strict_match_required": "Aus einem strengen Treffer wurde bereits ein Wert übernommen. Weitere Quellen müssen ebenfalls streng übereinstimmen.",
     "provider_failed": "Suche nach Tags fehlgeschlagen",
     "catalog_verification_required": "Der Katalog verlangt eine Verifizierung. Wähle einen anderen Katalog oder versuche es später erneut",
     "catalog_rate_limited": "Der Katalog begrenzt die Anfragen. Versuche es später erneut",
@@ -383,9 +386,10 @@
       "relaxed": "Tolerant"
     },
     "matchModeDescription": {
-      "strict": "Schreibt Tags nur, wenn Titel und Interpret eine Aufnahme eindeutig identifizieren.",
-      "relaxed": "Schreibt auch Tags, wenn Titel oder Interpret nur ungefähr übereinstimmen."
+      "strict": "Der Titel und der Interpret des Stücks werden abgeglichen. Bekannte Albumdaten und Titelpositionen helfen, einen eindeutigen Treffer zu bestätigen. Gespeicherte tolerante Treffer werden nach den strengen Regeln erneut geprüft.",
+      "relaxed": "Kleine Abweichungen bei Titeln und Interpretennamen sind erlaubt. Sind die Anhaltspunkte zu schwach oder lassen sich Veröffentlichungen kaum unterscheiden, wird die nächste Quelle geprüft."
     },
+    "matchingPolicy": "Bei jeder Quelle wird zuerst streng abgeglichen. Quellen, die dieselbe Veröffentlichung streng bestätigen, können verschiedene Felder ergänzen. Liefert ein toleranter Treffer einen Wert, werden weitere Werte nur aus derselben Quelle und Veröffentlichung übernommen.",
     "catalogMissing": "{{name}} (nicht verfügbar)",
     "overwrite": "Vorhandene Tags überschreiben",
     "overwriteDescription": "Ist diese Option aus, werden nur leere Felder aus der Auswahl ausgefüllt.",
@@ -394,7 +398,7 @@
     "scopeMissing_one": "Schreibt Tags für die {{count, number}} Datei mit fehlenden Tags in {{folder}}.",
     "scopeMissing_other": "Schreibt Tags für die {{count, number}} Dateien mit fehlenden Tags in {{folder}}.",
     "catalogs": "Metadatenquellen",
-    "catalogOrder": "Die Quellen werden in dieser Reihenfolge abgefragt. Für jedes Feld wird der zuerst gefundene Wert verwendet.",
+    "catalogOrder": "Die Quellen werden in dieser Reihenfolge geprüft, bis die ausgewählten Felder gefüllt sind.",
     "selectCatalog": "Wähle mindestens eine Quelle aus.",
     "removeCatalog": "{{name}} entfernen",
     "moveCatalogEarlier": "{{name}} nach vorn verschieben",
@@ -508,18 +512,22 @@
       "custom": "Benutzerdefiniert"
     },
     "layoutDescriptions": {
-      "artist_album": "Ein Ordner pro Albuminterpret, darin ein Unterordner pro Album.",
-      "artist_album_date": "Ein Ordner pro Albuminterpret. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
+      "artist_album": "Ein Ordner pro Albuminterpret mit einem Unterordner pro Album. Kann der Albuminterpret nicht bestätigt werden, wird Various Artists verwendet.",
+      "artist_album_date": "Ein Ordner pro Albuminterpret. Kann der Albuminterpret nicht bestätigt werden, wird Various Artists verwendet. Ein verlässliches Erscheinungsdatum steht hinter dem Albumnamen.",
       "album_date_artist": "Die Albumordner kommen direkt in den Zielordner. Fehlt das Datum oder der Albuminterpret, entfallen die zugehörigen Klammern oder das Trennzeichen.",
       "album": "Die Albumordner kommen direkt in den Zielordner. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
       "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
     },
-    "lookupReleaseDate": "Erscheinungsdatum von Alben online nachschlagen",
-    "lookupReleaseDateHint": "Nur wenn das Albumdatum fehlt. Nur für Ordnernamen.",
-    "catalogOrder": "Die Quellen werden der Reihe nach abgefragt, bis eine die Veröffentlichung bestätigt. Sobald ein Datum gefunden ist, endet die Suche.",
+    "lookupReleaseDate": "Albuminformationen online nachschlagen",
+    "lookupReleaseDateHint": "Schlägt den Albuminterpreten oder das Erscheinungsdatum nach, wenn die Ordnervorlage die Angabe benötigt und sie sich aus den lokalen Tags nicht ermitteln lässt. Die Angaben dienen nur zur Benennung der Ordner.",
+    "matchModeDescription": {
+      "strict": "Albumtitel, Titelliste und Titelpositionen werden abgeglichen. Falls nötig, werden auch Interpretennamen geprüft, um eine Veröffentlichung eindeutig zu bestimmen. Gespeicherte tolerante Treffer werden nach den strengen Regeln erneut geprüft.",
+      "relaxed": "Kleine Titelabweichungen, andere Interpretennamen und unvollständige Titellisten sind erlaubt. Sind die Anhaltspunkte zu schwach oder lassen sich Veröffentlichungen kaum unterscheiden, wird die nächste Quelle geprüft."
+    },
+    "catalogOrder": "Die Quellen werden in dieser Reihenfolge geprüft, bis die benötigten Albuminformationen vorliegen.",
     "rememberSources": "Quellen und Reihenfolge für Archivierung und Tagging merken",
-    "dateHint": "Findet sich kein Datum, entfallen Datum und Klammern. Widersprechen sich die Albumdaten in den Dateien, wird das ganze Album übersprungen.",
-    "offlineDateHint": "Es wird nur das Albumdatum aus den Dateien verwendet. Fehlt es, entfallen Datum und Klammern. Widersprechen sich die Daten, wird das ganze Album übersprungen.",
+    "dateHint": "Ist kein verlässliches Erscheinungsdatum zu finden, entfallen Datum und Klammern.",
+    "offlineDateHint": "Es wird nur ein verlässliches Erscheinungsdatum aus den lokalen Tags verwendet. Fehlt es, entfallen Datum und Klammern.",
     "folderTemplate": "Vorlage für Albumordner",
     "rememberFolderTemplate": "Vorlage für Albumordner merken",
     "example": "Beispiel für den Zielordner · {{path}}",
@@ -949,6 +957,11 @@
       "no_match": "Kein Treffer",
       "failed": "Fehlgeschlagen",
       "not_queried": "Nicht abgefragt"
+    },
+    "confidence": {
+      "manual": "Manuell bestätigt",
+      "strict": "Strenger Treffer",
+      "relaxed": "Toleranter Treffer"
     },
     "fields": "Felder: {{fields}}",
     "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst.",

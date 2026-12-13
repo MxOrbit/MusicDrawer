@@ -1058,6 +1058,7 @@ impl Application {
                 .queue
                 .wait_reserve(&job.id, &work.source, &[&work.source, &work.target])
                 .await?;
+            let slot = self.queue.active_slot().await?;
             let guard = self.mutation.lock().await;
             check_cancelled()?;
             if !self.source_path_owned(job, &work.source).await? {
@@ -1079,6 +1080,7 @@ impl Application {
             .await?;
             work = returned;
             drop(guard);
+            drop(slot);
             drop(lease);
             match step {
                 Err(error) if error.is::<MoveBusy>() => {

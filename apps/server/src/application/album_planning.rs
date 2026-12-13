@@ -164,7 +164,7 @@ pub(super) struct ArchiveSource<'a> {
 }
 
 impl ArchiveSource<'_> {
-    pub fn confirmed_date(&self, release: &ReleaseIdentity) -> Result<Option<String>> {
+    pub fn confirmed_naming(&self, release: &ReleaseIdentity) -> Result<Option<ReleaseIdentity>> {
         let Some(prior) = self
             .registration
             .as_ref()
@@ -177,7 +177,7 @@ impl ArchiveSource<'_> {
         let witnessed = prior.witness.as_ref() == Some(&self.witness);
         let same_id = release.key().starts_with("mb:") && release.key() == prior.release.key();
         if (same_id || witnessed) && release.same_release(&prior.release) {
-            return Ok(prior.release.date().map(str::to_owned));
+            return Ok(Some(prior.release));
         }
         Ok(None)
     }

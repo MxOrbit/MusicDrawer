@@ -68,6 +68,15 @@ impl std::error::Error for CheckpointError {
 pub(crate) struct Intent(archive::Intent);
 
 impl Intent {
+    pub(crate) fn require_source_stamp(&mut self, changed: (i64, i64)) {
+        self.0
+            .movement
+            .merge
+            .as_mut()
+            .expect("merge settings")
+            .source_stamp = Some(changed);
+    }
+
     pub(crate) fn source_path(&self) -> &str {
         self.0.source_path()
     }
@@ -106,6 +115,29 @@ impl Intent {
             relative_path(&self.0.parent, &lyric.destination),
         )];
         Ok((activity::WriteEvidence::track_move(root, paths)?, false))
+    }
+
+    /// A private lyric copy may already be durable while both names are
+    /// unpublished. It still needs an edition check before the audio can move.
+    pub(crate) fn unpublished(&self, root: &Path) -> Result<bool> {
+        if self.settings().proof.is_some() && self.0.still_at_source(root)? {
+            return Ok(true);
+        }
+        self.still_at_source(root)
+    }
+
+    /// Keep the checkpoint until the verified private copy is gone. A
+    /// replacement at either public name must never be removed here.
+    pub(crate) fn retire_stage(&self, root: &Path) -> Result<()> {
+        if self.settings().proof.is_some() {
+            ensure!(self.unpublished(root)?, "Shared lyric publication changed");
+            shared::discard(root, self)?;
+            ensure!(
+                self.still_at_source(root)?,
+                "Could not retire the shared lyric stage"
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
@@ -182,6 +214,10 @@ impl Intent {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Settings {
+    // The archive checkpoint supplies this before each attempt. It belongs
+    // to the original audio, never to its already-published destination.
+    #[serde(skip)]
+    source_stamp: Option<(i64, i64)>,
     destination_anchor: String,
     renamed: bool,
     shared: Option<shared::SharedLyrics>,
@@ -380,6 +416,15 @@ impl Settings {
         lyric_moved: bool,
     ) -> Result<Option<(&'static str, anyhow::Error)>> {
         let audio = &plan.audio;
+        if !audio_moved
+            && let Some(expected) = self.source_stamp
+            && stat(source, &audio.source)?.as_ref().map(shared::ctime) != Some(expected)
+        {
+            return Ok(Some((
+                "album_archive_conflict",
+                anyhow!("Audio tags at {:?} changed after album matching", plan.path),
+            )));
+        }
         let source_names = Names::read(source)?;
         let observed = source_names.lyrics(&audio.source);
         let expected = match (&self.shared, &plan.lyrics, lyric_moved) {
@@ -649,6 +694,7 @@ pub(super) fn plan_move(
         audio,
         lyrics,
         merge: Some(Settings {
+            source_stamp: None,
             destination_anchor: destination_anchor.to_owned(),
             renamed,
             shared,

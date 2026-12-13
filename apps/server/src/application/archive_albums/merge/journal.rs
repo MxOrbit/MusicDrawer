@@ -125,6 +125,22 @@ impl Work {
             .any(|track| track.intent.is_some() || track.output.is_some())
     }
 
+    /// A saved first move may still be waiting for the destination lock.
+    /// A private lyric stage is not publication of either public name.
+    pub fn wholly_unpublished(&self, root: &Path) -> Result<bool> {
+        for track in self.audio.values() {
+            if track.output.is_some() || track.incomplete_in.is_some() {
+                return Ok(false);
+            }
+            if let Some(intent) = &track.intent
+                && !intent.unpublished(root)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn moved(&self) -> usize {
         self.audio
             .values()

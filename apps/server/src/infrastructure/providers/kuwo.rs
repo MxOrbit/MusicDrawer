@@ -190,7 +190,11 @@ impl Kuwo {
         cache::metadata(
             &key,
             async {
-                tokio::time::timeout(Duration::from_secs(15), self.fetch_album(http, parsed))
+                let album = self.fetch_album(http, parsed);
+                if crate::application::telemetry::tracked() {
+                    return album.await;
+                }
+                tokio::time::timeout(Duration::from_secs(15), album)
                     .await
                     .context("Kuwo album lookup timed out")?
             },

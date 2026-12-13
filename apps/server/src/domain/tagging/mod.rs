@@ -8,10 +8,20 @@ use utoipa::{
 };
 use uuid::Uuid;
 
-use super::refinement::{Catalog, EditableTags};
+use super::{
+    matching::{same_artist, same_title},
+    media::Media,
+    organization::normalized_date,
+    refinement::{Catalog, EditableTags},
+    source_cache::{Confidence, compatible_dates},
+};
 pub(crate) const INSUFFICIENT_EVIDENCE: &str = "insufficient_evidence";
 pub(crate) const NO_MATCH: &str = "no_match";
 pub(crate) const AMBIGUOUS_MATCH: &str = "ambiguous_match";
+const EXACT_NAME: u8 = 4;
+const CORROBORATION: u8 = 2;
+const MIN_RELAXED_SUPPORT: u8 = EXACT_NAME + CORROBORATION;
+const CLEAR_LEAD: u8 = 3;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -150,6 +160,23 @@ pub struct TagValues {
     pub track: Option<u32>,
     pub disc: Option<u32>,
     pub artwork: Option<Artwork>,
+}
+
+impl From<&EditableTags> for TagValues {
+    fn from(track: &EditableTags) -> Self {
+        Self {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            album_artist: track.album_artist.clone(),
+            date: track.date.clone(),
+            recording_id: track.recording_id.clone(),
+            release_id: track.release_id.clone(),
+            track: track.track,
+            disc: track.disc,
+            ..Default::default()
+        }
+    }
 }
 
 impl TagValues {
@@ -299,6 +326,8 @@ fn is_track_prefix(value: &str) -> bool {
 
 pub(crate) struct MatchCriteria<'a> {
     pub release_date: Option<&'a str>,
+    pub album_artist: Option<&'a str>,
+    pub disc: Option<u32>,
     pub title: Option<&'a str>,
     pub artist: Option<&'a str>,
     pub album: Option<&'a str>,
@@ -311,17 +340,7 @@ pub(crate) struct MatchCriteria<'a> {
 
 impl<'a> MatchCriteria<'a> {
     pub fn new(hints: &'a SearchHints, mode: MatchMode) -> Result<Self, &'static str> {
-        let criteria = Self {
-            release_date: None,
-            title: hints.title.as_deref().and_then(text),
-            artist: hints.artist.as_deref().and_then(text),
-            album: hints.album.as_deref().and_then(text),
-            recording_id: hints.recording_id.as_deref().and_then(text).and_then(mbid),
-            release_id: hints.release_id.as_deref().and_then(text).and_then(mbid),
-            track: hints.track.filter(|&track| track > 0),
-            duration_ms: hints.duration_ms.filter(|&duration| duration > 0),
-            mode,
-        };
+        let criteria = Self::from_hints(hints, mode);
         let artistless_match = mode == MatchMode::Relaxed
             && criteria.album.is_some()
             && criteria.duration_ms.is_some();
@@ -335,22 +354,45 @@ impl<'a> MatchCriteria<'a> {
         }
     }
 
+    pub(crate) fn from_hints(hints: &'a SearchHints, mode: MatchMode) -> Self {
+        Self {
+            release_date: None,
+            album_artist: None,
+            disc: None,
+            title: hints.title.as_deref().and_then(text),
+            artist: hints.artist.as_deref().and_then(text),
+            album: hints.album.as_deref().and_then(text),
+            recording_id: hints.recording_id.as_deref().and_then(text).and_then(mbid),
+            release_id: hints.release_id.as_deref().and_then(text).and_then(mbid),
+            track: hints.track.filter(|&track| track > 0),
+            duration_ms: hints.duration_ms.filter(|&duration| duration > 0),
+            mode,
+        }
+    }
+
+    pub(crate) fn with_edition(mut self, media: &'a Media, date: Option<&'a str>) -> Self {
+        self.release_date = date;
+        self.disc = media.disc;
+        self.album_artist = media.album_artist.as_deref().and_then(text);
+        self
+    }
+
     pub fn matches_recording(&self, id: Uuid, title: &str, artist: Option<&str>) -> bool {
         if let Some(expected) = self.recording_id {
             return expected == id;
         }
         self.title
-            .is_some_and(|hint| self.mode.same_text(hint, title))
-            && self
-                .artist
-                .is_none_or(|hint| artist.is_some_and(|actual| self.mode.same_text(hint, actual)))
+            .is_some_and(|hint| same_title(hint, title, self.mode))
+            && self.artist.is_none_or(|hint| {
+                artist.is_some_and(|actual| same_artist(hint, actual, self.mode))
+            })
     }
 
     pub fn matches_album(&self, album: &str) -> bool {
         self.release_id.is_some()
             || self
                 .album
-                .is_none_or(|hint| self.mode.same_text(hint, album))
+                .is_none_or(|hint| same_title(hint, album, self.mode))
     }
 
     pub fn matches_duration(&self, duration_ms: Option<u64>) -> bool {
@@ -363,63 +405,174 @@ impl<'a> MatchCriteria<'a> {
             .is_none_or(|(expected, actual)| expected.abs_diff(actual) <= tolerance)
     }
 
-    pub fn requires_track_duration(&self) -> bool {
-        self.recording_id.is_none() && self.release_id.is_none() && self.artist.is_none()
+    pub(crate) fn grade(
+        &self,
+        values: &TagValues,
+        duration: Option<u64>,
+        trusted_album: bool,
+        trusted_song: bool,
+    ) -> Option<TrackGrade> {
+        let mut proof = TrackProof::default();
+        if !trusted_album {
+            if let Some(title) = self.album {
+                proof.compare(title, values.album.as_deref()?, same_title, EXACT_NAME)?;
+            }
+            if let Some((local, remote)) = self.album_artist.zip(values.album_artist.as_deref()) {
+                proof.compare(local, remote, same_artist, CORROBORATION)?;
+            }
+            if !compatible_dates(self.release_date, values.date.as_deref()) {
+                return None;
+            }
+            if self.release_date.and_then(normalized_date).is_some()
+                && values.date.as_deref().and_then(normalized_date).is_some()
+            {
+                proof.support += CORROBORATION;
+            }
+        } else {
+            proof.support += MIN_RELAXED_SUPPORT;
+        }
+        if !trusted_song {
+            proof.compare(
+                self.title?,
+                values.title.as_deref()?,
+                same_title,
+                EXACT_NAME,
+            )?;
+            if let Some(artist) = self.artist {
+                proof.compare(artist, values.artist.as_deref()?, same_artist, EXACT_NAME)?;
+            } else if !trusted_album {
+                self.album?;
+                self.duration_ms.zip(duration)?;
+                proof.relaxed = true;
+            }
+        } else {
+            proof.support += MIN_RELAXED_SUPPORT;
+        }
+        if !trusted_song || !trusted_album {
+            for (local, remote) in [(self.track, values.track), (self.disc, values.disc)] {
+                match (local, remote) {
+                    (Some(expected), Some(actual)) if expected != actual => return None,
+                    (Some(_), None) => proof.relaxed = true,
+                    _ => {}
+                }
+            }
+            if self.track.zip(values.track).is_some() {
+                proof.support += CORROBORATION;
+            }
+        }
+        if let Some((local, remote)) = self.duration_ms.zip(duration) {
+            if !self.matches_duration(duration) {
+                return None;
+            }
+            if local.abs_diff(remote) > 2_500 {
+                proof.relaxed = true;
+            } else {
+                proof.support += 1;
+            }
+        }
+        if !proof.relaxed {
+            Some(TrackGrade::Strict)
+        } else if self.mode == MatchMode::Relaxed {
+            Some(TrackGrade::Relaxed(proof.support))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct TrackProof {
+    support: u8,
+    relaxed: bool,
+}
+
+impl TrackProof {
+    fn compare(
+        &mut self,
+        local: &str,
+        remote: &str,
+        equal: fn(&str, &str, MatchMode) -> bool,
+        weight: u8,
+    ) -> Option<()> {
+        if equal(local, remote, MatchMode::Strict) {
+            self.support += weight;
+        } else if equal(local, remote, MatchMode::Relaxed) {
+            self.relaxed = true;
+        } else {
+            return None;
+        }
+        Some(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TrackGrade {
+    Relaxed(u8),
+    Strict,
+}
+
+impl TrackGrade {
+    pub(crate) const SAVED_RELAXED: Self = Self::Relaxed(MIN_RELAXED_SUPPORT);
+
+    pub(crate) fn confidence(self) -> Confidence {
+        match self {
+            Self::Relaxed(_) => Confidence::Relaxed,
+            Self::Strict => Confidence::Strict,
+        }
+    }
+}
+
+pub(crate) struct TrackChoices<T> {
+    best: Option<(TrackGrade, T)>,
+    runner_up: Option<TrackGrade>,
+}
+
+impl<T> TrackChoices<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            best: None,
+            runner_up: None,
+        }
     }
 
-    pub fn matches_track(&self, position: u32) -> bool {
-        self.recording_id.is_some() && self.release_id.is_some()
-            || self.track.is_none_or(|track| track == position)
+    pub(crate) fn consider(&mut self, grade: TrackGrade, candidate: T) {
+        if self
+            .best
+            .as_ref()
+            .is_none_or(|(current, _)| *current < grade)
+        {
+            self.runner_up = self.best.replace((grade, candidate)).map(|(rank, _)| rank);
+        } else {
+            self.runner_up = self.runner_up.max(Some(grade));
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<T, &'static str> {
+        let (grade, candidate) = self.best.ok_or(NO_MATCH)?;
+        match (grade, self.runner_up) {
+            (TrackGrade::Strict, Some(TrackGrade::Strict)) => Err(AMBIGUOUS_MATCH),
+            (TrackGrade::Relaxed(best), Some(TrackGrade::Relaxed(next)))
+                if best - next < CLEAR_LEAD =>
+            {
+                Err(AMBIGUOUS_MATCH)
+            }
+            (TrackGrade::Relaxed(best), _) if best < MIN_RELAXED_SUPPORT => {
+                Err(INSUFFICIENT_EVIDENCE)
+            }
+            _ => Ok(candidate),
+        }
     }
 }
 
 impl MatchMode {
-    pub(crate) fn matches_catalog_track(
-        self,
-        candidate: &EditableTags,
-        title: &str,
-        artist: &str,
-        disc: Option<u32>,
-        track: Option<u32>,
-    ) -> bool {
-        track.is_none_or(|n| candidate.track == Some(n))
-            && disc.is_none_or(|n| candidate.disc == Some(n))
-            && candidate
-                .title
-                .as_deref()
-                .is_some_and(|s| self.same_text(title, s))
-            && candidate
-                .artist
-                .as_deref()
-                .is_some_and(|s| self.same_text(artist, s))
-    }
-
     pub(crate) fn same_text(self, left: &str, right: &str) -> bool {
-        let left = normalize(left);
-        let right = normalize(right);
-        if self == MatchMode::Strict || left == right {
-            return !left.is_empty() && left == right;
-        }
-        // Retain accents, symbols, and word boundaries. Only fold common variants.
-        fold_punctuation(&left) == fold_punctuation(&right)
+        same_title(left, right, self)
     }
 }
 
 fn normalize(value: &str) -> String {
     let normalized: String = value.nfc().flat_map(char::to_lowercase).collect();
     normalized.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn fold_punctuation(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| match character {
-            '’' | '‘' | 'ʼ' => '\'',
-            '–' | '—' | '‐' | '‑' => '-',
-            '“' | '”' => '"',
-            _ => character,
-        })
-        .collect()
 }
 
 pub(crate) fn text(value: &str) -> Option<&str> {
@@ -429,18 +582,6 @@ pub(crate) fn text(value: &str) -> Option<&str> {
 
 fn mbid(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value).ok().filter(|id| !id.is_nil())
-}
-
-/// A second distinct release or position is ambiguous even if all displayed tags agree.
-pub(crate) fn unique_candidate<T>(
-    mut candidates: impl Iterator<Item = T>,
-) -> Result<T, &'static str> {
-    let first = candidates.next().ok_or(NO_MATCH)?;
-    if candidates.next().is_some() {
-        Err(AMBIGUOUS_MATCH)
-    } else {
-        Ok(first)
-    }
 }
 
 #[cfg(test)]
@@ -582,6 +723,9 @@ mod tests {
             MatchCriteria::new(&hints, MatchMode::Relaxed),
             Err(INSUFFICIENT_EVIDENCE)
         ));
-        assert_eq!(unique_candidate([1, 1].into_iter()), Err(AMBIGUOUS_MATCH));
+        let mut choices = TrackChoices::new();
+        choices.consider(TrackGrade::Strict, 1);
+        choices.consider(TrackGrade::Strict, 1);
+        assert_eq!(choices.finish(), Err(AMBIGUOUS_MATCH));
     }
 }

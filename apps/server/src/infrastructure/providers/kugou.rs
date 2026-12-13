@@ -259,7 +259,11 @@ impl Kugou {
         http: &Http,
         id: &str,
     ) -> Result<Option<(ReleaseSummary, Vec<AlbumTrack>)>> {
-        tokio::time::timeout(Duration::from_secs(12), self.fetch_album(http, id))
+        let album = self.fetch_album(http, id);
+        if crate::application::telemetry::tracked() {
+            return album.await;
+        }
+        tokio::time::timeout(Duration::from_secs(12), album)
             .await
             .context("Kugou album lookup timed out")?
     }

@@ -3,6 +3,7 @@ pub mod diagnostics;
 pub mod duplicates;
 pub mod inventory;
 pub mod jobs;
+pub(crate) mod matching;
 pub mod media;
 pub mod organization;
 pub mod refinement;

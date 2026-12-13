@@ -142,7 +142,11 @@ impl QqMusic {
         let album = cache::metadata(
             &key,
             async {
-                tokio::time::timeout(ALBUM_TIMEOUT, self.fetch_album(http, id))
+                let album = self.fetch_album(http, id);
+                if crate::application::telemetry::tracked() {
+                    return album.await;
+                }
+                tokio::time::timeout(ALBUM_TIMEOUT, album)
                     .await
                     .context("QQ Music album lookup timed out")?
             },

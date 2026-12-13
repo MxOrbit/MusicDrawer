@@ -13,15 +13,15 @@ export function useTaggingOptions(enabled: boolean) {
   const preferences = useTaggingPreferences(enabled);
   const [draft, setDraft] = useState<Draft>({});
   const saved = preferences.data?.catalogs ?? undefined;
-  const value = normalizeTagging({ ...(saved === undefined ? {} : { catalogs: saved }), ...draft }, catalogs.data);
+  const value = normalizeTagging({ catalogs: saved, match_mode: preferences.data?.match_mode ?? undefined, ...draft }, catalogs.data);
   const rememberSources = draft.remember ?? (saved !== undefined);
-  // A failed or pending read must never change what the server remembers, unless the user asks for it.
+  // If the saved source order is unavailable, only send an explicit opt-in or opt-out.
   const rememberRequest = draft.remember ?? (saved === undefined ? undefined : true);
 
   function onChange(next: TaggingOptions) {
     setDraft((current) => ({
       ...current,
-      match_mode: next.match_mode,
+      ...(next.match_mode === value.match_mode ? {} : { match_mode: next.match_mode }),
       overwrite: next.overwrite,
       prefer_cache: next.prefer_cache,
       fields: next.fields,

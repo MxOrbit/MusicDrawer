@@ -106,7 +106,7 @@ fn observed_same(a: &Stat, b: &Stat) -> bool {
 }
 
 #[allow(clippy::unnecessary_cast)]
-fn ctime(stat: &Stat) -> (i64, i64) {
+pub(super) fn ctime(stat: &Stat) -> (i64, i64) {
     (stat.st_ctime as i64, stat.st_ctime_nsec as i64)
 }
 

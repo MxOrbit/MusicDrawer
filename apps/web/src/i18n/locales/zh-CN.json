@@ -90,6 +90,9 @@
     "insufficient_evidence": "用于搜索的标签信息不足",
     "no_match": "未找到匹配项",
     "ambiguous_match": "找到多个匹配项",
+    "different_release": "此来源匹配到了另一个发行版本。",
+    "relaxed_release_locked": "前一个宽松匹配已提供字段值，后续只能使用该来源的同一发行版本。",
+    "strict_match_required": "前一个严格匹配已提供字段值，后续来源也必须严格匹配。",
     "provider_failed": "查询标签失败",
     "catalog_verification_required": "标签来源要求验证，请换用其他来源或稍后重试",
     "catalog_rate_limited": "标签来源限制了请求频率，请稍后重试",
@@ -383,9 +386,10 @@
       "relaxed": "宽松匹配"
     },
     "matchModeDescription": {
-      "strict": "仅当曲名和艺人能唯一确定一条录音时，才为文件补全标签。",
-      "relaxed": "曲名或艺人仅近似匹配时，也可为文件补全标签。"
+      "strict": "比较曲名和艺人，并结合已知的专辑信息和曲目位置确认唯一匹配。已保存的宽松匹配须按严格规则重新验证。",
+      "relaxed": "允许曲名或艺人名略有差异。证据不足或难以区分多个发行版本时，继续查询下一个来源。"
     },
+    "matchingPolicy": "每个来源都先尝试严格匹配。严格匹配确认同一发行版本后，可以相互补充不同字段。宽松匹配一旦提供了字段值，其余字段只能取自该来源的同一发行版本。",
     "catalogMissing": "{{name}}（不可用）",
     "overwrite": "覆盖现有标签",
     "overwriteDescription": "关闭后，只补全已选且缺失的字段。",
@@ -394,7 +398,7 @@
     "scopeMissing_one": "为 {{folder}} 中 {{count, number}} 个缺少标签的文件补全标签。",
     "scopeMissing_other": "为 {{folder}} 中 {{count, number}} 个缺少标签的文件补全标签。",
     "catalogs": "元数据来源",
-    "catalogOrder": "按此顺序查询来源。每个字段采用最先找到的值。",
+    "catalogOrder": "按此顺序查询来源，直到填齐所选字段。",
     "selectCatalog": "请选择至少一个来源。",
     "removeCatalog": "移除 {{name}}",
     "moveCatalogEarlier": "将 {{name}} 前移",
@@ -508,18 +512,22 @@
       "custom": "自定义"
     },
     "layoutDescriptions": {
-      "artist_album": "每位专辑艺人各有一个文件夹，其下每张专辑各有一个文件夹。",
-      "artist_album_date": "按专辑艺人分目录，有发行日期时在专辑名后附上日期。",
+      "artist_album": "每位专辑艺人一个文件夹，旗下专辑各有子文件夹。无法确认专辑艺人时使用 Various Artists。",
+      "artist_album_date": "按专辑艺人分文件夹。无法确认专辑艺人时使用 Various Artists。可靠的发行日期附在专辑名之后。",
       "album_date_artist": "专辑直接放入目标文件夹。缺少日期或专辑艺术家时，省略对应的括号或分隔符。",
       "album": "专辑直接放入目标文件夹，有发行日期时在专辑名后附上日期。",
       "custom": "根据专辑标签 {album_artist}、{album} 和 {date} 生成文件夹路径。"
     },
-    "lookupReleaseDate": "在线查询专辑发行日期",
-    "lookupReleaseDateHint": "缺少专辑发行日期时才查询。仅用于目录命名。",
-    "catalogOrder": "按顺序查找能确认发行版本的来源，找到日期后停止。",
+    "lookupReleaseDate": "在线查询专辑信息",
+    "lookupReleaseDateHint": "当文件夹模板需要专辑艺人或发行日期，而本地标签无法确定时查询。查询结果仅用于文件夹命名。",
+    "matchModeDescription": {
+      "strict": "比较专辑名、曲目表和曲目位置。需要借助艺人来确认唯一发行版本时，也核对艺人名。已保存的宽松匹配须按严格规则重新验证。",
+      "relaxed": "允许名称略有差异、使用艺人别名或曲目表不完整。证据不足或难以区分多个发行版本时，继续查询下一个来源。"
+    },
+    "catalogOrder": "按此顺序查询来源，直到取得所需的专辑信息。",
     "rememberSources": "记住来源和顺序（与补标签共用）",
-    "dateHint": "查不到日期时省略日期和括号。文件中的专辑发行日期相互冲突时，跳过整张专辑。",
-    "offlineDateHint": "仅使用文件中的专辑发行日期。没有日期时省略日期和括号，日期不一致时跳过整张专辑。",
+    "dateHint": "如果找不到可靠的发行日期，则省略日期和括号。",
+    "offlineDateHint": "仅使用可靠的本地发行日期。如果没有，则省略日期和括号。",
     "folderTemplate": "专辑文件夹模板",
     "rememberFolderTemplate": "记住专辑文件夹模板",
     "example": "目标目录示例 · {{path}}",
@@ -949,6 +957,11 @@
       "no_match": "无匹配",
       "failed": "失败",
       "not_queried": "未查询"
+    },
+    "confidence": {
+      "manual": "手动确认",
+      "strict": "严格匹配",
+      "relaxed": "宽松匹配"
     },
     "fields": "字段：{{fields}}",
     "noCause": "此失败结果没有记录原因。",

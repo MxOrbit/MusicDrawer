@@ -14,9 +14,10 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use crate::{
     domain::{
         refinement::Catalog,
+        source_cache::Confidence,
         tagging::{MatchMode, SearchHints},
     },
-    infrastructure::storage::Store,
+    infrastructure::{providers::AlbumQuery, storage::Store},
 };
 
 use super::*;
@@ -151,13 +152,18 @@ async fn complete_release_cache_is_shared_across_tagging_manual_and_date_details
     let (date, usage) = providers
         .lookup_scope(
             true,
-            providers.album_release_date(
+            providers.album_info(
                 Catalog::Musicbrainz,
-                "Album",
-                None,
-                &[],
-                Some(RELEASE),
-                &known,
+                AlbumQuery {
+                    title: "Album",
+                    artist: None,
+                    date: None,
+                    tracks: &[],
+                    verified: Some((RELEASE, Confidence::Strict)),
+                    native_release: true,
+                    hints: &known,
+                    mode: MatchMode::Strict,
+                },
             ),
         )
         .await;

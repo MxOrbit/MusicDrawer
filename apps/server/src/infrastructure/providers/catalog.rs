@@ -7,6 +7,7 @@ use crate::domain::tagging::Artwork;
 use super::{Providers, http::Service};
 
 mod album_date;
+pub(crate) use album_date::{AlbumMatch, AlbumQuery};
 
 pub(super) const SEARCH_LIMIT: usize = 25;
 pub(super) const MAX_RELEASE_TRACKS: usize = 2_000;

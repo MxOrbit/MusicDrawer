@@ -4,7 +4,7 @@ import { useApi } from '../../api/ApiProvider';
 export const taggingPreferenceKey = ['tagging', 'preferences'] as const;
 
 /**
- * The sources and order the server remembers for one-off tag jobs. Every time a form opens it reads the
+ * The shared source order and the matching mode for one-off tag jobs. Every time a form opens it reads the
  * latest value, and the answer is dropped as soon as the form closes.
  */
 export function useTaggingPreferences(enabled: boolean) {
