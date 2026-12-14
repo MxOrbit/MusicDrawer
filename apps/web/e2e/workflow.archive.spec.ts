@@ -44,7 +44,7 @@ test('archives loose tracks with their lyrics and reports every outcome', async 
   const remaining = await readFolder(request, source);
   expect([...remaining.keys()].sort()).toEqual([`${source}/album-track.wav`, `${source}/drop-d.wav`, `${source}/untagged.wav`]);
 
-  await page.getByRole('combobox', { name: text('outcome.byReason') }).selectOption({ label: text('reasons.destination_exists') });
+  await page.getByRole('combobox', { name: text('outcome.byReason') }).selectOption('destination_exists');
   const filtered = fileBrowser(page).getByRole('listitem');
   await expect(filtered).toHaveCount(ARCHIVE_FIXTURE.collisions);
   await expect(filtered.first()).toContainText('drop-d.wav');

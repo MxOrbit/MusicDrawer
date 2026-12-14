@@ -196,6 +196,7 @@ impl Application {
                             )));
                             Deferred::reconciliation(FileErrorStage::Copy, detail)
                         })?;
+                        self.telemetry.grouped_album(&job.id, &folder.target).await;
                         annotate_secondary(folder, item, original_source);
                     }
                     item.details

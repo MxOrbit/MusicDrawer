@@ -58,6 +58,7 @@ impl Application {
                     format!("The recovery record for {album:?} changed after this merge stopped"),
                 );
                 item.actual_path.clear();
+                checkpoint.annotate(&mut item, false, false);
                 self.store.put_item(&job.id, &item).await?;
             }
         }
@@ -70,23 +71,51 @@ impl Application {
         album: &str,
         checkpoint: &Checkpoint,
     ) -> Result<bool> {
-        let Some(journal) = Journal::load(self, album, checkpoint).await? else {
+        let Some(mut journal) = Journal::load(self, album, checkpoint).await? else {
             self.retire_superseded_merge(job, album, checkpoint).await?;
             return Ok(true);
         };
+        let mut pending = Vec::new();
         for member in &checkpoint.members {
             let original = checkpoint.original(&member.path);
             if self.store.has_final_archive_item(&job.id, original).await? {
                 continue;
             }
-            if let Some(intent) = &journal.work.audio[&member.path].intent
-                && !intent.still_at_source(&self.root)?
-            {
+            let track = &journal.work.audio[&member.path];
+            if track.output.is_some() || track.incomplete_in.is_some() {
                 return Ok(false);
             }
+            pending.push(member);
+        }
+        let mut retired = false;
+        for member in &pending {
+            let track = journal
+                .work
+                .audio
+                .get_mut(&member.path)
+                .context("Missing merge track")?;
+            if let Some(intent) = track.intent.take() {
+                let root = self.root.clone();
+                match spawn_blocking(move || intent.retire_unpublished(&root)).await? {
+                    Ok(true) => retired = true,
+                    Ok(false) => return Ok(false),
+                    Err(error) if error.is::<MoveBusy>() => return Ok(false),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if retired {
+            journal.save().await?;
+        }
+        for member in pending {
+            let original = checkpoint.original(&member.path);
             let mut item = skipped(original, "file_busy_timeout");
             item.actual_path.clone_from(&member.path);
+            checkpoint.annotate(&mut item, false, false);
             self.store.put_item(&job.id, &item).await?;
+        }
+        for member in &checkpoint.members {
+            let original = checkpoint.original(&member.path);
             self.telemetry.track(&job.id, original).finish().await?;
         }
         let detail = failed_attachment(
@@ -347,7 +376,7 @@ impl Application {
                     row.reason = Some("album_attachment_failed".to_owned());
                 }
                 row.details.get_or_insert_with(Box::default).attachments = results;
-                self.store.put_item(&job.id, &row).await?;
+                self.store.put_album_recovery(&job.id, &row).await?;
                 if journal.work.finished {
                     journal.remove().await?;
                 }
@@ -385,7 +414,7 @@ impl Application {
                             "Timed out waiting for the attachment to become available".into(),
                         ),
                     });
-                self.store.put_item(&job.id, &row).await?;
+                self.store.put_album_recovery(&job.id, &row).await?;
             }
             Err(error) => return Err(error),
         }

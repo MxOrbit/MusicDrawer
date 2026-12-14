@@ -24,6 +24,23 @@ const ADD_PATHS_POSTGRES: &str = "
     ON CONFLICT DO NOTHING";
 
 impl Store {
+    /// A later job can finish an album's attachments after all audio was
+    /// moved. Its one history row describes the source folder.
+    pub(crate) async fn put_album_recovery(
+        &self,
+        id: &str,
+        item: &crate::domain::jobs::JobItem,
+    ) -> Result<()> {
+        begin_write!(&self.pool, pool, tx, {
+            write_item!(&mut *tx, id, item);
+            if !item.path.is_empty() {
+                super::statistics::insert_processed_album!(&mut *tx, id, &item.path);
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     /// The scheduler needs only the folder names. Read each group's audio and
     /// potentially large recovery payload when it is actually ready to run.
     pub(crate) async fn archive_schedule(&self, job_id: &str) -> Result<Vec<(String, bool)>> {
@@ -339,17 +356,46 @@ impl Store {
 
     /// Retire a group after its outcomes are durable. Its inputs cascade with the intent.
     pub async fn finish_archive_group(&self, job_id: &str, album_root: &str) -> Result<()> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            sqlx::query(
-                "DELETE FROM archive_album_groups WHERE job_id = $1 AND album_root = $2 AND EXISTS (
-                     SELECT 1 FROM jobs WHERE id = $1 AND archive_inputs_sealed = 1
-                 )",
+        begin_write!(&self.pool, pool, tx, {
+            // Use the same job-first lock order as timeout and history pruning.
+            let job = sqlx::query(
+                "UPDATE jobs SET revision = revision
+                 WHERE id = $1 AND kind = 'archive_albums' AND archive_inputs_sealed = 1",
             )
             .bind(job_id)
-            .bind(album_root)
             .execute(&mut *tx)
             .await?;
+            if job.rows_affected() == 0 {
+                return Ok(());
+            }
+            // Inputs preserve the original result path even when a selected
+            // stable ID resolved to this album from another directory.
+            if !album_root.is_empty() {
+                sqlx::query(
+                    "INSERT INTO job_processed_albums (job_id, directory)
+                     SELECT g.job_id, g.album_root FROM archive_album_groups g
+                     WHERE g.job_id = $1 AND g.album_root = $2 AND EXISTS (
+                         SELECT 1 FROM archive_album_inputs a
+                         WHERE a.job_id = g.job_id AND a.album_root = g.album_root
+                           AND EXISTS (
+                             SELECT 1 FROM job_items i
+                             WHERE i.job_id = a.job_id AND i.path = a.path
+                               AND (i.status <> 'failed' OR i.reason IS DISTINCT FROM 'album_archive_pending')
+                           )
+                     )
+                     ON CONFLICT (job_id, directory) DO NOTHING",
+                )
+                .bind(job_id)
+                .bind(album_root)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query("DELETE FROM archive_album_groups WHERE job_id = $1 AND album_root = $2")
+                .bind(job_id)
+                .bind(album_root)
+                .execute(&mut *tx)
+                .await?;
+            delete_deferred!(&mut *tx, job_id, album_root);
             tx.commit().await?;
             Ok(())
         })

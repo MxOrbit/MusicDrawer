@@ -34,6 +34,8 @@ pub(super) struct GroupPlan {
     physical: GroupFile,
     identity: FileIdentity,
     #[serde(default)]
+    source: Option<GroupSource>,
+    #[serde(default)]
     primary: Option<AlbumDestination>,
     #[serde(default)]
     checked: bool,
@@ -41,19 +43,37 @@ pub(super) struct GroupPlan {
     others: Vec<AlbumDestination>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct GroupSource {
+    identity: String,
+    version: String,
+    changed: (i64, i64),
+}
+
+impl GroupSource {
+    fn matches(&self, observed: &discovery::FileObservation) -> bool {
+        self.identity == observed.identity
+            && self.version == observed.version
+            && self.changed == observed.changed
+    }
+}
+
 impl GroupPlan {
-    pub(super) fn unpublished_source(&self, root: &Path) -> Option<String> {
+    pub(super) fn source_path(&self) -> &str {
         match &self.physical {
-            GroupFile::Move(intent) => (intent.activity(root).is_ok()
-                || intent
-                    .still_at_source(root)
-                    .is_ok_and(|at_source| at_source))
-            .then(|| intent.source_path().to_owned()),
-            GroupFile::Merge(intent) => intent
-                .still_at_source(root)
-                .is_ok_and(|at_source| at_source)
-                .then(|| intent.source_path().to_owned()),
-            GroupFile::InPlace(_) => None,
+            GroupFile::Move(intent) => intent.source_path(),
+            GroupFile::Merge(intent) => intent.source_path(),
+            GroupFile::InPlace(item) => &item.actual_path,
+        }
+    }
+
+    pub(super) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
+        match &self.physical {
+            GroupFile::Move(intent) => {
+                Ok(intent.activity(root).is_ok() || intent.still_at_source(root)?)
+            }
+            GroupFile::Merge(intent) => intent.retire_unpublished(root),
+            GroupFile::InPlace(_) => Ok(false),
         }
     }
 
@@ -199,6 +219,7 @@ impl Application {
                 {
                     return Err(Deferred::busy_path(&path));
                 }
+                self.telemetry.grouped_album(&job.id, &row.directory).await;
                 return self
                     .put_observed_item(
                         &job.id,
@@ -304,6 +325,7 @@ impl Application {
                         return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
                     }
                     self.confirm_folder(folder).await?;
+                    self.telemetry.grouped_album(&job.id, &folder.target).await;
                     folder.annotate(&mut item);
                 }
                 return self
@@ -359,7 +381,8 @@ impl Application {
                     .put_observed_item(&job.id, &original, file_id.as_deref(), item)
                     .await;
             }
-            Err(error) if error.is::<discovery::ReadChanged>() || error.is::<MoveBusy>() => {
+            Err(error) if error.is::<MoveBusy>() => return Err(move_busy(&error)),
+            Err(error) if error.is::<discovery::ReadChanged>() => {
                 return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
             Err(error) => {
@@ -383,6 +406,11 @@ impl Application {
         let operation = Operation::Group(Box::new(GroupPlan {
             physical,
             identity,
+            source: Some(GroupSource {
+                identity: observed.identity,
+                version: observed.version,
+                changed: observed.changed,
+            }),
             primary: Some(primary),
             checked: false,
             others: requests,
@@ -443,6 +471,36 @@ impl Application {
         .await
     }
 
+    async fn clear_unpublished_move(&self, job: &Job, path: &str) -> Result<()> {
+        if job.kind == JobKind::GroupAlbums {
+            let payload = self
+                .store
+                .file_intent(&job.id, path)
+                .await?
+                .context("missing group move checkpoint")?;
+            let group: GroupPlan = serde_json::from_str(&payload)?;
+            if let GroupFile::Merge(intent) = group.physical {
+                let root = self.root.clone();
+                spawn_blocking(move || {
+                    ensure!(
+                        intent.unpublished(&root)?,
+                        "Cannot confirm an unpublished album move for {:?}",
+                        intent.source_path()
+                    );
+                    intent.retire_stage(&root)
+                })
+                .await?
+                .map_err(|error| {
+                    if error.is::<MoveBusy>() {
+                        return move_busy(&error);
+                    }
+                    Deferred::reconciliation(FileErrorStage::Verify, error_message(&error)).into()
+                })?;
+            }
+        }
+        self.store.clear_intent(&job.id, path).await
+    }
+
     pub(super) async fn apply_physical(
         &self,
         job: &Job,
@@ -452,11 +510,7 @@ impl Application {
         let source_path = match &operation {
             Operation::Rename(intent) => intent.source_path(),
             Operation::Archive(intent) => intent.source_path(),
-            Operation::Group(group) => match &group.physical {
-                GroupFile::Move(intent) => intent.source_path(),
-                GroupFile::Merge(intent) => intent.source_path(),
-                GroupFile::InPlace(item) => &item.actual_path,
-            },
+            Operation::Group(group) => group.source_path(),
             _ => anyhow::bail!("expected a file move"),
         }
         .to_owned();
@@ -499,22 +553,24 @@ impl Application {
                                 .is_ok_and(|at_source| at_source);
                         (evidence, unpublished)
                     }
-                    GroupFile::Merge(intent) => {
-                        let evidence = intent.activity(&root).ok();
-                        let unpublished = intent
-                            .still_at_source(&root)
-                            .is_ok_and(|at_source| at_source);
-                        (evidence, unpublished)
-                    }
+                    GroupFile::Merge(intent) => (
+                        intent.activity(&root).ok(),
+                        intent.unpublished(&root).map_err(|error| {
+                            Deferred::reconciliation(FileErrorStage::Verify, error_message(&error))
+                        })?,
+                    ),
                     GroupFile::InPlace(_) => (None, false),
                 },
                 _ => (None, false),
             };
-            (operation, evidence, unpublished)
+            anyhow::Ok((operation, evidence, unpublished))
         })
         .await
-        .context("joining move activity observation")?;
+        .context("joining move activity observation")??;
         let published_only = job.status.is_terminal();
+        if published_only && confirmed_unpublished && matches!(operation, Operation::Group(_)) {
+            return self.store.clear_file_inventory_scope(&job.id, &path).await;
+        }
         if !published_only && confirmed_unpublished {
             let ready = match self.check_commit_grace(job, &source_path, false).await {
                 Ok(()) if evidence.as_ref().is_some_and(|(_, stale)| *stale) => {
@@ -524,7 +580,7 @@ impl Application {
             };
             if let Err(error) = ready {
                 if error.is::<Deferred>() {
-                    self.store.clear_intent(&job.id, &path).await?;
+                    self.clear_unpublished_move(job, &path).await?;
                 }
                 return Err(error);
             }
@@ -538,8 +594,7 @@ impl Application {
                 Ok(true) => {}
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Ok(false) | Err(_) => {
-                    // Planning has no side effects beyond this unpublished intent.
-                    self.store.clear_intent(&job.id, &path).await?;
+                    self.clear_unpublished_move(job, &path).await?;
                     return Err(replan().into());
                 }
             }
@@ -618,15 +673,27 @@ impl Application {
                             published_only,
                             evidence.as_mut().map(|(evidence, _)| evidence),
                         )?,
-                        GroupFile::Merge(intent) => {
+                        GroupFile::Merge(mut intent) => {
                             let evidence = evidence.as_mut().map(|(evidence, _)| evidence);
                             let mut item = if published_only {
                                 merge_audio::reconcile(&root, &intent, evidence)?
                             } else {
+                                if confirmed_unpublished {
+                                    let source =
+                                        group.source.as_ref().ok_or(discovery::ReadChanged)?;
+                                    let current = discovery::observe_file(
+                                        &root,
+                                        intent.source_path(),
+                                        &group.identity,
+                                    )?;
+                                    ensure!(source.matches(&current), discovery::ReadChanged);
+                                    intent.require_source_stamp(source.changed);
+                                }
                                 merge_audio::apply(&root, &intent, evidence, &mut |next| {
                                     let saved = GroupPlan {
                                         physical: GroupFile::Merge(Box::new(next.clone())),
                                         identity: group.identity.clone(),
+                                        source: group.source.clone(),
                                         primary: primary.clone(),
                                         checked: group.checked,
                                         others: group.others.clone(),
@@ -670,13 +737,22 @@ impl Application {
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
                 return self.store.clear_file_inventory_scope(&job.id, &path).await;
             }
+            Err(error)
+                if error.is::<discovery::ReadChanged>()
+                    && job.kind == JobKind::GroupAlbums
+                    && confirmed_unpublished
+                    && !published_only =>
+            {
+                self.clear_unpublished_move(job, &path).await?;
+                return Err(Deferred::busy_path(&source_path));
+            }
             Err(error) if error.is::<MoveBusy>() => {
                 if confirmed_unpublished {
                     self.store
                         .clear_file_inventory_scope(&job.id, &path)
                         .await?;
                 }
-                return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+                return Err(move_busy(&error));
             }
             Err(error) => {
                 if let Some(target) = &target_path {
@@ -710,9 +786,10 @@ impl Application {
             && moved.item.actual_path == source_path
             && primary.is_some()
         {
-            self.store.clear_intent(&job.id, &path).await?;
+            self.clear_unpublished_move(job, &path).await?;
             return Err(replan().into());
         }
+        let mut confirmed_folder = None;
         if let Some(primary) = &primary
             && let Some(folder) = primary.folder_plan()
         {
@@ -739,6 +816,7 @@ impl Application {
                     )));
                     Deferred::reconciliation(FileErrorStage::Verify, detail)
                 })?;
+                confirmed_folder = Some(&folder.target);
             }
             folder.annotate(&mut moved.item);
         }
@@ -782,6 +860,9 @@ impl Application {
                     .await;
             }
         }
+        if let Some(directory) = confirmed_folder {
+            self.telemetry.grouped_album(&job.id, directory).await;
+        }
         let actual = moved.item.actual_path.clone();
         let status = moved.item.status;
         let source = source_path.clone();
@@ -806,6 +887,13 @@ impl Application {
             Err(error) => Err(error),
         }
     }
+}
+
+fn move_busy(error: &anyhow::Error) -> anyhow::Error {
+    if let Some(path) = filesystem::activity::busy_path(error) {
+        return Deferred::busy_path(path);
+    }
+    Deferred::new("file_busy", Duration::from_secs(1)).into()
 }
 
 fn log_physical_details(job: &Job, item: &JobItem, source: &str, target: Option<&str>) {

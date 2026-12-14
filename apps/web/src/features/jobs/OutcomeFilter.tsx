@@ -1,10 +1,10 @@
 import { Button, Chip, NativeSelect, Text } from '@mantine/core';
 import { useDebouncedCallback } from '@mantine/hooks';
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { processedCount, type Job, type JobOutcome, type JobOutcomeCount, type ReasonCounts } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { ALBUM_ORGANIZATION_REASONS, filterReasonsFor, reasonLabel } from './labels';
+import { filterReasonsFor, reasonLabel } from './labels';
 import { applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, sameOutcomes, type OutcomeChoice } from './outcomes';
 import classes from '../pages/Page.module.css';
 import chipClasses from './OutcomeFilter.module.css';
@@ -14,7 +14,6 @@ const TOUCH_TARGET = 32;
 const DOUBLE_CLICK_WINDOW_MS = 500;
 
 type Outcomes = Exclude<OutcomeChoice, null>;
-const COUNTED_REASONS = new Set<string>(ALBUM_ORGANIZATION_REASONS);
 
 /** A mouse selection that waits for a possible second click. It only counts while the `outcomes` prop is still `from`. */
 interface Preview {
@@ -39,6 +38,7 @@ export interface OutcomeFilterProps {
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
   reasonCounts?: ReasonCounts;
+  reasonRef?: Ref<HTMLSelectElement>;
   hasBusyTimeouts?: boolean;
   onOutcomes: (outcomes: JobOutcome[]) => void;
   onPendingChange: (pending: boolean) => void;
@@ -48,7 +48,7 @@ export interface OutcomeFilterProps {
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, reasonRef, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -66,14 +66,14 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, has
     return () => onPendingChange(false);
   }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
+  const recorded = Object.entries(reasonCounts ?? {})
+    // The mixed-directory aggregate counts folders, and tag_no_data already has an outcome chip.
+    .filter(([code, count]) => code !== 'album_mixed_directories' && code !== 'tag_no_data' && count > 0)
+    .map(([code]) => code);
   const offeredReasons = job.kind === 'scan'
-    ? hasBusyTimeouts || reason === 'file_busy_timeout' ? ['file_busy_timeout'] : []
+    ? hasBusyTimeouts ? ['file_busy_timeout'] : []
     : filterReasonsFor(job.kind);
-  const reasons = [...new Set([
-    ...offeredReasons,
-    ...((reasonCounts?.album_merge_required ?? 0) > 0 ? ['album_merge_required'] : []),
-    ...(reason === '' ? [] : [reason]),
-  ])];
+  const reasons = [...new Set([...recorded, ...offeredReasons, ...(reason ? [reason] : [])])];
 
   const commit = (from: Outcomes, next: readonly JobOutcome[]) => {
     setPreview(null);
@@ -155,8 +155,9 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, has
       </Button>
       {reasons.length > 0 ? (
         <NativeSelect
+          ref={reasonRef}
           size="xs"
-          w={job.kind === 'archive_albums' || job.kind === 'group_albums' ? 'min(100%, 20rem)' : '12rem'}
+          classNames={{ root: chipClasses.reason, input: chipClasses.reasonInput }}
           aria-label={t('outcome.byReason')}
           value={reason}
           onChange={(event) => onReason(event.currentTarget.value)}
@@ -164,11 +165,10 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, has
             { value: '', label: t('outcome.byReason') },
             ...reasons.map((code) => {
               const label = reasonLabel(t, code);
+              const count = reasonCounts?.[code] ?? 0;
               return {
                 value: code,
-                label: reasonCounts === undefined || !COUNTED_REASONS.has(code)
-                  ? label
-                  : t('fileOrganization.reasonCount', { reason: label, value: format.number(reasonCounts[code] ?? 0) }),
+                label: count > 0 ? t('fileOrganization.reasonCount', { reason: label, value: format.number(count) }) : label,
               };
             }),
           ]}

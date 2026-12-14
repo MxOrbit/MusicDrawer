@@ -31,6 +31,7 @@ use musicdrawer::{
             EditableTags,
         },
         source_cache::{Confidence, SourceLink},
+        stats::JobStatistics,
         tagging::TagField::{self, AlbumArtist, Date},
     },
     http::router,
@@ -574,6 +575,16 @@ impl<'a> Fixture<'a> {
         self.request(
             Method::GET,
             &format!("/api/jobs/{}/items/{}/details", job.id, row.id),
+            StatusCode::OK,
+            Value::Null,
+        )
+        .await
+    }
+
+    pub async fn stats(&self, job: &Job) -> Result<JobStatistics> {
+        self.request(
+            Method::GET,
+            &format!("/api/jobs/{}/stats", job.id),
             StatusCode::OK,
             Value::Null,
         )

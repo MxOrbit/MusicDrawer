@@ -127,7 +127,7 @@ impl SourceLink {
             {
                 next.matched.confidence = prior.matched.confidence;
             }
-            // A date lookup can confirm a release without confirming any song.
+            // An album information lookup can confirm a release without confirming any song.
             // It must not erase or raise the confidence of the recording proof.
             if next.matched.track_id.is_none() {
                 next.matched.track_id.clone_from(&prior.matched.track_id);

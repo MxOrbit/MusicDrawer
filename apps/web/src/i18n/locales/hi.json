@@ -143,7 +143,9 @@
     "album_collision_kept": "एक ही नाम वाले ट्रैक रखे गए",
     "album_partial": "एल्बम आंशिक रूप से संग्रहित",
     "album_attachments_recovered": "एल्बम की बाकी संलग्न फ़ाइलें बहाल की गईं",
-    "album_attachment_failed": "एल्बम की संलग्न फ़ाइल पर कार्रवाई नहीं हो सकी"
+    "album_attachment_failed": "एल्बम की संलग्न फ़ाइल पर कार्रवाई नहीं हो सकी",
+    "album_info_complete": "फ़ोल्डर टेम्पलेट के लिए एल्बम की स्थानीय जानकारी काफ़ी है",
+    "album_lookup_disabled": "ऑनलाइन एल्बम खोज बंद थी"
   },
   "errors": {
     "directory_unavailable": "फ़ोल्डर उपलब्ध नहीं है।",
@@ -323,6 +325,8 @@
     "processing": "फ़ाइलें प्रोसेस हो रही हैं…",
     "processedSoFar_one": "{{count, number}} फ़ाइल प्रोसेस हुई",
     "processedSoFar_other": "{{count, number}} फ़ाइलें प्रोसेस हुईं",
+    "resultCount_one": "{{count, number}} परिणाम",
+    "resultCount_other": "{{count, number}} परिणाम",
     "noCause": "इस कार्य का कोई कारण दर्ज नहीं हुआ।",
     "retrying": "नवीनतम त्रुटि",
     "retryingNote": "कार्य अधूरे काम को अपने आप फिर आज़माता है।"
@@ -771,12 +775,11 @@
     "remainingFields": "अब भी खाली फ़ील्ड",
     "sourceOrder": "स्रोतों का क्रम",
     "selectedFields": "चुने गए फ़ील्ड",
-    "providers": "प्रदाताओं को भेजे गए अनुरोध",
+    "providers": "स्रोत गतिविधि",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "अनुरोध ({{requests}}) · विफलताएँ ({{failures}})",
     "consecutiveFailures": "लगातार विफलताएँ",
     "rateLimited": "अनुरोध सीमा वाले जवाब",
-    "requestTime": "अनुरोध में लगा समय",
+    "requestTime": "अनुरोधों का कुल समय",
     "limiterTime": "अनुरोध सीमा के कारण प्रतीक्षा",
     "averageRequest": "अनुरोध का औसत समय",
     "lastFailure": "पिछली विफलता {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "ज़रूरी टैग की प्रतीक्षा ({{count, number}})",
     "waitingForGrace": "लिखने से पहले तय समय पूरा होने की प्रतीक्षा ({{count, number}})",
     "waitingForTask": "दूसरी प्रक्रिया से फ़ाइलें मुक्त होने की प्रतीक्षा ({{count, number}})",
-    "reconciling": "पिछले ऑपरेशन की जाँच जारी है ({{count, number}})"
+    "reconciling": "पिछले ऑपरेशन की जाँच जारी है ({{count, number}})",
+    "processedFiles": "प्रोसेस हुई फ़ाइलें",
+    "processedAlbums": "प्रोसेस हुए एल्बम",
+    "archiveAlbumCountHint": "मूल एल्बम फ़ोल्डर जिनकी प्रोसेसिंग पूरी हुई। छोड़े गए एल्बम भी शामिल हैं।",
+    "groupAlbumCountHint": "गंतव्य पर सत्यापित वास्तविक एल्बम फ़ोल्डर। हर फ़ोल्डर एक बार गिना जाता है।",
+    "networkRequests": "नेटवर्क अनुरोध",
+    "cacheHits": "कैश हिट",
+    "sharedRequests": "साझा किए गए चालू अनुरोध",
+    "associations": "दोबारा इस्तेमाल किए गए स्रोत संबंध",
+    "requestFailures": "विफल अनुरोध",
+    "providerDetails": "अनुरोधों और विफलताओं का विवरण",
+    "usageHint": "नेटवर्क अनुरोध की हर कोशिश एक बार गिनी जाती है। जब भी कोई खोज चालू अनुरोध से जुड़ती है, उसे एक साझाकरण माना जाता है।",
+    "usageIncomplete": "इस बार के उपयोग का रिकॉर्ड अधूरा है। गिनती में सिर्फ़ दर्ज गतिविधियाँ शामिल हैं। डैश का मतलब है कि गिनती उपलब्ध नहीं है।",
+    "albumCountUnavailable": "एल्बम की संख्या दर्ज नहीं हुई।"
   },
   "libraryFiles": {
     "search": "फ़ाइल का नाम या पाथ खोजें"
@@ -963,9 +979,15 @@
       "strict": "सटीक मेल",
       "relaxed": "मिलता-जुलता मेल"
     },
-    "fields": "फ़ील्ड: {{fields}}",
     "noCause": "इस विफल परिणाम का कोई कारण दर्ज नहीं हुआ।",
-    "copies": "कॉपी"
+    "copies": "कॉपी",
+    "albumSources": "एल्बम खोज के स्रोत",
+    "lookupUsageHint": "गिनती में कैटलॉग खोज के लिए इस्तेमाल हुई सहायक सेवाओं की गतिविधि भी शामिल है।",
+    "albumLookupHint": "हर खोज पूरे एल्बम के लिए होती है। चुने गए फ़ील्ड फ़ोल्डर के नाम में इस्तेमाल होते हैं।",
+    "contributedFields": "स्रोत से लिए गए फ़ील्ड: {{fields}}",
+    "writtenFields": "लिखे गए फ़ील्ड: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "खोज की संख्या दर्ज नहीं हुई।"
   },
   "history": {
     "heading": "कार्य इतिहास",

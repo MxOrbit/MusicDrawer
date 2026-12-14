@@ -2,7 +2,7 @@ use std::fs;
 
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use musicdrawer::domain::{refinement::Catalog, tagging::TagField};
+use musicdrawer::domain::{refinement::Catalog, stats::Provider, tagging::TagField};
 use serde_json::json;
 
 use super::fixture::{
@@ -25,6 +25,15 @@ async fn embedded_resources_follow_a_verified_move_and_edit_but_reject_replaceme
     let fields = &rows[0].result.updated_fields;
     assert_eq!(fields.len(), 2);
     assert!(fields.contains(&TagField::Lyrics) && fields.contains(&TagField::Artwork));
+    let original_sources = library.details(&job, &rows[0]).await?.sources;
+    assert_eq!(
+        original_sources[0].field_providers["artwork"],
+        Provider::CoverArt
+    );
+    assert_eq!(
+        original_sources[0].field_providers["lyrics"],
+        Provider::Lrclib
+    );
     let id = library.id(original).await?;
     library.assets(original, 1, 1)?;
     let seed_refs = library.cache_rows("asset").await?;
@@ -97,7 +106,12 @@ async fn embedded_resources_follow_a_verified_move_and_edit_but_reject_replaceme
     let (job, rows) = library.run(select(body.clone(), &[&receiver_id])).await?;
     assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
     let cached = catalog.calls();
-    let usage = library.details(&job, &rows[0]).await?.sources[0].usage;
+    let cached_sources = library.details(&job, &rows[0]).await?.sources;
+    assert_eq!(
+        cached_sources[0].field_providers,
+        original_sources[0].field_providers
+    );
+    let usage = cached_sources[0].usage;
     let refs = library.cache_rows("asset").await?;
     assert!(
         !cached

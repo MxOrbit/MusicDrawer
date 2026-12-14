@@ -33,6 +33,9 @@ use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "albums/shared_lyrics.rs"]
+mod shared_lyrics;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -42,6 +45,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_timeout(Duration::from_secs(30 * 60)).await
+    }
+
+    async fn with_timeout(timeout: Duration) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let parent = temp.path().canonicalize()?;
         let root = parent.join("Music");
@@ -51,7 +58,12 @@ impl Fixture {
         let url = format!("sqlite://{}", parent.join("jobs.db").display());
         let store = Store::connect(&url).await?;
         let app = router(
-            Application::start(root.clone(), store.clone(), Providers::new()?),
+            Application::start_with_file_busy_timeout(
+                root.clone(),
+                store.clone(),
+                Providers::new()?,
+                timeout,
+            ),
             parent.join("web"),
         );
         Ok(Self {

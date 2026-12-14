@@ -123,13 +123,22 @@ async fn seconds_cooldown_is_shared_and_scoped_requests_resume_in_place() {
         let url = url.clone();
         async move { track.scope(http.get(url, 16, Service::QqMusic)).await }
     });
-    let second_stats = until(&metrics, "two", |stats| !stats.provider_waiting.is_empty()).await;
+    let second_stats = until(&metrics, "two", |stats| {
+        stats.shared_requests == 1 && !stats.provider_waiting.is_empty()
+    })
+    .await;
     assert_eq!(
         first_stats.provider_waiting[0].resume_at,
         second_stats.provider_waiting[0].resume_at
     );
     assert_eq!(second_stats.provider_waiting[0].paths, ["new/b.flac"]);
-    assert!(second_stats.providers.is_empty());
+    let [source] = second_stats.providers.as_slice() else {
+        panic!("expected exactly one provider while sharing a cooldown");
+    };
+    assert_eq!(source.provider, Provider::Qqmusic);
+    assert_eq!(source.shared_requests, 1);
+    assert_eq!(source.requests, 0);
+    assert_eq!(source.cache_hits, 0);
 
     let outside = http.get(url, 16, Service::QqMusic).await.unwrap_err();
     assert!(outside.downcast_ref::<CatalogAccessError>().is_some());

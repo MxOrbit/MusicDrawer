@@ -1,6 +1,15 @@
 import type { TFunction } from 'i18next';
 import type { ApiError } from '../../api/errors';
-import type { FileResult, JobKind } from '../../api/types';
+import { processedCount, type FileResult, type Job, type JobKind } from '../../api/types';
+
+/** Album jobs can also have a folder result for recovered attachments. */
+export function progressLabel(t: TFunction, job: Job, sidebar = false): string {
+  const count = processedCount(job);
+  if (job.kind === 'archive_albums' || job.kind === 'group_albums') {
+    return t('detail.resultCount', { count });
+  }
+  return t(sidebar ? 'queue.processed' : 'detail.processedSoFar', { count });
+}
 
 export function reasonLabel(t: TFunction, code: string): string {
   return t(`reasons.${code}`, { defaultValue: t('reasons.unknown', { code }) });

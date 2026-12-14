@@ -50,6 +50,20 @@ pub struct JobStatistics {
     pub duration_ms: Option<i64>,
     pub average_file_ms: Option<f64>,
     pub timed_files: i64,
+    /// File results recorded so far, including skips and failures.
+    pub processed_files: i64,
+    /// Completed source folders for album archive, distinct verified physical
+    /// album folders for grouping. Other actions have no album work unit.
+    pub processed_albums: Option<i64>,
+    /// False when album or source usage wasn't recorded for the entire run.
+    pub usage_complete: bool,
+    /// A live provider attempt or wait can still update this job's statistics.
+    pub stats_pending: bool,
+    /// Wire attempts across services. One shared attempt belongs to its sender.
+    pub network_requests: i64,
+    pub cache_hits: i64,
+    pub shared_requests: i64,
+    pub associations: i64,
     pub totals: ResultTotals,
     pub partial_tag_files: i64,
     pub updated_fields: BTreeMap<String, i64>,
@@ -81,8 +95,14 @@ pub struct StageTimings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ProviderStatistics {
     pub provider: Provider,
-    /// Requests sent, including redirects, retries, and responses with Retry-After.
+    /// Network attempts started, including in-flight requests, redirects and retries.
     pub requests: i64,
+    /// Successful resource reads from the persistent source cache.
+    pub cache_hits: i64,
+    /// Consumers joining a request already in flight.
+    pub shared_requests: i64,
+    /// Known source IDs used for lookups, including revalidation.
+    pub associations: i64,
     /// Ordinary HTTP and transport failures. Mandated cooldowns are counted separately.
     pub failures: i64,
     pub consecutive_failures: i64,

@@ -41,6 +41,21 @@ impl LookupMemo {
             .unwrap()
             .insert(folder.to_owned(), self.clone());
     }
+
+    fn skip_remaining(&mut self, catalogs: &[Catalog], reason: &str) {
+        for &catalog in &catalogs[self.sources.len()..] {
+            self.sources.push(SourceLookup {
+                catalog,
+                confidence: None,
+                outcome: LookupOutcome::NotQueried,
+                fields: Vec::new(),
+                field_providers: Default::default(),
+                errors: Vec::new(),
+                reason: Some(reason.into()),
+                usage: Default::default(),
+            });
+        }
+    }
 }
 
 pub(super) struct AlbumMembers<'a> {
@@ -107,6 +122,14 @@ impl Application {
                 }
             });
         if !options.lookup_enabled() || result.pending.is_empty() {
+            let reason = if !options.lookup_release_date {
+                "album_lookup_disabled"
+            } else if result.sources.is_empty() {
+                "album_info_complete"
+            } else {
+                "fields_filled_by_previous_sources"
+            };
+            result.skip_remaining(&options.catalogs, reason);
             return Ok(result);
         }
         let media = members
@@ -127,17 +150,14 @@ impl Application {
         let telemetry = self.telemetry.track(&job.id, folder);
         for &catalog in options.catalogs.iter().skip(result.sources.len()) {
             queue::check_cancelled()?;
-            if result.relaxed() {
-                result.sources.push(SourceLookup {
-                    catalog,
-                    confidence: None,
-                    outcome: LookupOutcome::NotQueried,
-                    fields: Vec::new(),
-                    errors: Vec::new(),
-                    reason: Some("relaxed_release_locked".into()),
-                    usage: Default::default(),
-                });
-                continue;
+            if result.relaxed() || result.pending.is_empty() {
+                let reason = if result.pending.is_empty() {
+                    "fields_filled_by_previous_sources"
+                } else {
+                    "relaxed_release_locked"
+                };
+                result.skip_remaining(&options.catalogs, reason);
+                break;
             }
             let links = self
                 .store
@@ -188,6 +208,7 @@ impl Application {
                 confidence: None,
                 outcome: LookupOutcome::NoData,
                 fields: Vec::new(),
+                field_providers: Default::default(),
                 errors: Vec::new(),
                 reason: None,
                 usage,
@@ -285,9 +306,6 @@ impl Application {
                 }
             }
             result.record(order, folder, source);
-            if result.pending.is_empty() {
-                break;
-            }
         }
         Ok(result)
     }

@@ -143,7 +143,9 @@
     "album_collision_kept": "已保留同名曲目",
     "album_partial": "專輯部分封存",
     "album_attachments_recovered": "已復原剩餘專輯附件",
-    "album_attachment_failed": "無法處理專輯附件"
+    "album_attachment_failed": "無法處理專輯附件",
+    "album_info_complete": "本機專輯資訊已符合資料夾範本需求",
+    "album_lookup_disabled": "線上專輯查詢已停用"
   },
   "errors": {
     "directory_unavailable": "無法存取此資料夾。",
@@ -323,6 +325,8 @@
     "processing": "正在處理檔案…",
     "processedSoFar_one": "已處理 {{count, number}} 個檔案",
     "processedSoFar_other": "已處理 {{count, number}} 個檔案",
+    "resultCount_one": "{{count, number}} 筆結果",
+    "resultCount_other": "{{count, number}} 筆結果",
     "noCause": "此工作沒有記錄原因。",
     "retrying": "最近的錯誤",
     "retryingNote": "工作會自動重試未完成的項目。"
@@ -771,12 +775,11 @@
     "remainingFields": "仍缺欄位",
     "sourceOrder": "來源順序",
     "selectedFields": "所選欄位",
-    "providers": "來源請求",
+    "providers": "來源活動",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "{{requests}} 次請求 · {{failures}} 次失敗",
     "consecutiveFailures": "連續失敗",
     "rateLimited": "限流回應",
-    "requestTime": "請求耗時",
+    "requestTime": "累計請求耗時",
     "limiterTime": "限流等待",
     "averageRequest": "平均請求耗時",
     "lastFailure": "最近失敗 {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "等待補齊必要標籤（{{count, number}} 項）",
     "waitingForGrace": "等待寫入寬限期結束（{{count, number}} 項）",
     "waitingForTask": "等待其他操作釋放檔案（{{count, number}} 項）",
-    "reconciling": "正在核對先前的操作（{{count, number}} 項）"
+    "reconciling": "正在核對先前的操作（{{count, number}} 項）",
+    "processedFiles": "已處理檔案",
+    "processedAlbums": "已處理專輯",
+    "archiveAlbumCountHint": "已完成處理的來源專輯資料夾，包含略過的專輯。",
+    "groupAlbumCountHint": "經驗證的實體輸出專輯資料夾，按目錄去重。",
+    "networkRequests": "網路請求",
+    "cacheHits": "快取命中",
+    "sharedRequests": "共用進行中的請求",
+    "associations": "重用來源關聯",
+    "requestFailures": "請求失敗",
+    "providerDetails": "請求與失敗詳情",
+    "usageHint": "每次網路請求嘗試計一次。查詢每加入一項進行中的請求，就計一次共用。",
+    "usageIncomplete": "本次執行的使用資料不完整。計數僅涵蓋已記錄的活動。橫線表示沒有可用的計數。",
+    "albumCountUnavailable": "未記錄專輯數。"
   },
   "libraryFiles": {
     "search": "搜尋檔案名稱或路徑"
@@ -963,9 +979,15 @@
       "strict": "嚴格比對",
       "relaxed": "寬鬆比對"
     },
-    "fields": "欄位：{{fields}}",
     "noCause": "此失敗結果沒有記錄原因。",
-    "copies": "副本"
+    "copies": "副本",
+    "albumSources": "專輯查詢來源",
+    "lookupUsageHint": "計數包含目錄查詢所用輔助服務的活動。",
+    "albumLookupHint": "每次查詢皆以整張專輯為單位。採用的欄位用於資料夾命名。",
+    "contributedFields": "採用的欄位：{{fields}}",
+    "writtenFields": "已寫入欄位：{{fields}}",
+    "fieldFromProvider": "{{field}}（{{provider}}）",
+    "usageUnavailable": "未記錄查詢次數。"
   },
   "history": {
     "heading": "工作歷史",

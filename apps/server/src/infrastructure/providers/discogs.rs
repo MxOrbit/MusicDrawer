@@ -5,7 +5,10 @@ use reqwest::{Url, header::HeaderValue};
 use serde::{Deserialize, de::DeserializeOwned};
 use url::Host;
 
-use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
+use crate::domain::{
+    refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind},
+    stats::Provider,
+};
 
 use super::{
     cache,
@@ -136,6 +139,7 @@ impl Discogs {
     pub async fn detail(&self, http: &Http, id: u64) -> Result<Option<ReleaseDetail>> {
         ensure!(id > 0, "invalid Discogs release ID");
         cache::metadata(
+            Provider::Discogs,
             &self.detail_key(id),
             self.fetch_detail(http, id),
             |detail| {

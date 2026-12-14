@@ -54,6 +54,14 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
   await page.getByRole('button', { name: text('inspector.details') }).click();
   await expect(inspector(page).locator('dd', { hasText: text('tagging.matchModes.relaxed') })).toBeVisible();
   await expect(inspector(page).locator('dd', { hasText: text('sourceCache.bypassed') })).toBeVisible();
+  const stats = await (await request.get(`/api/jobs/${tagJobId}/stats`)).json();
+  expect(stats.network_requests).toBeGreaterThan(0);
+  const section = inspector(page).getByRole('region', { name: text('jobControl.statistics') });
+  await section.getByRole('button', { name: text('jobControl.statistics') }).click();
+  const service = section.getByRole('region', { name: 'MusicBrainz', exact: true });
+  const provider = stats.providers.find((entry: { provider: string }) => entry.provider === 'musicbrainz');
+  await expect(service.getByText(text('jobControl.networkRequests'), { exact: true }).locator('+ dd')).toHaveText(String(provider.requests));
+  await expect(service.getByText(text('jobControl.cacheHits'), { exact: true }).locator('+ dd')).toHaveText('0');
 
   const items = await allItems(request, tagJobId);
   const statusOf = (title: string) => items.find((item) => item.path.endsWith(single(title).file))?.status;

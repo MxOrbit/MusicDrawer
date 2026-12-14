@@ -323,7 +323,7 @@ describe('group into albums', () => {
 
     for (const name of [
       'Album tags are ambiguous',
-      'Album link path is already taken',
+      'Album link path is already taken (1)',
       'Album link could not be created',
       'Album copy path is already taken',
       'Album copy could not be created',

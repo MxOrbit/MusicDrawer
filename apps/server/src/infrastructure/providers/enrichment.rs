@@ -1,6 +1,7 @@
 use crate::domain::{
     matching::{Candidate, Contributions},
     refinement::{Catalog, EditableTags},
+    stats::Provider,
     tagging::{TagField, TagValues, lyrics_have_body},
 };
 use uuid::Uuid;
@@ -59,6 +60,12 @@ impl Providers {
             return;
         };
         let source = matched.catalog;
+        let catalog_provider = cache::catalog_provider(source);
+        let artwork_provider = if source == Catalog::Musicbrainz {
+            Provider::CoverArt
+        } else {
+            catalog_provider
+        };
         let id = matched.album_id.as_str();
         let origin = self.asset_origin(source);
         let cover_key = cache::key(&("album.cover", source, origin, id));
@@ -93,7 +100,7 @@ impl Providers {
                 if !fields.contains(&TagField::Artwork) || source == Catalog::Discogs {
                     return Ok(None);
                 }
-                cache::artwork(&cover_key, async {
+                cache::artwork(artwork_provider, &cover_key, async {
                     if source == Catalog::Musicbrainz {
                         self.artwork(Uuid::parse_str(id)?).await
                     } else {
@@ -107,14 +114,18 @@ impl Providers {
                     return Ok(None);
                 }
                 if direct_lrc {
-                    return cache::lyrics(lrc_key.as_deref(), self.lyrics(values, duration_ms))
-                        .await;
+                    return cache::lyrics(
+                        Provider::Lrclib,
+                        lrc_key.as_deref(),
+                        self.lyrics(values, duration_ms),
+                    )
+                    .await;
                 }
                 let Some(track) = selected else {
                     return Ok(None);
                 };
                 let query = self.catalog_lyrics(source, id, track, song_id);
-                cache::lyrics(song_key.as_deref(), query).await
+                cache::lyrics(catalog_provider, song_key.as_deref(), query).await
             }
         );
         let cover_provider = if source == Catalog::Musicbrainz {
@@ -125,7 +136,13 @@ impl Providers {
         lookup.values.artwork = lookup.optional_asset(TagField::Artwork, cover_provider, artwork);
         if lookup.values.artwork.is_some() {
             lookup.assets.artwork = Some(cover_key);
+            if artwork_provider != catalog_provider {
+                lookup
+                    .field_providers
+                    .insert(TagField::Artwork.as_str().into(), artwork_provider);
+            }
         }
+        let mut from_lrclib = direct_lrc;
         let lyrics_provider = if direct_lrc { "LRCLIB" } else { "catalog" };
         lookup.values.lyrics = lookup
             .optional_asset(TagField::Lyrics, lyrics_provider, lyrics)
@@ -133,12 +150,22 @@ impl Providers {
         if lookup.values.lyrics.is_some() {
             lookup.assets.lyrics = if direct_lrc { lrc_key } else { song_key };
         } else if !direct_lrc && fields.contains(&TagField::Lyrics) {
-            let result =
-                cache::lyrics(lrc_key.as_deref(), self.lyrics(&lookup.values, duration_ms)).await;
+            from_lrclib = true;
+            let result = cache::lyrics(
+                Provider::Lrclib,
+                lrc_key.as_deref(),
+                self.lyrics(&lookup.values, duration_ms),
+            )
+            .await;
             lookup.values.lyrics = lookup.optional_asset(TagField::Lyrics, "LRCLIB", result);
             if lookup.values.lyrics.is_some() {
                 lookup.assets.lyrics = lrc_key;
             }
+        }
+        if lookup.values.lyrics.is_some() && from_lrclib {
+            lookup
+                .field_providers
+                .insert(TagField::Lyrics.as_str().into(), Provider::Lrclib);
         }
     }
 }

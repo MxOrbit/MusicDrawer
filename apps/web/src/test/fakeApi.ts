@@ -603,6 +603,7 @@ export function createFakeApi(state: FakeApiState) {
     },
     async getJobStats(id) {
       const { updated, unchanged, skipped, failed, missing_tags } = getJob(id);
+      const recordedResults = state.items[id]?.length;
       return {
         started_at: null,
         finished_at: null,
@@ -610,6 +611,14 @@ export function createFakeApi(state: FakeApiState) {
         duration_ms: null,
         average_file_ms: null,
         timed_files: 0,
+        processed_files: recordedResults ?? updated + unchanged + skipped + failed,
+        processed_albums: null,
+        network_requests: 0,
+        cache_hits: 0,
+        shared_requests: 0,
+        associations: 0,
+        usage_complete: true,
+        stats_pending: false,
         totals: { updated, unchanged, skipped, failed, missing_tags },
         partial_tag_files: 0,
         updated_fields: {},

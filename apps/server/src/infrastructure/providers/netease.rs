@@ -7,8 +7,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
-use crate::domain::refinement::{
-    Catalog, CatalogAccessError, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind,
+use crate::domain::{
+    refinement::{
+        Catalog, CatalogAccessError, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind,
+    },
+    stats::Provider,
 };
 
 use super::{
@@ -222,6 +225,7 @@ impl NetEase {
         let number = parse_id(id).context("invalid NetEase album ID")?;
         let key = cache::key(&("netease.album", self.origin(), number));
         cache::metadata(
+            Provider::Netease,
             &key,
             async {
                 let Some(response) = self.fetch_album(http, id).await? else {

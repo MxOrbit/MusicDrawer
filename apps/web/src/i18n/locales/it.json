@@ -143,7 +143,9 @@
     "album_collision_kept": "Brani con lo stesso nome conservati",
     "album_partial": "Album archiviato parzialmente",
     "album_attachments_recovered": "Allegati rimanenti dell’album recuperati",
-    "album_attachment_failed": "Impossibile elaborare l’allegato dell’album"
+    "album_attachment_failed": "Impossibile elaborare l’allegato dell’album",
+    "album_info_complete": "Le informazioni locali sull’album sono già sufficienti per il modello della cartella",
+    "album_lookup_disabled": "La ricerca online degli album era disattivata"
   },
   "errors": {
     "directory_unavailable": "La cartella non è disponibile.",
@@ -324,6 +326,9 @@
     "processedSoFar_one": "{{count, number}} file elaborato",
     "processedSoFar_other": "{{count, number}} file elaborati",
     "processedSoFar_many": "{{count, number}} file elaborati",
+    "resultCount_one": "{{count, number}} risultato",
+    "resultCount_other": "{{count, number}} risultati",
+    "resultCount_many": "{{count, number}} risultati",
     "noCause": "Nessuna causa è stata registrata per questa attività.",
     "retrying": "Ultimo errore",
     "retryingNote": "L’attività riprova automaticamente il lavoro non completato."
@@ -786,12 +791,11 @@
     "remainingFields": "Campi ancora mancanti",
     "sourceOrder": "Ordine delle fonti",
     "selectedFields": "Campi selezionati",
-    "providers": "Richieste ai fornitori",
+    "providers": "Attività delle fonti",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "Richieste ({{requests}}) · errori ({{failures}})",
     "consecutiveFailures": "Errori consecutivi",
     "rateLimited": "Risposte con limite di richieste",
-    "requestTime": "Tempo delle richieste",
+    "requestTime": "Tempo cumulativo delle richieste",
     "limiterTime": "Attesa per limite di richieste",
     "averageRequest": "Tempo medio delle richieste",
     "lastFailure": "Ultimo errore {{error}} · {{time}}",
@@ -806,7 +810,20 @@
     "waitingForTags": "In attesa dei tag richiesti ({{count, number}})",
     "waitingForGrace": "In attesa della fine del periodo di attesa prima della scrittura ({{count, number}})",
     "waitingForTask": "In attesa che un’altra operazione liberi i file ({{count, number}})",
-    "reconciling": "Verifica di un’operazione precedente in corso ({{count, number}})"
+    "reconciling": "Verifica di un’operazione precedente in corso ({{count, number}})",
+    "processedFiles": "File elaborati",
+    "processedAlbums": "Album elaborati",
+    "archiveAlbumCountHint": "Cartelle degli album di origine con elaborazione conclusa, compresi gli album saltati.",
+    "groupAlbumCountHint": "Cartelle fisiche degli album verificate a destinazione, contate una sola volta.",
+    "networkRequests": "Richieste di rete",
+    "cacheHits": "Risultati trovati in cache",
+    "sharedRequests": "Richieste in corso condivise",
+    "associations": "Associazioni alle fonti riutilizzate",
+    "requestFailures": "Richieste non riuscite",
+    "providerDetails": "Dettagli su richieste ed errori",
+    "usageHint": "Ogni tentativo di rete conta una volta. Si conta una condivisione ogni volta che una ricerca si unisce a una richiesta in corso.",
+    "usageIncomplete": "I dati di utilizzo di questa esecuzione sono incompleti. I conteggi includono solo le attività registrate. Un trattino indica che il conteggio non è disponibile.",
+    "albumCountUnavailable": "Il numero di album non è stato registrato."
   },
   "libraryFiles": {
     "search": "Cerca per nome o percorso del file"
@@ -988,9 +1005,15 @@
       "strict": "Corrispondenza rigorosa",
       "relaxed": "Corrispondenza flessibile"
     },
-    "fields": "Campi: {{fields}}",
     "noCause": "Nessuna causa è stata registrata per questo risultato non riuscito.",
-    "copies": "Copie"
+    "copies": "Copie",
+    "albumSources": "Fonti consultate per l’album",
+    "lookupUsageHint": "Il conteggio include l’attività dei servizi di supporto usati per consultare il catalogo.",
+    "albumLookupHint": "Ogni ricerca riguarda l’intero album. I campi scelti servono a dare un nome alla cartella.",
+    "contributedFields": "Campi forniti: {{fields}}",
+    "writtenFields": "Campi scritti: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "Il numero di ricerche non è stato registrato."
   },
   "history": {
     "heading": "Cronologia dei lavori",

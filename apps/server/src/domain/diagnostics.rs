@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{refinement::Catalog, tagging::TagField};
+use super::{refinement::Catalog, stats::Provider, tagging::TagField};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct JobFileDetails {
@@ -128,13 +130,16 @@ pub struct SourceLookup {
     pub confidence: Option<super::source_cache::Confidence>,
     pub outcome: LookupOutcome,
     pub fields: Vec<TagField>,
+    /// Contributed fields supplied by an auxiliary service rather than the catalog.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_providers: BTreeMap<String, Provider>,
     pub reason: Option<String>,
     pub errors: Vec<LookupError>,
     #[serde(default, skip_serializing_if = "SourceUsage::is_empty")]
     pub usage: SourceUsage,
 }
 
-/// Counts at the point where a lookup actually obtained its data. Using a
+/// Activity attributed to a lookup, including attempts that fail. Using a
 /// known ID can lead to a hit, a joined request, or an independent refresh.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SourceUsage {

@@ -12,20 +12,7 @@ struct Retry {
     deadline: Option<i64>,
 }
 
-macro_rules! record_job_end {
-    ($conn:expr, $id:expr, $now:expr) => {{
-        sqlx::query(
-            "INSERT INTO job_statistics (job_id, finished_at) VALUES ($1, $2)
-             ON CONFLICT (job_id) DO UPDATE SET
-                finished_at = COALESCE(job_statistics.finished_at, excluded.finished_at)",
-        )
-        .bind($id)
-        .bind($now)
-        .execute($conn)
-        .await?;
-    }};
-}
-pub(super) use record_job_end;
+pub(super) use super::statistics::finalize_job_statistics as record_job_end;
 
 impl Store {
     /// Save the chosen paths and verified inventory IDs before processing begins.
@@ -352,10 +339,11 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
                 super::admission::close_bound_barriers!(&mut *tx, id, root);
-                sqlx::query("UPDATE job_statistics SET finished_at = NULL WHERE job_id = $1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                super::statistics::resume_job_statistics!(
+                    &mut *tx,
+                    id,
+                    Timestamp::now().as_millisecond()
+                );
             }
             tx.commit().await?;
             Ok(updated.rows_affected() == 1)
@@ -366,6 +354,20 @@ impl Store {
     pub(crate) async fn recover_queue(&self, root: &str, now: i64) -> Result<()> {
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
+            // A process may have stopped between sending a request and
+            // committing its counters. An exchange shared with another job
+            // can outlive cancellation and even a subsequent resume.
+            sqlx::query(
+                "UPDATE jobs SET usage_complete = FALSE
+                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_albums')
+                   AND (status = 'running' OR EXISTS (
+                       SELECT 1 FROM job_provider_statistics p
+                       WHERE p.job_id = jobs.id AND p.requests_started <> p.requests
+                   ))",
+            )
+            .bind(root)
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
                  WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
@@ -732,6 +734,49 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn restart_flags_outstanding_requests_even_after_the_sender_requeued() -> Result<()> {
+        use crate::domain::{diagnostics::SourceUsage, stats::Provider};
+
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "test-library";
+        let sender = queued(JobKind::Tag, String::new())?;
+        let untouched = queued(JobKind::Tag, String::new())?;
+        store.create_scoped(&sender, root).await?;
+        store.create_scoped(&untouched, root).await?;
+        store
+            .set_status(&sender.id, JobStatus::Running, None)
+            .await?;
+        store.seal_job_inputs(&sender.id).await?;
+        store
+            .record_source_usage(
+                &sender.id,
+                Provider::Musicbrainz,
+                SourceUsage {
+                    network_requests: 1,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        store
+            .set_status(&sender.id, JobStatus::Cancelled, None)
+            .await?;
+        assert!(store.resume(&sender.id, root).await?);
+        store.recover_queue(root, 100_000).await?;
+        let stats = store.job_statistics(&sender.id, 100_000).await?.unwrap();
+        assert_eq!(stats.network_requests, 1);
+        assert!(!stats.usage_complete);
+        assert!(!stats.stats_pending);
+        assert!(
+            store
+                .job_statistics(&untouched.id, 100_000)
+                .await?
+                .unwrap()
+                .usage_complete
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn restart_and_resume_keep_only_the_original_unfinished_inputs() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let root = "test-library";
@@ -762,6 +807,20 @@ mod tests {
         watching.status = JobStatus::WaitingForWrites;
         store.create_scoped(&watching, root).await?;
         store.recover_queue(root, 100_000).await?;
+        assert!(
+            !store
+                .job_statistics(&tag.id, 100_000)
+                .await?
+                .unwrap()
+                .usage_complete
+        );
+        assert!(
+            store
+                .job_statistics(&watching.id, 100_000)
+                .await?
+                .unwrap()
+                .usage_complete
+        );
         assert_eq!(store.pending_ids().await?, std::slice::from_ref(&tag.id));
         let restarted = store.admission_queue().await?;
         assert_eq!(restarted[0].job.id, tag.id);

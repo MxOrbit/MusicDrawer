@@ -700,7 +700,10 @@ export interface components {
              * @default {album_artist}/{album}
              */
             directory_template: string;
-            /** @description Look up missing album artist and release date for folder naming only. Defaults to true. */
+            /**
+             * @description Look up missing album artist or release date when the folder template needs it.
+             *     Lookup values are used for folder naming only. Defaults to true.
+             */
             lookup_release_date?: boolean;
             /** @description Match strictly first. Defaults to strict matching only. */
             match_mode?: components["schemas"]["MatchMode"];
@@ -1020,15 +1023,35 @@ export interface components {
         };
         /** @description Times ending in `_at` are Unix milliseconds. Durations are milliseconds. */
         JobStatistics: {
+            /** Format: int64 */
+            associations: number;
             /** Format: double */
             average_file_ms?: number | null;
+            /** Format: int64 */
+            cache_hits: number;
             /** Format: int64 */
             duration_ms?: number | null;
             file_waiting: components["schemas"]["FileWaiting"];
             /** Format: int64 */
             finished_at?: number | null;
+            /**
+             * Format: int64
+             * @description Wire attempts across services. One shared attempt belongs to its sender.
+             */
+            network_requests: number;
             /** Format: int64 */
             partial_tag_files: number;
+            /**
+             * Format: int64
+             * @description Completed source folders for album archive, distinct verified physical
+             *     album folders for grouping. Other actions have no album work unit.
+             */
+            processed_albums?: number | null;
+            /**
+             * Format: int64
+             * @description File results recorded so far, including skips and failures.
+             */
+            processed_files: number;
             provider_waiting: components["schemas"]["ProviderWaiting"][];
             providers: components["schemas"]["ProviderStatistics"][];
             /** Format: int64 */
@@ -1036,15 +1059,21 @@ export interface components {
             remaining_fields: {
                 [key: string]: number;
             };
+            /** Format: int64 */
+            shared_requests: number;
             stages: components["schemas"]["StageTimings"];
             /** Format: int64 */
             started_at?: number | null;
+            /** @description A live provider attempt or wait can still update this job's statistics. */
+            stats_pending: boolean;
             /** Format: int64 */
             timed_files: number;
             totals: components["schemas"]["ResultTotals"];
             updated_fields: {
                 [key: string]: number;
             };
+            /** @description False when album or source usage wasn't recorded for the entire run. */
+            usage_complete: boolean;
             work_waiting: components["schemas"]["WorkWaiting"][];
         };
         /** @enum {string} */
@@ -1094,8 +1123,18 @@ export interface components {
             reason: string;
         };
         ProviderStatistics: {
+            /**
+             * Format: int64
+             * @description Known source IDs used for lookups, including revalidation.
+             */
+            associations: number;
             /** Format: double */
             average_request_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Successful resource reads from the persistent source cache.
+             */
+            cache_hits: number;
             /** Format: int64 */
             consecutive_failures: number;
             /** Format: int64 */
@@ -1117,9 +1156,14 @@ export interface components {
             request_ms: number;
             /**
              * Format: int64
-             * @description Requests sent, including redirects, retries, and responses with Retry-After.
+             * @description Network attempts started, including in-flight requests, redirects and retries.
              */
             requests: number;
+            /**
+             * Format: int64
+             * @description Consumers joining a request already in flight.
+             */
+            shared_requests: number;
         };
         ProviderWaiting: {
             /** Format: int64 */
@@ -1326,6 +1370,10 @@ export interface components {
             catalog: components["schemas"]["Catalog"];
             confidence?: null | components["schemas"]["Confidence"];
             errors: components["schemas"]["LookupError"][];
+            /** @description Contributed fields supplied by an auxiliary service rather than the catalog. */
+            field_providers?: {
+                [key: string]: components["schemas"]["Provider"];
+            };
             fields: components["schemas"]["TagField"][];
             outcome: components["schemas"]["LookupOutcome"];
             reason?: string | null;
@@ -1342,7 +1390,7 @@ export interface components {
         /** @enum {string} */
         SourceScope: "incremental" | "whole_directory";
         /**
-         * @description Counts at the point where a lookup actually obtained its data. Using a
+         * @description Activity attributed to a lookup, including attempts that fail. Using a
          *     known ID can lead to a hit, a joined request, or an independent refresh.
          */
         SourceUsage: {

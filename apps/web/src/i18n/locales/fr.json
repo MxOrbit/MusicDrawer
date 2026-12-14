@@ -143,7 +143,9 @@
     "album_collision_kept": "Titres de même nom conservés",
     "album_partial": "Album partiellement archivé",
     "album_attachments_recovered": "Pièces jointes restantes de l’album récupérées",
-    "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album"
+    "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album",
+    "album_info_complete": "Les informations locales de l’album suffisent pour le modèle de dossier",
+    "album_lookup_disabled": "La recherche d’albums en ligne était désactivée"
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -324,6 +326,9 @@
     "processedSoFar_one": "{{count, number}} fichier traité",
     "processedSoFar_other": "{{count, number}} fichiers traités",
     "processedSoFar_many": "{{count, number}} fichiers traités",
+    "resultCount_one": "{{count, number}} résultat",
+    "resultCount_other": "{{count, number}} résultats",
+    "resultCount_many": "{{count, number}} résultats",
     "noCause": "Aucune cause n’a été enregistrée pour cette tâche.",
     "retrying": "Dernière erreur",
     "retryingNote": "La tâche relance automatiquement le travail inachevé."
@@ -786,12 +791,11 @@
     "remainingFields": "Champs encore manquants",
     "sourceOrder": "Ordre des sources",
     "selectedFields": "Champs sélectionnés",
-    "providers": "Requêtes aux fournisseurs",
+    "providers": "Activité des sources",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "Requêtes ({{requests}}) · échecs ({{failures}})",
     "consecutiveFailures": "Échecs consécutifs",
     "rateLimited": "Réponses signalant une limite",
-    "requestTime": "Durée des requêtes",
+    "requestTime": "Durée cumulée des requêtes",
     "limiterTime": "Attente due à la limitation des requêtes",
     "averageRequest": "Durée moyenne des requêtes",
     "lastFailure": "Dernier échec {{error}} · {{time}}",
@@ -806,7 +810,20 @@
     "waitingForTags": "En attente des tags requis ({{count, number}})",
     "waitingForGrace": "En attente de la fin du délai avant écriture ({{count, number}})",
     "waitingForTask": "En attente de la libération des fichiers par une autre opération ({{count, number}})",
-    "reconciling": "Vérification d’une opération précédente ({{count, number}})"
+    "reconciling": "Vérification d’une opération précédente ({{count, number}})",
+    "processedFiles": "Fichiers traités",
+    "processedAlbums": "Albums traités",
+    "archiveAlbumCountHint": "Dossiers d’albums source dont le traitement est terminé, y compris les albums ignorés.",
+    "groupAlbumCountHint": "Dossiers d’albums physiques vérifiés en sortie, comptés une seule fois chacun.",
+    "networkRequests": "Requêtes réseau",
+    "cacheHits": "Résultats trouvés en cache",
+    "sharedRequests": "Requêtes en cours partagées",
+    "associations": "Associations de source réutilisées",
+    "requestFailures": "Échecs de requête",
+    "providerDetails": "Détails des requêtes et des échecs",
+    "usageHint": "Chaque tentative réseau est comptée une fois. Un partage est compté chaque fois qu’une recherche rejoint une requête en cours.",
+    "usageIncomplete": "Les données d’utilisation de cette exécution sont incomplètes. Seule l’activité enregistrée est comptée. Un tiret indique qu’aucun chiffre n’est disponible.",
+    "albumCountUnavailable": "Le nombre d’albums n’a pas été enregistré."
   },
   "libraryFiles": {
     "search": "Rechercher par nom de fichier ou chemin"
@@ -988,9 +1005,15 @@
       "strict": "Correspondance stricte",
       "relaxed": "Correspondance souple"
     },
-    "fields": "Champs : {{fields}}",
     "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec.",
-    "copies": "Copies"
+    "copies": "Copies",
+    "albumSources": "Sources consultées pour l’album",
+    "lookupUsageHint": "Les chiffres incluent l’activité des services auxiliaires utilisés pour consulter le catalogue.",
+    "albumLookupHint": "Chaque recherche porte sur l’album entier. Les champs retenus servent à nommer le dossier.",
+    "contributedFields": "Champs fournis : {{fields}}",
+    "writtenFields": "Champs écrits : {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "Le nombre de recherches n’a pas été enregistré."
   },
   "history": {
     "heading": "Historique des tâches",

@@ -999,7 +999,7 @@ fn apply_move(
                     .with_context(|| format!("Lock move input {path:?}"))?
                 {
                     activity::GuardResult::Ready(guard) => input_guards.push(guard),
-                    activity::GuardResult::Busy => return Err(activity::MoveBusy.into()),
+                    activity::GuardResult::Busy => return Err(activity::MoveBusy::at(&path)),
                     activity::GuardResult::Changed => {
                         return Ok(result(ItemStatus::Failed, Some(reasons.conflict))
                             .with_file_error(
@@ -1039,7 +1039,7 @@ fn apply_move(
                         ),
                     ));
                 }
-                activity::GuardResult::Busy => return Err(activity::MoveBusy.into()),
+                activity::GuardResult::Busy => return Err(activity::MoveBusy::at(&source_path)),
                 activity::GuardResult::Changed => {
                     return Ok(blocked(
                         reasons.conflict,
@@ -1170,7 +1170,7 @@ fn verification_conflict(
 }
 
 fn lock_move_path(directory: &PinnedDirectory, path: &str) -> Result<()> {
-    activity::lock_move_directory(directory)
+    activity::lock_move_directory_at(directory, path)
         .with_context(|| format!("Lock move directory {:?}", directory_path(path)))
 }
 

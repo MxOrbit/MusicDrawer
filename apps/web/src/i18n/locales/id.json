@@ -143,7 +143,9 @@
     "album_collision_kept": "Trek dengan nama yang sama dipertahankan",
     "album_partial": "Album diarsipkan sebagian",
     "album_attachments_recovered": "Sisa lampiran album dipulihkan",
-    "album_attachment_failed": "Lampiran album tidak dapat diproses"
+    "album_attachment_failed": "Lampiran album tidak dapat diproses",
+    "album_info_complete": "Informasi album lokal sudah memenuhi kebutuhan templat folder",
+    "album_lookup_disabled": "Pencarian album daring dinonaktifkan"
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -323,6 +325,8 @@
     "processing": "Memproses file…",
     "processedSoFar_one": "{{count, number}} file diproses",
     "processedSoFar_other": "{{count, number}} file diproses",
+    "resultCount_one": "{{count, number}} hasil",
+    "resultCount_other": "{{count, number}} hasil",
     "noCause": "Tidak ada penyebab yang dicatat untuk tugas ini.",
     "retrying": "Kesalahan terbaru",
     "retryingNote": "Tugas mencoba ulang pekerjaan yang belum selesai secara otomatis."
@@ -771,12 +775,11 @@
     "remainingFields": "Kolom yang masih kosong",
     "sourceOrder": "Urutan sumber",
     "selectedFields": "Kolom yang dipilih",
-    "providers": "Permintaan ke penyedia",
+    "providers": "Aktivitas sumber",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "Permintaan ({{requests}}) · kegagalan ({{failures}})",
     "consecutiveFailures": "Kegagalan berturut-turut",
     "rateLimited": "Respons dengan pembatasan permintaan",
-    "requestTime": "Waktu permintaan",
+    "requestTime": "Durasi kumulatif permintaan",
     "limiterTime": "Waktu tunggu akibat pembatasan",
     "averageRequest": "Rata-rata waktu permintaan",
     "lastFailure": "Kegagalan terakhir {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "Menunggu tag wajib ({{count, number}})",
     "waitingForGrace": "Menunggu masa tenggang penulisan berakhir ({{count, number}})",
     "waitingForTask": "Menunggu operasi lain selesai menggunakan berkas ({{count, number}})",
-    "reconciling": "Memeriksa operasi sebelumnya ({{count, number}})"
+    "reconciling": "Memeriksa operasi sebelumnya ({{count, number}})",
+    "processedFiles": "File diproses",
+    "processedAlbums": "Album diproses",
+    "archiveAlbumCountHint": "Folder album sumber yang selesai diproses, termasuk album yang dilewati.",
+    "groupAlbumCountHint": "Folder album fisik yang terverifikasi di tujuan. Setiap folder dihitung sekali.",
+    "networkRequests": "Permintaan jaringan",
+    "cacheHits": "Temuan di cache",
+    "sharedRequests": "Permintaan berjalan yang dibagikan",
+    "associations": "Kaitan sumber yang digunakan kembali",
+    "requestFailures": "Permintaan gagal",
+    "providerDetails": "Detail permintaan dan kegagalan",
+    "usageHint": "Setiap percobaan permintaan jaringan dihitung sekali. Penggunaan bersama dihitung setiap kali pencarian bergabung dengan permintaan yang sedang berjalan.",
+    "usageIncomplete": "Data penggunaan untuk proses ini tidak lengkap. Angka hanya mencakup aktivitas yang tercatat. Tanda pisah berarti jumlah tidak tersedia.",
+    "albumCountUnavailable": "Jumlah album tidak tercatat."
   },
   "libraryFiles": {
     "search": "Cari nama atau jalur file"
@@ -963,9 +979,15 @@
       "strict": "Kecocokan ketat",
       "relaxed": "Kecocokan longgar"
     },
-    "fields": "Kolom: {{fields}}",
     "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini.",
-    "copies": "Salinan"
+    "copies": "Salinan",
+    "albumSources": "Sumber pencarian album",
+    "lookupUsageHint": "Jumlah ini mencakup aktivitas layanan pendukung yang dipakai untuk mencari di katalog.",
+    "albumLookupHint": "Setiap pencarian mencakup seluruh album. Kolom yang dipilih digunakan untuk menamai folder.",
+    "contributedFields": "Kolom dari sumber: {{fields}}",
+    "writtenFields": "Kolom yang ditulis: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "Jumlah pencarian tidak tercatat."
   },
   "history": {
     "heading": "Riwayat tugas",

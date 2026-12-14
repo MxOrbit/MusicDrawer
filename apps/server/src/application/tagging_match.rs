@@ -60,7 +60,7 @@ impl Application {
         let multiple = ids.len() > 1;
         let mut found = TrackChoices::new();
         for id in ids {
-            association_used();
+            association_used(input.catalog);
             let detail = if input.catalog == Catalog::Musicbrainz {
                 let criteria = MatchCriteria::from_hints(input.hints, MatchMode::Strict);
                 self.providers

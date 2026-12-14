@@ -24,6 +24,39 @@
   gap: var(--mantine-spacing-xs);
 }
 
+.outcomeBadge {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--badge-height);
+  padding-block: 2px;
+}
+
+.outcomeLabel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.usage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+  gap: .25rem var(--mantine-spacing-sm);
+  margin: 4px 0 0;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--md-rule);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.usage dt {
+  color: var(--md-ink-muted);
+}
+
+.usage dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .name {
   font-weight: 600;
   overflow-wrap: anywhere;

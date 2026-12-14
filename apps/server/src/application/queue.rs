@@ -458,6 +458,7 @@ impl Application {
     }
 
     async fn finish_cancelled(&self, job: &Job) -> Result<()> {
+        self.telemetry.flush_usage(&job.id).await;
         // Keep the job running (and thus blocking followers) through this
         // final verification. An unresolved receipt remains fenced for repair.
         let mut repair = job.clone();

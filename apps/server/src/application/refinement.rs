@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::{Application, diagnostics::error_message, root_key};
 use crate::{
     domain::{
+        jobs::{ItemStatus, JobItem},
         refinement::{
             Catalog, CatalogAccessError, RefinementFileView, ReleaseSummary, RevisionChanged,
             SearchKind, VersionedRelease,
@@ -17,6 +18,23 @@ use crate::{
 };
 
 mod commands;
+
+pub(super) fn finalize_release_refinement(item: &mut JobItem) {
+    let Some(details) = &mut item.details else {
+        return;
+    };
+    for source in &mut details.sources {
+        match item.status {
+            ItemStatus::Updated => {}
+            ItemStatus::Unchanged => source.reason = Some("tags_already_complete".into()),
+            _ => {
+                // The reviewed release remains known even when the local edit fails.
+                source.fields.clear();
+                source.reason.clone_from(&item.reason);
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum RefinementError {

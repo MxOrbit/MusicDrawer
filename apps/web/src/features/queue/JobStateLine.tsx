@@ -4,6 +4,7 @@ import { isJobActive, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { useNow } from './useNow';
 import { JobProgress } from '../jobs/JobRunStatus';
+import { progressLabel } from '../jobs/labels';
 
 /** Says in words what a job is doing, such as a watched folder that is still collecting changes. */
 export function JobStateLine({ job, compact = false }: { job: Job; compact?: boolean }) {
@@ -20,7 +21,7 @@ export function JobStateLine({ job, compact = false }: { job: Job; compact?: boo
   if (job.status === 'interrupted') {
     return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('jobState.interrupted')}</Text>;
   }
-  return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('detail.processedSoFar', { count: job.updated + job.unchanged + job.skipped + job.failed })}</Text>;
+  return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{progressLabel(t, job)}</Text>;
 }
 
 export function CollectingLine({ batch, compact = false }: { batch?: Job['watch_batch']; compact?: boolean }) {

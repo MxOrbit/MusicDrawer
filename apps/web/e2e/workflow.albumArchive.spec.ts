@@ -98,13 +98,21 @@ test('moves an album whose files are all selected and skips an album selected on
   await expectReasonCounts(request, jobId, { album_partial_selection: 1 });
 
   await openJob(page, jobId);
-  await page.getByRole('combobox', { name: text('outcome.byReason') }).selectOption({ label: text('reasons.album_partial_selection') });
+  const reason = page.getByRole('combobox', { name: text('outcome.byReason') });
+  await expect(reason.locator('option[value="album_partial_selection"]')).toHaveText(
+    text('fileOrganization.reasonCount', { reason: text('reasons.album_partial_selection'), value: 1 }),
+  );
+  await reason.selectOption('album_partial_selection');
   const filtered = fileBrowser(page).getByRole('listitem');
   await expect(filtered).toHaveCount(1);
   await expect(filtered.first()).toContainText(partial.files[0]);
   await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();
   await expect(inspector(page).locator('dd', { hasText: text('tagging.matchModes.relaxed') })).toBeVisible();
   await expect(inspector(page).locator('dd', { hasText: text('sourceCache.bypassed') })).toBeVisible();
+  const statistics = inspector(page).getByRole('region', { name: text('jobControl.statistics') });
+  await statistics.getByRole('button', { name: text('jobControl.statistics') }).click();
+  await expect(statistics.getByText(text('jobControl.processedAlbums'), { exact: true }).locator('+ dd')).toHaveText('2');
+  await expect(statistics.getByText(text('jobControl.processedFiles'), { exact: true }).locator('+ dd')).toHaveText('3');
 
   const archived = await readFolder(request, picksDestination);
   expect([...archived.keys()].sort()).toEqual(complete.files.map((file) => `${picksDestination}/${completeFolder}/${file}`));

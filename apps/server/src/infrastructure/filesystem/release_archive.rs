@@ -980,7 +980,7 @@ fn destination_parent(
             None if locked_source.is_some() => {
                 root.pinned(&path, &directory.ancestors)?;
                 if locked_source != Some(directory.id()) {
-                    activity::lock_move_directory(&directory)
+                    activity::lock_move_directory_at(&directory, &path)
                         .with_context(|| format!("Lock destination directory {path:?}"))?;
                 }
                 let before = evidence.as_ref().and_then(|_| fs::fstat(&directory).ok());
@@ -1255,7 +1255,7 @@ pub(crate) fn apply_observed(
                 return original(CHANGED, FileErrorStage::Verify, error, false);
             }
             for (directory, path) in [(&source.directory, source.parent), (&album, source.path)] {
-                if let Err(error) = activity::lock_move_directory(directory)
+                if let Err(error) = activity::lock_move_directory_at(directory, path)
                     .with_context(|| format!("Lock archive source directory {path:?}"))
                 {
                     return before_move_error(error);
@@ -1291,7 +1291,7 @@ pub(crate) fn apply_observed(
                 .as_ref()
                 .is_some_and(|source| source.directory.id() == directory.id());
         if !already_locked
-            && let Err(error) = activity::lock_move_directory(directory)
+            && let Err(error) = activity::lock_move_directory_at(directory, path)
                 .with_context(|| format!("Lock archive parent {path:?}"))
         {
             return before_move_error(error);
@@ -1320,7 +1320,7 @@ pub(crate) fn apply_observed(
         return Err(super::UnpublishedMove.into());
     }
     if locked_album.is_none()
-        && let Err(error) = activity::lock_move_directory(&album)
+        && let Err(error) = activity::lock_move_directory_at(&album, source.path)
             .with_context(|| format!("Lock original album {:?}", source.path))
     {
         return before_move_error(error);

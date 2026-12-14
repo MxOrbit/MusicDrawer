@@ -1,11 +1,12 @@
 use anyhow::Result;
 use musicdrawer::domain::{
-    diagnostics::LookupOutcome::{NoData, NoMatch, NotQueried},
+    diagnostics::LookupOutcome::{Found, NoData, NoMatch, NotQueried},
     refinement::Catalog::{Musicbrainz, Netease, Qqmusic},
     source_cache::{
         Confidence::{Relaxed, Strict},
         SourceLink,
     },
+    stats::Provider,
     tagging::TagField::{AlbumArtist, Date, RecordingId, ReleaseId},
 };
 
@@ -18,6 +19,55 @@ use fixture::{
     ARCHIVE_TEMPLATE, Call, DATE, Edition, Expected, Fixture, MB_DATE, NEAR_ALBUM, PRIORITY_ARTIST,
     QQ_DATE, Workflow, check_both, found,
 };
+
+#[tokio::test]
+async fn tag_stats_explain_a_partial_result_against_the_provider_requests() -> Result<()> {
+    let editions = [Edition::netease(Some(PRIORITY_ARTIST))];
+    let fixture = Fixture::new(&editions, Workflow::Tag).await?;
+    let (job, [row]) = fixture
+        .tag_one(&[Netease], &[AlbumArtist, Date], "strict")
+        .await?;
+    assert_eq!(row.result.updated_fields, [AlbumArtist]);
+    assert_eq!(row.result.missing, [Date.as_str()]);
+    let calls = fixture.take_calls();
+    assert_eq!(
+        calls,
+        [
+            Call::Search(Netease),
+            Call::Detail(Netease, editions[0].id.into())
+        ]
+    );
+    let details = fixture.details(&job, &row).await?;
+    let [source] = details.sources.as_slice() else {
+        anyhow::bail!("expected one source diagnostic: {details:?}");
+    };
+    assert_eq!(source.catalog, Netease);
+    assert_eq!((source.outcome, source.confidence), (Found, Some(Strict)));
+    assert_eq!(source.fields, [AlbumArtist]);
+    assert_eq!(source.usage.network_requests, calls.len() as u32);
+    assert!(source.errors.is_empty());
+
+    let stats = fixture.stats(&job).await?;
+    assert_eq!((stats.processed_files, stats.processed_albums), (1, None));
+    assert_eq!(stats.partial_tag_files, 1);
+    assert_eq!(
+        stats.updated_fields,
+        [(AlbumArtist.as_str().into(), 1)].into()
+    );
+    assert_eq!(stats.remaining_fields, [(Date.as_str().into(), 1)].into());
+    assert_eq!(stats.network_requests, calls.len() as i64);
+    assert_eq!(
+        (stats.cache_hits, stats.shared_requests, stats.associations),
+        (0, 0, 0)
+    );
+    let [provider] = stats.providers.as_slice() else {
+        anyhow::bail!("expected one provider row: {:?}", stats.providers);
+    };
+    assert_eq!(provider.provider, Provider::Netease);
+    assert_eq!(provider.requests, stats.network_requests);
+    assert_eq!((provider.failures, provider.rate_limited), (0, 0));
+    Ok(())
+}
 
 #[tokio::test]
 async fn two_actual_strict_matches_fill_separate_fields_in_relaxed_mode() -> Result<()> {

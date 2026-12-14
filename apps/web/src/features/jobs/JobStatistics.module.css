@@ -29,6 +29,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+.counts {
+  padding: var(--mantine-spacing-sm);
+  background: var(--md-surface);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.workCounts {
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+}
+
+.workCounts dd {
+  font-size: var(--mantine-font-size-lg);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 .timing {
   display: grid;
   gap: var(--mantine-spacing-md);
@@ -114,21 +131,35 @@
 }
 
 .provider {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-sm);
-  padding: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
 }
 
-.provider summary {
+.providerCounts {
+  grid-template-columns: repeat(auto-fit, minmax(min(6.5rem, 100%), 1fr));
+}
+
+.providerCounts dd {
+  font-weight: 600;
+}
+
+.providerDetails summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  padding-block: 4px;
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.provider summary span + span {
-  margin-inline-start: var(--mantine-spacing-sm);
-}
-
-.provider[open] summary {
-  margin-bottom: var(--mantine-spacing-sm);
+.providerDetails[open] {
+  padding-block-start: var(--mantine-spacing-xs);
+  border-block-start: 1px solid var(--md-rule);
 }
 
 .failure {

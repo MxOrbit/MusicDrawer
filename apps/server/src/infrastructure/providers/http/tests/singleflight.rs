@@ -5,7 +5,10 @@ use tokio::io::AsyncReadExt;
 
 use super::*;
 use crate::{
-    domain::refinement::{Catalog, SearchKind},
+    domain::{
+        jobs::JobStatus,
+        refinement::{Catalog, SearchKind},
+    },
     infrastructure::providers::Providers,
 };
 
@@ -26,6 +29,22 @@ async fn serve(app: Router) -> Fixture {
         attempts,
         server,
     }
+}
+
+fn assert_usage(stats: &JobStatistics, provider: Provider, requests: i64, shared: i64) {
+    assert_eq!(stats.network_requests, requests);
+    assert_eq!(stats.shared_requests, shared);
+    assert_eq!(stats.cache_hits, 0);
+    assert_eq!(stats.associations, 0);
+    let [source] = stats.providers.as_slice() else {
+        panic!("expected one provider, got {:?}", stats.providers);
+    };
+    assert_eq!(source.provider, provider);
+    assert_eq!(source.requests, requests);
+    assert_eq!(source.shared_requests, shared);
+    assert_eq!(source.cache_hits, 0);
+    assert_eq!(source.associations, 0);
+    assert_eq!(source.failures, 0);
 }
 
 #[tokio::test]
@@ -66,10 +85,10 @@ async fn twelve_uncached_searches_share_one_request_and_the_next_search_is_fresh
     }
     assert_eq!((network, shared), (1, 11));
     assert_eq!(fixture.attempts.load(Ordering::SeqCst), 1);
-    let first = metrics.snapshot("one").await.unwrap().unwrap();
-    let second = metrics.snapshot("two").await.unwrap().unwrap();
-    assert_eq!(first.providers[0].requests, 1);
-    assert!(second.providers.is_empty());
+    let first = until(&metrics, "one", |stats| stats.shared_requests == 5).await;
+    let second = until(&metrics, "two", |stats| stats.shared_requests == 6).await;
+    assert_usage(&first, Provider::Qqmusic, 1, 5);
+    assert_usage(&second, Provider::Qqmusic, 0, 6);
     let (response, usage) = providers.lookup_scope(true, search()).await;
     assert_eq!(response.unwrap()[0].title, "Concert");
     assert_eq!((usage.network_requests, usage.shared_requests), (1, 0));
@@ -92,8 +111,19 @@ async fn cancelling_the_sender_and_a_follower_leaves_the_same_wire_request_for_t
     .await;
     let providers = Providers::new().unwrap();
     let http = &providers.http;
-    let metrics = telemetry().await;
+    let store = Store::connect("sqlite::memory:").await.unwrap();
+    for id in ["one", "two"] {
+        let mut job = queued(JobKind::Tag, String::new()).unwrap();
+        job.id = id.into();
+        store.create(&job).await.unwrap();
+        store
+            .set_status(id, JobStatus::Running, None)
+            .await
+            .unwrap();
+    }
+    let metrics = Telemetry::new(store.clone());
     let sender = metrics.track("one", "first.wav");
+    let other = metrics.track("one", "cancelled.wav");
     let follower = metrics.track("two", "second.wav");
     let request = || http.get(fixture.url.clone(), 16, Service::Lrclib);
     let mut leader = Box::pin(sender.scope(request()));
@@ -101,28 +131,53 @@ async fn cancelling_the_sender_and_a_follower_leaves_the_same_wire_request_for_t
         _ = started.notified() => {}
         result = &mut leader => panic!("response before release: {result:?}"),
     }
-    let mut cancelled = Box::pin(request());
+    let live = until(&metrics, "one", |stats| stats.network_requests == 1).await;
+    assert_usage(&live, Provider::Lrclib, 1, 0);
+    assert_eq!(live.providers[0].average_request_ms, None);
+    let mut cancelled = Box::pin(other.scope(request()));
     let mut survivor = Box::pin(follower.scope(providers.lookup_scope(false, request())));
     assert!(cancelled.as_mut().now_or_never().is_none());
     assert!(survivor.as_mut().now_or_never().is_none());
     drop(cancelled);
     drop(leader);
+    store
+        .set_status("one", JobStatus::Cancelled, None)
+        .await
+        .unwrap();
+    assert!(
+        metrics
+            .snapshot("one")
+            .await
+            .unwrap()
+            .unwrap()
+            .stats_pending
+    );
     release.notify_one();
     let (result, usage) = timeout(Duration::from_secs(3), survivor).await.unwrap();
     assert_eq!(result.unwrap().unwrap(), b"complete");
     assert_eq!((usage.network_requests, usage.shared_requests), (0, 1));
-    let first = metrics.snapshot("one").await.unwrap().unwrap();
-    assert_eq!(first.providers[0].requests, 1);
-    assert_eq!(first.providers[0].failures, 0);
+    store
+        .set_status("two", JobStatus::Completed, None)
+        .await
+        .unwrap();
     assert!(
-        metrics
-            .snapshot("two")
+        !metrics
+            .snapshot("one")
             .await
             .unwrap()
             .unwrap()
-            .providers
-            .is_empty()
+            .stats_pending
     );
+    assert!(metrics.snapshot("two").await.unwrap().is_some());
+    let history = Telemetry::new(store);
+    let first = history.snapshot("one").await.unwrap().unwrap();
+    let second = history.snapshot("two").await.unwrap().unwrap();
+    assert!(first.finished_at.is_some());
+    assert!(second.finished_at.is_some());
+    assert_usage(&first, Provider::Lrclib, 1, 1);
+    assert_usage(&second, Provider::Lrclib, 0, 1);
+    assert!(first.providers[0].average_request_ms.is_some());
+    assert_eq!(second.providers[0].average_request_ms, None);
     assert_eq!(fixture.attempts.load(Ordering::SeqCst), 1);
 }
 

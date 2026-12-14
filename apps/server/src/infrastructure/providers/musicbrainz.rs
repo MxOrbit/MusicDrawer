@@ -9,10 +9,14 @@ use serde::{
 };
 use uuid::Uuid;
 
-use crate::domain::tagging::{
-    AMBIGUOUS_MATCH, MatchCriteria, NO_MATCH, TagValues, TrackChoices, TrackGrade, text,
+use crate::domain::{
+    matching::TrackTable,
+    organization::normalized_artist,
+    stats::Provider,
+    tagging::{
+        AMBIGUOUS_MATCH, MatchCriteria, NO_MATCH, TagValues, TrackChoices, TrackGrade, text,
+    },
 };
-use crate::domain::{matching::TrackTable, organization::normalized_artist};
 
 use super::{
     Providers, cache,
@@ -143,12 +147,17 @@ impl Providers {
             self.musicbrainz.as_str(),
             recording_id.to_string(),
         ));
-        cache::metadata(&key, self.fetch_recording_releases(recording_id), |rows| {
-            !rows.is_empty()
-                && rows.len() <= SEARCH_PAGE_SIZE * MAX_SEARCH_PAGES
-                && rows.iter().all(|row| valid_title(&row.title))
-                && rows.windows(2).all(|pair| pair[0].id < pair[1].id)
-        })
+        cache::metadata(
+            Provider::Musicbrainz,
+            &key,
+            self.fetch_recording_releases(recording_id),
+            |rows| {
+                !rows.is_empty()
+                    && rows.len() <= SEARCH_PAGE_SIZE * MAX_SEARCH_PAGES
+                    && rows.iter().all(|row| valid_title(&row.title))
+                    && rows.windows(2).all(|pair| pair[0].id < pair[1].id)
+            },
+        )
         .await
     }
 
@@ -200,9 +209,12 @@ impl Providers {
             self.musicbrainz.as_str(),
             release_id.to_string(),
         ));
-        cache::metadata(&key, self.fetch_release(release_id), |release| {
-            release.id == release_id && release.cacheable()
-        })
+        cache::metadata(
+            Provider::Musicbrainz,
+            &key,
+            self.fetch_release(release_id),
+            |release| release.id == release_id && release.cacheable(),
+        )
         .await
     }
 

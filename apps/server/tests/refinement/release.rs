@@ -1,16 +1,63 @@
 use super::*;
 use axum::{Json, routing::get};
 use lofty::id3::v2::Id3v2Tag;
-use musicdrawer::domain::source_cache::{Confidence, MatchedSource};
+use musicdrawer::domain::{
+    diagnostics::{LookupOutcome, SourceLookup, SourceUsage},
+    source_cache::{Confidence, MatchedSource},
+    stats::JobStatistics,
+    tagging::TagField,
+};
 use rustix::fs::{FlockOperation, flock};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    os::unix::fs::PermissionsExt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
 const RECORDING: &str = "12345678-1234-4abc-8abc-123456789012";
 const PREVIOUS_RECORDING: &str = "12345678-1234-4abc-8abc-123456789013";
+
+async fn assert_source(
+    fixture: &Fixture,
+    job: &Job,
+    row: &JobFile,
+    confidence: Option<Confidence>,
+    fields: &[TagField],
+    reason: Option<&str>,
+) -> Result<JobFileDetails> {
+    let details = fixture.details(&job.id, row).await?;
+    assert_eq!(
+        details.sources,
+        [SourceLookup {
+            catalog: Catalog::Musicbrainz,
+            confidence,
+            outcome: LookupOutcome::Found,
+            fields: fields.to_vec(),
+            field_providers: Default::default(),
+            reason: reason.map(str::to_owned),
+            errors: Vec::new(),
+            usage: SourceUsage::default(),
+        }]
+    );
+    Ok(details)
+}
+
+async fn assert_no_provider_usage(fixture: &Fixture, job: &Job) -> Result<()> {
+    let (status, body) = fixture
+        .json("GET", &format!("/api/jobs/{}/stats", job.id), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stats: JobStatistics = serde_json::from_value(body)?;
+    assert_eq!(stats.network_requests, 0);
+    assert_eq!(stats.cache_hits, 0);
+    assert_eq!(stats.shared_requests, 0);
+    assert_eq!(stats.associations, 0);
+    assert!(stats.providers.is_empty(), "{stats:?}");
+    Ok(())
+}
 
 #[tokio::test]
 async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<()> {
@@ -187,6 +234,13 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
             .context("expected a deferred manual tag intent")?,
     )?;
     assert_eq!(checkpoint["source_links"][0]["track_id"], RECORDING);
+    assert_eq!(
+        checkpoint["details"]["sources"],
+        json!([{
+            "catalog":"musicbrainz","confidence":"manual","outcome":"found",
+            "fields":["title","album","album_artist","track","disc"],"reason":null,"errors":[]
+        }])
+    );
     assert!(
         fixture
             .source_links(&matched, Catalog::Musicbrainz)
@@ -226,6 +280,25 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
     assert!(!job.tagging.prefer_cache);
     assert_eq!(job.tagging.catalogs, [Catalog::Musicbrainz]);
     assert_eq!((job.updated, job.failed), (2, 0), "{rows:?}");
+    for row in &rows {
+        use TagField::*;
+        if row.file_id.as_deref() == Some(matched.as_str()) {
+            assert_source(
+                &fixture,
+                &job,
+                row,
+                Some(Confidence::Manual),
+                &[Title, Album, AlbumArtist, Track, Disc],
+                None,
+            )
+            .await?;
+        } else {
+            assert_eq!(row.file_id.as_deref(), Some(unmatched.as_str()));
+            assert_source(&fixture, &job, row, None, &[Album, AlbumArtist], None).await?;
+            assert_eq!(row.result.updated_fields, [Album]);
+        }
+    }
+    assert_no_provider_usage(&fixture, &job).await?;
     let left = fixture.file_by_id(&matched).await?.tags;
     let right = fixture.file_by_id(&unmatched).await?.tags;
     assert_eq!(left.title.as_deref(), Some("Catalog track"));
@@ -300,6 +373,17 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         (0, 1, 0),
         "{rows:?}"
     );
+    assert_source(
+        &fixture,
+        &job,
+        &rows[0],
+        Some(Confidence::Manual),
+        &[TagField::Title],
+        Some("tags_already_complete"),
+    )
+    .await?;
+    assert!(rows[0].result.updated_fields.is_empty());
+    assert_no_provider_usage(&fixture, &job).await?;
     assert!(job.tagging.prefer_cache);
     let recorded = fixture
         .source_links(&unchanged, Catalog::Musicbrainz)
@@ -320,6 +404,74 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
     let stale = fixture.accept(&stale).await?;
     let (job, rows) = fixture.job_results(&stale.id).await?;
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+    let diagnostics = assert_source(
+        &fixture,
+        &job,
+        &rows[0],
+        Some(Confidence::Manual),
+        &[],
+        Some("refinement_changed"),
+    )
+    .await?;
+    assert_eq!(diagnostics.file_errors[0].stage, FileErrorStage::Plan);
+    assert!(
+        diagnostics.file_errors[0]
+            .message
+            .contains("requested tag fields changed after review")
+    );
+
+    if !rustix::process::geteuid().is_root() {
+        let preview = fixture.preview(title_only(&unmatched)).await?;
+        let directory = fixture.root.path().join("Inbox");
+        let before = fs::read(fixture.root.path().join(SECOND))?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555))?;
+        let result = async {
+            let accepted = fixture.accept(&preview).await?;
+            fixture.job_results(&accepted.id).await
+        }
+        .await;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+        let (job, rows) = result?;
+        assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+        let diagnostics = assert_source(
+            &fixture,
+            &job,
+            &rows[0],
+            Some(Confidence::Manual),
+            &[],
+            Some("tag_failed"),
+        )
+        .await?;
+        assert_eq!(diagnostics.file_errors[0].stage, FileErrorStage::Write);
+        assert!(
+            diagnostics.file_errors[0]
+                .message
+                .contains("Permission denied")
+        );
+        assert_eq!(fs::read(fixture.root.path().join(SECOND))?, before);
+    }
+
+    let removed = fixture.preview(title_only(&unmatched)).await?;
+    fs::remove_file(fixture.root.path().join(SECOND))?;
+    fixture.scan().await?;
+    let accepted = fixture.accept(&removed).await?;
+    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+    let diagnostics = assert_source(
+        &fixture,
+        &job,
+        &rows[0],
+        Some(Confidence::Manual),
+        &[],
+        Some("refinement_changed"),
+    )
+    .await?;
+    assert_eq!(diagnostics.file_errors[0].stage, FileErrorStage::Verify);
+    assert!(
+        diagnostics.file_errors[0]
+            .message
+            .contains("reviewed audio was removed")
+    );
     assert!(
         fixture
             .source_links(&unmatched, Catalog::Musicbrainz)

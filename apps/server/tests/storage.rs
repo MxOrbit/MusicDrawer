@@ -228,7 +228,79 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         tx.rollback().await?;
     });
     fixture.execute("DROP TABLE source_links").await?;
+    fixture
+        .execute(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status)
+             VALUES ('legacy-observability', 'archive_albums', 'Album', '{}', 1, 'running'),
+                    ('finished-observability', 'tag', 'Album', '{}', 1, 'completed');
+             INSERT INTO job_statistics (job_id, started_at, finished_at)
+             VALUES ('legacy-observability', 10, NULL), ('finished-observability', 10, 50);
+             INSERT INTO job_provider_statistics (job_id, provider, requests, request_ms)
+             VALUES ('legacy-observability', 'musicbrainz', 3, 120);
+             CREATE INDEX job_processed_albums ON unrelated_table (probe)",
+        )
+        .await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("a conflicting relation should abort the job observability upgrade")?;
+    assert!(format!("{rejected:#}").contains("adding job observability statistics"));
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT usage_complete FROM jobs")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT requests_started FROM job_provider_statistics")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP INDEX job_processed_albums").await?;
     let store = competing_starters(url).await?;
+    let metrics = musicdrawer::application::telemetry::Telemetry::new(store.clone());
+    let legacy = metrics.snapshot("legacy-observability").await?.unwrap();
+    assert!(!legacy.usage_complete);
+    assert_eq!(legacy.started_at, Some(10));
+    assert_eq!(legacy.queued_ms, Some(9));
+    assert!(legacy.duration_ms.is_some_and(|duration| duration > 0));
+    let finished = metrics.snapshot("finished-observability").await?.unwrap();
+    assert_eq!(
+        (finished.queued_ms, finished.duration_ms),
+        (Some(9), Some(40))
+    );
+    assert_eq!(legacy.processed_albums, Some(0));
+    assert_eq!(legacy.network_requests, 3);
+    assert_eq!(legacy.providers[0].average_request_ms, Some(40.0));
+    assert_eq!(
+        (
+            legacy.cache_hits,
+            legacy.shared_requests,
+            legacy.associations
+        ),
+        (0, 0, 0)
+    );
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let requests_started: i64 = sqlx::query_scalar(
+            "SELECT requests_started FROM job_provider_statistics
+             WHERE job_id = 'legacy-observability'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(requests_started, 3);
+        tx.commit().await?;
+    });
+    fixture
+        .execute("DELETE FROM jobs WHERE id IN ('legacy-observability', 'finished-observability')")
+        .await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
@@ -2984,6 +3056,97 @@ async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> R
     Ok(())
 }
 
+async fn archive_statistics_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use musicdrawer::application::telemetry::Telemetry;
+
+    let mut archive = job("archive-observability", 0);
+    archive.kind = JobKind::ArchiveAlbums;
+    let id = archive.id.as_str();
+    store.create(&archive).await?;
+    store
+        .add_archive_inputs(
+            id,
+            &[
+                ("Current".into(), "Original/track.flac".into()),
+                ("Current".into(), "Original/peer.flac".into()),
+                ("No claims".into(), "No claims/track.flac".into()),
+                ("Pending".into(), "Pending/track.flac".into()),
+                ("Cycle".into(), "Cycle/track.flac".into()),
+                ("".into(), "root.flac".into()),
+            ],
+        )
+        .await?;
+    store.seal_archive_inputs(id).await?;
+    store
+        .save_archive_group_intent(id, "Current", "saved")
+        .await?;
+    for original in ["Original/track.flac", "Original/peer.flac"] {
+        let mut moved = item(original);
+        moved.actual_path = original.replace("Original", "Archived");
+        moved.status = ItemStatus::Updated;
+        moved.reason = None;
+        moved.missing.clear();
+        store.put_item(id, &moved).await?;
+    }
+
+    let (block, unblock) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER block_archive_retirement BEFORE DELETE ON archive_album_groups
+             WHEN OLD.job_id = 'archive-observability'
+             BEGIN SELECT RAISE(ABORT, 'archive retirement blocked'); END;",
+            "DROP TRIGGER block_archive_retirement",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION block_archive_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'archive retirement blocked'; END;
+             $$;
+             CREATE TRIGGER block_archive_retirement BEFORE DELETE ON archive_album_groups
+             FOR EACH ROW WHEN (OLD.job_id = 'archive-observability')
+             EXECUTE FUNCTION block_archive_retirement();",
+            "DROP TRIGGER block_archive_retirement ON archive_album_groups;
+             DROP FUNCTION block_archive_retirement()",
+        ),
+    };
+    let metrics = Telemetry::new(store.clone());
+    fixture.execute(block).await?;
+    let retired = store.finish_archive_group(id, "Current").await;
+    fixture.execute(unblock).await?;
+    assert!(format!("{:#}", retired.unwrap_err()).contains("archive retirement blocked"));
+    assert_eq!(
+        metrics.snapshot(id).await?.unwrap().processed_albums,
+        Some(0)
+    );
+    assert_eq!(
+        store.archive_group_intent(id, "Current").await?.as_deref(),
+        Some("saved")
+    );
+
+    tokio::try_join!(
+        store.finish_archive_group(id, "Current"),
+        store.finish_archive_group(id, "Current"),
+    )?;
+    store.finish_archive_group(id, "No claims").await?;
+    store
+        .put_item(
+            id,
+            &JobItem::failed("Pending/track.flac".into(), "album_archive_pending"),
+        )
+        .await?;
+    store.finish_archive_group(id, "Pending").await?;
+    let mut cycle = item("Cycle/track.flac");
+    cycle.reason = Some("album_dependency_cycle".into());
+    store.put_item(id, &cycle).await?;
+    store.finish_archive_group(id, "Cycle").await?;
+    store.put_item(id, &item("root.flac")).await?;
+    store.finish_archive_group(id, "").await?;
+    let stats = metrics.snapshot(id).await?.unwrap();
+    assert!(stats.usage_complete);
+    assert_eq!(stats.processed_albums, Some(2));
+    assert_eq!(stats.processed_files, 5);
+    assert_eq!(stats.totals.missing_tags, 2);
+    Ok(())
+}
+
 fn source(id: &str, root_key: &str, directory: &str) -> Source {
     Source {
         id: id.into(),
@@ -3639,8 +3802,9 @@ async fn storage_contract() -> Result<()> {
     link_repair_contract(url, &store).await?;
     queue_contract(url, &store).await?;
     move_receipt_contract(url, &store).await?;
-    statistics::contract(url, &store).await?;
+    archive_statistics_contract(&store, &mut fixture).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
+    statistics::contract(url, &store).await?;
     job_failure_contract(url, &store).await?;
     album_work_contract(url, &store, &mut fixture).await?;
     album_result_contract(&store).await?;

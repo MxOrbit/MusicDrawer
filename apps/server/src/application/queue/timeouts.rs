@@ -12,7 +12,7 @@ use crate::{
     application::diagnostics::error_message,
     domain::{
         diagnostics::FileErrorStage,
-        jobs::{ItemStatus, JobItem},
+        jobs::{ItemStatus, JobItem, JobKind},
     },
     infrastructure::audio::tagging::TagIntent,
 };
@@ -100,9 +100,21 @@ impl Application {
             }
         }
         if let Some(members) = album_members {
+            let mut remaining = false;
             for path in members {
+                let track = self.telemetry.track(&job.id, path);
+                if self.store.has_final_archive_item(&job.id, path).await? {
+                    track.finish().await?;
+                } else {
+                    remaining = true;
+                    track.begin_file_wait().await?;
+                }
+            }
+            if !remaining {
+                // Only the common attachments are blocked. Keep the album
+                // visible without re-opening the completed tracks' timers.
                 self.telemetry
-                    .track(&job.id, path)
+                    .track(&job.id, input)
                     .begin_file_wait()
                     .await?;
             }
@@ -127,16 +139,28 @@ impl Application {
         check_cancelled()?;
         let mut item = timed_out_item(input);
         let mut cleanup = None;
+        let mut group = None;
         if let Some(payload) = self.store.file_intent(&job.id, input).await? {
-            let operation = Operation::restore(job.kind, &payload)?;
-            let root = self.root.clone();
-            let unpublished =
-                tokio::task::spawn_blocking(move || unpublished_input(&root, operation)).await?;
-            let Some((source, staged)) = unpublished else {
-                return Ok(false);
-            };
-            cleanup = staged;
-            item.actual_path = source;
+            let mut operation = Operation::restore(job.kind, &payload)?;
+            if job.kind == JobKind::Tag
+                && let Operation::Tag(intent) = &mut operation
+            {
+                item.details = intent.details.take();
+            }
+            if let Operation::Group(plan) = operation {
+                item.actual_path = plan.source_path().to_owned();
+                group = Some(plan);
+            } else {
+                let root = self.root.clone();
+                let unpublished =
+                    tokio::task::spawn_blocking(move || unpublished_input(&root, operation))
+                        .await?;
+                let Some((source, staged)) = unpublished else {
+                    return Ok(false);
+                };
+                cleanup = staged;
+                item.actual_path = source;
+            }
         } else if let Some(original) = self.store.job_inventory_input(&job.id, input).await?
             && let Some(current) = self
                 .store
@@ -151,6 +175,18 @@ impl Application {
             .await?
         {
             return Ok(false);
+        }
+        if let Some(plan) = group {
+            let root = self.root.clone();
+            let retired =
+                tokio::task::spawn_blocking(move || plan.retire_unpublished(&root)).await?;
+            if !matches!(retired, Ok(true)) {
+                return Ok(false);
+            }
+        }
+        if job.kind == JobKind::Refine {
+            self.annotate_refinement_timeout(job, input, &mut item)
+                .await?;
         }
         self.store.complete_intent(&job.id, &item).await?;
         if let Some(staged) = cleanup {
@@ -186,8 +222,7 @@ fn unpublished_input(
             intent.activity(root).ok()?;
             intent.source_path().to_owned()
         }
-        Operation::Group(plan) => plan.unpublished_source(root)?,
-        Operation::Links { .. } => return None,
+        Operation::Group(_) | Operation::Links { .. } => return None,
     };
     Some((source, None))
 }

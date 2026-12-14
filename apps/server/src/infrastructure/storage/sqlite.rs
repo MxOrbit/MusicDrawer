@@ -8,6 +8,8 @@ use url::Url;
 const INITIAL_SCHEMA: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
 const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/sqlite/0002_album_work.sql");
 const SOURCE_CACHE_SCHEMA: &str = include_str!("../../../migrations/sqlite/0003_source_cache.sql");
+const JOB_OBSERVABILITY_SCHEMA: &str =
+    include_str!("../../../migrations/sqlite/0004_job_observability.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
@@ -69,6 +71,15 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .execute(&mut *tx)
         .await
         .context("initializing source cache and bindings")?;
+    let job_observability: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = $1)",
+    )
+    .bind(super::schema::JOB_OBSERVABILITY_TABLE)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !job_observability {
+        super::schema::add_job_observability(&mut tx, JOB_OBSERVABILITY_SCHEMA).await?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

@@ -143,7 +143,9 @@
     "album_collision_kept": "同名の曲を保持",
     "album_partial": "アルバムの一部をアーカイブ済み",
     "album_attachments_recovered": "残りのアルバム添付ファイルを処理済み",
-    "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした"
+    "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした",
+    "album_info_complete": "ローカルのアルバム情報でフォルダーテンプレートの要件を満たしています",
+    "album_lookup_disabled": "オンラインでのアルバム検索は無効でした"
   },
   "errors": {
     "directory_unavailable": "フォルダーを利用できません。",
@@ -323,6 +325,8 @@
     "processing": "ファイルを処理中…",
     "processedSoFar_one": "{{count, number}} 件のファイルを処理済み",
     "processedSoFar_other": "{{count, number}} 件のファイルを処理済み",
+    "resultCount_one": "{{count, number}}件の結果",
+    "resultCount_other": "{{count, number}}件の結果",
     "noCause": "このタスクには原因が記録されていません。",
     "retrying": "直近のエラー",
     "retryingNote": "タスクは未完了の処理を自動的に再試行します。"
@@ -771,12 +775,11 @@
     "remainingFields": "不足している項目",
     "sourceOrder": "ソースの順序",
     "selectedFields": "選択した項目",
-    "providers": "プロバイダーへのリクエスト",
+    "providers": "ソースの利用状況",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "リクエスト {{requests}} 件 · 失敗 {{failures}} 件",
     "consecutiveFailures": "連続失敗",
     "rateLimited": "リクエスト制限の応答数",
-    "requestTime": "リクエスト時間",
+    "requestTime": "リクエストの累計時間",
     "limiterTime": "リクエスト制限による待機",
     "averageRequest": "平均リクエスト時間",
     "lastFailure": "直近の失敗 {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "必須タグの補完を待機中（{{count, number}} 件）",
     "waitingForGrace": "書き込み猶予期間の終了を待機中（{{count, number}} 件）",
     "waitingForTask": "ほかの処理がファイルを解放するのを待機中（{{count, number}} 件）",
-    "reconciling": "以前の操作を確認中（{{count, number}} 件）"
+    "reconciling": "以前の操作を確認中（{{count, number}} 件）",
+    "processedFiles": "処理したファイル",
+    "processedAlbums": "処理したアルバム",
+    "archiveAlbumCountHint": "処理が完了した元のアルバムフォルダー数です。スキップしたアルバムも含みます。",
+    "groupAlbumCountHint": "出力先で確認できた実体のあるアルバムフォルダーを、重複を除いて数えます。",
+    "networkRequests": "ネットワークリクエスト",
+    "cacheHits": "キャッシュヒット",
+    "sharedRequests": "進行中のリクエストの共有",
+    "associations": "ソースとの紐付けの再利用",
+    "requestFailures": "リクエスト失敗",
+    "providerDetails": "リクエストと失敗の詳細",
+    "usageHint": "ネットワークへの試行は1回ずつ数えます。検索が進行中のリクエストを利用するたびに、共有1件として数えます。",
+    "usageIncomplete": "この実行の利用データは一部しかありません。記録できた件数のみを表示します。ダッシュは件数が不明であることを示します。",
+    "albumCountUnavailable": "アルバム数は記録されていません。"
   },
   "libraryFiles": {
     "search": "ファイル名やパスで検索"
@@ -963,9 +979,15 @@
       "strict": "厳密な一致",
       "relaxed": "緩やかな一致"
     },
-    "fields": "項目: {{fields}}",
     "noCause": "この失敗した結果には原因が記録されていません。",
-    "copies": "コピー"
+    "copies": "コピー",
+    "albumSources": "アルバムの検索ソース",
+    "lookupUsageHint": "集計には、カタログの検索で使われた補助サービスも含まれます。",
+    "albumLookupHint": "検索はアルバム単位です。採用した項目はフォルダー名に使われます。",
+    "contributedFields": "採用した項目：{{fields}}",
+    "writtenFields": "書き込んだ項目：{{fields}}",
+    "fieldFromProvider": "{{field}}（{{provider}}）",
+    "usageUnavailable": "検索回数は記録されていません。"
   },
   "history": {
     "heading": "ジョブ履歴",

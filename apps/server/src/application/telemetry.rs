@@ -15,7 +15,10 @@ use tokio::{
 pub(crate) use crate::infrastructure::storage::RequestOutcome;
 pub use crate::infrastructure::storage::Stage;
 use crate::{
-    domain::stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting},
+    domain::{
+        diagnostics::SourceUsage,
+        stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting},
+    },
     infrastructure::storage::Store,
 };
 
@@ -24,6 +27,16 @@ pub struct Telemetry {
     store: Store,
     live: Arc<Mutex<LiveWaits>>,
     request_tails: Arc<[RequestTail; Provider::COUNT]>,
+    usage: Arc<Mutex<BTreeMap<String, PendingUsage>>>,
+}
+
+/// At most one pending counter set per job and service. A subscriber can
+/// wait for events already observed without waiting for future requests.
+#[derive(Default)]
+struct PendingUsage {
+    deltas: BTreeMap<Provider, SourceUsage>,
+    submitted: u64,
+    written: watch::Sender<u64>,
 }
 
 // All paths are kept internally for exact counts. Only a bounded sample is
@@ -32,6 +45,7 @@ pub struct Telemetry {
 struct LiveWaits {
     sequence: u64,
     jobs: BTreeMap<String, JobWaits>,
+    measurements: BTreeMap<String, usize>,
     postponed: BTreeMap<String, BTreeMap<Provider, BTreeSet<Arc<str>>>>,
 }
 
@@ -87,6 +101,7 @@ impl Telemetry {
             store,
             live: Arc::default(),
             request_tails: Arc::default(),
+            usage: Arc::default(),
         }
     }
 
@@ -106,13 +121,66 @@ impl Telemetry {
     }
 
     pub async fn snapshot(&self, job_id: &str) -> Result<Option<JobStatistics>> {
+        // Check before opening the SQL snapshot. A completion racing this
+        // read will either be in the snapshot or trigger one more refresh.
+        let pending = self.live.lock().unwrap().measurements.contains_key(job_id);
+        self.flush_usage(job_id).await;
         let Some(mut stats) = self.store.job_statistics(job_id, now_ms()).await? else {
             return Ok(None);
         };
+        stats.stats_pending = pending;
         if stats.finished_at.is_none() {
             stats.provider_waiting = self.provider_waits(job_id);
         }
         Ok(Some(stats))
+    }
+
+    pub(super) async fn flush_usage(&self, job_id: &str) {
+        let outstanding = self
+            .usage
+            .lock()
+            .unwrap()
+            .get(job_id)
+            .map(|job| (job.written.subscribe(), job.submitted));
+        if let Some((mut written, submitted)) = outstanding {
+            let _ = written.wait_for(|count| *count >= submitted).await;
+        }
+    }
+
+    pub(super) async fn grouped_album(&self, id: &str, directory: &str) {
+        if let Err(error) = self.store.record_processed_album(id, directory).await {
+            tracing::warn!(job = %id, %error, "could not count verified album directory");
+            self.incomplete(id).await;
+        }
+    }
+
+    async fn incomplete(&self, id: &str) {
+        if let Err(error) = self.store.mark_usage_incomplete(id).await {
+            tracing::warn!(job = %id, %error, "could not mark incomplete statistics");
+        }
+    }
+
+    async fn write_usage(&self, id: String) {
+        loop {
+            let (deltas, submitted) = {
+                let mut jobs = self.usage.lock().unwrap();
+                let job = jobs.get_mut(&id).unwrap();
+                (std::mem::take(&mut job.deltas), job.submitted)
+            };
+            for (provider, delta) in deltas {
+                if let Err(error) = self.store.record_source_usage(&id, provider, delta).await {
+                    tracing::warn!(job = %id, %error, ?provider, "could not record source usage");
+                    self.incomplete(&id).await;
+                }
+            }
+            let mut jobs = self.usage.lock().unwrap();
+            let job = jobs.get(&id).unwrap();
+            job.written.send_replace(submitted);
+            if job.deltas.is_empty() {
+                jobs.remove(&id);
+                return;
+            }
+        }
     }
 
     pub(super) fn provider_waits(&self, job_id: &str) -> Vec<ProviderWaiting> {
@@ -400,7 +468,9 @@ impl Track {
     }
 
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
-        TRACK.scope(self.clone(), future).await
+        let output = TRACK.scope(self.clone(), future).await;
+        self.telemetry.flush_usage(&self.job_id).await;
+        output
     }
 
     pub async fn stage<F: Future>(&self, stage: Stage, future: F) -> F::Output {
@@ -438,7 +508,7 @@ impl Track {
     }
 
     async fn record_request(
-        self,
+        &self,
         provider: Provider,
         elapsed: i64,
         at: i64,
@@ -451,10 +521,11 @@ impl Track {
             .await
         {
             tracing::warn!(job = %self.job_id, %error, ?provider, "could not record provider request");
+            self.telemetry.incomplete(&self.job_id).await;
         }
     }
 
-    async fn record_rate_wait(self, provider: Provider, elapsed: i64) {
+    async fn record_rate_wait(&self, provider: Provider, elapsed: i64) {
         if let Err(error) = self
             .telemetry
             .store
@@ -462,12 +533,33 @@ impl Track {
             .await
         {
             tracing::warn!(job = %self.job_id, %error, ?provider, "could not record provider wait");
+            self.telemetry.incomplete(&self.job_id).await;
         }
     }
 }
 
 pub(crate) fn tracked() -> bool {
     TRACK.try_with(|_| ()).is_ok()
+}
+
+/// Account at the actual consumer, before an album's decision is attached
+/// to its tracks. Never wait for SQL under a flight or provider lock.
+pub(crate) fn source_usage(provider: Provider, usage: SourceUsage) {
+    let _ = TRACK.try_with(|track| {
+        let mut jobs = track.telemetry.usage.lock().unwrap();
+        let job = jobs.entry(track.job_id.clone()).or_default();
+        let delta = job.deltas.entry(provider).or_default();
+        delta.network_requests += usage.network_requests;
+        delta.cache_hits += usage.cache_hits;
+        delta.shared_requests += usage.shared_requests;
+        delta.associations += usage.associations;
+        job.submitted += 1;
+        if job.submitted == 1 {
+            let telemetry = track.telemetry.clone();
+            let id = track.job_id.clone();
+            tokio::spawn(async move { telemetry.write_usage(id).await });
+        }
+    });
 }
 
 struct WaitGuard {
@@ -495,8 +587,36 @@ impl Drop for WaitGuard {
     }
 }
 
+/// A shared HTTP exchange may outlive its original job. Keep the job visible
+/// to refreshers until the measurement's database write has completed.
+struct Measurement {
+    track: Track,
+}
+
+impl Measurement {
+    fn start() -> Option<Self> {
+        let track = TRACK.try_with(Clone::clone).ok()?;
+        {
+            let mut live = track.telemetry.live.lock().unwrap();
+            *live.measurements.entry(track.job_id.clone()).or_default() += 1;
+        }
+        Some(Self { track })
+    }
+}
+
+impl Drop for Measurement {
+    fn drop(&mut self) {
+        let mut live = self.track.telemetry.live.lock().unwrap();
+        let count = live.measurements.get_mut(&self.track.job_id).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            live.measurements.remove(&self.track.job_id);
+        }
+    }
+}
+
 pub(crate) struct RateWait {
-    track: Option<Track>,
+    measurement: Option<Measurement>,
     provider: Provider,
     started: Instant,
     visible: Option<WaitGuard>,
@@ -505,7 +625,7 @@ pub(crate) struct RateWait {
 impl RateWait {
     pub(crate) fn start(provider: Provider) -> Self {
         Self {
-            track: TRACK.try_with(Clone::clone).ok(),
+            measurement: Measurement::start(),
             provider,
             started: Instant::now(),
             visible: None,
@@ -514,9 +634,9 @@ impl RateWait {
 
     pub(crate) fn show(&mut self, deadline: Deadline) {
         self.visible = self
-            .track
+            .measurement
             .as_ref()
-            .map(|track| track.register(self.provider, deadline));
+            .map(|measurement| measurement.track.register(self.provider, deadline));
     }
 
     pub(crate) fn hide(&mut self) {
@@ -532,8 +652,11 @@ impl RateWait {
     fn persist(&mut self) -> Option<tokio::task::JoinHandle<()>> {
         self.hide();
         let elapsed = millis(self.started.elapsed());
-        let track = self.track.take().filter(|_| elapsed > 0)?;
-        spawn_if_runtime(track.record_rate_wait(self.provider, elapsed))
+        let measurement = self.measurement.take().filter(|_| elapsed > 0)?;
+        let provider = self.provider;
+        spawn_if_runtime(async move {
+            measurement.track.record_rate_wait(provider, elapsed).await;
+        })
     }
 }
 
@@ -544,15 +667,24 @@ impl Drop for RateWait {
 }
 
 pub(crate) struct RequestTimer {
-    track: Option<Track>,
+    measurement: Option<Measurement>,
     provider: Provider,
     started: Instant,
 }
 
 impl RequestTimer {
     pub(crate) fn start(provider: Provider) -> Self {
+        // The sender may be cancelled while another job finishes the shared
+        // exchange. Charge the wire attempt now and time its response separately.
+        source_usage(
+            provider,
+            SourceUsage {
+                network_requests: 1,
+                ..SourceUsage::default()
+            },
+        );
         Self {
-            track: TRACK.try_with(Clone::clone).ok(),
+            measurement: Measurement::start(),
             provider,
             started: Instant::now(),
         }
@@ -565,12 +697,12 @@ impl RequestTimer {
     }
 
     fn persist(&mut self, outcome: RequestOutcome) -> Option<tokio::task::JoinHandle<()>> {
-        let track = self.track.take()?;
+        let measurement = self.measurement.take()?;
         let elapsed = millis(self.started.elapsed());
         let provider = self.provider;
         let at = now_ms();
         let (done, next) = oneshot::channel();
-        let previous = track.telemetry.request_tails[provider as usize]
+        let previous = measurement.track.telemetry.request_tails[provider as usize]
             .lock()
             .unwrap()
             .replace(next);
@@ -580,7 +712,10 @@ impl RequestTimer {
             if let Some(previous) = previous {
                 let _ = previous.await;
             }
-            track.record_request(provider, elapsed, at, outcome).await;
+            measurement
+                .track
+                .record_request(provider, elapsed, at, outcome)
+                .await;
             let _ = done.send(());
         })
     }

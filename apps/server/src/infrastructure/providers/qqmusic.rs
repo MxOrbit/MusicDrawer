@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
-use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
+use crate::domain::{
+    refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind},
+    stats::Provider,
+};
 
 use super::{
     cache,
@@ -140,6 +143,7 @@ impl QqMusic {
         ensure!(valid_mid(id), "invalid QQ Music album MID");
         let key = cache::key(&("qqmusic.album", self.origin(), id));
         let album = cache::metadata(
+            Provider::Qqmusic,
             &key,
             async {
                 let album = self.fetch_album(http, id);

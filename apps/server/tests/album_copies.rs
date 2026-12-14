@@ -19,6 +19,7 @@ use musicdrawer::{
         jobs::{ItemStatus, Job, JobKind, JobStatus, JobTrigger},
         organization::ReleaseMode,
         sources::{Source, Trigger},
+        stats::JobStatistics,
     },
     http::router,
     infrastructure::{providers::Providers, storage::Store},
@@ -180,6 +181,10 @@ impl Fixture {
         self.get(&format!("/api/jobs/{}/items/{}/details", job.id, row.id))
             .await
     }
+
+    async fn stats(&self, job: &Job) -> Result<JobStatistics> {
+        self.get(&format!("/api/jobs/{}/stats", job.id)).await
+    }
 }
 
 fn only_row(rows: &[JobFile]) -> &JobFile {
@@ -217,6 +222,11 @@ async fn link_creates_a_relative_symlink_for_the_secondary_release() -> Result<(
     assert!(fs::read_link(&link)?.is_relative());
     assert_eq!(link.canonicalize()?, fixture.root.join(PRIMARY));
     assert!(fixture.details(&job, row).await?.copies.is_empty());
+    let stats = fixture.stats(&job).await?;
+    assert_eq!(
+        (stats.processed_files, stats.processed_albums),
+        (1, Some(1))
+    );
     assert_eq!(
         fixture
             .registered_folder(&job, FIRST_RELEASE)
@@ -292,6 +302,13 @@ async fn copy_preserves_audio_and_lyrics_and_publishes_a_distinct_inventory_file
     assert_eq!(row.file_id.as_deref(), Some(primary_record.id.as_str()));
     assert_ne!(primary_record.id, secondary_record.id);
     assert_eq!(secondary_record.availability, FileAvailability::Available);
+    let stats = fixture.stats(&job).await?;
+    assert_eq!(
+        (stats.processed_files, stats.processed_albums),
+        (1, Some(2))
+    );
+    assert_eq!(stats.network_requests, 0);
+    assert!(stats.providers.is_empty());
     assert_eq!(
         secondary_record
             .media

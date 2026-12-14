@@ -11,7 +11,7 @@ use super::{
 use crate::{
     application::{albums::read_album_media, diagnostics::error_message, queue::Deferred},
     domain::{
-        diagnostics::{FileErrorStage, SourceLookup},
+        diagnostics::{FileErrorStage, LookupOutcome, SourceLookup},
         inventory::CachedMedia,
         jobs::{ItemStatus, Job, JobItem},
         media::Media,
@@ -394,7 +394,9 @@ pub(super) async fn prepare(
         .reserve(&job.id, inventory.album_root(), &[inventory.album_root()])?;
     // A single-file edit can finish during the lookup. Check the observation
     // again even when the writer preserved the file size and mtime.
-    if !sources.is_empty()
+    if sources
+        .iter()
+        .any(|source| source.outcome != LookupOutcome::NotQueried)
         && let Some(path) = Member::changed_source(app, &members).await?
     {
         return Err(Deferred::busy_path(&path));

@@ -389,11 +389,11 @@ describe('archive albums', () => {
     expect(within(inspector).getByText(appI18n.t('archiveAlbums.lookupReleaseDate'))).toBeInTheDocument();
 
     for (const name of [
-      'Not every file of the album was selected',
+      'Not every file of the album was selected (1)',
       'Album tags are incomplete',
-      'Folder holds more than one release',
+      'Folder holds more than one release (1)',
       'Album tags are ambiguous',
-      'Folder has unknown files or links, or is not safe to move',
+      'Folder has unknown files or links, or is not safe to move (1)',
       'Destination exists',
       'Destination is on another filesystem',
       'Album archive conflict',

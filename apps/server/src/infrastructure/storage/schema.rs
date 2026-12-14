@@ -4,6 +4,24 @@ use sqlx::{Database, Executor, IntoArguments, Transaction};
 // The initial schema creates this table atomically with the rest of the application tables.
 pub(super) const INITIALIZED_TABLE: &str = "job_inventory_inputs";
 
+// Created with the usage columns and legacy job markers in one transaction.
+pub(super) const JOB_OBSERVABILITY_TABLE: &str = "job_processed_albums";
+
+pub(super) async fn add_job_observability<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
+    migration: &'static str,
+) -> Result<()>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+{
+    sqlx::raw_sql(migration)
+        .execute(&mut **tx)
+        .await
+        .context("adding job observability statistics")?;
+    Ok(())
+}
+
 // Both backends call this under their existing schema initialization lock.
 pub(super) async fn add_album_directory_metadata<DB: Database>(
     tx: &mut Transaction<'_, DB>,

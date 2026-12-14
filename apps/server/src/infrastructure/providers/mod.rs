@@ -69,6 +69,7 @@ pub(crate) struct TagLookup {
     pub table: Option<TrackTable>,
     pub matched: Option<crate::domain::source_cache::MatchedSource>,
     pub assets: AssetKeys,
+    pub field_providers: std::collections::BTreeMap<String, crate::domain::stats::Provider>,
     pub asset_errors: Vec<(TagField, anyhow::Error)>,
 }
 

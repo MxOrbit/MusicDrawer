@@ -87,6 +87,9 @@ impl Application {
                     );
                     let mut item = intent.failure("tag_failed", FileErrorStage::Read, message);
                     item.path = path;
+                    if job.kind == JobKind::Refine {
+                        super::refinement::finalize_release_refinement(&mut item);
+                    }
                     return self
                         .complete_tag_item(
                             job,
@@ -176,6 +179,9 @@ impl Application {
                 }
                 Ok((tagging::Step::Done(mut item), replacement, _, receipt)) => {
                     item.path = path;
+                    if job.kind == JobKind::Refine {
+                        super::refinement::finalize_release_refinement(&mut item);
+                    }
                     if let Some((replacement, observed, mut media)) = replacement {
                         // Automatic tagging writes the matched edition date to the format's
                         // common date tag. Only the verified output of that write has this
@@ -335,6 +341,7 @@ impl Application {
                     confidence: None,
                     outcome: LookupOutcome::NotQueried,
                     fields: Vec::new(),
+                    field_providers: Default::default(),
                     reason: None,
                     errors: Vec::new(),
                     usage: Default::default(),
@@ -482,6 +489,10 @@ impl Application {
                         }
                     };
                     accepted = true;
+                    diagnostic.field_providers = incoming.field_providers;
+                    diagnostic.field_providers.retain(|name, _| {
+                        diagnostic.fields.iter().any(|field| field.as_str() == name)
+                    });
                     if diagnostic.fields.contains(&TagField::Artwork) {
                         assets.artwork = incoming.assets.artwork;
                     }

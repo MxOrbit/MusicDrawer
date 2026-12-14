@@ -87,7 +87,7 @@ impl Providers {
             && ids.len() == 1
             && confidence.permits(query.mode)
         {
-            note_association(query.hints, id);
+            note_association(source, query.hints, id);
             let detail = self.release_detail(source, id).await?;
             let rejected = match detail {
                 Some(detail) if detail.release.source == source && detail.release.id == id => {
@@ -151,7 +151,7 @@ impl Providers {
         }
         for id in ids {
             if !prior.contains_key(id) {
-                note_association(query.hints, id);
+                note_association(source, query.hints, id);
                 let edition = self.album_edition(source, id, evidence, query.mode).await?;
                 prior.insert(id.to_owned(), edition);
             }
@@ -227,9 +227,9 @@ impl Providers {
     }
 }
 
-fn note_association(hints: &BTreeMap<String, bool>, id: &str) {
+fn note_association(source: Catalog, hints: &BTreeMap<String, bool>, id: &str) {
     if hints.get(id) == Some(&true) {
-        association_used();
+        association_used(source);
     }
 }
 

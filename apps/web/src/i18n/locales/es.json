@@ -143,7 +143,9 @@
     "album_collision_kept": "Pistas del mismo nombre conservadas",
     "album_partial": "Álbum archivado parcialmente",
     "album_attachments_recovered": "Archivos adjuntos restantes del álbum recuperados",
-    "album_attachment_failed": "No se pudo procesar el archivo adjunto del álbum"
+    "album_attachment_failed": "No se pudo procesar el archivo adjunto del álbum",
+    "album_info_complete": "La información local del álbum ya cumple los requisitos de la plantilla de carpetas",
+    "album_lookup_disabled": "La búsqueda de álbumes en línea estaba desactivada"
   },
   "errors": {
     "directory_unavailable": "La carpeta no está disponible.",
@@ -324,6 +326,9 @@
     "processedSoFar_one": "{{count, number}} archivo procesado",
     "processedSoFar_other": "{{count, number}} archivos procesados",
     "processedSoFar_many": "{{count, number}} archivos procesados",
+    "resultCount_one": "{{count, number}} resultado",
+    "resultCount_other": "{{count, number}} resultados",
+    "resultCount_many": "{{count, number}} resultados",
     "noCause": "No se registró ninguna causa para esta tarea.",
     "retrying": "Último error",
     "retryingNote": "La tarea reintenta automáticamente el trabajo pendiente."
@@ -786,12 +791,11 @@
     "remainingFields": "Campos que aún faltan",
     "sourceOrder": "Orden de las fuentes",
     "selectedFields": "Campos seleccionados",
-    "providers": "Solicitudes a proveedores",
+    "providers": "Actividad de las fuentes",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "Solicitudes ({{requests}}) · fallos ({{failures}})",
     "consecutiveFailures": "Fallos consecutivos",
     "rateLimited": "Respuestas limitadas",
-    "requestTime": "Tiempo de solicitud",
+    "requestTime": "Tiempo acumulado de las solicitudes",
     "limiterTime": "Espera por límites de solicitudes",
     "averageRequest": "Tiempo medio por solicitud",
     "lastFailure": "Último fallo {{error}} · {{time}}",
@@ -806,7 +810,20 @@
     "waitingForTags": "Esperando las etiquetas necesarias ({{count, number}})",
     "waitingForGrace": "Esperando a que termine el periodo de gracia para escribir ({{count, number}})",
     "waitingForTask": "Esperando a que otra operación libere los archivos ({{count, number}})",
-    "reconciling": "Comprobando una operación anterior ({{count, number}})"
+    "reconciling": "Comprobando una operación anterior ({{count, number}})",
+    "processedFiles": "Archivos procesados",
+    "processedAlbums": "Álbumes procesados",
+    "archiveAlbumCountHint": "Carpetas de álbum de origen cuyo procesamiento terminó, incluidos los álbumes omitidos.",
+    "groupAlbumCountHint": "Carpetas de destino físicas y verificadas, sin duplicados.",
+    "networkRequests": "Solicitudes de red",
+    "cacheHits": "Aciertos de caché",
+    "sharedRequests": "Solicitudes en curso compartidas",
+    "associations": "Vínculos con fuentes reutilizados",
+    "requestFailures": "Solicitudes fallidas",
+    "providerDetails": "Detalles de solicitudes y fallos",
+    "usageHint": "Cada intento de red se cuenta una vez. Se cuenta un uso compartido cada vez que una consulta se suma a una solicitud en curso.",
+    "usageIncomplete": "Los datos de uso de esta ejecución están incompletos. Solo se cuenta la actividad registrada. Un guion indica que no hay un recuento disponible.",
+    "albumCountUnavailable": "No se registró el número de álbumes."
   },
   "libraryFiles": {
     "search": "Buscar por nombre o ruta"
@@ -988,9 +1005,15 @@
       "strict": "Coincidencia estricta",
       "relaxed": "Coincidencia flexible"
     },
-    "fields": "Campos: {{fields}}",
     "noCause": "No se registró ninguna causa para este resultado fallido.",
-    "copies": "Copias"
+    "copies": "Copias",
+    "albumSources": "Fuentes consultadas para el álbum",
+    "lookupUsageHint": "El recuento incluye la actividad de los servicios auxiliares usados para consultar el catálogo.",
+    "albumLookupHint": "Cada consulta abarca todo el álbum. Los campos elegidos se usan para nombrar la carpeta.",
+    "contributedFields": "Campos aportados: {{fields}}",
+    "writtenFields": "Campos escritos: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "No se registró el número de consultas."
   },
   "history": {
     "heading": "Historial de tareas",

@@ -130,14 +130,19 @@ impl Intent {
     /// replacement at either public name must never be removed here.
     pub(crate) fn retire_stage(&self, root: &Path) -> Result<()> {
         if self.settings().proof.is_some() {
-            ensure!(self.unpublished(root)?, "Shared lyric publication changed");
-            shared::discard(root, self)?;
             ensure!(
-                self.still_at_source(root)?,
+                self.retire_unpublished(root)?,
                 "Could not retire the shared lyric stage"
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
+        if self.settings().proof.is_some() && self.0.still_at_source(root)? {
+            shared::discard(root, self)?;
+        }
+        self.still_at_source(root)
     }
 
     pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
@@ -290,7 +295,7 @@ impl Settings {
         let path = relative_path(source_parent, &shared.name);
         match activity::try_guard(root, &path, Some(&shared.identity))? {
             activity::GuardResult::Ready(guard) => Ok(Ok(Some(guard))),
-            activity::GuardResult::Busy => Err(activity::MoveBusy.into()),
+            activity::GuardResult::Busy => Err(activity::MoveBusy::at(&path)),
             activity::GuardResult::Changed => {
                 Ok(Err(anyhow!("Shared lyric {path:?} changed after staging")))
             }
@@ -506,14 +511,6 @@ pub(crate) fn apply(
     let result = match archive::apply_observed(root, &intent.0, false, evidence) {
         Err(error) if intent.0.audio_published(root).unwrap_or(false) => {
             return Err(incomplete_error(intent, FileErrorStage::Move, &error));
-        }
-        Err(error) if error.is::<activity::MoveBusy>() && intent.settings().proof.is_some() => {
-            // The caller's initial observation predates the callback. A busy
-            // result must not make it discard the newly durable stage.
-            return Err(anyhow!(
-                "Shared lyric checkpoint for {:?} is awaiting a filesystem lock: {error:#}",
-                intent.target_path()
-            ));
         }
         result => result?,
     };

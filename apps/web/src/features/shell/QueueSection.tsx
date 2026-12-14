@@ -2,7 +2,8 @@ import { ActionIcon, Button, Tooltip } from '@mantine/core';
 import { IconCalendarTime, IconEye, IconHandStop, IconX } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, processedCount, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, type Job, type QueueNode } from '../../api/types';
+import { progressLabel } from '../jobs/labels';
 import { useCancelJob, useCancelQueuedDeletion } from '../jobs/queries';
 import { CollectingLine } from '../queue/JobStateLine';
 import { useQueue } from '../queue/QueueProvider';
@@ -61,7 +62,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
               {job ? <TriggerIcon job={job} /> : null}
               {folderName ? <span className={classes.folder} title={directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
               {job && !node?.deletion ? <TriggerCount job={job} /> : null}
-              {job && !active && (status === 'completed' || status === 'failed') ? <span>{t('queue.processed', { count: processedCount(job) })}</span> : null}
+              {job && !active && (status === 'completed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
             </span>
           </span>
         </Link>

@@ -2915,7 +2915,7 @@
           },
           "lookup_release_date": {
             "type": "boolean",
-            "description": "Look up missing album artist and release date for folder naming only. Defaults to true."
+            "description": "Look up missing album artist or release date when the folder template needs it.\nLookup values are used for folder naming only. Defaults to true."
           },
           "match_mode": {
             "$ref": "#/components/schemas/MatchMode",
@@ -4293,6 +4293,13 @@
         "description": "Times ending in `_at` are Unix milliseconds. Durations are milliseconds.",
         "required": [
           "timed_files",
+          "processed_files",
+          "usage_complete",
+          "stats_pending",
+          "network_requests",
+          "cache_hits",
+          "shared_requests",
+          "associations",
           "totals",
           "partial_tag_files",
           "updated_fields",
@@ -4304,12 +4311,20 @@
           "work_waiting"
         ],
         "properties": {
+          "associations": {
+            "type": "integer",
+            "format": "int64"
+          },
           "average_file_ms": {
             "type": [
               "number",
               "null"
             ],
             "format": "double"
+          },
+          "cache_hits": {
+            "type": "integer",
+            "format": "int64"
           },
           "duration_ms": {
             "type": [
@@ -4328,9 +4343,27 @@
             ],
             "format": "int64"
           },
+          "network_requests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wire attempts across services. One shared attempt belongs to its sender."
+          },
           "partial_tag_files": {
             "type": "integer",
             "format": "int64"
+          },
+          "processed_albums": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Completed source folders for album archive, distinct verified physical\nalbum folders for grouping. Other actions have no album work unit."
+          },
+          "processed_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "File results recorded so far, including skips and failures."
           },
           "provider_waiting": {
             "type": "array",
@@ -4361,6 +4394,10 @@
               "type": "string"
             }
           },
+          "shared_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
           "stages": {
             "$ref": "#/components/schemas/StageTimings"
           },
@@ -4370,6 +4407,10 @@
               "null"
             ],
             "format": "int64"
+          },
+          "stats_pending": {
+            "type": "boolean",
+            "description": "A live provider attempt or wait can still update this job's statistics."
           },
           "timed_files": {
             "type": "integer",
@@ -4387,6 +4428,10 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "usage_complete": {
+            "type": "boolean",
+            "description": "False when album or source usage wasn't recorded for the entire run."
           },
           "work_waiting": {
             "type": "array",
@@ -4584,6 +4629,9 @@
         "required": [
           "provider",
           "requests",
+          "cache_hits",
+          "shared_requests",
+          "associations",
           "failures",
           "consecutive_failures",
           "rate_limited",
@@ -4593,12 +4641,22 @@
           "failure_paths"
         ],
         "properties": {
+          "associations": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Known source IDs used for lookups, including revalidation."
+          },
           "average_request_ms": {
             "type": [
               "number",
               "null"
             ],
             "format": "double"
+          },
+          "cache_hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Successful resource reads from the persistent source cache."
           },
           "consecutive_failures": {
             "type": "integer",
@@ -4648,7 +4706,12 @@
           "requests": {
             "type": "integer",
             "format": "int64",
-            "description": "Requests sent, including redirects, retries, and responses with Retry-After."
+            "description": "Network attempts started, including in-flight requests, redirects and retries."
+          },
+          "shared_requests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Consumers joining a request already in flight."
           }
         }
       },
@@ -5466,6 +5529,16 @@
               "$ref": "#/components/schemas/LookupError"
             }
           },
+          "field_providers": {
+            "type": "object",
+            "description": "Contributed fields supplied by an auxiliary service rather than the catalog.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "fields": {
             "type": "array",
             "items": {
@@ -5523,7 +5596,7 @@
       },
       "SourceUsage": {
         "type": "object",
-        "description": "Counts at the point where a lookup actually obtained its data. Using a\nknown ID can lead to a hit, a joined request, or an independent refresh.",
+        "description": "Activity attributed to a lookup, including attempts that fail. Using a\nknown ID can lead to a hit, a joined request, or an independent refresh.",
         "required": [
           "network_requests",
           "cache_hits",

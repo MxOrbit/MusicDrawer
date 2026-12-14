@@ -189,6 +189,37 @@ impl std::fmt::Display for MoveBusy {
 
 impl std::error::Error for MoveBusy {}
 
+#[derive(Debug)]
+struct LockedPath(String);
+
+impl std::fmt::Display for LockedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Locked path {:?}", self.0)
+    }
+}
+
+impl MoveBusy {
+    pub(crate) fn at(path: &str) -> anyhow::Error {
+        anyhow::Error::new(Self).context(LockedPath(path.to_owned()))
+    }
+}
+
+pub(crate) fn busy_path(error: &anyhow::Error) -> Option<&str> {
+    error
+        .downcast_ref::<LockedPath>()
+        .map(|entry| entry.0.as_str())
+}
+
+pub(super) fn lock_move_directory_at(dir: &PinnedDirectory, path: &str) -> Result<()> {
+    lock_move_directory(dir).map_err(|error| {
+        if error.is::<MoveBusy>() {
+            error.context(LockedPath(path.to_owned()))
+        } else {
+            error
+        }
+    })
+}
+
 pub(crate) fn lock_move_directory(dir: &PinnedDirectory) -> Result<()> {
     match dir.try_lock_exclusive() {
         Ok(()) => Ok(()),

@@ -49,13 +49,15 @@ export interface FileBrowserProps {
   summary?: ReactNode;
   searchLabel: string;
   outcomePending?: boolean;
+  /** Discard filter input drafts when a job shortcut opens an unfiltered view of a reason. */
+  filterReset?: number;
 }
 
 /**
  * The list both the library and a job use. It owns paging, filtering and selecting. It never opens a
  * dialog. What the user wants to see or do goes to the inspector as a request.
  */
-export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, emptyStateFirst = false, summary, searchLabel, outcomePending = false }: FileBrowserProps) {
+export function FileBrowser({ view, source, directory, job, outcomeControl, emptyState, emptyStateFirst = false, summary, searchLabel, outcomePending = false, filterReset }: FileBrowserProps) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -349,6 +351,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     <section className={classes.panel} aria-label={t('fileList.label')}>
       <div className={classes.toolbar}>
         <FilterBar
+          key={filterReset}
           search={state.search}
           onSearch={(search) => update({ search })}
           conditions={state.conditions}

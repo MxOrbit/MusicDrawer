@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
-use crate::domain::refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind};
+use crate::domain::{
+    refinement::{Catalog, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind},
+    stats::Provider,
+};
 
 use super::{
     cache,
@@ -238,18 +241,23 @@ impl Migu {
     async fn album(&self, http: &Http, id: &str) -> Result<Option<AlbumHeader>> {
         let number = album_id(id).context("invalid Migu album ID")?;
         let key = cache::key(&("migu.album", self.origin(), number));
-        cache::metadata(&key, self.fetch_album(http, id, number), |album| {
-            album.release.as_ref().is_some_and(|release| {
-                release.source == Catalog::Migu
-                    && release.id == id
-                    && metadata_text(&release.title).is_some()
-            }) && album.total.is_some_and(|count| {
-                (1..=(ALBUM_PAGE_SIZE * MAX_ALBUM_PAGES) as u64).contains(&count)
-            }) && album
-                .cover
-                .as_deref()
-                .is_none_or(|value| self.asset_url(value).is_some())
-        })
+        cache::metadata(
+            Provider::Migu,
+            &key,
+            self.fetch_album(http, id, number),
+            |album| {
+                album.release.as_ref().is_some_and(|release| {
+                    release.source == Catalog::Migu
+                        && release.id == id
+                        && metadata_text(&release.title).is_some()
+                }) && album.total.is_some_and(|count| {
+                    (1..=(ALBUM_PAGE_SIZE * MAX_ALBUM_PAGES) as u64).contains(&count)
+                }) && album
+                    .cover
+                    .as_deref()
+                    .is_none_or(|value| self.asset_url(value).is_some())
+            },
+        )
         .await
     }
 
@@ -318,26 +326,31 @@ impl Migu {
         let total = total as usize;
         let release = release.context("Migu omitted the album title")?;
         let key = cache::key(&("migu.tracks", self.origin(), &release, total));
-        let tracks = cache::metadata(&key, self.fetch_tracks(http, &release, total), |tracks| {
-            !tracks.is_empty()
-                && tracks.len() == total
-                && distinct_tracks(tracks)
-                && tracks.iter().all(|track| {
-                    valid_copyright_id(&track.copyright_id)
-                        && track.tags.album.as_ref() == Some(&release.title)
-                        && track
-                            .tags
-                            .title
-                            .as_deref()
-                            .and_then(metadata_text)
-                            .is_some()
-                        && track.tags.lyrics.is_none()
-                        && track
-                            .lyric_url
-                            .as_deref()
-                            .is_none_or(|value| self.asset_url(value).is_some())
-                })
-        })
+        let tracks = cache::metadata(
+            Provider::Migu,
+            &key,
+            self.fetch_tracks(http, &release, total),
+            |tracks| {
+                !tracks.is_empty()
+                    && tracks.len() == total
+                    && distinct_tracks(tracks)
+                    && tracks.iter().all(|track| {
+                        valid_copyright_id(&track.copyright_id)
+                            && track.tags.album.as_ref() == Some(&release.title)
+                            && track
+                                .tags
+                                .title
+                                .as_deref()
+                                .and_then(metadata_text)
+                                .is_some()
+                            && track.tags.lyrics.is_none()
+                            && track
+                                .lyric_url
+                                .as_deref()
+                                .is_none_or(|value| self.asset_url(value).is_some())
+                    })
+            },
+        )
         .await?;
         Ok(tracks.map(|tracks| (release, tracks)))
     }

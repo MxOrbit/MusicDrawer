@@ -447,6 +447,100 @@ async fn template_chooses_actual_conflict_while_grouping_reuses_valid_registrati
 }
 
 #[tokio::test]
+async fn archive_merge_replaces_missing_registration_before_grouping() -> Result<()> {
+    archive_merge_replaces_registration(false).await
+}
+
+#[tokio::test]
+async fn archive_merge_replaces_verified_registration_before_grouping() -> Result<()> {
+    archive_merge_replaces_registration(true).await
+}
+
+async fn archive_merge_replaces_registration(keep_old_directory: bool) -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let old_directory = "Library/Old/Record";
+    let target_directory = "Library/New/Record";
+    let old = "Inbox/First/first.wav";
+    track(&fixture.root.join(old), "Record", 1, RELEASE)?;
+    let (seed, rows) = fixture
+        .submit(archive_into("Inbox", "Library", "Old/{album}"))
+        .await?;
+    assert_eq!(seed.updated, 1, "{rows:?}");
+    assert_eq!(row(&rows, old).actual_path, "Library/Old/Record/first.wav");
+    let root_key = fixture
+        .store
+        .root_key(&seed.id)
+        .await?
+        .context("job root")?;
+    let release_key = format!("mb:{RELEASE}");
+    let previous = fixture
+        .store
+        .album_by_key(&root_key, "Library", &release_key)
+        .await?
+        .context("first archive registered its output")?;
+    assert_eq!(previous.directory, old_directory);
+    let preserved_directory = if keep_old_directory {
+        fixture.root.join(old_directory)
+    } else {
+        let moved = fixture.root.join("Extras/Moved");
+        fs::rename(fixture.root.join(old_directory), &moved)?;
+        moved
+    };
+    let preserved_track = preserved_directory.join("first.wav");
+    let preserved_identity = identity(&preserved_track)?;
+
+    let target = fixture.root.join(target_directory);
+    fs::create_dir_all(&target)?;
+    let target_identity = identity(&target)?;
+    let incoming = "Inbox/Second/second.wav";
+    track(&fixture.root.join(incoming), "Record", 2, RELEASE)?;
+    let (archived, rows) = fixture
+        .submit(archive_into("Inbox", "Library", "New/{album}"))
+        .await?;
+    assert_eq!(
+        (archived.updated, archived.skipped, archived.failed),
+        (1, 0, 0),
+        "{rows:?}"
+    );
+    assert_reason(row(&rows, incoming), "album_merged");
+    assert_eq!(
+        row(&rows, incoming).actual_path,
+        "Library/New/Record/second.wav"
+    );
+    assert_eq!(identity(&target)?, target_identity);
+    let confirmed = fixture
+        .store
+        .album_by_key(&root_key, "Library", &release_key)
+        .await?
+        .context("second archive registered its output")?;
+
+    let later = "Inbox/later.wav";
+    track(&fixture.root.join(later), "Record", 3, RELEASE)?;
+    let later_identity = identity(&fixture.root.join(later))?;
+    let (grouped, rows) = fixture.submit(group_into("Inbox", "Library")).await?;
+    assert_eq!(
+        (grouped.updated, grouped.skipped, grouped.failed),
+        (1, 0, 0),
+        "{rows:?}"
+    );
+    let grouped_track = Path::new(&row(&rows, later).actual_path);
+    assert_eq!(grouped_track.parent(), Some(Path::new(target_directory)));
+    assert_eq!(identity(&fixture.root.join(grouped_track))?, later_identity);
+    assert_eq!(confirmed.directory, target_directory);
+    assert_ne!(confirmed.revision, previous.revision);
+    assert!(
+        fixture
+            .store
+            .album_by_path(&root_key, &previous.normalized_path)
+            .await?
+            .is_none()
+    );
+    assert_eq!(identity(&preserved_track)?, preserved_identity);
+    assert_eq!(fs::read_dir(preserved_directory)?.count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn obsolete_attachment_only_registration_does_not_block_new_template_target() -> Result<()> {
     let fixture = Fixture::new().await?;
     track(&fixture.root.join("Inbox/first.wav"), "Record", 1, RELEASE)?;
@@ -512,6 +606,16 @@ async fn obsolete_attachment_only_registration_does_not_block_new_template_targe
 #[tokio::test]
 async fn unreadable_registration_is_preserved_when_archive_uses_another_template_path() -> Result<()>
 {
+    archive_preserves_unreadable_registration(false).await
+}
+
+#[tokio::test]
+async fn unreadable_registration_is_preserved_when_archive_merges_into_another_path() -> Result<()>
+{
+    archive_preserves_unreadable_registration(true).await
+}
+
+async fn archive_preserves_unreadable_registration(precreate_target: bool) -> Result<()> {
     if rustix::process::geteuid().is_root() {
         return Ok(());
     }
@@ -544,6 +648,9 @@ async fn unreadable_registration_is_preserved_when_archive_uses_another_template
 
     let source = "Inbox/New/song.wav";
     let target = "Library/Sorted/Record/song.wav";
+    if precreate_target {
+        fs::create_dir_all(fixture.root.join("Library/Sorted/Record"))?;
+    }
     track(&fixture.root.join(source), "Record", 2, RELEASE)?;
     let incoming_identity = identity(&fixture.root.join(source))?;
     let original_permissions = fs::metadata(&old_directory)?.permissions();
@@ -561,6 +668,9 @@ async fn unreadable_registration_is_preserved_when_archive_uses_another_template
     );
     let item = row(&rows, source);
     assert_eq!(item.status, ItemStatus::Updated);
+    if precreate_target {
+        assert_reason(item, "album_merged");
+    }
     assert_eq!(item.actual_path, target);
     assert_eq!(identity(&fixture.root.join(target))?, incoming_identity);
     assert!(!fixture.root.join(source).exists());

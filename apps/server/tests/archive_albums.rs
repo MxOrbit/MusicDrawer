@@ -996,9 +996,15 @@ async fn archive_looks_up_the_exact_release_date_once_without_rewriting_tracks()
         ]
     );
     let details = fixture.details(&job, tracks[0]).await?;
-    assert_eq!(details.sources.len(), 2);
+    assert_eq!(details.sources.len(), 3);
     assert_eq!(details.sources[0].outcome, LookupOutcome::Failed);
     assert_eq!(details.sources[1].outcome, LookupOutcome::Found);
+    assert_eq!(details.sources[2].outcome, LookupOutcome::NotQueried);
+    assert_eq!(
+        details.sources[2].reason.as_deref(),
+        Some("fields_filled_by_previous_sources")
+    );
+    assert_eq!(details.sources[2].usage, Default::default());
     assert_eq!(
         (job.updated, job.skipped, job.failed),
         (2, 0, 0),
@@ -1025,7 +1031,7 @@ async fn archive_looks_up_the_exact_release_date_once_without_rewriting_tracks()
 }
 
 #[tokio::test]
-async fn archive_skips_lookup_when_disabled_or_when_the_template_has_no_date() -> Result<()> {
+async fn archive_skips_lookup_when_disabled_or_template_needs_neither_field() -> Result<()> {
     let (fixture, requests) = release_date_fixture().await?;
     for (album, template, lookup, target) in [
         (
@@ -1055,6 +1061,18 @@ async fn archive_skips_lookup_when_disabled_or_when_the_template_has_no_date() -
         assert!(
             requests.lock().unwrap().is_empty(),
             "unexpected lookup for {template}"
+        );
+        let details = fixture.details(&job, path).await?;
+        let source = &details.sources[0];
+        assert_eq!(source.outcome, LookupOutcome::NotQueried);
+        assert_eq!(source.usage, Default::default());
+        assert_eq!(
+            source.reason.as_deref(),
+            Some(if lookup == Some(false) {
+                "album_lookup_disabled"
+            } else {
+                "album_info_complete"
+            })
         );
         assert_eq!(
             (job.updated, job.skipped, job.failed),

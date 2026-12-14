@@ -24,8 +24,9 @@ impl Flights {
         service: Service<'_>,
         form: Option<&str>,
     ) -> Arc<Flight> {
+        let provider = service.provider();
         let mut digest = blake3::Hasher::new();
-        digest.update(&[service.provider() as u8, u8::from(form.is_some())]);
+        digest.update(&[provider as u8, u8::from(form.is_some())]);
         digest.update(&limit.to_le_bytes());
         let auth = match service {
             Service::Discogs(header) => header.as_bytes(),
@@ -43,7 +44,7 @@ impl Flights {
         let mut flights = self.0.lock().unwrap();
         if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
             drop(flights);
-            cache::shared_request();
+            cache::shared_request(provider);
             return flight;
         }
         let flight = Arc::new(Flight {

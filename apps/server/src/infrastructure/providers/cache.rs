@@ -8,9 +8,11 @@ use tokio::task::spawn_blocking;
 
 use super::Providers;
 use crate::{
-    application::root_key,
+    application::{root_key, telemetry},
     domain::{
         diagnostics::SourceUsage,
+        refinement::Catalog,
+        stats::Provider,
         tagging::{Artwork, TagField},
     },
     infrastructure::{
@@ -34,6 +36,7 @@ struct Lookup {
     cache: Option<Cache>,
     prefer_cache: bool,
     usage: Cell<SourceUsage>,
+    association: Cell<Option<Provider>>,
 }
 
 tokio::task_local! { static LOOKUP: Lookup; }
@@ -79,10 +82,12 @@ impl Providers {
             cache: self.cache.clone(),
             prefer_cache,
             usage: Cell::default(),
+            association: Cell::default(),
         };
         LOOKUP
             .scope(context, async {
                 let result = lookup.await;
+                confirm_association();
                 (result, LOOKUP.with(|scope| scope.usage.get()))
             })
             .await
@@ -93,28 +98,79 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-fn record(increment: impl FnOnce(&mut SourceUsage)) {
+fn record(usage: SourceUsage) {
     let _ = LOOKUP.try_with(|lookup| {
         let mut counts = lookup.usage.get();
-        increment(&mut counts);
+        counts.network_requests += usage.network_requests;
+        counts.cache_hits += usage.cache_hits;
+        counts.shared_requests += usage.shared_requests;
+        counts.associations += usage.associations;
         lookup.usage.set(counts);
     });
 }
 
 pub(super) fn network_request() {
-    record(|counts| counts.network_requests += 1);
+    record(SourceUsage {
+        network_requests: 1,
+        ..Default::default()
+    });
 }
 
-pub(super) fn shared_request() {
-    record(|counts| counts.shared_requests += 1);
+fn source_usage(provider: Provider, usage: SourceUsage) {
+    record(usage);
+    telemetry::source_usage(provider, usage);
 }
 
-pub(crate) fn association_used() {
-    record(|counts| counts.associations += 1);
+pub(super) fn shared_request(provider: Provider) {
+    source_usage(
+        provider,
+        SourceUsage {
+            shared_requests: 1,
+            ..Default::default()
+        },
+    );
 }
 
-fn cache_hit() {
-    record(|counts| counts.cache_hits += 1);
+pub(crate) fn association_used(catalog: Catalog) {
+    // Candidate IDs are tried serially. An album parked before its first
+    // request will repeat this step, so charge it only once the lookup proceeds.
+    confirm_association();
+    let _ = LOOKUP.try_with(|lookup| lookup.association.set(Some(catalog_provider(catalog))));
+}
+
+pub(super) fn confirm_association() {
+    if let Ok(Some(provider)) = LOOKUP.try_with(|lookup| lookup.association.take()) {
+        source_usage(
+            provider,
+            SourceUsage {
+                associations: 1,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+fn cache_hit(provider: Provider) {
+    confirm_association();
+    source_usage(
+        provider,
+        SourceUsage {
+            cache_hits: 1,
+            ..Default::default()
+        },
+    );
+}
+
+pub(super) fn catalog_provider(catalog: Catalog) -> Provider {
+    match catalog {
+        Catalog::Musicbrainz => Provider::Musicbrainz,
+        Catalog::Discogs => Provider::Discogs,
+        Catalog::Qqmusic => Provider::Qqmusic,
+        Catalog::Netease => Provider::Netease,
+        Catalog::Kugou => Provider::Kugou,
+        Catalog::Migu => Provider::Migu,
+        Catalog::Kuwo => Provider::Kuwo,
+    }
 }
 
 /// Hash structured keys, including the provider origin, request variant and
@@ -137,6 +193,7 @@ fn current() -> Option<(Cache, bool)> {
 }
 
 pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
+    provider: Provider,
     key: &str,
     query: impl Future<Output = Result<Option<T>>>,
     valid: impl Fn(&T) -> bool,
@@ -152,7 +209,7 @@ pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
                 if let Ok(data) = serde_json::from_value::<T>(entry.payload)
                     && valid(&data)
                 {
-                    cache_hit();
+                    cache_hit(provider);
                     return Ok(Some(data));
                 }
                 let _ = cache
@@ -272,24 +329,26 @@ async fn cached_asset(key: &str) -> Option<Asset> {
 }
 
 pub(super) async fn artwork(
+    provider: Provider,
     key: &str,
     query: impl Future<Output = Result<Option<Artwork>>>,
 ) -> Result<Option<Artwork>> {
     if let Some(Asset::Artwork(artwork)) = cached_asset(key).await {
-        cache_hit();
+        cache_hit(provider);
         return Ok(Some(artwork));
     }
     query.await
 }
 
 pub(super) async fn lyrics(
+    provider: Provider,
     key: Option<&str>,
     query: impl Future<Output = Result<Option<String>>>,
 ) -> Result<Option<String>> {
     if let Some(key) = key
         && let Some(Asset::Lyrics(lyrics)) = cached_asset(key).await
     {
-        cache_hit();
+        cache_hit(provider);
         return Ok(Some(lyrics));
     }
     query.await

@@ -60,9 +60,80 @@ impl Store {
                 );
                 write_item!(&mut *tx, job, item);
             }
+            if !album.is_empty() && !items.is_empty() {
+                super::statistics::insert_processed_album!(&mut *tx, job, album);
+            }
             delete_deferred!(&mut *tx, job, album);
             tx.commit().await?;
             Ok(true)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn library_album_timeout_commits_outcomes_and_count_together() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        let job = "timeout";
+        let album = "Current";
+        let mut item = JobItem::failed("Original/track.flac".into(), "file_busy_timeout");
+        item.status = ItemStatus::Skipped;
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status)
+             VALUES ($1, 'archive_albums', 'Inbox', '{}', 1, 'running')",
+        )
+        .bind(job)
+        .execute(pool)
+        .await?;
+        store
+            .add_archive_inputs(job, &[(album.into(), item.path.clone())])
+            .await?;
+        store.seal_archive_inputs(job).await?;
+        store.save_archive_group_intent(job, album, "saved").await?;
+        store.defer_file(job, album, "file_busy", 1).await?;
+        sqlx::raw_sql(
+            "CREATE TRIGGER block_album_count BEFORE INSERT ON job_processed_albums
+             BEGIN SELECT RAISE(ABORT, 'album count blocked'); END;",
+        )
+        .execute(pool)
+        .await?;
+        let items = std::slice::from_ref(&item);
+        let timeout = store
+            .timeout_archive_group(job, album, Some("saved"), items)
+            .await;
+        assert!(format!("{:#}", timeout.unwrap_err()).contains("album count blocked"));
+        let rolled_back = store.job_statistics(job, 100).await?.unwrap();
+        assert_eq!(rolled_back.processed_files, 0);
+        assert_eq!(rolled_back.processed_albums, Some(0));
+        assert!(store.deferred_file(job, album).await?);
+        assert_eq!(
+            store.archive_group_intent(job, album).await?.as_deref(),
+            Some("saved")
+        );
+
+        sqlx::query("DROP TRIGGER block_album_count")
+            .execute(pool)
+            .await?;
+        assert!(
+            store
+                .timeout_archive_group(job, album, Some("saved"), items)
+                .await?
+        );
+        assert!(
+            !store
+                .timeout_archive_group(job, album, Some("saved"), items)
+                .await?
+        );
+        let saved = store.job_statistics(job, 100).await?.unwrap();
+        assert_eq!(saved.processed_files, 1);
+        assert_eq!(saved.processed_albums, Some(1));
+        assert!(!store.deferred_file(job, album).await?);
+        Ok(())
     }
 }

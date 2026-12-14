@@ -170,7 +170,7 @@ pub(super) fn stage(
     }
     let guard = match activity::try_guard(root, &source_path, Some(&shared.identity))? {
         activity::GuardResult::Ready(guard) => guard,
-        activity::GuardResult::Busy => return Err(activity::MoveBusy.into()),
+        activity::GuardResult::Busy => return Err(activity::MoveBusy::at(&source_path)),
         activity::GuardResult::Changed => {
             return Ok(failure(
                 intent.source_path(),
@@ -271,6 +271,10 @@ pub(super) fn discard(root: &Path, intent: &Intent) -> Result<()> {
     let Some((shared, proof)) = settings.shared.as_ref().zip(settings.proof.as_ref()) else {
         return Ok(());
     };
+    ensure!(
+        shared.valid_stage_name(),
+        "invalid shared lyric staging name"
+    );
     let (parent, _) = split_path(intent.source_path()).context("invalid merge source")?;
     let movement = &intent.0.movement;
     let Some(directory) = reopen(root, parent, &movement.ancestors)? else {

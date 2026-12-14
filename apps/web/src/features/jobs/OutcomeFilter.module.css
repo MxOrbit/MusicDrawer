@@ -4,3 +4,14 @@
   --chip-icon-color: var(--mantine-color-text);
   color: var(--mantine-color-text);
 }
+
+.reason {
+  width: fit-content;
+  min-width: min(100%, 12rem);
+  max-width: min(100%, 20rem);
+}
+
+.reasonInput {
+  min-height: 32px;
+  text-overflow: ellipsis;
+}

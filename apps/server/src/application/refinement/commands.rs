@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     application::{Operation, diagnostics::error_message, queue, queued, telemetry::Stage},
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome, SourceLookup},
         inventory::{FileAvailability, FileVersion, InventoryInput},
         jobs::{ItemStatus, Job, JobItem, JobKind},
         media::Media,
@@ -21,11 +21,14 @@ use crate::{
             ReleaseScope, RevisionChanged, TagPatch,
         },
         source_cache::{Confidence, MatchedSource},
+        tagging::TagField,
     },
     infrastructure::audio::tagging,
 };
 
-use super::{Application, RefinementError, root_key, valid_id, valid_revision};
+use super::{
+    Application, RefinementError, finalize_release_refinement, root_key, valid_id, valid_revision,
+};
 
 const CONFIRMATION_TTL_MS: i64 = 30 * 60 * 1_000;
 
@@ -42,6 +45,55 @@ struct SavedEdit {
     expected: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_link: Option<MatchedSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_catalog: Option<Catalog>,
+}
+
+impl SavedEdit {
+    fn release_source(&self) -> Option<SourceLookup> {
+        let link = self.source_link.as_ref();
+        let catalog = self
+            .release_catalog
+            .or_else(|| link.map(|link| link.catalog))?;
+        let patch = self.patch.as_ref()?;
+        let fields = EditField::ALL
+            .into_iter()
+            .filter(|&field| field.supplied_by(&patch.set))
+            .map(|field| match field {
+                EditField::Title => TagField::Title,
+                EditField::Artist => TagField::Artist,
+                EditField::Album => TagField::Album,
+                EditField::AlbumArtist => TagField::AlbumArtist,
+                EditField::Date => TagField::Date,
+                EditField::RecordingId => TagField::RecordingId,
+                EditField::ReleaseId => TagField::ReleaseId,
+                EditField::Lyrics => TagField::Lyrics,
+                EditField::Track => TagField::Track,
+                EditField::Disc => TagField::Disc,
+            })
+            .collect();
+        Some(SourceLookup {
+            catalog,
+            confidence: link.map(|link| link.confidence),
+            outcome: LookupOutcome::Found,
+            fields,
+            field_providers: Default::default(),
+            reason: None,
+            errors: Vec::new(),
+            // The editor confirmed this release before the job existed.
+            usage: Default::default(),
+        })
+    }
+}
+
+fn attach_release_source(item: &mut JobItem, source: Option<SourceLookup>) {
+    if let Some(source) = source {
+        item.details
+            .get_or_insert_with(Box::default)
+            .sources
+            .push(source);
+        finalize_release_refinement(item);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -267,6 +319,7 @@ impl Application {
                         patch: candidate.patch,
                         expected: expected.signature,
                         source_link: candidate.source_link,
+                        release_catalog: None,
                     },
                 });
             }
@@ -365,7 +418,11 @@ impl Application {
                 } = serde_json::from_str(&payload)?;
                 let inputs = targets
                     .into_iter()
-                    .map(|target| Ok((target.input, serde_json::to_string(&target.edit)?)))
+                    .map(|mut target| {
+                        target.edit.release_catalog =
+                            release.as_ref().map(|release| release.catalog);
+                        Ok((target.input, serde_json::to_string(&target.edit)?))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let mut job = queued(JobKind::Refine, String::new())?;
                 if let Some(release) = release {
@@ -422,6 +479,9 @@ impl Application {
                 .refinement_input(&job.id, &path)
                 .await?
                 .with_context(|| format!("no saved tag edit for {path:?}"))?;
+        let edit: SavedEdit = serde_json::from_str(&payload)
+            .with_context(|| format!("decode saved tag edit for {path:?}"))?;
+        let source = edit.release_source();
         let root_key = root_key(&self.root)?;
         let Some(input) = self.store.inventory_input(&root_key, &file_id).await? else {
             let record = self.store.inventory_file(&root_key, &file_id).await?;
@@ -440,9 +500,9 @@ impl Application {
                     job,
                     &path,
                     record.as_ref().map_or(path.as_str(), |file| &file.path),
-                    "refinement_changed",
-                    FileErrorStage::Verify,
+                    ("refinement_changed", FileErrorStage::Verify),
                     anyhow::anyhow!(cause),
+                    source,
                 )
                 .await;
         };
@@ -451,8 +511,8 @@ impl Application {
             patch,
             expected,
             source_link,
-        } = serde_json::from_str(&payload)
-            .with_context(|| format!("decode saved tag edit for {path:?}"))?;
+            ..
+        } = edit;
         let patch = match patch {
             Some(patch) => patch,
             None => serde_json::from_str::<Option<TagPatch>>(&common_patch)
@@ -485,6 +545,12 @@ impl Application {
             Ok(tagging::Plan::Write(mut intent)) => {
                 intent.inventory = Some(inventory);
                 intent.source_links.extend(source_link);
+                intent.details = source.map(|source| {
+                    Box::new(JobFileDetails {
+                        sources: vec![source],
+                        ..Default::default()
+                    })
+                });
                 self.store
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
                     .await
@@ -493,7 +559,8 @@ impl Application {
                     .await
                     .with_context(|| format!("apply manual tag write for {current_path:?}"))
             }
-            Ok(tagging::Plan::Done(item)) => {
+            Ok(tagging::Plan::Done(mut item)) => {
+                attach_release_source(&mut item, source);
                 if let (ItemStatus::Unchanged, Some(media), Some(link)) =
                     (item.status, &item.media, &source_link)
                 {
@@ -503,7 +570,7 @@ impl Application {
             }
             Err(error) if error.is::<tagging::TagBusy>() => Err(error),
             Err(error) => {
-                let (reason, stage) = if error.is::<RevisionChanged>() {
+                let failure = if error.is::<RevisionChanged>() {
                     let stage = if error.is::<tagging::RefinementRead>() {
                         FileErrorStage::Verify
                     } else {
@@ -515,7 +582,7 @@ impl Application {
                 } else {
                     ("tag_failed", FileErrorStage::Plan)
                 };
-                self.fail_refinement_item(job, &path, &current_path, reason, stage, error)
+                self.fail_refinement_item(job, &path, &current_path, failure, error, source)
                     .await
             }
         }
@@ -549,18 +616,33 @@ impl Application {
         }
     }
 
+    pub(in crate::application) async fn annotate_refinement_timeout(
+        &self,
+        job: &Job,
+        original: &str,
+        item: &mut JobItem,
+    ) -> Result<()> {
+        if let Some((_, payload, _)) = self.store.refinement_input(&job.id, original).await? {
+            let edit: SavedEdit = serde_json::from_str(&payload)
+                .with_context(|| format!("decode saved tag edit for {original:?}"))?;
+            attach_release_source(item, edit.release_source());
+        }
+        Ok(())
+    }
+
     async fn fail_refinement_item(
         &self,
         job: &Job,
         original: &str,
         path: &str,
-        reason: &str,
-        stage: FileErrorStage,
+        (reason, stage): (&str, FileErrorStage),
         error: anyhow::Error,
+        source: Option<SourceLookup>,
     ) -> Result<()> {
         let detail = error_message(&error.context(format!("prepare manual tag edit for {path:?}")));
         let mut item =
             JobItem::failed(original.into(), reason).with_file_error(stage, detail.clone());
+        attach_release_source(&mut item, source);
         item.actual_path.clear();
         self.store.put_item(&job.id, &item).await?;
         tracing::warn!(job=%job.id, %original, %path, ?stage, %reason, error=%detail, "manual tag edit failed");

@@ -39,7 +39,7 @@ fn mb_track(title: &str, position: u32) -> Value {
 }
 
 #[tokio::test]
-async fn verified_musicbrainz_id_reads_only_the_release_date() {
+async fn verified_musicbrainz_id_can_supply_a_release_date_without_a_track_table() {
     for (date, name, expected) in [
         (" 2004-06 ", "catalog collection", Some("2004-06")),
         ("2004", "Catalog Collection", Some("2004")),

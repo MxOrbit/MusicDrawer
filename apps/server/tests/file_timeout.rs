@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -136,6 +137,18 @@ impl Fixture {
         assert_eq!(done.failed, 0);
         assert_eq!(self.store.earliest_deferred(&job.id).await?, None);
         Ok(done)
+    }
+
+    async fn stats(&self, job: &Job) -> Result<Value> {
+        let response = self
+            .app
+            .clone()
+            .oneshot(Request::get(format!("/api/jobs/{}/stats", job.id)).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(serde_json::from_slice(
+            &to_bytes(response.into_body(), 1 << 20).await?,
+        )?)
     }
 
     async fn grace(&self, seconds: u64) -> Result<()> {
@@ -350,6 +363,161 @@ async fn album_companion_lock_skips_only_its_album() -> Result<()> {
             .await?
             .is_none()
     );
+    Ok(())
+}
+
+fn write_mp3(first: &Path) -> Result<()> {
+    let mut frame = [0u8; 104];
+    frame[..28].copy_from_slice(&[
+        0xff, 0xfb, 0x10, 0xc4, 0, 3, 0xc0, 0, 1, 0xa4, 0, 0, 0, 0x20, 0, 0, 0x34, 0x80, 0, 0, 4,
+        b'L', b'A', b'M', b'E', b'4', b'.', b'1',
+    ]);
+    fs::write(first, frame.repeat(10))?;
+    let mut tags = Tag::new(TagType::Id3v2);
+    tags.set_title("First".into());
+    tags.set_artist("Artist".into());
+    tags.set_album("Record".into());
+    tags.insert_text(ItemKey::AlbumArtist, "Artist".into());
+    tags.save_to_path(first, WriteOptions::default())?;
+    Ok(())
+}
+
+fn merge_request() -> Value {
+    json!({
+        "kind":"archive_albums","directory":"Inbox",
+        "archive_albums":{"destination":"Library","directory_template":"{album}","lookup_release_date":false}
+    })
+}
+
+#[tokio::test]
+async fn shared_lyric_stage_waits_for_locked_merge_target_then_times_out() -> Result<()> {
+    let fixture = Fixture::new(Duration::from_millis(1500)).await?;
+    let second = fixture.audio("Inbox/Source/01.wav", "Record")?;
+    let first = second.with_extension("mp3");
+    write_mp3(&first)?;
+    let lyrics = first.with_extension("lrc");
+    fs::write(&lyrics, b"[00:00.00]shared")?;
+    let peer = fixture.audio("Library/Record/peer.wav", "Record")?;
+    let target = peer.parent().unwrap();
+    let source = first.parent().unwrap();
+    let foreign = source.join(".musicdrawer-merge-b21acff9-12e6-4da7-908f-1299798ca410.tmp");
+    fs::copy(&lyrics, &foreign)?;
+    let originals = [&first, &second, &lyrics, &peer, &foreign]
+        .into_iter()
+        .map(|path| anyhow::Ok((path, fs::metadata(path)?.ino(), fs::read(path)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let _writer = locked(target)?;
+    let job = fixture.submit(merge_request()).await?;
+    let root = fixture.store.root_key(&job.id).await?.context("root")?;
+    let work = || {
+        fixture
+            .store
+            .album_work(&root, "archive_albums", "Inbox/Source", "Library/Record")
+    };
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let stats = fixture.stats(&job).await?;
+            if stats["file_waiting"]["count"].as_u64().unwrap_or_default() > 0 {
+                break;
+            }
+            ensure!(stats["finished_at"].is_null(), "{stats}");
+            ensure!(stats["work_waiting"] == json!([]), "{stats}");
+            sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    let journal: Value = serde_json::from_str(&work().await?.context("live merge")?)?;
+    let staged = &journal["audio"]["Inbox/Source/01.mp3"]["intent"]["movement"]["merge"];
+    let stage = source.join(staged["shared"]["stage"].as_str().context("lyric stage")?);
+    assert_eq!(
+        staged["proof"]["identity"]["inode"],
+        fs::metadata(&stage)?.ino()
+    );
+    assert_eq!(fs::read(&stage)?, fs::read(&lyrics)?);
+    let done = fixture.finished(&job).await?;
+    assert_eq!((done.updated, done.skipped), (0, 2));
+    let rows = fixture
+        .store
+        .items(&job.id, 0, 10, Some("file_busy_timeout"))
+        .await?;
+    assert_eq!(rows.len(), 2);
+    for path in ["Inbox/Source/01.mp3", "Inbox/Source/01.wav"] {
+        assert!(
+            rows.iter()
+                .any(|row| row.path == path && row.actual_path == path)
+        );
+    }
+    let stats = fixture.stats(&job).await?;
+    assert_eq!(stats["file_waiting"]["count"], 0);
+    assert_eq!(stats["timed_files"], 2);
+    assert!(
+        fixture
+            .store
+            .next_archive_group(&job.id, None)
+            .await?
+            .is_none()
+    );
+    assert!(work().await?.is_none());
+    assert!(!stage.try_exists()?);
+    assert_eq!(fs::read_dir(source)?.count(), 4);
+    assert_eq!(fs::read_dir(target)?.count(), 1);
+    for (path, inode, bytes) in originals {
+        assert_eq!(fs::metadata(path)?.ino(), inode);
+        assert_eq!(fs::read(path)?, bytes);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_lyric_timeout_preserves_the_published_disc_across_retry() -> Result<()> {
+    let fixture = Fixture::new(Duration::from_millis(1100)).await?;
+    let published = fixture.audio("Inbox/Source/CD1/first.wav", "Record")?;
+    let published_inode = fs::metadata(&published)?.ino();
+    let second = fixture.audio("Inbox/Source/CD2/01.wav", "Record")?;
+    let first = second.with_extension("mp3");
+    write_mp3(&first)?;
+    let lyrics = first.with_extension("lrc");
+    fs::write(&lyrics, b"[00:00.00]shared")?;
+    let booklet = fixture.root.join("Inbox/Source/booklet.pdf");
+    fs::write(&booklet, b"booklet")?;
+    let peer = fixture.audio("Library/Record/peer.wav", "Record")?;
+    let target = peer.parent().unwrap();
+    let blocked = target.join("CD2");
+    fs::create_dir(&blocked)?;
+    let writer = locked(&blocked)?;
+    let job = fixture.submit(merge_request()).await?;
+    let done = fixture.finished(&job).await?;
+    assert_eq!((done.updated, done.skipped), (1, 2));
+    assert_eq!(fixture.stats(&job).await?["timed_files"], 3);
+    let moved = target.join("CD1/first.wav");
+    assert_eq!(fs::metadata(&moved)?.ino(), published_inode);
+    assert_eq!(fs::read_dir(&blocked)?.count(), 0);
+    assert_eq!(fs::read_dir(second.parent().unwrap())?.count(), 3);
+    assert_eq!(fs::read(&booklet)?, b"booklet");
+    let root = fixture.store.root_key(&job.id).await?.context("root")?;
+    let work = fixture
+        .store
+        .album_work(&root, "archive_albums", "Inbox/Source", "Library/Record")
+        .await?
+        .context("partial album receipt")?;
+    let journal: Value = serde_json::from_str(&work)?;
+    let tracks = &journal["audio"];
+    assert_eq!(
+        tracks["Inbox/Source/CD1/first.wav"]["output"],
+        "Library/Record/CD1/first.wav"
+    );
+    assert!(tracks["Inbox/Source/CD2/01.mp3"]["intent"].is_null());
+    flock(writer, FlockOperation::Unlock)?;
+    let retry = fixture.submit(merge_request()).await?;
+    let done = fixture.finished(&retry).await?;
+    assert_eq!((done.updated, done.skipped), (2, 0));
+    assert_eq!(fs::metadata(moved)?.ino(), published_inode);
+    assert_eq!(fs::read_dir(target.join("CD1"))?.count(), 1);
+    assert_eq!(fs::read_dir(&blocked)?.count(), 4);
+    assert_eq!(fs::read(blocked.join("01.lrc"))?, b"[00:00.00]shared");
+    assert_eq!(fs::read(blocked.join("01 (2).lrc"))?, b"[00:00.00]shared");
+    assert_eq!(fs::read(target.join("booklet.pdf"))?, b"booklet");
     Ok(())
 }
 

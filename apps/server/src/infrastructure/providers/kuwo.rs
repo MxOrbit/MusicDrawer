@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Host;
 
-use crate::domain::refinement::{
-    Catalog, CatalogAccessError, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind,
+use crate::domain::{
+    refinement::{
+        Catalog, CatalogAccessError, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind,
+    },
+    stats::Provider,
 };
 
 use super::{
@@ -188,6 +191,7 @@ impl Kuwo {
             .context("invalid Kuwo album ID")?;
         let key = cache::key(&("kuwo.album", self.origin(), parsed));
         cache::metadata(
+            Provider::Kuwo,
             &key,
             async {
                 let album = self.fetch_album(http, parsed);

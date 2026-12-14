@@ -257,7 +257,12 @@ async fn archive_cooldown_yields_beyond_capture_page_and_cancels_without_fallbac
         (cancelled.updated, cancelled.skipped, cancelled.failed),
         (2, 0, 0)
     );
-    assert!(fixture.stats(&job.id).await?.provider_waiting.is_empty());
+    let terminal = fixture.stats(&job.id).await?;
+    assert!(terminal.provider_waiting.is_empty());
+    assert_eq!(
+        (terminal.processed_files, terminal.processed_albums),
+        (2, Some(2))
+    );
     let rows = fixture.items(&job.id).await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(row(&rows, LOCAL)?.result.actual_path, LOCAL_TARGET);
@@ -266,6 +271,8 @@ async fn archive_cooldown_yields_beyond_capture_page_and_cancels_without_fallbac
     let details = fixture.details(&job.id, remote_row).await?;
     assert_eq!(details.sources.len(), 2);
     assert_eq!(details.sources[0].catalog, Catalog::Musicbrainz);
+    assert_eq!(details.sources[0].outcome, LookupOutcome::NoData);
+    assert!(details.sources[0].errors.is_empty());
     assert_eq!(details.sources[0].usage.cache_hits, 1);
     assert_eq!(details.sources[0].usage.network_requests, 0);
     assert_eq!(details.sources[1].catalog, Catalog::Netease);
@@ -296,6 +303,45 @@ async fn archive_cooldown_yields_beyond_capture_page_and_cancels_without_fallbac
     assert_eq!(
         paths.iter().filter(|path| **path == NETEASE_DETAIL).count(),
         1
+    );
+    assert_eq!(
+        (
+            terminal.network_requests,
+            terminal.cache_hits,
+            terminal.shared_requests,
+            terminal.associations
+        ),
+        ((paths.len() - 1) as i64, 1, 0, 0),
+        "the editor's prewarm HTTP request happened before this job"
+    );
+    assert_eq!(terminal.providers.len(), 2);
+    let musicbrainz = terminal
+        .providers
+        .iter()
+        .find(|provider| provider.provider == Provider::Musicbrainz)
+        .context("missing MusicBrainz statistics")?;
+    assert_eq!(
+        (
+            musicbrainz.requests,
+            musicbrainz.cache_hits,
+            musicbrainz.failures,
+            musicbrainz.rate_limited
+        ),
+        (1, 1, 0, 1)
+    );
+    let netease = terminal
+        .providers
+        .iter()
+        .find(|provider| provider.provider == Provider::Netease)
+        .context("missing NetEase statistics")?;
+    assert_eq!(
+        (
+            netease.requests,
+            netease.cache_hits,
+            netease.failures,
+            netease.rate_limited
+        ),
+        (2, 0, 0, 0)
     );
     Ok(())
 }
@@ -368,6 +414,17 @@ async fn archive_retries_the_same_source_in_order_and_retains_prior_album_artist
     );
     assert_eq!(requests[2], requests[3], "retry changed its request");
     let stats = fixture.stats(&job.id).await?;
+    assert_eq!(
+        (stats.processed_files, stats.processed_albums),
+        (1, Some(1))
+    );
+    assert_eq!(stats.network_requests, requests.len() as i64);
+    assert_eq!(
+        (stats.cache_hits, stats.shared_requests, stats.associations),
+        (0, 0, 0)
+    );
+    assert_eq!(details.sources[0].usage.network_requests, 1);
+    assert_eq!(details.sources[1].usage.network_requests, 3);
     let provider = stats
         .providers
         .iter()

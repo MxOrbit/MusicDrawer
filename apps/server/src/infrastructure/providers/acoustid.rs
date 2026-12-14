@@ -4,6 +4,8 @@ use serde::Deserialize;
 use url::{Host, form_urlencoded};
 use uuid::Uuid;
 
+use crate::domain::stats::Provider;
+
 use super::{
     cache,
     http::{Http, endpoint},
@@ -85,6 +87,7 @@ impl AcoustId {
             duration_secs,
         ));
         let result = cache::metadata(
+            Provider::Acoustid,
             &key,
             async {
                 Ok(self

@@ -4,8 +4,10 @@ import { isJobActive, type FileErrorDetail, type FileResult, type Job, type JobF
 import { parentPath } from '../library/paths';
 import { useShell } from '../shell/ShellContext';
 import { catalogName } from '../tagging/catalogs';
+import { useProviderName } from './JobRunStatus';
 import { useJobFileDetails } from './queries';
 import { reasonLabel, resultReasons, selectedTagFieldLabel } from './labels';
+import { UsageMetrics } from './UsageMetrics';
 import classes from './FileDiagnostics.module.css';
 
 const SOURCE_COLORS: Record<SourceOutcome, string> = {
@@ -23,10 +25,9 @@ const REASON_OF_OUTCOME: Partial<Record<SourceOutcome, string[]>> = {
 };
 
 /**
- * Why one result of a job came out as it did. It asks the server when the panel opens and shows the
- * errors the file gave and what each source answered. The messages are the server's own words.
+ * Load recorded errors, source activity and field attribution when the file panel opens.
  */
-export function FileDiagnostics({ jobId, rowKey, result, archiveAlbums }: { jobId: string; rowKey: string; result: FileResult; archiveAlbums: boolean }) {
+export function FileDiagnostics({ jobId, rowKey, result, jobKind }: { jobId: string; rowKey: string; result: FileResult; jobKind: Job['kind'] | null }) {
   const { t } = useTranslation();
   const details = useJobFileDetails(jobId, rowKey);
 
@@ -45,7 +46,7 @@ export function FileDiagnostics({ jobId, rowKey, result, archiveAlbums }: { jobI
   }
   // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
   const failed = result.status === 'failed';
-  return <DiagnosticsBody details={details.data} result={result} archiveAlbums={archiveAlbums} absenceNote={failed ? 'diagnostics.noCause' : null} />;
+  return <DiagnosticsBody details={details.data} result={result} jobKind={jobKind} absenceNote={failed ? 'diagnostics.noCause' : null} />;
 }
 
 /** The recorded stage and server message of each error, in the server's own words. */
@@ -90,13 +91,15 @@ export function JobFailureAlert({ job }: { job: Job }) {
   return null;
 }
 
-function DiagnosticsBody({ details, result, archiveAlbums, absenceNote }: {
+function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   details: JobFileDetails;
   result: FileResult;
-  archiveAlbums: boolean;
+  jobKind: Job['kind'] | null;
   absenceNote: string | null;
 }) {
   const { t } = useTranslation();
+  const archiveAlbums = jobKind === 'archive_albums';
+  const showUsage = jobKind !== 'refine';
   const albumPlans = distinctAlbumPlans(details);
   const reasons = resultReasons(result);
   const attachments = details.attachments ?? [];
@@ -141,9 +144,20 @@ function DiagnosticsBody({ details, result, archiveAlbums, absenceNote }: {
       ) : null}
       {details.sources.length > 0 ? (
         <Stack gap={4}>
-          <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.sources')}</Text>
+          <Text component="h3" size="sm" fw={600} m={0}>{t(archiveAlbums ? 'diagnostics.albumSources' : 'diagnostics.sources')}</Text>
+          {archiveAlbums ? <Text size="xs" c="dimmed">{t('diagnostics.albumLookupHint')}</Text> : null}
+          {showUsage && details.sources.some(({ usage }) => usage != null) ? (
+            <Text size="xs" c="dimmed">{t('diagnostics.lookupUsageHint')}</Text>
+          ) : null}
           <ul className={classes.list}>
-            {details.sources.map((source) => <SourceRow key={source.catalog} source={source} />)}
+            {details.sources.map((source) => (
+              <SourceRow
+                key={source.catalog}
+                source={source}
+                updatedFields={archiveAlbums ? [] : result.updated_fields}
+                showUsage={showUsage}
+              />
+            ))}
           </ul>
         </Stack>
       ) : null}
@@ -253,20 +267,39 @@ function AlbumPlanDetails({ plan, arrived, showReason }: { plan: AlbumPlan; arri
   );
 }
 
-function SourceRow({ source }: { source: SourceDiagnostic }) {
-  const { t } = useTranslation();
+function SourceRow({ source, updatedFields, showUsage }: {
+  source: SourceDiagnostic;
+  updatedFields: FileResult['updated_fields'];
+  showUsage: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const providerName = useProviderName();
   const reason = source.reason ?? null;
   const showReason = reason !== null && !REASON_OF_OUTCOME[source.outcome]?.includes(reason);
+  const written = source.fields.filter((field) => updatedFields.includes(field));
+  const format = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language, { style: 'short', type: 'unit' });
+  const fieldNames = (fields: SourceDiagnostic['fields']) => format.format(fields.map((field) => {
+    const label = selectedTagFieldLabel(t, field);
+    const provider = source.field_providers?.[field];
+    return provider == null ? label : t('diagnostics.fieldFromProvider', { field: label, provider: providerName(provider) });
+  }));
   return (
     <li className={classes.item}>
       <div className={classes.head}>
         <span className={classes.name}>{catalogName(t, source.catalog)}</span>
-        <Badge variant="light" color={SOURCE_COLORS[source.outcome]} size="sm">{t(`diagnostics.outcome.${source.outcome}`)}</Badge>
+        <Badge variant="light" color={SOURCE_COLORS[source.outcome]} size="sm" classNames={{ root: classes.outcomeBadge, label: classes.outcomeLabel }}>
+          {t(`diagnostics.outcome.${source.outcome}`)}
+        </Badge>
       </div>
       {source.confidence == null ? null : <span className={classes.detail}>{t(`diagnostics.confidence.${source.confidence}`)}</span>}
       {showReason ? <span className={classes.detail}>{reasonLabel(t, reason)}</span> : null}
-      {source.fields.length > 0 ? (
-        <span className={classes.detail}>{t('diagnostics.fields', { fields: source.fields.map((field) => selectedTagFieldLabel(t, field)).join(', ') })}</span>
+      {source.fields.length > written.length ? (
+        <span className={classes.detail}>{t('diagnostics.contributedFields', { fields: fieldNames(source.fields) })}</span>
+      ) : null}
+      {written.length > 0 ? <span className={classes.detail}>{t('diagnostics.writtenFields', { fields: fieldNames(written) })}</span> : null}
+      {showUsage && source.usage ? <dl className={classes.usage}><UsageMetrics usage={source.usage} showZero={false} /></dl> : null}
+      {showUsage && !source.usage && source.outcome !== 'not_queried' ? (
+        <span className={classes.detail}>{t('diagnostics.usageUnavailable')}</span>
       ) : null}
       {source.errors.map((error, index) => (
         <div key={`${error.field ?? ''}-${index}`}>

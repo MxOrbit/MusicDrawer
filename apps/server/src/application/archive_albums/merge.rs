@@ -15,7 +15,11 @@ use crate::{
     domain::diagnostics::{AttachmentAction, AttachmentResult},
     infrastructure::{
         discovery::{ReadChanged, ScanRoot},
-        filesystem::{UnpublishedMove, activity::MoveBusy, attachments, merge_audio},
+        filesystem::{
+            UnpublishedMove,
+            activity::{MoveBusy, busy_path},
+            attachments, merge_audio,
+        },
     },
 };
 use journal::{Journal, KIND, Work};
@@ -110,7 +114,9 @@ impl Application {
         let (checkpoint, work) = match prepared {
             Ok(planned) => planned,
             Err(error) if error.is::<MoveBusy>() => {
-                return Err(queue::Deferred::busy_path(&source));
+                return Err(queue::Deferred::busy_path(
+                    busy_path(&error).unwrap_or(&source),
+                ));
             }
             Err(error) => {
                 return Ok(Err(error.context(format!(
@@ -267,7 +273,9 @@ impl Application {
                 }
                 Err(error) if error.is::<UnpublishedMove>() && repair => continue,
                 Err(error) if error.is::<MoveBusy>() || error.is::<ReadChanged>() => {
-                    return Err(queue::Deferred::busy_path(&member.path));
+                    return Err(queue::Deferred::busy_path(
+                        busy_path(&error).unwrap_or(&member.path),
+                    ));
                 }
                 Err(error) if error.is::<merge_audio::Incomplete>() => {
                     error.downcast::<merge_audio::Incomplete>()?.item
@@ -466,9 +474,12 @@ impl Journal {
         {
             app.activity.record_own(root, evidence);
         }
+        // The stage callback can replace the saved receipt during apply.
+        // Use that receipt when checking both public names before replanning.
         if !repair
             && outcome.reason.as_deref() == Some("destination_exists")
-            && intent.still_at_source(root)?
+            && let Some(current) = &self.work.audio[path].intent
+            && current.still_at_source(root)?
         {
             self.work
                 .audio

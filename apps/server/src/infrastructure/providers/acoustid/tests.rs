@@ -16,7 +16,11 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::infrastructure::{providers::Providers, storage::Store};
+use crate::{
+    application::{queued, telemetry::Telemetry},
+    domain::jobs::JobKind,
+    infrastructure::{providers::Providers, storage::Store},
+};
 
 use super::*;
 
@@ -188,10 +192,12 @@ async fn caches_only_positive_lookups_and_partitions_fingerprint_duration_origin
     let second = tokio::spawn(async move { axum::serve(second_listener, app).await });
     let root = tempfile::tempdir()?;
     let mut providers = Providers::with_endpoints(&first_origin, &first_origin, &first_origin)?;
-    providers.use_cache(
-        Store::connect("sqlite::memory:").await?,
-        root.path().to_owned(),
-    );
+    let store = Store::connect("sqlite::memory:").await?;
+    providers.use_cache(store.clone(), root.path().to_owned());
+    let job = queued(JobKind::Tag, String::new())?;
+    store.create(&job).await?;
+    let telemetry = Telemetry::new(store);
+    let track = telemetry.track(&job.id, "song.wav");
     let service = AcoustId::new(&first_origin, "client".into(), "user".into())?;
     let first_id = Some(Uuid::parse_str(FIRST)?);
     let second_id = Some(Uuid::parse_str(SECOND)?);
@@ -202,13 +208,20 @@ async fn caches_only_positive_lookups_and_partitions_fingerprint_duration_origin
         (false, second_id, 0),
         (true, second_id, 1),
     ] {
-        let (result, usage) = providers
-            .lookup_scope(prefer_cache, service.lookup("fingerprint-A", 150))
+        let (result, usage) = track
+            .scope(providers.lookup_scope(prefer_cache, service.lookup("fingerprint-A", 150)))
             .await;
         assert_eq!(result?, expected);
         assert_eq!(usage.cache_hits, hits);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let stats = telemetry.snapshot(&job.id).await?.expect("job stats");
+    assert_eq!((stats.network_requests, stats.cache_hits), (2, 2));
+    let [provider] = stats.providers.as_slice() else {
+        panic!("expected only AcoustID statistics");
+    };
+    assert_eq!(provider.provider, Provider::Acoustid);
+    assert_eq!((provider.requests, provider.cache_hits), (2, 2));
 
     for (origin, client, user, fingerprint, duration) in [
         (&first_origin, "client", "user", "fingerprint-A", 151),

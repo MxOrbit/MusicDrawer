@@ -330,6 +330,51 @@ fn missing_proof_never_trusts_a_stage_or_identical_foreign_output() -> Result<()
 }
 
 #[test]
+fn shared_lyric_locks_keep_the_blocker_and_retirement_rejects_a_replaced_stage() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let (_temp, root) = fixture()?;
+    fs::write(root.join("in/track.mp3"), b"other")?;
+    let intent = plan(&root, "out/Release/Track.FLAC")?;
+    let lyrics = fs::File::open(root.join(LYRIC))?;
+    flock(&lyrics, FlockOperation::NonBlockingLockExclusive)?;
+    let error = apply(&root, &intent, None, &mut |_| panic!("locked lyric")).unwrap_err();
+    assert!(error.is::<activity::MoveBusy>());
+    assert_eq!(activity::busy_path(&error), Some(LYRIC));
+    flock(&lyrics, FlockOperation::Unlock)?;
+
+    let target = open_directory(&root, "out/Release")?;
+    super::super::lock_move_path(&target, "out/Release")?;
+    let mut saved = None;
+    let error = apply(&root, &intent, None, &mut |next| {
+        saved = Some(next.clone());
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.is::<activity::MoveBusy>());
+    assert_eq!(activity::busy_path(&error), Some("out/Release"));
+    flock(&target, FlockOperation::Unlock)?;
+    let saved = saved.context("expected checkpoint")?;
+    flock(&lyrics, FlockOperation::NonBlockingLockExclusive)?;
+    let error = apply(&root, &saved, None, &mut |_| panic!("already staged")).unwrap_err();
+    assert!(error.is::<activity::MoveBusy>());
+    assert_eq!(activity::busy_path(&error), Some(LYRIC));
+    flock(&lyrics, FlockOperation::Unlock)?;
+
+    let stage = root
+        .join("in")
+        .join(&saved.settings().shared.as_ref().unwrap().stage);
+    fs::rename(&stage, root.join("in/previous"))?;
+    fs::write(&stage, b"lyrics")?;
+    assert!(!saved.retire_unpublished(&root)?);
+    assert_eq!(fs::read(stage)?, b"lyrics");
+    assert_eq!(fs::read(root.join("in/previous"))?, b"lyrics");
+    assert_eq!(fs::read(root.join(LYRIC))?, b"lyrics");
+    assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
+    Ok(())
+}
+
+#[test]
 fn shared_copy_replays_only_the_checkpointed_inode_after_audio_publication() -> Result<()> {
     let (_temp, root) = fixture()?;
     fs::write(root.join("in/track.mp3"), b"other")?;
@@ -348,6 +393,7 @@ fn shared_copy_replays_only_the_checkpointed_inode_after_audio_publication() -> 
     assert!(saved.unpublished(&root)?);
     fs::rename(root.join(SOURCE), root.join(saved.target_path()))?;
     assert!(!saved.unpublished(&root)?);
+    assert!(!saved.retire_unpublished(&root)?);
     assert!(saved.retire_stage(&root).is_err());
     let lyric = saved.lyric_target().unwrap();
     fs::write(root.join(&lyric), b"foreign lyric")?;

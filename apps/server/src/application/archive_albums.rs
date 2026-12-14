@@ -355,6 +355,7 @@ impl Application {
             let mut payload = self.store.archive_group_intent(&job.id, album).await?;
             let replaying = payload.is_some();
             if replaying {
+                track.end_file_wait().await?;
                 order.enter_commit().await?;
             } else {
                 if !album.is_empty()
@@ -413,6 +414,7 @@ impl Application {
         let _writer = self.mutation.lock().await;
         queue::check_cancelled()?;
         let checkpoint = self.store.archive_group_intent(&job.id, album).await?;
+        let mut sources = Vec::new();
         if let Some(payload) = checkpoint.as_deref() {
             if let Some(merge) = merge::Checkpoint::decode(payload)? {
                 return self.timeout_merge(job, album, &merge).await;
@@ -426,10 +428,15 @@ impl Application {
             if !spawn_blocking(move || saved.intent.activity(&root).is_ok()).await? {
                 return Ok(false);
             }
+            sources = saved.sources;
         }
         let items: Vec<_> = paths
             .iter()
-            .map(|path| skipped(path, "file_busy_timeout"))
+            .map(|path| {
+                let mut item = skipped(path, "file_busy_timeout");
+                plan::attach_sources(&mut item, &sources);
+                item
+            })
             .collect();
         if !self
             .store
@@ -769,7 +776,9 @@ impl Application {
                         .clear_archive_inventory_scope(&job.id, album)
                         .await?;
                 }
-                return Err(queue::Deferred::new("file_busy", Duration::from_secs(1)).into());
+                return Err(queue::Deferred::busy_path(
+                    filesystem::activity::busy_path(&error).unwrap_or(album),
+                ));
             }
             Err(error) => {
                 let detail = archive_failure(fs::apply_error_stage(&error), error);

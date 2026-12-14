@@ -85,7 +85,7 @@ export function useJobStats(job: Job, enabled = true) {
     queryFn: ({ signal }) => api.getJobStats(job.id, signal),
     enabled,
     retry: false,
-    refetchInterval: active ? ACTIVE_POLL_MS : false,
+    refetchInterval: (query) => active || query.state.data?.stats_pending ? ACTIVE_POLL_MS : false,
   });
 }
 

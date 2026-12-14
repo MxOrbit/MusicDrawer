@@ -21,6 +21,58 @@ async fn run_merge(app: &Router, directory: &str) -> Result<(Job, Vec<FileResult
 }
 
 #[tokio::test]
+async fn a_second_disc_waits_only_for_its_current_directory_lock() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::new()?;
+    library.seed_multidisc()?;
+    let target = library.root.join(ARCHIVED);
+    write_track(&target.join("Existing.wav"), "Existing", 1)?;
+    fs::create_dir(target.join("Disc 2"))?;
+    let destination = fs::File::open(target.join("Disc 2"))?;
+    let source = fs::File::open(library.root.join(MULTIDISC).join("Disc 2"))?;
+    flock(&destination, FlockOperation::NonBlockingLockExclusive)?;
+    let store = Store::connect(&library.url).await?;
+    let app = router(
+        Application::start_with_file_busy_timeout(
+            library.root.clone(),
+            store.clone(),
+            Providers::new()?,
+            Duration::from_secs(1),
+        ),
+        library.root.join("web"),
+    );
+    let job = submit(&app, merge_job("Inbox/Imports")).await?;
+    let stats_path = format!("/api/jobs/{}/stats", job.id);
+    let first_retry = wait_for("second disc blocked after moving the first", async || {
+        let stats: JobStatistics =
+            request(&app, "GET", &stats_path, Value::Null, StatusCode::OK).await?;
+        if stats.totals.updated == 1 && stats.file_waiting.count > 0 {
+            assert_eq!(stats.file_waiting.paths, [DISC_TWO]);
+            return store.earliest_deferred(&job.id).await;
+        }
+        Ok(None)
+    })
+    .await?;
+    // Switch blockers before the first retry. At the old deadline the new
+    // lock has to receive its own window instead of losing the second track.
+    flock(&source, FlockOperation::NonBlockingLockExclusive)?;
+    flock(&destination, FlockOperation::Unlock)?;
+    wait_for("new timer for the source directory", async || {
+        let retry = store.earliest_deferred(&job.id).await?;
+        Ok(retry.filter(|at| *at >= first_retry + 500))
+    })
+    .await?;
+    flock(&source, FlockOperation::Unlock)?;
+    let (finished, rows) = completed(&app, &job.id).await?;
+    assert_eq!((finished.updated, finished.skipped), (2, 0), "{rows:?}");
+    assert!(target.join("CD1/one.wav").is_file());
+    assert!(target.join("Disc 2/two.wav").is_file());
+    assert!(store.earliest_deferred(&job.id).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_disc_move_leaves_common_attachments_until_a_retry_moves_the_remaining_audio()
 -> Result<()> {
     if rustix::process::geteuid().is_root() {
@@ -312,6 +364,19 @@ fn attachment_only_pending_work_survives_history_pruning_and_recovers_only_in_sc
         assert_eq!(row.status, ItemStatus::Updated);
         assert_eq!(row.path, MULTIDISC);
         assert_eq!(row.actual_path, ARCHIVED);
+        let stats: JobStatistics = request(
+            &app,
+            "GET",
+            &format!("/api/jobs/{}/stats", recovery.id),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(
+            (stats.processed_files, stats.processed_albums),
+            (0, Some(1))
+        );
+        assert_eq!(stats.totals.updated, 1);
         let (_, details) = job_item_details_json(&app, &recovery.id, MULTIDISC).await?;
         assert!(
             details["attachments"]

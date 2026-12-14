@@ -25,7 +25,8 @@ pub struct ArchiveAlbumsOptions {
     #[serde(default = "default_directory_template")]
     #[schema(default = "{album_artist}/{album}")]
     pub directory_template: String,
-    /// Look up missing album artist and release date for folder naming only. Defaults to true.
+    /// Look up missing album artist or release date when the folder template needs it.
+    /// Lookup values are used for folder naming only. Defaults to true.
     #[serde(default = "default_lookup_release_date")]
     pub lookup_release_date: bool,
     /// Match strictly first. Defaults to strict matching only.

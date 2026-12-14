@@ -29,9 +29,14 @@ const failedRead: Partial<FileResult> = { status: 'failed', reason: 'read_failed
 const details: JobFileDetails = {
   file_errors: [{ stage: 'read', message: 'lofty: unexpected end of stream at byte 4096' }],
   sources: [
-    { catalog: 'musicbrainz', outcome: 'failed', fields: [], reason: 'catalog_rate_limited', errors: [{ field: null, message: 'HTTP 503 from musicbrainz.org' }] },
+    { catalog: 'qqmusic', outcome: 'failed', fields: [], reason: 'catalog_rate_limited', errors: [{ field: null, message: 'HTTP 503 while looking up QQ Music' }] },
     { catalog: 'discogs', outcome: 'no_match', fields: [], reason: 'no_match', errors: [] },
-    { catalog: 'qqmusic', outcome: 'found', fields: ['title', 'artwork'], reason: null, errors: [{ field: 'artwork', message: 'cover answered 404' }] },
+    {
+      catalog: 'musicbrainz', outcome: 'found', fields: ['title', 'artwork', 'lyrics'], reason: null,
+      field_providers: { artwork: 'cover_art', lyrics: 'lrclib' },
+      errors: [{ field: 'artwork', message: 'cover answered 404' }],
+      usage: { cache_hits: 1, network_requests: 2, shared_requests: 3, associations: 1 },
+    },
     { catalog: 'kugou', outcome: 'not_queried', fields: [], reason: null, errors: [] },
   ],
 };
@@ -134,7 +139,7 @@ describe('why a job result came out as it did', () => {
   ] as const)('displays a standalone attachment recovery record (%s)', async (status, reason, label, action) => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums' })],
+      jobs: [makeJob({ kind: 'archive_albums', [status]: 1 })],
       items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, {
         path: 'Inbox/Record', actual_path: status === 'updated' ? 'Library/Record' : '', reason, status,
       })] },
@@ -143,6 +148,8 @@ describe('why a job result came out as it did', () => {
         attachments: [{ source: 'Inbox/Record/booklet.pdf', target: 'Library/Record/booklet.pdf', action }],
       } },
     });
+    expect(await within(screen.getByRole('main')).findByText('1 result')).toBeVisible();
+    expect(screen.queryByText('1 file processed')).not.toBeInTheDocument();
     const panel = await openRow(user, 'Show what the job recorded for Record');
     expect(panel.getByText(label)).toBeInTheDocument();
     expect(panel.queryByText(/The job could not identify this file/)).not.toBeInTheDocument();
@@ -191,7 +198,7 @@ describe('why a job result came out as it did', () => {
     const { detailRequests } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'tag', failed: 1 })],
       files: [file],
-      items: { 'job-1': [makeJobFile(1, { current: file }, failedRead)] },
+      items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, updated_fields: ['title', 'lyrics'] })] },
       fileDetails: { 'job-1/row-1': details },
     });
 
@@ -208,16 +215,25 @@ describe('why a job result came out as it did', () => {
 
     const sources = within(within(section).getByRole('heading', { name: 'Sources' }).parentElement as HTMLElement).getAllByRole('listitem');
     expect(sources).toHaveLength(4);
-    expect(within(sources[0]!).getByText('MusicBrainz')).toBeInTheDocument();
+    expect(within(sources[0]!).getByText('QQ Music')).toBeInTheDocument();
     expect(within(sources[0]!).getByText('Failed')).toBeInTheDocument();
-    expect(within(sources[0]!).getByText('HTTP 503 from musicbrainz.org')).toBeInTheDocument();
+    expect(within(sources[0]!).getByText('HTTP 503 while looking up QQ Music')).toBeInTheDocument();
     expect(within(sources[0]!).getByText('The catalog is limiting requests. Try again later')).toBeInTheDocument();
     expect(within(sources[1]!).getByText('No match')).toBeInTheDocument();
     expect(within(sources[2]!).getByText('Found data')).toBeInTheDocument();
-    expect(within(sources[2]!).getByText('Fields: Title, Cover art')).toBeInTheDocument();
+    const found = within(sources[2]!);
+    expect(found.getByText('MusicBrainz')).toBeInTheDocument();
+    expect(found.getByText('Contributed fields: Title, Cover art (Cover Art Archive), Lyrics (LRCLIB)')).toBeInTheDocument();
+    expect(found.getByText('Written fields: Title, Lyrics (LRCLIB)')).toBeInTheDocument();
+    expect(found.getByText('Network requests').nextElementSibling).toHaveTextContent(/^2$/);
+    expect(found.getByText('Cache hits').nextElementSibling).toHaveTextContent(/^1$/);
+    expect(found.getByText('In-flight requests shared').nextElementSibling).toHaveTextContent(/^3$/);
+    expect(found.getByText('Source associations reused').nextElementSibling).toHaveTextContent(/^1$/);
     expect(within(sources[2]!).getByText('Cover art')).toBeInTheDocument();
     expect(within(sources[2]!).getByText('cover answered 404')).toBeInTheDocument();
     expect(within(sources[3]!).getByText('Not asked')).toBeInTheDocument();
+    expect(within(sources[1]!).getByText('Lookup counts were not recorded.')).toBeInTheDocument();
+    expect(within(sources[3]!).queryByText('Lookup counts were not recorded.')).not.toBeInTheDocument();
     expect(section.querySelector('[title]')).toBeNull();
   });
 
@@ -228,6 +244,8 @@ describe('why a job result came out as it did', () => {
       { catalog: 'discogs', outcome: 'no_match', fields: [], errors: [], confidence: 'strict', reason: 'different_release' },
       { catalog: 'qqmusic', outcome: 'no_match', fields: [], errors: [], confidence: 'relaxed', reason: 'strict_match_required' },
       { catalog: 'kugou', outcome: 'not_queried', fields: [], errors: [], reason: 'relaxed_release_locked' },
+      { catalog: 'migu', outcome: 'not_queried', fields: [], errors: [], reason: 'album_info_complete' },
+      { catalog: 'netease', outcome: 'not_queried', fields: [], errors: [], reason: 'album_lookup_disabled' },
     ];
     renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'archive_albums' })],
@@ -236,7 +254,9 @@ describe('why a job result came out as it did', () => {
     });
 
     const panel = await openRow(user, 'View a.flac');
-    const heading = await panel.findByRole('heading', { name: 'Sources' });
+    const heading = await panel.findByRole('heading', { name: 'Album lookup sources' });
+    expect(panel.getByText(/Each lookup is for the whole album/)).toBeVisible();
+    expect(panel.queryByText(/Written fields:/)).not.toBeInTheDocument();
     const rows = within(heading.parentElement as HTMLElement).getAllByRole('listitem');
     expect(rows).toHaveLength(sources.length);
     sources.forEach(({ confidence, reason }, index) => {
@@ -258,6 +278,25 @@ describe('why a job result came out as it did', () => {
     const panel = await openRow(user, 'View a.flac');
     const discogs = (await panel.findAllByRole('listitem')).find((item) => within(item).queryByText('Discogs') !== null) as HTMLElement;
     expect(within(discogs).getAllByText(/No match/)).toHaveLength(1);
+  });
+
+  it('shows the manually chosen release fields without attributing preview requests to the refine job', async () => {
+    const user = userEvent.setup();
+    const sources: JobFileDetails['sources'] = [{
+      catalog: 'musicbrainz', outcome: 'found', confidence: 'manual', fields: ['title', 'album'], errors: [],
+    }];
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'refine' })],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { status: 'updated', updated_fields: ['album'] })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [], sources } },
+    });
+
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText('Manually confirmed')).toBeVisible();
+    expect(panel.getByText('Contributed fields: Title, Album')).toBeVisible();
+    expect(panel.getByText('Written fields: Album')).toBeVisible();
+    expect(panel.queryByText('Network requests')).not.toBeInTheDocument();
+    expect(panel.queryByText('Lookup counts were not recorded.')).not.toBeInTheDocument();
   });
 
   it('shows why the file could not be read even when the viewer cannot open it', async () => {

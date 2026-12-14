@@ -9,6 +9,8 @@ const INITIAL_SCHEMA: &str = include_str!("../../../migrations/postgres/0001_ini
 const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/postgres/0002_album_work.sql");
 const SOURCE_CACHE_SCHEMA: &str =
     include_str!("../../../migrations/postgres/0003_source_cache.sql");
+const JOB_OBSERVABILITY_SCHEMA: &str =
+    include_str!("../../../migrations/postgres/0004_job_observability.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
@@ -72,6 +74,19 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .execute(&mut *tx)
         .await
         .context("initializing source cache and bindings")?;
+    let job_observability: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class
+            WHERE relnamespace = current_schema()::regnamespace AND relname = $1
+              AND relkind = 'r'
+         )",
+    )
+    .bind(super::schema::JOB_OBSERVABILITY_TABLE)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !job_observability {
+        super::schema::add_job_observability(&mut tx, JOB_OBSERVABILITY_SCHEMA).await?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

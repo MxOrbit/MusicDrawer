@@ -143,7 +143,9 @@
     "album_collision_kept": "이름이 같은 트랙을 보존함",
     "album_partial": "앨범이 일부 보관됨",
     "album_attachments_recovered": "나머지 앨범 첨부 파일을 복구함",
-    "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음"
+    "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음",
+    "album_info_complete": "로컬 앨범 정보만으로 폴더 템플릿에 필요한 항목을 채울 수 있습니다",
+    "album_lookup_disabled": "온라인 앨범 조회가 꺼져 있었습니다"
   },
   "errors": {
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
@@ -323,6 +325,8 @@
     "processing": "파일 처리 중…",
     "processedSoFar_one": "파일 {{count, number}}개 처리됨",
     "processedSoFar_other": "파일 {{count, number}}개 처리됨",
+    "resultCount_one": "결과 {{count, number}}개",
+    "resultCount_other": "결과 {{count, number}}개",
     "noCause": "이 작업의 원인이 기록되지 않았습니다.",
     "retrying": "최근 오류",
     "retryingNote": "작업이 완료되지 않은 항목을 자동으로 다시 시도합니다."
@@ -771,12 +775,11 @@
     "remainingFields": "여전히 누락된 필드",
     "sourceOrder": "소스 순서",
     "selectedFields": "선택한 필드",
-    "providers": "공급자 요청",
+    "providers": "소스 활동",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "요청 {{requests}}건 · 실패 {{failures}}건",
     "consecutiveFailures": "연속 실패",
     "rateLimited": "요청 제한 응답",
-    "requestTime": "요청 시간",
+    "requestTime": "누적 요청 시간",
     "limiterTime": "요청 제한 대기 시간",
     "averageRequest": "평균 요청 시간",
     "lastFailure": "최근 실패 {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "필수 태그 입력 대기 ({{count, number}}건)",
     "waitingForGrace": "쓰기 유예 기간 종료 대기 ({{count, number}}건)",
     "waitingForTask": "다른 작업이 파일을 놓을 때까지 대기 중 ({{count, number}}건)",
-    "reconciling": "이전 작업을 확인하는 중 ({{count, number}}건)"
+    "reconciling": "이전 작업을 확인하는 중 ({{count, number}}건)",
+    "processedFiles": "처리한 파일",
+    "processedAlbums": "처리한 앨범",
+    "archiveAlbumCountHint": "처리를 마친 원본 앨범 폴더 수입니다. 건너뛴 앨범도 포함됩니다.",
+    "groupAlbumCountHint": "검증된 실제 출력 앨범 폴더를 중복 없이 셉니다.",
+    "networkRequests": "네트워크 요청",
+    "cacheHits": "캐시 적중",
+    "sharedRequests": "진행 중인 요청 공유",
+    "associations": "소스 연결 재사용",
+    "requestFailures": "요청 실패",
+    "providerDetails": "요청 및 실패 상세",
+    "usageHint": "네트워크 요청 시도는 각각 한 번씩 셉니다. 조회가 진행 중인 요청에 합류할 때마다 공유 한 건으로 셉니다.",
+    "usageIncomplete": "이 작업의 사용 기록이 불완전합니다. 기록된 활동만 집계했으며, 대시는 집계값이 없음을 뜻합니다.",
+    "albumCountUnavailable": "앨범 수가 기록되지 않았습니다."
   },
   "libraryFiles": {
     "search": "파일 이름 또는 경로 검색"
@@ -963,9 +979,15 @@
       "strict": "정확히 일치",
       "relaxed": "유사한 결과"
     },
-    "fields": "항목: {{fields}}",
     "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다.",
-    "copies": "복사본"
+    "copies": "복사본",
+    "albumSources": "앨범 조회 소스",
+    "lookupUsageHint": "카탈로그 조회에 사용된 보조 서비스의 활동도 집계에 포함됩니다.",
+    "albumLookupHint": "조회는 앨범 단위로 이루어집니다. 채택한 필드는 폴더 이름에 사용됩니다.",
+    "contributedFields": "채택한 필드: {{fields}}",
+    "writtenFields": "기록한 필드: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "조회 횟수가 기록되지 않았습니다."
   },
   "history": {
     "heading": "작업 기록",

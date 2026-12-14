@@ -382,8 +382,9 @@ impl Application {
             previous.push(row.clone());
         }
         let mut registry_warning = None;
-        // A registration elsewhere cannot redirect the template. If the old
-        // storage is offline, finish the move but leave its pointer alone.
+        // Check the old registration independently of the template target.
+        // A successful move or merge can supersede it if verified. If it
+        // cannot be verified, preserve it and report the reason.
         if archive.is_some()
             && let Some(row) = self
                 .store
@@ -391,7 +392,6 @@ impl Application {
                 .await?
             && !previous.contains(&row)
             && source != Some(folder.path.as_str())
-            && folder.existing.is_none()
         {
             match self
                 .observe_folder(destination, &row.directory, release)

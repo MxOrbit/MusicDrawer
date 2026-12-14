@@ -3,8 +3,9 @@ import { IconChevronRight } from '@tabler/icons-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, processedCount, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
+import { isJobActive, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { progressLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -58,7 +59,7 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
                     {job && !node?.deletion ? (
                       <>
                         {status === 'cancelled' || status === 'interrupted' ? (
-                          <Text size="xs">{t('detail.processedSoFar', { count: processedCount(job) })}</Text>
+                          <Text size="xs">{progressLabel(t, job)}</Text>
                         ) : null}
                         <JobStateLine job={{ ...job, status }} compact />
                       </>

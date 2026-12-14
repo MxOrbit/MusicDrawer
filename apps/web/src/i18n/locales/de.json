@@ -143,7 +143,9 @@
     "album_collision_kept": "Gleichnamige Titel behalten",
     "album_partial": "Album teilweise archiviert",
     "album_attachments_recovered": "Übrige Albumdateien nachträglich verarbeitet",
-    "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden"
+    "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden",
+    "album_info_complete": "Die lokalen Albumdaten reichen für die Ordnervorlage aus",
+    "album_lookup_disabled": "Die Online-Albumsuche war deaktiviert"
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -323,6 +325,8 @@
     "processing": "Dateien werden verarbeitet…",
     "processedSoFar_one": "{{count, number}} Datei verarbeitet",
     "processedSoFar_other": "{{count, number}} Dateien verarbeitet",
+    "resultCount_one": "{{count, number}} Ergebnis",
+    "resultCount_other": "{{count, number}} Ergebnisse",
     "noCause": "Für diesen Auftrag wurde keine Ursache erfasst.",
     "retrying": "Letzter Fehler",
     "retryingNote": "Der Auftrag wiederholt unfertige Arbeit automatisch."
@@ -771,12 +775,11 @@
     "remainingFields": "Weiterhin fehlende Felder",
     "sourceOrder": "Reihenfolge der Quellen",
     "selectedFields": "Ausgewählte Felder",
-    "providers": "Anfragen an Anbieter",
+    "providers": "Anbieteraktivität",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "Anfragen ({{requests}}) · Fehler ({{failures}})",
     "consecutiveFailures": "Aufeinanderfolgende Fehler",
     "rateLimited": "Antworten mit Anfragelimit",
-    "requestTime": "Anfragezeit",
+    "requestTime": "Kumulierte Anfragezeit",
     "limiterTime": "Wartezeit durch Anfragelimit",
     "averageRequest": "Durchschnittliche Anfragezeit",
     "lastFailure": "Letzter Fehler {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "Wartet auf erforderliche Tags ({{count, number}})",
     "waitingForGrace": "Wartet auf Ablauf der Schreibwartezeit ({{count, number}})",
     "waitingForTask": "Wartet auf Dateifreigabe durch einen anderen Vorgang ({{count, number}})",
-    "reconciling": "Wird abgeglichen, nachdem ein früherer Vorgang unterbrochen wurde ({{count, number}})"
+    "reconciling": "Wird abgeglichen, nachdem ein früherer Vorgang unterbrochen wurde ({{count, number}})",
+    "processedFiles": "Verarbeitete Dateien",
+    "processedAlbums": "Verarbeitete Alben",
+    "archiveAlbumCountHint": "Albumordner, deren Verarbeitung abgeschlossen ist. Übersprungene Alben zählen mit.",
+    "groupAlbumCountHint": "Tatsächlich vorhandene und geprüfte Albumordner am Ziel. Jeder Ordner zählt einmal.",
+    "networkRequests": "Netzwerkanfragen",
+    "cacheHits": "Cache-Treffer",
+    "sharedRequests": "Geteilte laufende Anfragen",
+    "associations": "Wiederverwendete Quellenzuordnungen",
+    "requestFailures": "Fehlgeschlagene Anfragen",
+    "providerDetails": "Details zu Anfragen und Fehlern",
+    "usageHint": "Jeder Netzwerkversuch zählt einmal. Wenn eine Abfrage eine laufende Anfrage mitnutzt, wird dies jedes Mal gezählt.",
+    "usageIncomplete": "Die Nutzungsdaten für diesen Lauf sind unvollständig. Gezählt werden nur erfasste Vorgänge. Ein Strich bedeutet, dass keine Anzahl vorliegt.",
+    "albumCountUnavailable": "Die Anzahl der Alben wurde nicht erfasst."
   },
   "libraryFiles": {
     "search": "Dateinamen oder Pfade suchen"
@@ -963,9 +979,15 @@
       "strict": "Strenger Treffer",
       "relaxed": "Toleranter Treffer"
     },
-    "fields": "Felder: {{fields}}",
     "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst.",
-    "copies": "Kopien"
+    "copies": "Kopien",
+    "albumSources": "Quellen für die Albumsuche",
+    "lookupUsageHint": "Die Zählung umfasst auch die Aktivität der Dienste, die bei der Katalogabfrage im Hintergrund genutzt wurden.",
+    "albumLookupHint": "Jede Abfrage gilt für das ganze Album. Die übernommenen Felder fließen in den Ordnernamen ein.",
+    "contributedFields": "Übernommene Felder: {{fields}}",
+    "writtenFields": "Geschriebene Felder: {{fields}}",
+    "fieldFromProvider": "{{field}} ({{provider}})",
+    "usageUnavailable": "Die Anzahl der Abfragen wurde nicht erfasst."
   },
   "history": {
     "heading": "Auftragsverlauf",

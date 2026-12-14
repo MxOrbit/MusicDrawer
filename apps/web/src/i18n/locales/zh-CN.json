@@ -143,7 +143,9 @@
     "album_collision_kept": "已保留同名曲目",
     "album_partial": "专辑部分归档",
     "album_attachments_recovered": "已恢复剩余专辑附件",
-    "album_attachment_failed": "无法处理专辑附件"
+    "album_attachment_failed": "无法处理专辑附件",
+    "album_info_complete": "本地专辑信息已满足文件夹模板要求",
+    "album_lookup_disabled": "已关闭在线专辑查询"
   },
   "errors": {
     "directory_unavailable": "此文件夹不可用。",
@@ -323,6 +325,8 @@
     "processing": "正在处理文件…",
     "processedSoFar_one": "已处理 {{count, number}} 个文件",
     "processedSoFar_other": "已处理 {{count, number}} 个文件",
+    "resultCount_one": "{{count, number}} 条结果",
+    "resultCount_other": "{{count, number}} 条结果",
     "noCause": "此任务没有记录原因。",
     "retrying": "最近的错误",
     "retryingNote": "任务会自动重试未完成的工作。"
@@ -771,12 +775,11 @@
     "remainingFields": "仍缺字段",
     "sourceOrder": "来源顺序",
     "selectedFields": "所选字段",
-    "providers": "来源请求",
+    "providers": "来源活动",
     "coverArtArchive": "Cover Art Archive",
-    "providerSummary": "{{requests}} 次请求 · {{failures}} 次失败",
     "consecutiveFailures": "连续失败",
     "rateLimited": "限流响应",
-    "requestTime": "请求耗时",
+    "requestTime": "累计请求耗时",
     "limiterTime": "限流等待",
     "averageRequest": "平均请求耗时",
     "lastFailure": "最近失败 {{error}} · {{time}}",
@@ -791,7 +794,20 @@
     "waitingForTags": "等待补齐必需标签（{{count, number}} 项）",
     "waitingForGrace": "等待写入宽限期结束（{{count, number}} 项）",
     "waitingForTask": "等待其他操作释放文件（{{count, number}} 项）",
-    "reconciling": "正在核对先前的操作（{{count, number}} 项）"
+    "reconciling": "正在核对先前的操作（{{count, number}} 项）",
+    "processedFiles": "已处理文件",
+    "processedAlbums": "已处理专辑",
+    "archiveAlbumCountHint": "已完成处理的源专辑文件夹，含跳过的专辑。",
+    "groupAlbumCountHint": "经验证的实体输出专辑文件夹，按目录去重。",
+    "networkRequests": "网络请求",
+    "cacheHits": "缓存命中",
+    "sharedRequests": "共享进行中的请求",
+    "associations": "复用来源关联",
+    "requestFailures": "请求失败",
+    "providerDetails": "请求和失败详情",
+    "usageHint": "每次网络请求尝试计一次。查询每加入一项进行中的请求，就计一次共享。",
+    "usageIncomplete": "本次运行的使用数据不完整。计数仅包含已记录的活动。横线表示无可用计数。",
+    "albumCountUnavailable": "未记录专辑数。"
   },
   "libraryFiles": {
     "search": "搜索文件名或路径"
@@ -963,9 +979,15 @@
       "strict": "严格匹配",
       "relaxed": "宽松匹配"
     },
-    "fields": "字段：{{fields}}",
     "noCause": "此失败结果没有记录原因。",
-    "copies": "副本"
+    "copies": "副本",
+    "albumSources": "专辑查询来源",
+    "lookupUsageHint": "计数包含目录查询所用辅助服务的活动。",
+    "albumLookupHint": "每次查询针对整张专辑。采用的字段用于文件夹命名。",
+    "contributedFields": "采用的字段：{{fields}}",
+    "writtenFields": "已写入字段：{{fields}}",
+    "fieldFromProvider": "{{field}}（{{provider}}）",
+    "usageUnavailable": "未记录查询次数。"
   },
   "history": {
     "heading": "任务历史",

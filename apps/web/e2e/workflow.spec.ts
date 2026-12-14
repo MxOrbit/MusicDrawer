@@ -86,7 +86,7 @@ test('restores the library selection and job outcome filter when switching views
   await expect(page.getByRole('heading', { level: 2, name: text('jobKind.rename') })).toBeVisible();
 
   const outcome = page.getByRole('combobox', { name: text('outcome.byReason') });
-  await outcome.selectOption({ label: text('reasons.destination_exists') });
+  await outcome.selectOption('destination_exists');
   await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(3);
   await page.getByRole('link', { name: text('library.backLabel') }).click();
   await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('dir') === FIXTURE_DIRECTORY);

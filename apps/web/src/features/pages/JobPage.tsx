@@ -16,7 +16,7 @@ import { JobStream } from '../jobs/JobStreams';
 import { errorLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
 import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
-import { applicableOutcomes, DEFAULT_OUTCOMES, sameOutcomes } from '../jobs/outcomes';
+import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { useQueue } from '../queue/QueueProvider';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
@@ -69,6 +69,8 @@ function JobResults({ job }: { job: Job }) {
   const [state, update] = useViewState(view);
   const [duplicatesView, setDuplicatesView] = useState<'groups' | 'files'>('groups');
   const [outcomePending, setOutcomePending] = useState(false);
+  const [filterReset, setFilterReset] = useState(0);
+  const reasonRef = useRef<HTMLSelectElement>(null);
   const outcomeCounts = useOutcomeCounts(job).data;
   const reasonCounts = useReasonCounts(job, true).data;
   const outcomes = state.outcomes ?? DEFAULT_OUTCOMES;
@@ -84,6 +86,9 @@ function JobResults({ job }: { job: Job }) {
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
   const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
+  const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])
+    && !state.search && state.conditions.length === 0 && !state.selectedOnly
+    && (job.kind !== 'find_duplicates' || duplicatesView === 'files');
   const mixedTracks = reasonCounts?.album_mixed_releases ?? 0;
   const mixedDirectories = reasonCounts?.album_mixed_directories ?? 0;
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
@@ -96,6 +101,10 @@ function JobResults({ job }: { job: Job }) {
       void queryClient.invalidateQueries({ queryKey: jobFileKeys.all(job.id) });
     }
   }, [job.revision, job.id, queryClient]);
+
+  useEffect(() => {
+    if (filterReset > 0) reasonRef.current?.focus();
+  }, [filterReset]);
 
   const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'rename' || job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums');
 
@@ -154,11 +163,12 @@ function JobResults({ job }: { job: Job }) {
         </section>
       ) : null}
 
-      {busyTimeouts > 0 && state.reason !== 'file_busy_timeout' ? (
+      {busyTimeouts > 0 && !showingBusy ? (
         <div className={classes.notice}>
           <Button size="compact-sm" variant="light" onClick={() => {
             setDuplicatesView('files');
-            update({ outcomes: ['skipped'], reason: 'file_busy_timeout', selectedOnly: false });
+            setFilterReset((previous) => previous + 1);
+            update({ outcomes: ['skipped'], reason: 'file_busy_timeout', search: '', conditions: [], selectedOnly: false });
           }}>
             {t('queue.showBusySkipped', { count: busyTimeouts })}
           </Button>
@@ -180,6 +190,7 @@ function JobResults({ job }: { job: Job }) {
           source={{ kind: 'job', jobId: job.id }}
           job={job}
           searchLabel={t('files.search')}
+          filterReset={filterReset}
           outcomePending={outcomePending}
           outcomeControl={(
             <OutcomeFilter
@@ -188,6 +199,7 @@ function JobResults({ job }: { job: Job }) {
               counts={outcomeCounts}
               reason={state.reason}
               reasonCounts={reasonCounts}
+              reasonRef={reasonRef}
               hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
               onPendingChange={setOutcomePending}

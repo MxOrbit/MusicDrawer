@@ -4,11 +4,11 @@ import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { components } from '../../api/schema';
-import { isJobActive, processedCount, type Job } from '../../api/types';
+import { isJobActive, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { OriginLabel } from '../sources/OriginLabel';
 import { catalogName } from '../tagging/catalogs';
-import { errorLabel, selectedTagFieldLabel } from './labels';
+import { errorLabel, progressLabel, selectedTagFieldLabel } from './labels';
 import { useCancelJob } from './queries';
 import classes from './JobRunStatus.module.css';
 
@@ -38,7 +38,7 @@ export function JobProgress({ job, compact = false }: { job: Job; compact?: bool
     <Stack gap={4}>
       {job.status === 'running' && !compact ? <progress className={classes.progress} aria-label={t('detail.processing')} /> : null}
       <Text size={compact ? 'xs' : 'sm'} c="dimmed" role={compact ? undefined : 'status'}>
-        {t('detail.processedSoFar', { count: processedCount(job) })}
+        {progressLabel(t, job)}
       </Text>
     </Stack>
   );

@@ -14,6 +14,7 @@ use crate::domain::{
     refinement::{
         Catalog, CatalogAccessError, EditableTags, ReleaseDetail, ReleaseSummary, SearchKind,
     },
+    stats::Provider,
     tagging::MatchMode,
 };
 
@@ -221,15 +222,20 @@ impl Kugou {
     async fn metadata(&self, http: &Http, id: &str) -> Result<Option<AlbumHeader>> {
         let expected = album_id(id).context("invalid Kugou album ID")?;
         let key = cache::key(&("kugou.album", self.origin(), expected));
-        cache::metadata(&key, self.fetch_metadata(http, id, expected), |header| {
-            header.release.as_ref().is_some_and(|release| {
-                release.source == Catalog::Kugou
-                    && release.id == expected.to_string()
-                    && metadata_text(&release.title).is_some()
-            }) && header.cover.as_ref().is_none_or(|path| {
-                cover_path(&format!("{COVER_ORIGIN}{path}")).as_ref() == Some(path)
-            })
-        })
+        cache::metadata(
+            Provider::Kugou,
+            &key,
+            self.fetch_metadata(http, id, expected),
+            |header| {
+                header.release.as_ref().is_some_and(|release| {
+                    release.source == Catalog::Kugou
+                        && release.id == expected.to_string()
+                        && metadata_text(&release.title).is_some()
+                }) && header.cover.as_ref().is_none_or(|path| {
+                    cover_path(&format!("{COVER_ORIGIN}{path}")).as_ref() == Some(path)
+                })
+            },
+        )
         .await
     }
 
@@ -278,23 +284,28 @@ impl Kugou {
         };
         let release = album.release.context("invalid Kugou album metadata")?;
         let key = cache::key(&("kugou.tracks", self.origin(), &release));
-        let tracks = cache::metadata(&key, self.fetch_tracks(http, &release), |tracks| {
-            !tracks.is_empty()
-                && tracks.len() <= ALBUM_PAGE_SIZE * MAX_ALBUM_PAGES
-                && distinct_tracks(tracks)
-                && tracks.iter().all(|track| {
-                    valid_hash(&track.hash)
-                        && track.audio_id != Some(0)
-                        && track.tags.album.as_ref() == Some(&release.title)
-                        && track
-                            .tags
-                            .title
-                            .as_deref()
-                            .and_then(metadata_text)
-                            .is_some()
-                        && track.tags.lyrics.is_none()
-                })
-        })
+        let tracks = cache::metadata(
+            Provider::Kugou,
+            &key,
+            self.fetch_tracks(http, &release),
+            |tracks| {
+                !tracks.is_empty()
+                    && tracks.len() <= ALBUM_PAGE_SIZE * MAX_ALBUM_PAGES
+                    && distinct_tracks(tracks)
+                    && tracks.iter().all(|track| {
+                        valid_hash(&track.hash)
+                            && track.audio_id != Some(0)
+                            && track.tags.album.as_ref() == Some(&release.title)
+                            && track
+                                .tags
+                                .title
+                                .as_deref()
+                                .and_then(metadata_text)
+                                .is_some()
+                            && track.tags.lyrics.is_none()
+                    })
+            },
+        )
         .await?;
         Ok(tracks.map(|tracks| (release, tracks)))
     }

@@ -1,8 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use musicdrawer::domain::{
+    diagnostics::SourceUsage,
     refinement::Catalog,
     source_cache::{Confidence, MatchedSource, SourceLink},
+    stats::{JobStatistics, Provider},
     tagging::TagField,
 };
 
@@ -108,6 +110,72 @@ fn lookup(directory: &str) -> Value {
     request
 }
 
+async fn stats(fixture: &Fixture, job: &Job) -> Result<JobStatistics> {
+    let (status, body) = fixture
+        .request("GET", &format!("/api/jobs/{}/stats", job.id), Value::Null)
+        .await?;
+    ensure!(status == StatusCode::OK, "get job stats: {status} {body}");
+    Ok(serde_json::from_value(body)?)
+}
+
+async fn assert_album_lookup_stats(
+    fixture: &Fixture,
+    job: &Job,
+    tracks: [&str; 2],
+    outcome: LookupOutcome,
+    expected: SourceUsage,
+    wire_requests: usize,
+) -> Result<JobStatistics> {
+    for track in tracks {
+        let details = fixture.details(job, track).await?;
+        let [source] = details.sources.as_slice() else {
+            anyhow::bail!("expected exactly one source diagnostic for {track}: {details:?}");
+        };
+        assert_eq!(source.catalog, Catalog::Musicbrainz);
+        assert_eq!(source.outcome, outcome, "{track}: {source:?}");
+        assert_eq!(source.usage, expected, "{track}");
+    }
+    let stats = stats(fixture, job).await?;
+    assert_eq!(
+        (stats.processed_files, stats.processed_albums),
+        (2, Some(1))
+    );
+    let usage = (
+        wire_requests as i64,
+        i64::from(expected.cache_hits),
+        i64::from(expected.shared_requests),
+        i64::from(expected.associations),
+    );
+    assert_eq!(i64::from(expected.network_requests), usage.0);
+    assert_eq!(
+        (
+            stats.network_requests,
+            stats.cache_hits,
+            stats.shared_requests,
+            stats.associations
+        ),
+        usage
+    );
+    let [provider] = stats.providers.as_slice() else {
+        anyhow::bail!("expected exactly one provider row: {:?}", stats.providers);
+    };
+    assert_eq!(provider.provider, Provider::Musicbrainz);
+    assert_eq!(
+        (
+            provider.requests,
+            provider.cache_hits,
+            provider.shared_requests,
+            provider.associations
+        ),
+        usage
+    );
+    let failures = i64::from(outcome == LookupOutcome::Failed);
+    assert_eq!((provider.failures, provider.rate_limited), (failures, 0));
+    assert_eq!(provider.last_failure.is_some(), failures != 0);
+    assert_eq!(provider.average_request_ms.is_some(), wire_requests != 0);
+    Ok(stats)
+}
+
 async fn album(fixture: &Fixture, native: Option<&str>) -> Result<(String, Vec<String>)> {
     write_track(
         &fixture.root.join(FIRST),
@@ -189,10 +257,21 @@ async fn member_association_reuses_one_detail_and_binds_only_verified_album_memb
             expected.push("/ws/2/release".to_owned());
         }
         expected.push(format!("/ws/2/release/{RELEASE}"));
-        assert_eq!(provider.paths(), expected);
-        let usage = fixture.details(&job, FIRST).await?.sources[0].usage;
-        assert_eq!(usage.associations, u32::from(seeded > 0));
-        assert_eq!(usage.network_requests, expected.len() as u32);
+        let requests = provider.paths();
+        assert_eq!(requests, expected);
+        assert_album_lookup_stats(
+            &fixture,
+            &job,
+            [FIRST, LAST],
+            LookupOutcome::Found,
+            SourceUsage {
+                network_requests: expected.len() as u32,
+                associations: u32::from(seeded > 0),
+                ..Default::default()
+            },
+            requests.len(),
+        )
+        .await?;
         for (index, (id, path)) in ids.iter().zip([DATED_FIRST, DATED_LAST]).enumerate() {
             assert_eq!(
                 fixture
@@ -233,25 +312,47 @@ fn archive_reads_persistent_cache_after_restart_and_keeps_its_name_after_failed_
             .enable_all()
             .build()
     };
-    let temp = runtime()?.block_on(async {
+    let (temp, cold_job, cold_stats) = runtime()?.block_on(async {
         let fixture = provider.fixture().await?;
         album(&fixture, Some(RELEASE)).await?;
-        let (_, rows) = fixture.submit(lookup("Inbox")).await?;
+        let (job, rows) = fixture.submit(lookup("Inbox")).await?;
         assert_eq!(row(&rows, FIRST).actual_path, DATED_FIRST);
-        anyhow::Ok(fixture._temp.clone())
+        let stats = assert_album_lookup_stats(
+            &fixture,
+            &job,
+            [FIRST, LAST],
+            LookupOutcome::Found,
+            SourceUsage {
+                network_requests: 1,
+                ..Default::default()
+            },
+            provider.paths().len(),
+        )
+        .await?;
+        anyhow::Ok((fixture._temp.clone(), job, stats))
     })?;
     let detail = format!("/ws/2/release/{RELEASE}");
     assert_eq!(provider.paths(), std::slice::from_ref(&detail));
 
     runtime()?.block_on(async {
         let fixture = Fixture::open(temp, local_providers(&provider.base)?).await?;
+        assert_eq!(stats(&fixture, &cold_job).await?, cold_stats);
+        let before = provider.paths().len();
         let (job, _) = fixture.submit(lookup("Library")).await?;
         assert_eq!(job.unchanged, 2);
-        let usage = fixture.details(&job, DATED_FIRST).await?.sources[0].usage;
-        assert_eq!(
-            (usage.associations, usage.cache_hits, usage.network_requests),
-            (1, 1, 0)
-        );
+        assert_album_lookup_stats(
+            &fixture,
+            &job,
+            [DATED_FIRST, DATED_LAST],
+            LookupOutcome::Found,
+            SourceUsage {
+                cache_hits: 1,
+                associations: 1,
+                ..Default::default()
+            },
+            provider.paths().len() - before,
+        )
+        .await?;
         assert_eq!(provider.paths(), std::slice::from_ref(&detail));
 
         provider.outage.store(true, Ordering::Relaxed);
@@ -260,13 +361,19 @@ fn archive_reads_persistent_cache_after_restart_and_keeps_its_name_after_failed_
         let (job, rows) = fixture.submit(bypass).await?;
         assert_eq!(job.unchanged, 2);
         assert_eq!(row(&rows, DATED_FIRST).actual_path, DATED_FIRST);
-        let details = fixture.details(&job, DATED_FIRST).await?;
-        assert_eq!(details.sources[0].outcome, LookupOutcome::Failed);
-        let usage = details.sources[0].usage;
-        assert_eq!(
-            (usage.associations, usage.cache_hits, usage.network_requests),
-            (1, 0, 1)
-        );
+        assert_album_lookup_stats(
+            &fixture,
+            &job,
+            [DATED_FIRST, DATED_LAST],
+            LookupOutcome::Failed,
+            SourceUsage {
+                network_requests: 1,
+                associations: 1,
+                ..Default::default()
+            },
+            provider.paths().len() - before,
+        )
+        .await?;
         assert_eq!(provider.paths(), [detail.clone(), detail]);
         Ok(())
     })
@@ -392,6 +499,13 @@ async fn artist_disagreement_needs_independent_edition_evidence_before_lookup() 
             assert_eq!(job.skipped, 2);
             assert_reason(row(&rows, FIRST), "album_mixed_releases");
             assert!(provider.paths().is_empty());
+            let stats = stats(&fixture, &job).await?;
+            assert_eq!(
+                (stats.processed_files, stats.processed_albums),
+                (2, Some(1))
+            );
+            assert_eq!(stats.network_requests, 0);
+            assert!(stats.providers.is_empty());
             assert_eq!(fs::read(fixture.root.join(FIRST))?, before);
         }
     }

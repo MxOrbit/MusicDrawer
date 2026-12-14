@@ -530,7 +530,9 @@ describe('job results', () => {
     });
 
     await screen.findByRole('button', { name: 'View track-0001.flac' });
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), 'Destination exists');
+    const reason = screen.getByRole('combobox', { name: 'Filter by reason' });
+    expect(within(reason).getByRole('option', { name: 'Destination exists (2)' })).toBeInTheDocument();
+    await user.selectOptions(reason, 'destination_exists');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
     expect(itemRequests.at(-1)?.query).toMatchObject({ reason: 'destination_exists' });
@@ -1245,15 +1247,20 @@ describe('queue, resume and history', () => {
 
   it('filters busy timeouts as skipped and starts a new action on the matching stable IDs', async () => {
     const user = userEvent.setup();
+    const store = new ViewStore(null);
+    store.update(jobView('job-1'), { search: 'Only another file', conditions: [{ field: 'artist', value: 'Someone else' }] });
     const { selectionRequests, created } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'rename', skipped: 2 })],
       items: { 'job-1': [
         makeJobFile(1, {}, { reason: 'file_busy_timeout', missing: [] }),
         makeJobFile(2, {}, { reason: 'destination_exists', missing: [] }),
       ] },
-    });
+    }, store);
     await user.click(await screen.findByRole('button', { name: 'Show files skipped while busy (1)' }));
-    expect(screen.getByRole('combobox', { name: 'Filter by reason' })).toHaveValue('file_busy_timeout');
+    const reason = screen.getByRole('combobox', { name: 'Filter by reason' });
+    expect(reason).toHaveValue('file_busy_timeout');
+    expect(reason).toHaveFocus();
+    expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
     const matches = await screen.findByRole('checkbox', { name: 'Select all matching files' });
     await waitFor(() => expect(matches).toBeEnabled());
     await user.click(matches);

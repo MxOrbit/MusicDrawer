@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 use super::{Pool, Store, enum_value};
+use crate::domain::diagnostics::SourceUsage;
 use crate::domain::stats::{
     FileWaiting, JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderFailure, ProviderStatistics,
     ResultTotals, StageTimings, WorkWaiting, WorkWaitingPath,
@@ -23,14 +24,45 @@ pub(crate) enum RequestOutcome {
 
 macro_rules! start_job_statistics {
     ($conn:expr, $id:expr, $at:expr) => {{
-        sqlx::query(
-            "INSERT INTO job_statistics (job_id, started_at)
-             SELECT id, $2 FROM jobs WHERE id = $1 AND status = 'running'
-             ON CONFLICT (job_id) DO UPDATE SET
-                started_at = COALESCE(job_statistics.started_at, excluded.started_at)",
+        let at: i64 = $at;
+        let paused_at: Option<i64> = sqlx::query_scalar(
+            "SELECT paused_at FROM job_statistics WHERE job_id = $1 AND paused_at IS NOT NULL",
         )
         .bind($id)
-        .bind($at)
+        .fetch_optional($conn)
+        .await?;
+        if let Some(paused_at) = paused_at {
+            // Preserve elapsed time as of the pause, even when the clock moved backward.
+            sqlx::query(
+                "UPDATE job_file_statistics SET
+                    started_at = $2 - CASE WHEN $3 > started_at THEN $3 - started_at ELSE 0 END,
+                    waiting_since = CASE WHEN waiting_since IS NOT NULL THEN
+                        $2 - CASE WHEN $3 > waiting_since THEN $3 - waiting_since ELSE 0 END
+                    END
+                 WHERE job_id = $1 AND finished_at IS NULL",
+            )
+            .bind($id)
+            .bind(at)
+            .bind(paused_at)
+            .execute($conn)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO job_statistics (job_id, started_at, running_since, queued_ms)
+             SELECT id, $2, $2, CASE WHEN $2 > created_at THEN $2 - created_at ELSE 0 END
+             FROM jobs WHERE id = $1 AND status = 'running'
+             ON CONFLICT (job_id) DO UPDATE SET
+                queued_ms = job_statistics.queued_ms + CASE
+                    WHEN job_statistics.queued_since IS NOT NULL THEN CASE
+                        WHEN $2 > job_statistics.queued_since THEN $2 - job_statistics.queued_since ELSE 0 END
+                    WHEN job_statistics.started_at IS NULL THEN excluded.queued_ms
+                    ELSE 0 END,
+                started_at = COALESCE(job_statistics.started_at, excluded.started_at),
+                running_since = $2, queued_since = NULL, paused_at = NULL
+             WHERE job_statistics.running_since IS NULL AND job_statistics.finished_at IS NULL",
+        )
+        .bind($id)
+        .bind(at)
         .execute($conn)
         .await?;
     }};
@@ -40,10 +72,21 @@ pub(super) use start_job_statistics;
 macro_rules! finalize_job_statistics {
     ($conn:expr, $id:expr, $at:expr) => {{
         sqlx::query(
-            "INSERT INTO job_statistics (job_id, finished_at)
-             SELECT id, $2 FROM jobs WHERE id = $1 AND status IN ('completed', 'failed', 'cancelled')
+            "INSERT INTO job_statistics (job_id, finished_at, paused_at, queued_ms)
+             SELECT id, $2, $2, CASE WHEN $2 > created_at THEN $2 - created_at ELSE 0 END
+             FROM jobs WHERE id = $1 AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
              ON CONFLICT (job_id) DO UPDATE SET
-                finished_at = COALESCE(job_statistics.finished_at, excluded.finished_at)",
+                running_ms = job_statistics.running_ms + CASE
+                    WHEN $2 > job_statistics.running_since THEN $2 - job_statistics.running_since ELSE 0 END,
+                queued_ms = job_statistics.queued_ms + CASE
+                    WHEN job_statistics.queued_since IS NOT NULL THEN CASE
+                        WHEN $2 > job_statistics.queued_since THEN $2 - job_statistics.queued_since ELSE 0 END
+                    WHEN job_statistics.started_at IS NULL THEN excluded.queued_ms
+                    ELSE 0 END,
+                running_since = NULL, queued_since = NULL,
+                paused_at = COALESCE(job_statistics.paused_at, excluded.paused_at),
+                finished_at = excluded.finished_at
+             WHERE job_statistics.finished_at IS NULL",
         )
         .bind($id)
         .bind($at)
@@ -52,6 +95,34 @@ macro_rules! finalize_job_statistics {
     }};
 }
 pub(super) use finalize_job_statistics;
+
+macro_rules! resume_job_statistics {
+    ($conn:expr, $id:expr, $at:expr) => {{
+        sqlx::query(
+            "INSERT INTO job_statistics (job_id, queued_since) VALUES ($1, $2)
+             ON CONFLICT (job_id) DO UPDATE SET finished_at = NULL, queued_since = excluded.queued_since",
+        )
+        .bind($id)
+        .bind($at)
+        .execute($conn)
+        .await?;
+    }};
+}
+pub(super) use resume_job_statistics;
+
+macro_rules! insert_processed_album {
+    ($conn:expr, $id:expr, $directory:expr) => {{
+        sqlx::query(
+            "INSERT INTO job_processed_albums (job_id, directory) VALUES ($1, $2)
+             ON CONFLICT (job_id, directory) DO NOTHING",
+        )
+        .bind($id)
+        .bind($directory)
+        .execute($conn)
+        .await?;
+    }};
+}
+pub(super) use insert_processed_album;
 
 impl Store {
     /// The queue needs counts, independently of file detail pages or provider history.
@@ -136,8 +207,8 @@ impl Store {
     }
 
     pub(crate) async fn finish_file_statistics(&self, id: &str, path: &str, at: i64) -> Result<()> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
+            let at = file_clock!(&mut *tx, id, at);
             let started: Option<i64> = sqlx::query_scalar(
                 "UPDATE job_file_statistics SET finished_at = $3
                  WHERE job_id = $1 AND path = $2 AND finished_at IS NULL
@@ -195,6 +266,7 @@ impl Store {
         };
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(begin).await?;
+            let at = file_clock!(&mut *tx, id, at);
             let elapsed = close_file_wait!(&mut *tx, id, path, at);
             accumulate_file_wait!(&mut *tx, id, elapsed);
             tx.commit().await?;
@@ -241,6 +313,80 @@ impl Store {
             .bind(id)
             .bind(provider.as_str())
             .bind(elapsed)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// Record usage at the point of use, including the start of each HTTP attempt.
+    pub(crate) async fn record_source_usage(
+        &self,
+        id: &str,
+        provider: Provider,
+        usage: SourceUsage,
+    ) -> Result<()> {
+        let SourceUsage {
+            network_requests,
+            cache_hits,
+            shared_requests,
+            associations,
+        } = usage;
+        if network_requests == 0 && cache_hits == 0 && shared_requests == 0 && associations == 0 {
+            return Ok(());
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO job_provider_statistics
+                    (job_id, provider, requests_started, cache_hits, shared_requests, associations)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (job_id, provider) DO UPDATE SET
+                    requests_started = job_provider_statistics.requests_started + excluded.requests_started,
+                    cache_hits = job_provider_statistics.cache_hits + excluded.cache_hits,
+                    shared_requests = job_provider_statistics.shared_requests + excluded.shared_requests,
+                    associations = job_provider_statistics.associations + excluded.associations",
+            )
+            .bind(id)
+            .bind(provider.as_str())
+            .bind(i64::from(network_requests))
+            .bind(i64::from(cache_hits))
+            .bind(i64::from(shared_requests))
+            .bind(i64::from(associations))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub(crate) async fn mark_usage_incomplete(&self, id: &str) -> Result<()> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            sqlx::query("UPDATE jobs SET usage_complete = FALSE WHERE id = $1 AND usage_complete")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// A Group Albums caller supplies the verified physical output directory.
+    pub(crate) async fn record_processed_album(&self, id: &str, directory: &str) -> Result<()> {
+        if directory.is_empty() {
+            return Ok(());
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO job_processed_albums (job_id, directory)
+                 SELECT id, $2 FROM jobs WHERE id = $1 AND kind = 'group_albums'
+                 ON CONFLICT (job_id, directory) DO NOTHING",
+            )
+            .bind(id)
+            .bind(directory)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -336,9 +482,11 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(read_begin).await?;
             let Some(row) = sqlx::query(
-                "SELECT j.created_at, j.status, j.updated, j.unchanged, j.skipped, j.failed,
+                "SELECT j.status, j.kind, j.usage_complete,
+                        j.updated, j.unchanged, j.skipped, j.failed,
                         j.missing_tags, s.started_at, s.finished_at, s.timed_files, s.file_ms,
-                        s.read_ms, s.file_wait_ms, s.write_ms
+                        s.read_ms, s.file_wait_ms, s.write_ms, s.running_ms, s.queued_ms,
+                        s.running_since, s.queued_since, s.paused_at
                  FROM jobs j LEFT JOIN job_statistics s ON s.job_id = j.id WHERE j.id = $1",
             )
             .bind(id)
@@ -350,9 +498,46 @@ impl Store {
             };
             let started_at: Option<i64> = row.try_get("started_at")?;
             let finished_at: Option<i64> = row.try_get("finished_at")?;
+            let paused_at: Option<i64> = row.try_get("paused_at")?;
             let status: String = row.try_get("status")?;
-            let active = matches!(status.as_str(), "queued" | "running") && finished_at.is_none();
-            let created_at: i64 = row.try_get("created_at")?;
+            let active = status == "running" && paused_at.is_none() && finished_at.is_none();
+            let queued_since: Option<i64> = row.try_get("queued_since")?;
+            let running_since: Option<i64> = row.try_get("running_since")?;
+            let queued_ms = row.try_get::<Option<i64>, _>("queued_ms")?.unwrap_or(0)
+                + queued_since.map_or(0, |since| elapsed_ms(now, since));
+            let running_ms = row.try_get::<Option<i64>, _>("running_ms")?.unwrap_or(0)
+                + running_since.map_or(0, |since| elapsed_ms(now, since));
+            let kind: &str = row.try_get("kind")?;
+            let processed_albums = if matches!(kind, "archive_albums" | "group_albums") {
+                Some(
+                    sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM job_processed_albums WHERE job_id = $1",
+                    )
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?,
+                )
+            } else {
+                None
+            };
+            // A recovery that runs after the music moved reports its folder
+            // once, even if it fixed several attachments. A timed-out recovery
+            // shares the busy reason with ordinary tracks.
+            let folder_results: i64 = if processed_albums.is_some() {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM job_items i WHERE i.job_id = $1 AND i.file_id IS NULL
+                     AND i.reason IN ('album_attachments_recovered', 'album_attachment_failed', 'file_busy_timeout')
+                     AND (i.reason <> 'file_busy_timeout' OR EXISTS (
+                         SELECT 1 FROM job_processed_albums a
+                         WHERE a.job_id = i.job_id AND a.directory = i.path
+                     ))",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
+            } else {
+                0
+            };
             let timed_files: i64 = row.try_get::<Option<i64>, _>("timed_files")?.unwrap_or(0);
             let file_ms: i64 = row.try_get::<Option<i64>, _>("file_ms")?.unwrap_or(0);
             let (count, live_file_wait_ms): (i64, i64) = sqlx::query_as(
@@ -362,7 +547,12 @@ impl Store {
                  FROM job_file_statistics WHERE job_id = $1 AND waiting_since IS NOT NULL",
             )
             .bind(id)
-            .bind(finished_at.or(active.then_some(now)).unwrap_or(0))
+            .bind(
+                paused_at
+                    .or(finished_at)
+                    .or(running_since.map(|_| now))
+                    .unwrap_or(0),
+            )
             .fetch_one(&mut *tx)
             .await?;
             let file_waiting = if active && count > 0 {
@@ -455,17 +645,21 @@ impl Store {
                     .fetch_all(&mut *tx)
                     .await?
                 };
-                let requests = metric.try_get("requests")?;
+                let completed_requests: i64 = metric.try_get("requests")?;
+                let requests = completed_requests.max(metric.try_get("requests_started")?);
                 let request_ms = metric.try_get("request_ms")?;
                 providers.push(ProviderStatistics {
                     provider: enum_value(provider_name)?,
                     requests,
+                    cache_hits: metric.try_get("cache_hits")?,
+                    shared_requests: metric.try_get("shared_requests")?,
+                    associations: metric.try_get("associations")?,
                     failures: metric.try_get("failures")?,
                     consecutive_failures: metric.try_get("consecutive_failures")?,
                     rate_limited: metric.try_get("rate_limited")?,
                     request_ms,
                     rate_wait_ms: metric.try_get("rate_wait_ms")?,
-                    average_request_ms: average(request_ms, requests),
+                    average_request_ms: average(request_ms, completed_requests),
                     last_failure,
                     failure_path_count,
                     failure_paths,
@@ -486,21 +680,30 @@ impl Store {
                 }
                 .insert(field, count);
             }
+            let totals = ResultTotals {
+                updated: row.try_get("updated")?,
+                unchanged: row.try_get("unchanged")?,
+                skipped: row.try_get("skipped")?,
+                failed: row.try_get("failed")?,
+                missing_tags: row.try_get("missing_tags")?,
+            };
             let stats = JobStatistics {
                 started_at,
                 finished_at,
-                queued_ms: started_at.map(|started| elapsed_ms(started, created_at)),
-                duration_ms: started_at
-                    .map(|started| elapsed_ms(finished_at.unwrap_or(now), started)),
+                queued_ms: (started_at.is_some() || queued_since.is_some()).then_some(queued_ms),
+                duration_ms: started_at.map(|_| running_ms),
                 average_file_ms: average(file_ms, timed_files),
                 timed_files,
-                totals: ResultTotals {
-                    updated: row.try_get("updated")?,
-                    unchanged: row.try_get("unchanged")?,
-                    skipped: row.try_get("skipped")?,
-                    failed: row.try_get("failed")?,
-                    missing_tags: row.try_get("missing_tags")?,
-                },
+                processed_files: totals.updated + totals.unchanged + totals.skipped + totals.failed
+                    - folder_results,
+                processed_albums,
+                network_requests: providers.iter().map(|entry| entry.requests).sum(),
+                cache_hits: providers.iter().map(|entry| entry.cache_hits).sum(),
+                shared_requests: providers.iter().map(|entry| entry.shared_requests).sum(),
+                associations: providers.iter().map(|entry| entry.associations).sum(),
+                usage_complete: row.try_get("usage_complete")?,
+                stats_pending: false,
+                totals,
                 stages: StageTimings {
                     read_ms: row.try_get::<Option<i64>, _>("read_ms")?.unwrap_or(0),
                     file_wait_ms: row.try_get::<Option<i64>, _>("file_wait_ms")?.unwrap_or(0)
@@ -520,6 +723,20 @@ impl Store {
         })
     }
 }
+
+// Terminal repair may close a file or wait after the job was paused.
+macro_rules! file_clock {
+    ($conn:expr, $id:expr, $at:expr) => {{
+        let paused_at: Option<i64> = sqlx::query_scalar(
+            "SELECT paused_at FROM job_statistics WHERE job_id = $1 AND paused_at IS NOT NULL",
+        )
+        .bind($id)
+        .fetch_optional($conn)
+        .await?;
+        paused_at.map_or($at, |paused_at| $at.min(paused_at))
+    }};
+}
+use file_clock;
 
 // Close and account the persisted interval in the same transaction. The
 // predicate ensures that simultaneous/replayed closes only count it once.
@@ -600,4 +817,242 @@ fn elapsed_ms(end: i64, start: i64) -> i64 {
 
 fn average(total: i64, samples: i64) -> Option<f64> {
     (samples > 0).then(|| total as f64 / samples as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::jobs::{JobStatus, RenameOptions};
+
+    #[tokio::test]
+    async fn resumed_timing_preserves_work_across_pause_queue_restart_and_late_close() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let url = format!("sqlite://{}/jobs.db?mode=rwc", directory.path().display());
+        let store = Store::connect(&url).await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        let id = "paused";
+        sqlx::query(
+            "INSERT INTO jobs (id, root_key, kind, directory, options, created_at, status, inputs_sealed)
+             VALUES ('paused', 'root', 'tag', '', $1, 60, 'running', TRUE),
+                    ('watch', 'root', 'scan', '', $1, 60, 'waiting_for_writes', FALSE)",
+        )
+        .bind(serde_json::to_string(&RenameOptions::default())?)
+        .execute(pool)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO queue_entries (job_id, position) VALUES ('paused', 1);
+             UPDATE queue_clock SET last_position = 1",
+        )
+        .execute(pool)
+        .await?;
+        let waiting = store.job_statistics("watch", 99).await?.unwrap();
+        assert_eq!((waiting.queued_ms, waiting.duration_ms), (None, None));
+        let mut tx = pool.begin().await?;
+        start_job_statistics!(&mut *tx, id, 100_i64);
+        tx.commit().await?;
+        store
+            .start_file_statistics(id, "continue.flac", 110)
+            .await?;
+        store.begin_file_wait(id, "continue.flac", 120).await?;
+        store.start_file_statistics(id, "late.flac", 125).await?;
+        store.begin_file_wait(id, "late.flac", 130).await?;
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE jobs SET status = 'cancelled' WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        finalize_job_statistics!(&mut *tx, id, 200_i64);
+        finalize_job_statistics!(&mut *tx, id, 5_000_i64);
+        tx.commit().await?;
+        store.end_file_wait(id, "late.flac", 10_000).await?;
+        store
+            .finish_file_statistics(id, "late.flac", 10_000)
+            .await?;
+        let paused = store.job_statistics(id, 10_000).await?.unwrap();
+        assert_eq!(
+            (paused.queued_ms, paused.duration_ms),
+            (Some(40), Some(100))
+        );
+        assert_eq!(paused.finished_at, Some(200));
+        assert_eq!(paused.stages.file_wait_ms, 150);
+        assert_eq!(paused.average_file_ms, Some(75.0));
+        assert!(store.resume(id, "root").await?);
+        drop(store);
+
+        let reopened = Store::connect(&url).await?;
+        let Pool::Sqlite(pool) = &reopened.pool else {
+            unreachable!();
+        };
+        let queued_since: i64 =
+            sqlx::query_scalar("SELECT queued_since FROM job_statistics WHERE job_id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await?;
+        let queued = reopened
+            .job_statistics(id, queued_since + 30)
+            .await?
+            .unwrap();
+        assert_eq!(
+            (queued.queued_ms, queued.duration_ms),
+            (Some(70), Some(100))
+        );
+        assert_eq!(queued.finished_at, None);
+        assert_eq!(queued.stages.file_wait_ms, 150);
+        assert_eq!(queued.file_waiting.count, 0);
+
+        let started = queued_since + 30;
+        let finished = started + 30;
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE jobs SET status = 'running' WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        start_job_statistics!(&mut *tx, id, started);
+        start_job_statistics!(&mut *tx, id, started + 1);
+        tx.commit().await?;
+        let live = reopened.job_statistics(id, finished).await?.unwrap();
+        assert_eq!((live.queued_ms, live.duration_ms), (Some(70), Some(130)));
+        assert_eq!(live.file_waiting.count, 1);
+        reopened
+            .finish_file_statistics(id, "continue.flac", finished)
+            .await?;
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE jobs SET status = 'completed' WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        finalize_job_statistics!(&mut *tx, id, finished);
+        tx.commit().await?;
+        let complete = reopened.job_statistics(id, finished + 500).await?.unwrap();
+        assert_eq!(complete.started_at, Some(100));
+        assert_eq!(
+            (complete.queued_ms, complete.duration_ms),
+            (Some(70), Some(130))
+        );
+        assert_eq!(complete.finished_at, Some(finished));
+        assert_eq!(complete.average_file_ms, Some(97.5));
+        assert_eq!(complete.stages.file_wait_ms, 180);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn provider_usage_and_verified_group_outputs_survive_reopen_and_prune() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let url = format!("sqlite://{}/jobs.db?mode=rwc", directory.path().display());
+        let store = Store::connect(&url).await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        sqlx::raw_sql(
+            "INSERT INTO jobs (id, kind, directory, options, created_at, status) VALUES
+                ('group', 'group_albums', 'Inbox', '{}', 1, 'running'),
+                ('tag', 'tag', 'Inbox', '{}', 2, 'running')",
+        )
+        .execute(pool)
+        .await?;
+        store.record_processed_album("group", "").await?;
+        store
+            .record_processed_album("tag", "Albums/Release")
+            .await?;
+        tokio::try_join!(
+            store.record_processed_album("group", "Albums/Release"),
+            store.record_processed_album("group", "Albums/Release"),
+            store.record_processed_album("group", "Albums/Other"),
+        )?;
+
+        let catalog = Provider::Musicbrainz;
+        let started = SourceUsage {
+            network_requests: 1,
+            ..SourceUsage::default()
+        };
+        store.record_source_usage("group", catalog, started).await?;
+        let live = store.job_statistics("group", 100).await?.unwrap();
+        assert_eq!(live.network_requests, 1);
+        assert_eq!(live.providers[0].average_request_ms, None);
+        store
+            .record_provider_request(
+                "group",
+                "one.flac",
+                catalog,
+                40,
+                100,
+                RequestOutcome::Success,
+            )
+            .await?;
+        tokio::try_join!(
+            store.record_source_usage("group", catalog, started),
+            store.record_source_usage(
+                "group",
+                catalog,
+                SourceUsage {
+                    cache_hits: 2,
+                    shared_requests: 1,
+                    associations: 1,
+                    ..SourceUsage::default()
+                },
+            ),
+            store.record_source_usage(
+                "group",
+                Provider::Lrclib,
+                SourceUsage {
+                    cache_hits: 3,
+                    shared_requests: 4,
+                    associations: 5,
+                    ..SourceUsage::default()
+                },
+            ),
+        )?;
+        store
+            .set_status("group", JobStatus::Cancelled, None)
+            .await?;
+        store.mark_usage_incomplete("tag").await?;
+        store.mark_usage_incomplete("tag").await?;
+        drop(store);
+
+        let reopened = Store::connect(&url).await?;
+        let saved = reopened.job_statistics("group", 200).await?.unwrap();
+        assert!(saved.usage_complete);
+        assert_eq!(saved.processed_albums, Some(2));
+        assert_eq!(saved.network_requests, 2);
+        assert_eq!(
+            (saved.cache_hits, saved.shared_requests, saved.associations),
+            (5, 5, 6)
+        );
+        let provider = saved
+            .providers
+            .iter()
+            .find(|entry| entry.provider == catalog)
+            .unwrap();
+        assert_eq!(
+            (
+                provider.requests,
+                provider.cache_hits,
+                provider.shared_requests,
+                provider.associations
+            ),
+            (2, 2, 1, 1)
+        );
+        assert_eq!(provider.average_request_ms, Some(40.0));
+        let non_album = reopened.job_statistics("tag", 100).await?.unwrap();
+        assert_eq!(non_album.processed_albums, None);
+        assert!(!non_album.usage_complete);
+        assert_eq!(reopened.prune_job_history(i64::MAX, 1).await?, 1);
+        assert_eq!(reopened.job_statistics("group", 100).await?, None);
+        let Pool::Sqlite(pool) = &reopened.pool else {
+            unreachable!();
+        };
+        let (albums, usage): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM job_processed_albums),
+                    (SELECT COUNT(*) FROM job_provider_statistics)",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((albums, usage), (0, 0));
+        Ok(())
+    }
 }
