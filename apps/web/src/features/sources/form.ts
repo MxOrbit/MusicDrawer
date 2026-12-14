@@ -1,5 +1,5 @@
 import type { Catalog } from '../../api/refinement';
-import type { DuplicateOptions, RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
+import type { RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
 import {
   DEFAULT_GROUP_ALBUMS_FORM,
   toGroupAlbumsForm,
@@ -20,9 +20,10 @@ import { defaultTaggingOptions, isTaggingValid, normalizeTagging, type TaggingOp
 
 type SourceRule = NonNullable<SourceConfig['actions']>[number];
 type ScheduleScope = NonNullable<SourceRule['scope']>;
+export type EditableSourceAction = Exclude<SourceActionKind, 'find_duplicates'>;
 
-export const SOURCE_ACTION_KINDS: readonly SourceActionKind[] = [
-  'scan', 'tag', 'rename', 'archive_tracks', 'group_albums', 'archive_albums', 'find_duplicates',
+export const SOURCE_ACTION_KINDS: readonly EditableSourceAction[] = [
+  'scan', 'tag', 'rename', 'archive_tracks', 'group_albums', 'archive_albums',
 ];
 
 export const DEFAULT_GRACE_SECONDS = 300;
@@ -50,18 +51,19 @@ export interface SourceForm {
   watch: boolean;
   watchQuietSeconds: number | string;
   graceSeconds: number | string;
-  rules: Record<SourceActionKind, RuleForm>;
+  rules: Record<EditableSourceAction, RuleForm>;
   tagging: TaggingOptions | null;
   rename: RenameOptions;
   archive: ArchiveForm;
   groupAlbums: GroupAlbumsForm;
   archiveAlbums: ArchiveAlbumsForm;
-  duplicates: DuplicateOptions;
+  legacyDuplicateRules: readonly SourceRule[];
+  legacyDuplicatesDisabled: boolean;
   includeExisting: boolean;
 }
 
-export function supportsDiscovery(kind: SourceActionKind): boolean {
-  return kind !== 'scan' && kind !== 'find_duplicates';
+export function supportsDiscovery(kind: EditableSourceAction): boolean {
+  return kind !== 'scan';
 }
 
 export function isActionEnabled(config: SourceConfig, kind: SourceActionKind): boolean {
@@ -83,14 +85,14 @@ export function createSourceForm(): SourceForm {
       archive_tracks: rule,
       group_albums: rule,
       archive_albums: rule,
-      find_duplicates: rule,
     },
     tagging: null,
     rename: DEFAULT_RENAME_OPTIONS,
     archive: DEFAULT_ARCHIVE_FORM,
     groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
     archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM,
-    duplicates: { include_weak: false },
+    legacyDuplicateRules: [],
+    legacyDuplicatesDisabled: false,
     includeExisting: false,
   };
 }
@@ -102,11 +104,14 @@ export function sourceToForm(source: Source): SourceForm {
   form.watch = watch ?? false;
   form.watchQuietSeconds = watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS;
   form.graceSeconds = grace_seconds ?? DEFAULT_GRACE_SECONDS;
+  form.legacyDuplicateRules = (actions ?? []).filter(({ action }) => action.kind === 'find_duplicates');
+  form.legacyDuplicatesDisabled = source.config.disabled_unconfigured_actions?.includes('find_duplicates') ?? false;
   for (const kind of SOURCE_ACTION_KINDS) {
     form.rules[kind] = { ...form.rules[kind], enabled: isActionEnabled(source.config, kind) };
   }
   for (const rule of actions ?? []) {
     const { action } = rule;
+    if (action.kind === 'find_duplicates') continue;
     form.rules[action.kind] = {
       ...form.rules[action.kind],
       saved: true,
@@ -121,7 +126,6 @@ export function sourceToForm(source: Source): SourceForm {
       case 'archive_tracks': form.archive = toArchiveForm(action.archive); break;
       case 'group_albums': form.groupAlbums = toGroupAlbumsForm(action.group_albums); break;
       case 'archive_albums': form.archiveAlbums = toArchiveAlbumsForm(action.archive_albums); break;
-      case 'find_duplicates': form.duplicates = action.duplicates; break;
     }
   }
   return form;
@@ -147,7 +151,7 @@ function isGraceValid(value: SourceForm['graceSeconds']): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_GRACE_SECONDS;
 }
 
-export function hasRule(form: SourceForm, kind: SourceActionKind): boolean {
+export function hasRule(form: SourceForm, kind: EditableSourceAction): boolean {
   const rule = form.rules[kind];
   return rule.saved || rule.editedOptions || rule.schedules.length > 0 || rule.onDiscovery
     || (kind === 'tag' && (rule.scope !== 'incremental' || form.includeExisting));
@@ -158,11 +162,10 @@ export function needsSourceList(form: SourceForm): boolean {
   return hasRule(form, 'tag') || (hasRule(form, 'archive_albums') && needsCatalogs(form.archiveAlbums));
 }
 
-function optionsValid(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
+function optionsValid(form: SourceForm, kind: EditableSourceAction, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
   switch (kind) {
     case 'scan':
-    case 'group_albums':
-    case 'find_duplicates': return true;
+    case 'group_albums': return true;
     case 'tag': return isTaggingValid(tagging, available);
     case 'rename': return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
     case 'archive_tracks': return isArchiveFormValid(form.archive);
@@ -182,12 +185,11 @@ export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, a
   };
 }
 
-function toAction(form: SourceForm, kind: SourceActionKind, tagging: TaggingOptions, available?: readonly Catalog[]): SourceAction {
+function toAction(form: SourceForm, kind: EditableSourceAction, tagging: TaggingOptions, available?: readonly Catalog[]): SourceAction {
   switch (kind) {
     case 'scan': return { kind };
     case 'tag': return { kind, tagging };
     case 'rename': return { kind, options: form.rename };
-    case 'find_duplicates': return { kind, duplicates: form.duplicates };
     case 'archive_tracks': return { kind, archive: toArchiveOptions(form.archive) };
     case 'group_albums': return { kind, group_albums: toGroupAlbumsOptions(form.groupAlbums) };
     case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums, available) };
@@ -198,23 +200,25 @@ export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defau
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
   const quietSeconds = isQuietValid(form.watchQuietSeconds) ? form.watchQuietSeconds : DEFAULT_WATCH_QUIET_SECONDS;
   if (form.watch && !isQuietValid(form.watchQuietSeconds)) throw new Error('Invalid watch quiet period');
-  const disabledUnconfigured = SOURCE_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind));
+  const disabledUnconfigured: SourceActionKind[] = SOURCE_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind));
+  if (form.legacyDuplicatesDisabled) disabledUnconfigured.push('find_duplicates');
+  const actions = SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind): SourceRule => {
+    const rule = form.rules[kind];
+    return {
+      action: toAction(form, kind, tagging, available),
+      enabled: rule.enabled,
+      schedules: rule.schedules.map(({ time, timezone }) => ({ time, timezone })),
+      on_discovery: supportsDiscovery(kind) && rule.onDiscovery,
+      scope: rule.scope,
+    };
+  });
   return {
     directory: form.directory,
     watch: form.watch,
     watch_quiet_seconds: quietSeconds,
     grace_seconds: form.graceSeconds,
     ...(disabledUnconfigured.length > 0 && { disabled_unconfigured_actions: disabledUnconfigured }),
-    actions: SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind)).map((kind) => {
-      const rule = form.rules[kind];
-      return {
-        action: toAction(form, kind, tagging, available),
-        enabled: rule.enabled,
-        schedules: rule.schedules.map(({ time, timezone }) => ({ time, timezone })),
-        on_discovery: supportsDiscovery(kind) && rule.onDiscovery,
-        scope: rule.scope,
-      };
-    }),
+    actions: [...actions, ...form.legacyDuplicateRules],
   };
 }
 

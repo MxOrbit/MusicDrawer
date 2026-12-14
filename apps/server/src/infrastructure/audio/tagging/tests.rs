@@ -514,7 +514,7 @@ fn complete_cached_selection_still_checks_lyrics_and_overwrite() -> Result<()> {
         Some("Local title")
     );
     let blank = cached_media(&root, "song.wav", &id)?;
-    assert!(blank.media.lyrics_bytes.is_some());
+    assert_eq!(blank.media.lyrics_bytes, None);
     let (incomplete, _) = inspect_selected(&root, "song.wav", &id, &options, Some(&blank))?;
     assert_eq!(incomplete.pending(&options), [TagField::Lyrics]);
     assert!(incomplete.hints.is_some());
@@ -727,4 +727,5 @@ fn completed_stage_retries_if_ready_checkpoint_was_lost() -> Result<()> {
     Ok(())
 }
 
+mod lyrics;
 mod refinement;

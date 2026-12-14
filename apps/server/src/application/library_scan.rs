@@ -43,6 +43,33 @@ const PAGE_SIZE: u32 = 128;
 const RECHECK_ATTEMPTS: usize = 3;
 const READ_POLL: Duration = Duration::from_millis(250);
 
+pub(super) const LYRICS_UNVERIFIED: &str = "lyrics_unverified";
+
+pub(super) fn lyrics_file_errors(path: &str, media: &Media) -> Vec<FileError> {
+    if !media.lyrics_unknown {
+        return Vec::new();
+    }
+    vec![FileError {
+        stage: FileErrorStage::Read,
+        message: media.sidecar_issue().map_or_else(
+            || format!("Could not verify lyrics for {path:?}: malformed or unsupported lyric data"),
+            str::to_owned,
+        ),
+    }]
+}
+
+pub(super) fn add_lyrics_diagnostics(item: &mut JobItem, errors: Vec<FileError>) {
+    if !errors.is_empty() {
+        item.reason.get_or_insert_with(|| LYRICS_UNVERIFIED.into());
+        let file_errors = &mut item.details.get_or_insert_with(Box::default).file_errors;
+        for error in errors {
+            if !file_errors.contains(&error) {
+                file_errors.push(error);
+            }
+        }
+    }
+}
+
 pub(super) enum ReadWork<E, T> {
     New(E),
     Retry(Instant, T),
@@ -1060,10 +1087,11 @@ fn scan_result(
     media: Media,
     movement: Option<MoveEvidence>,
 ) -> (ObservationChange, JobItem) {
-    let item = match &movement {
+    let mut item = match &movement {
         Some(found) => base_item(&found.source, path, ItemStatus::Updated),
         None => base_item(path, path, ItemStatus::Unchanged),
     };
+    add_lyrics_diagnostics(&mut item, lyrics_file_errors(path, &media));
     (audio_change(observed, media, movement), item)
 }
 

@@ -17,6 +17,7 @@ use crate::{
         jobs::Job,
     },
     infrastructure::{
+        audio::is_music,
         filesystem::{
             activity::{self, Scope},
             duplicate_delete::{self as disk, Evidence, Intent, Step},
@@ -37,6 +38,14 @@ struct Removal {
     audio: Vec<String>,
     files: Vec<InventoryInput>,
     links: Vec<ManagedLink>,
+}
+
+impl Removal {
+    fn recover(payload: &str, evidence: &str) -> Result<Self> {
+        let mut removal: Self = serde_json::from_str(payload)?;
+        removal.intent.restore_keeper_evidence(evidence);
+        Ok(removal)
+    }
 }
 
 struct DeletionPlan {
@@ -61,11 +70,18 @@ impl Selection {
         }
         // Similarity is not transitive: every deleted copy needs a verified
         // direct match to at least one copy that will survive this choice.
+        let members: BTreeSet<_> = group.files.iter().map(|file| file.path.as_str()).collect();
+        if !chosen.is_subset(&members) {
+            return Err(DuplicateError::InvalidSelection.into());
+        }
         let mut supported = BTreeSet::new();
         for pair in &group.pairs {
             let left = chosen.contains(pair.left.as_str());
             let right = chosen.contains(pair.right.as_str());
-            if left != right {
+            if left != right
+                && members.contains(pair.left.as_str())
+                && members.contains(pair.right.as_str())
+            {
                 supported.insert(if left {
                     pair.left.as_str()
                 } else {
@@ -185,12 +201,16 @@ impl Application {
         token: String,
     ) -> Result<DuplicateGroup> {
         let (root, group, evidence) = self.open_duplicate_group(job, id).await?;
-        Selection::from_scan(&group, &evidence, &paths)?;
-        let operands = group
-            .files
-            .into_iter()
-            .map(|file| file.path)
+        let selection = Selection::from_scan(&group, &evidence, &paths)?;
+        let mut operands = selection
+            .selected
+            .iter()
+            .chain(&selection.kept)
+            .flat_map(Evidence::paths)
+            .map(str::to_owned)
             .collect::<Vec<_>>();
+        operands.sort_unstable();
+        operands.dedup();
         let request = serde_json::to_string(&DeleteRequest { paths, token })?;
         let operation = uuid::Uuid::new_v4().to_string();
         let (sender, reply) = oneshot::channel();
@@ -316,21 +336,18 @@ impl Application {
             let root = self.root.clone();
             let (names, busy) = spawn_blocking(move || {
                 let mut busy = BTreeSet::new();
-                let mut names = Vec::with_capacity(paths.len() * 2);
-                for path in paths {
+                for path in &paths {
                     // Missing or changed operands are handled by the original
                     // preview validation below, never accepted by this probe.
                     if !started
-                        && let Ok(snapshot) = activity::snapshot(&root, Scope::Track(&path))
+                        && is_music(path.as_ref())
+                        && let Ok(snapshot) = activity::snapshot(&root, Scope::Track(path))
                         && snapshot.unavailable()
                     {
                         busy.extend(snapshot.blockers());
                     }
-                    let lyric = std::path::Path::new(&path).with_extension("lrc");
-                    names.push(path);
-                    names.push(lyric.to_string_lossy().into_owned());
                 }
-                (names, busy)
+                (paths, busy)
             })
             .await?;
             if busy.is_empty() {
@@ -370,17 +387,27 @@ impl Application {
             .ok_or(DuplicateError::NotFound)?;
         let _guard = self.mutation.lock().await;
         if let Some(payload) = self.store.deletion_checkpoint(operation).await? {
-            let (group, _) = self
+            let (group, evidence) = self
                 .store
                 .duplicate_group(&job_id, &group_id)
                 .await?
                 .ok_or(DuplicateError::NotFound)?;
             return self
-                .apply_duplicate_removal(&job_id, group, serde_json::from_str(&payload)?)
+                .apply_duplicate_removal(
+                    &job_id,
+                    group,
+                    Removal::recover(&payload, &evidence)?,
+                    Some(operation),
+                )
                 .await;
         }
-        self.delete_confirmed(&job, &group_id, serde_json::from_str(&serialized)?)
-            .await
+        self.delete_confirmed(
+            &job,
+            &group_id,
+            serde_json::from_str(&serialized)?,
+            operation,
+        )
+        .await
     }
 
     async fn delete_confirmed(
@@ -388,6 +415,7 @@ impl Application {
         job: &Job,
         id: &str,
         request: DeleteRequest,
+        operation: &str,
     ) -> Result<DuplicateGroup> {
         let DeleteRequest { paths, token } = request;
         let DeletionPlan {
@@ -424,7 +452,8 @@ impl Application {
             return Err(DuplicateError::Conflict.into());
         }
         self.wake.notify_one();
-        self.apply_duplicate_removal(&job.id, group, removal).await
+        self.apply_duplicate_removal(&job.id, group, removal, Some(operation))
+            .await
     }
 
     async fn apply_duplicate_removal(
@@ -432,6 +461,7 @@ impl Application {
         job: &str,
         mut group: DuplicateGroup,
         mut removal: Removal,
+        operation: Option<&str>,
     ) -> Result<DuplicateGroup> {
         let key = self
             .store
@@ -451,7 +481,24 @@ impl Application {
             removal.intent = old;
             let step = match step {
                 Ok(step) => step,
-                Err(error) if error.is::<activity::MoveBusy>() => return Err(error),
+                Err(error) if error.is::<activity::MoveBusy>() => {
+                    let limit = self.queue.file_busy_timeout;
+                    let timer = operation.unwrap_or(job);
+                    let input = operation.unwrap_or(&group.id);
+                    if !limit.is_zero()
+                        && let Some(locked) = error.downcast_ref::<disk::LockedOperands>()
+                        && self
+                            .activity
+                            .busy_for(timer, input, &locked.0, Instant::now())
+                            >= limit
+                        && removal
+                            .intent
+                            .stop_for_locked_keeper(locked, operation.is_some())
+                    {
+                        continue;
+                    }
+                    return Err(error);
+                }
                 Err(error) => {
                     return self
                         .record_pending_duplicate_removal(job, group, &removal, error)
@@ -576,17 +623,25 @@ impl Application {
                 break;
             };
             let repair: Result<DuplicateGroup> = async {
-                let (group, _) = self
+                let (group, evidence) = self
                     .store
                     .duplicate_group(&job, &id)
                     .await?
                     .context("missing duplicate group")?;
-                self.apply_duplicate_removal(&job, group, serde_json::from_str(&payload)?)
-                    .await
+                self.apply_duplicate_removal(
+                    &job,
+                    group,
+                    Removal::recover(&payload, &evidence)?,
+                    None,
+                )
+                .await
             }
             .await;
             match repair {
-                Ok(group) => pending |= group.state == DuplicateState::Deleting,
+                Ok(group) => {
+                    self.activity.reset_busy(&job, &id);
+                    pending |= group.state == DuplicateState::Deleting;
+                }
                 Err(error) => {
                     pending = true;
                     tracing::warn!(%job, group=%id, message=%error_message(&error), "could not resume duplicate deletion");

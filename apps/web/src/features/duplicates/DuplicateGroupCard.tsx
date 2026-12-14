@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Checkbox, Group, Stack, Text, Title, UnstyledButton } from '@mantine/core';
 import { IconTrash } from '@tabler/icons-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { DuplicateFile, DuplicateGroup, DuplicateMatchLevel, DuplicateState, Job } from '../../api/types';
@@ -30,14 +30,34 @@ interface DuplicateGroupCardProps {
 }
 
 export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const format = useFormatters();
   const keep = useKeepDuplicates(job.id, group.id);
   const [reviewing, setReviewing] = useState<string[] | null>(null);
   const [viewing, setViewing] = useState<ViewerTarget | null>(null);
+  const comparison = useRef<HTMLDivElement>(null);
+  const [moreColumns, setMoreColumns] = useState(false);
+  const updateScrollHint = useCallback(() => {
+    const viewport = comparison.current;
+    if (viewport !== null) {
+      setMoreColumns(viewport.scrollWidth - viewport.clientWidth - Math.abs(viewport.scrollLeft) > 1);
+    }
+  }, []);
 
-  const files = visibleFiles(group, filter);
+  useLayoutEffect(() => {
+    const viewport = comparison.current;
+    if (viewport === null) return;
+    const observer = new ResizeObserver(updateScrollHint);
+    observer.observe(viewport);
+    if (viewport.firstElementChild !== null) observer.observe(viewport.firstElementChild);
+    updateScrollHint();
+    return () => observer.disconnect();
+  }, [updateScrollHint]);
+
+  const visible = visibleFiles(group, filter);
   const deleted = new Set(group.deleted);
+  const recommended = visible.find((file) => file.path === group.recommended && !deleted.has(file.path));
+  const files = recommended === undefined ? visible : [recommended, ...visible.filter((file) => file !== recommended)];
   const proposal = useMemo(() => defaultDeletion(group, filter), [group, filter]);
   const resetKey = `${filter}|${group.state}|${group.deleted.join('\n')}`;
   const [choice, setChoice] = useState<{ key: string; paths: ReadonlySet<string> } | null>(null);
@@ -47,10 +67,12 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const canAct = group.state === 'open' && selectable;
   const hiddenCount = group.files.length - files.length;
   const diagnostic = group.diagnostic;
-  const copyNumber = (path: string) => group.files.findIndex((file) => file.path === path) + 1;
+  const numbers = new Map(group.files.map((file, index) => [file.path, index + 1]));
+  const copyNumber = (path: string) => numbers.get(path) ?? 0;
   const headingId = `duplicate-group-${group.id}`;
   const headingFile = files.find((file) => file.path === group.recommended) ?? files[0];
   const headingName = headingFile === undefined ? '' : headingFile.media?.title || splitFilePath(headingFile.path).name;
+  const reasonKey = group.recommendation_reason == null ? null : `duplicates.recommendationReason.${group.recommendation_reason}`;
 
   function toggle(path: string) {
     const next = new Set(chosen);
@@ -74,6 +96,18 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
               {t('duplicates.group.count', { count: files.length })}
             </Badge>
           </Group>
+          {reasonKey === null && numbers.has(group.recommended) ? (
+            <Text size="sm" c="dimmed">
+              {t('duplicates.group.historicalRecommendation', { number: format.number(copyNumber(group.recommended)) })}
+            </Text>
+          ) : recommended !== undefined && reasonKey !== null && i18n.exists(reasonKey) ? (
+            <Text size="sm">
+              {t('duplicates.group.recommendation', {
+                number: format.number(copyNumber(recommended.path)),
+                reason: t(reasonKey),
+              })}
+            </Text>
+          ) : null}
           {headingFile === undefined ? null : (
             <Text size="xs" c="dimmed" className={classes.path} dir="auto">
               {headingFile.path}
@@ -92,95 +126,104 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
 
       {isUnresolvedTimeout(group) ? <Text size="sm" c="dimmed">{t('reasons.file_busy_timeout')}</Text> : null}
 
-      <div className={classes.scroller} role="region" tabIndex={0} aria-label={t('duplicates.group.compare', { count: files.length })}>
-        <table className={classes.table}>
-          <thead>
-            <tr>
-              <td />
-              {files.map((file) => {
-                const isDeleted = deleted.has(file.path);
-                const number = copyNumber(file.path);
-                return (
-                  <th key={file.path} scope="col" className={classes.fileHead} data-deleted={isDeleted || undefined}>
-                    <Stack gap={4}>
-                      <Group gap={6} wrap="wrap">
-                        <Text fw={700} size="sm">
-                          {t('duplicates.group.copy', { number })}
-                        </Text>
-                        {file.path === group.recommended ? (
-                          <Badge size="xs" variant="outline">
-                            {t('duplicates.group.recommended')}
-                          </Badge>
-                        ) : null}
-                        {isDeleted ? (
-                          <Badge size="xs" color="red" variant="light">
-                            {t('duplicates.group.deleted')}
-                          </Badge>
-                        ) : null}
-                      </Group>
-                      {isDeleted || !file.file_id ? (
-                        <span className={classes.fileName} dir="auto">{splitFilePath(file.path).name}</span>
-                      ) : (
-                        <UnstyledButton
-                          type="button"
-                          className={classes.fileName + ' ' + classes.viewName}
-                          dir="auto"
-                          title={file.path}
-                          aria-label={t('viewer.open', { name: splitFilePath(file.path).name })}
-                          onClick={() => file.file_id && setViewing({ fileId: file.file_id, name: splitFilePath(file.path).name })}
-                        >
-                          {splitFilePath(file.path).name}
-                        </UnstyledButton>
-                      )}
-                      <Checkbox
-                        size="xs"
-                        label={t('duplicates.group.deleteThis')}
-                        aria-label={t('duplicates.group.deleteCopy', { number })}
-                        checked={chosen.has(file.path)}
-                        disabled={!canAct || isDeleted}
-                        onChange={() => toggle(file.path)}
-                      />
-                    </Stack>
+      <div className={classes.comparison} data-more-columns={moreColumns || undefined}>
+        <div
+          ref={comparison}
+          className={classes.scroller}
+          role="region"
+          tabIndex={0}
+          aria-label={t('duplicates.group.compare', { count: files.length })}
+          onScroll={updateScrollHint}
+        >
+          <table className={classes.table}>
+            <thead>
+              <tr>
+                <td />
+                {files.map((file) => {
+                  const isDeleted = deleted.has(file.path);
+                  const number = copyNumber(file.path);
+                  return (
+                    <th key={file.path} scope="col" className={classes.fileHead} data-deleted={isDeleted || undefined}>
+                      <Stack gap={4}>
+                        <Group gap={6} wrap="wrap">
+                          <Text fw={700} size="sm">
+                            {t('duplicates.group.copy', { number })}
+                          </Text>
+                          {file === recommended && reasonKey !== null ? (
+                            <Badge size="xs" variant="outline">
+                              {t('duplicates.group.recommended')}
+                            </Badge>
+                          ) : null}
+                          {isDeleted ? (
+                            <Badge size="xs" color="red" variant="light">
+                              {t('duplicates.group.deleted')}
+                            </Badge>
+                          ) : null}
+                        </Group>
+                        {isDeleted || !file.file_id ? (
+                          <span className={classes.fileName} dir="auto">{splitFilePath(file.path).name}</span>
+                        ) : (
+                          <UnstyledButton
+                            type="button"
+                            className={classes.fileName + ' ' + classes.viewName}
+                            dir="auto"
+                            title={file.path}
+                            aria-label={t('viewer.open', { name: splitFilePath(file.path).name })}
+                            onClick={() => file.file_id && setViewing({ fileId: file.file_id, name: splitFilePath(file.path).name })}
+                          >
+                            {splitFilePath(file.path).name}
+                          </UnstyledButton>
+                        )}
+                        <Checkbox
+                          size="xs"
+                          label={t('duplicates.group.deleteThis')}
+                          aria-label={t('duplicates.group.deleteCopy', { number })}
+                          checked={chosen.has(file.path)}
+                          disabled={!canAct || isDeleted}
+                          onChange={() => toggle(file.path)}
+                        />
+                      </Stack>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {comparisonRows(t, format).map((row) => (
+                <tr key={row.key}>
+                  <th scope="row" className={classes.rowHead}>
+                    {row.label}
                   </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {comparisonRows(t, format).map((row) => (
-              <tr key={row.key}>
+                  {files.map((file) => (
+                    <td key={file.path} data-deleted={deleted.has(file.path) || undefined}>
+                      {row.cell(file)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+              <tr>
                 <th scope="row" className={classes.rowHead}>
-                  {row.label}
+                  {t('duplicates.row.matches')}
                 </th>
                 {files.map((file) => (
                   <td key={file.path} data-deleted={deleted.has(file.path) || undefined}>
-                    {row.cell(file)}
+                    <ul className={classes.matches}>
+                      {matchesOf(group, filter, file.path).map((match) => (
+                        <li key={match.other}>
+                          {t('duplicates.matchLine', {
+                            number: copyNumber(match.other),
+                            level: t(`duplicates.level.${levelOf(match.evidence)}`),
+                            reason: t(`duplicates.evidence.${match.evidence}`),
+                          })}
+                        </li>
+                      ))}
+                    </ul>
                   </td>
                 ))}
               </tr>
-            ))}
-            <tr>
-              <th scope="row" className={classes.rowHead}>
-                {t('duplicates.row.matches')}
-              </th>
-              {files.map((file) => (
-                <td key={file.path} data-deleted={deleted.has(file.path) || undefined}>
-                  <ul className={classes.matches}>
-                    {matchesOf(group, filter, file.path).map((match) => (
-                      <li key={match.other}>
-                        {t('duplicates.matchLine', {
-                          number: copyNumber(match.other),
-                          level: t(`duplicates.level.${levelOf(match.evidence)}`),
-                          reason: t(`duplicates.evidence.${match.evidence}`),
-                        })}
-                      </li>
-                    ))}
-                  </ul>
-                </td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {hiddenCount > 0 ? (
@@ -328,10 +371,15 @@ function comparisonRows(t: ReturnType<typeof useTranslation>['t'], format: Forma
     {
       key: 'lyrics',
       label: t('duplicates.row.lyrics'),
-      cell: (file) =>
-        file.media?.lyrics_bytes == null
-          ? t('duplicates.noLyrics')
-          : t('duplicates.lyrics', { size: format.bytes(file.media.lyrics_bytes) }),
+      cell: (file) => {
+        const bytes = file.scan_lyrics_bytes ?? file.media?.lyrics_bytes ?? 0;
+        const unknown = file.media?.lyrics_unknown === true;
+        const unverified = unknown ? t('duplicates.libraryLyrics', { summary: t('files.lyricsUnknown') }) : null;
+        if (unverified !== null && bytes === 0) return unverified;
+        const summary = bytes > 0 ? t('duplicates.lyricsBytes', { size: bytes }) : t('duplicates.noLyrics');
+        const evidence = t(file.scan_lyrics_bytes == null ? 'duplicates.libraryLyrics' : 'duplicates.scanLyrics', { summary });
+        return unverified === null ? evidence : <Stack gap={2}><span>{evidence}</span><span>{unverified}</span></Stack>;
+      },
     },
   ];
 }

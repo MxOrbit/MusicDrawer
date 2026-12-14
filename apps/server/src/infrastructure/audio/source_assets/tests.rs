@@ -235,6 +235,74 @@ fn provider_lrc_round_trips_through_id3_sylt_with_millisecond_precision() -> Res
 }
 
 #[test]
+fn embedded_lyrics_match_the_verified_track_among_empty_and_foreign_peers() -> Result<()> {
+    use lofty::id3::v2::UnsynchronizedTextFrame;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "mixed.wav";
+    let disk = root.join(path);
+    write_wav(&disk)?;
+    let mut native = Id3v2Tag::default();
+    for (language, text) in [
+        (*b"jpn", "[ti:Title][00:00.00]"),
+        (*b"zho", "原文"),
+        (*b"eng", "Words"),
+    ] {
+        native.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            language,
+            "",
+            text,
+        )));
+        let timed = SynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            language,
+            TimestampFormat::MS,
+            SyncTextContentType::Lyrics,
+            None,
+            vec![(120, text.into())],
+        );
+        native.insert(Frame::Binary(BinaryFrame::new(
+            FrameId::Valid("SYLT".into()),
+            timed.as_bytes(WriteOptions::default())?,
+        )));
+    }
+    native.save_to_path(&disk, WriteOptions::default())?;
+    let output = identity(&disk)?;
+    assert!(
+        capture_embedded(
+            &root,
+            path,
+            "id",
+            &output,
+            ExpectedAsset::Lyrics("[ti:Title][00:00.00]")
+        )?
+        .is_none()
+    );
+    let mut references = Vec::new();
+    for text in ["Words", "[00:00.120]Words"] {
+        let reference = capture_embedded(&root, path, "id", &output, ExpectedAsset::Lyrics(text))?
+            .context("verified lyrics among peers")?;
+        assert_eq!(
+            read_embedded(&root, path, &version(&root, path, "id")?, &reference)?,
+            Some(Asset::Lyrics(text.into()))
+        );
+        references.push(reference);
+    }
+    native.retain(|frame| match frame {
+        Frame::UnsynchronizedText(value) => value.language != *b"eng",
+        Frame::Binary(value) => value.data.get(1..4) != Some(b"eng"),
+        _ => true,
+    });
+    native.save_to_path(&disk, WriteOptions::default())?;
+    for reference in references {
+        assert!(read_embedded(&root, path, &version(&root, path, "id")?, &reference)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn only_decodable_provider_png_and_jpeg_can_be_captured() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -441,7 +509,7 @@ fn guarded_read_rejects_an_ancestor_replaced_during_read() -> Result<()> {
         fs::create_dir(&album)?;
         // The same inode is visible under a new, unverified parent.
         fs::hard_link(root.join("Original/song.lrc"), album.join("song.lrc"))?;
-        external_asset(file, ExternalKind::Lyrics)
+        external_asset(file, ExternalKind::Lyrics, "Album/song.lrc")
     });
     assert!(result.unwrap_err().is::<ReadChanged>());
     Ok(())

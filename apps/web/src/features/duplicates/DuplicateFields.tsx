@@ -11,7 +11,7 @@ export function DuplicateFields({ includeWeak, onChange }: DuplicateFieldsProps)
   return (
     <Checkbox
       label={t('duplicates.includeWeak')}
-      description={t('duplicates.includeWeakDescription')}
+      description={t('duplicates.weakScanHelp')}
       checked={includeWeak}
       onChange={(event) => onChange(event.currentTarget.checked)}
     />

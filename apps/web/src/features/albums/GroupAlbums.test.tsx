@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { FileResult } from '../../api/types';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
+import { appI18n } from '../../i18n';
 import { ViewStore, ViewStoreContext } from '../console/viewStore';
 import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile } from '../../test/fakeApi';
 
@@ -89,7 +90,8 @@ describe('group into albums', () => {
     expect(screen.getByRole('radio', { name: linkChoice })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: copyChoice })).not.toBeChecked();
     expect(screen.queryByRole('checkbox', { name: extraFolderChoice })).not.toBeInTheDocument();
-    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    expect(screen.getByRole('note', { name: appI18n.t('automaticDecision.warning') }))
+      .toHaveTextContent(appI18n.t('automaticDecision.attachments'));
     expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('Music root');
 
     await chooseAlbumsFolder(user, 'Albums');
@@ -114,7 +116,7 @@ describe('group into albums', () => {
     await chooseAlbumsFolder(user, 'Albums');
     await user.click(screen.getByRole('radio', { name: linkChoice }));
     expect(screen.getByRole('radio', { name: linkChoice })).toHaveFocus();
-    expect(screen.getByRole('note')).toHaveTextContent(/Your media player must support linked files/);
+    expect(screen.getByText(appI18n.t('groupAlbums.releaseModeNotes.link'))).toBeVisible();
     expect(screen.getByRole('checkbox', { name: extraFolderChoice })).not.toBeChecked();
     expect(screen.queryByRole('textbox', { name: /Also link these tracks into/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
@@ -180,7 +182,7 @@ describe('group into albums', () => {
     await runFromMenu(user, 'Group into albums');
     await user.click(screen.getByRole('radio', { name: copyChoice }));
     expect(screen.getByRole('radio', { name: copyChoice })).toHaveFocus();
-    expect(screen.getByRole('note')).toHaveTextContent(/Copies take extra disk space/);
+    expect(screen.getByText(appI18n.t('groupAlbums.releaseModeNotes.copy'))).toBeVisible();
     expect(screen.queryByRole('checkbox', { name: extraFolderChoice })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Start grouping' }));
 

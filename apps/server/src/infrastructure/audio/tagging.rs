@@ -20,7 +20,7 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-use super::{lrc_bytes, open_regular_file, read_with_identity, supported_types};
+use super::{media_with_sidecars, open_regular_file, read_with_identity, supported_types};
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::{FileErrorStage, JobFileDetails};
 use crate::domain::jobs::{ItemStatus, JobItem};
@@ -33,6 +33,9 @@ use crate::infrastructure::filesystem::{
     open_parent,
 };
 
+mod lyrics;
+use lyrics::parse_sync;
+pub(super) use lyrics::{EmbeddedLyrics, restore_uslt};
 mod manual;
 mod mpeg;
 pub(super) use manual::cover as supported_cover;
@@ -44,10 +47,10 @@ pub use manual::{inspect_edit, plan_edit, read_cover};
 mod selection;
 pub use selection::TagBusy;
 pub(crate) use selection::{Inspection, inspect as inspect_selected};
-use selection::{Report, front_cover, has_embedded_lyrics, has_sidecar, present_fields};
+use selection::{Report, front_cover, has_sidecar, present_fields, tag_read_error};
 
-pub(crate) fn embedded_fields(file: &TaggedFile) -> Vec<TagField> {
-    present_fields(file, false, &TagField::ALL)
+pub(super) fn embedded_fields(file: &TaggedFile, lyrics: &EmbeddedLyrics<'_>) -> Vec<TagField> {
+    present_fields(file, lyrics.protected(), &TagField::ALL)
 }
 
 pub(super) const COVER_BYTES: usize = 5 * 1024 * 1024;
@@ -83,6 +86,8 @@ enum Phase {
         replacement: FileIdentity,
         change_time: (i64, i64),
         sidecar: Option<bool>,
+        #[serde(default)]
+        lyrics_checked: bool,
     },
     // Record non-publication before removing any recognizable stage.
     Retry(Option<(FileIdentity, (i64, i64))>),
@@ -238,15 +243,20 @@ fn parse_tagged(file: &File, path: &str, include_albums: bool) -> Result<(Tagged
             .is_some_and(|kind| supported_types(Path::new(path)).contains(&kind)),
         "unsupported music format"
     );
-    let tagged = match probe.file_type() {
+    let mut tagged = match probe.file_type() {
         Some(FileType::Mpeg) => mpeg::read_strict(probe.into_inner())?.into(),
-        Some(FileType::Mp4) if include_albums => {
+        Some(FileType::Mp4) => {
             let mp4 = lofty::mp4::Mp4File::read_from(&mut probe.into_inner(), options)?;
-            let albums = mp4.ilst().map(super::albums::mp4_tags).unwrap_or_default();
-            return Ok((mp4.into(), albums));
+            let albums = mp4
+                .ilst()
+                .filter(|_| include_albums)
+                .map(super::albums::mp4_tags)
+                .unwrap_or_default();
+            return Ok((super::mp4_snapshot(mp4), albums));
         }
         _ => probe.read()?,
     };
+    restore_uslt(file, &mut tagged)?;
     let albums = if include_albums {
         super::albums::generic_tags(&tagged)
     } else {
@@ -308,7 +318,7 @@ pub fn inspect(root: &Path, path: &str) -> Result<(SearchHints, FileIdentity, Me
     let file = open_regular_file(&directory, name)?;
     let identity = FileIdentity::from_file(&file)?;
     let tagged = parse(&file, path)?;
-    let media = super::media_snapshot(&tagged, lrc_bytes(&directory, name)?);
+    let media = media_with_sidecars(&tagged, &directory, name)?;
     ensure!(
         identity == FileIdentity::from_file(&open_regular_file(&directory, name)?)?,
         "music file changed"
@@ -398,7 +408,7 @@ fn sync_id() -> FrameId<'static> {
     FrameId::Valid("SYLT".into())
 }
 
-pub(super) fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
+fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
     if tag.tag_type() != TagType::Id3v2 || !tag.has_format_specific_items() {
         return None;
     }
@@ -406,12 +416,7 @@ pub(super) fn sync_lyrics(tag: &Tag) -> Option<Vec<(u32, String)>> {
     let Frame::Binary(frame) = id3.get(&sync_id())? else {
         return None;
     };
-    Some(
-        SynchronizedTextFrame::parse(&frame.data, frame.flags())
-            .ok()
-            .map(|f| f.content)
-            .unwrap_or_default(),
-    )
+    Some(parse_sync(frame)?.1.content)
 }
 
 struct Edit {
@@ -510,33 +515,36 @@ impl Edit {
         }
         let mut sync = None;
         let mut replace_sync = false;
-        if let Some(lyrics) = values.lyrics.as_deref().filter(|s| lyrics_have_body(s)) {
+        if let Some(lyrics) = values
+            .lyrics
+            .as_deref()
+            .filter(|text| lyrics_have_body(text))
+            && (overwrite || !sidecar && !EmbeddedLyrics::read(file).protected())
+        {
             let old = local(file, &[ItemKey::Lyrics, ItemKey::UnsyncLyrics]);
             let old_sync = sync_lyrics(&tag);
-            if overwrite || (!sidecar && !has_embedded_lyrics(file)) {
-                let id3 = tag.tag_type() == TagType::Id3v2;
-                sync = if id3 { timed_lyrics(lyrics) } else { None };
-                let plain = sync.as_ref().map(|lines| {
-                    lines
-                        .iter()
-                        .map(|(_, s)| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                let value = plain.as_deref().unwrap_or(lyrics);
-                if old.as_deref() != Some(value) || old_sync != sync {
-                    tag.remove_key(ItemKey::Lyrics);
-                    tag.remove_key(ItemKey::UnsyncLyrics);
-                    let key = if id3 {
-                        ItemKey::UnsyncLyrics
-                    } else {
-                        ItemKey::Lyrics
-                    };
-                    if tag.insert_text(key, value.into()) {
-                        changed.push(TagField::Lyrics);
-                    }
-                    replace_sync = id3;
+            let id3 = tag.tag_type() == TagType::Id3v2;
+            sync = if id3 { timed_lyrics(lyrics) } else { None };
+            let plain = sync.as_ref().map(|lines| {
+                lines
+                    .iter()
+                    .map(|(_, s)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            let value = plain.as_deref().unwrap_or(lyrics);
+            if old.as_deref() != Some(value) || old_sync != sync {
+                tag.remove_key(ItemKey::Lyrics);
+                tag.remove_key(ItemKey::UnsyncLyrics);
+                let key = if id3 {
+                    ItemKey::UnsyncLyrics
+                } else {
+                    ItemKey::Lyrics
+                };
+                if tag.insert_text(key, value.into()) {
+                    changed.push(TagField::Lyrics);
                 }
+                replace_sync = id3;
             }
         }
         Self {
@@ -630,6 +638,19 @@ impl Edit {
             let (remainder, _) = comments.split_tag();
             file.rewind()?;
             remainder.merge_tag(self.tag).save_to(file, options)?;
+        } else if self.tag.tag_type() == TagType::Mp4Ilst
+            && !self.changed.contains(&TagField::Lyrics)
+            && self.tag.get(ItemKey::Lyrics).is_some()
+        {
+            let key = lofty::mp4::AtomIdent::Fourcc(*b"\xa9lyr");
+            let mut native = manual::read_mp4(file)?;
+            let mut edited = lofty::mp4::Ilst::from(self.tag);
+            edited.remove(&key).count();
+            for original in native.remove(&key) {
+                edited.insert(original);
+            }
+            file.rewind()?;
+            edited.save_to(file, options)?;
         } else {
             self.tag.save_to(file, options)?;
         }
@@ -732,11 +753,16 @@ fn plan_inner(
     let report = selection.map(|(_, options)| {
         Report::new(
             &options.fields,
-            &present_fields(&tagged, sidecar, &options.fields),
+            &present_fields(
+                &tagged,
+                sidecar || EmbeddedLyrics::read(&tagged).protected(),
+                &options.fields,
+            ),
         )
     });
     let done = |status, reason| {
-        let mut item = result(root, path, expected_identity, status, reason)?;
+        let mut item =
+            result(root, path, expected_identity, status, reason).map_err(tag_read_error)?;
         if let Some(report) = &report {
             report.apply(&mut item);
         }
@@ -746,6 +772,7 @@ fn plan_inner(
     if edit.changed.is_empty() {
         return done(ItemStatus::Unchanged, None);
     }
+    lyrics::ensure_writable(&tagged, edit.changed.contains(&TagField::Lyrics))?;
     let metadata = source.metadata()?;
     if metadata.nlink() != 1 {
         return done(ItemStatus::Skipped, Some("tag_hard_link"));
@@ -887,6 +914,7 @@ fn stage_provider(
     if edit.changed.is_empty() {
         return Ok(Vec::new());
     }
+    lyrics::ensure_writable(&tagged, edit.changed.contains(&TagField::Lyrics))?;
     // Lofty may normalize a representation or drop an unrepresentable value.
     // Compare provider fields on the reread primary tag *before* installation.
     let expected = edit.tag.clone();
@@ -1141,6 +1169,7 @@ fn advance_mode(
         if let Phase::Ready { replacement, .. } = &intent.phase
             && source_id == *replacement
         {
+            exchanged = true;
             let _published = match activity::try_guard(root, &intent.path, Some(replacement))? {
                 GuardResult::Ready(guard) => guard,
                 GuardResult::Busy => return Err(TagBusy::Locked.into()),
@@ -1279,9 +1308,11 @@ fn advance_mode(
                 let changed = match staged {
                     Ok(Some(changed)) => changed,
                     Ok(None) => {
+                        let item =
+                            result(root, &intent.path, &source_id, ItemStatus::Unchanged, None)
+                                .map_err(tag_read_error)?;
                         unlink_checked(&dir, &temp_name, &FileIdentity::from_file(&temp)?)?;
-                        return result(root, &intent.path, &source_id, ItemStatus::Unchanged, None)
-                            .map(|item| Step::Done(intent.report(item)));
+                        return Ok(Step::Done(intent.report(item)));
                     }
                     Err(error) => {
                         let cleanup = FileIdentity::from_file(&temp)
@@ -1310,6 +1341,7 @@ fn advance_mode(
                     change_time: change_time(&temp)?,
                     sidecar: (!intent.overwrite && intent.values.lyrics.is_some())
                         .then_some(sidecar),
+                    lyrics_checked: true,
                 };
                 next.values = Box::default();
                 next.patch = None;
@@ -1319,7 +1351,11 @@ fn advance_mode(
                 replacement,
                 change_time: staged_time,
                 sidecar,
+                lyrics_checked,
             } => {
+                if !lyrics_checked {
+                    lyrics::ensure_writable(&parse(&source, &intent.path)?, false)?;
+                }
                 let staged = open_regular_file(&dir, &temp_name)
                     .context("open verified tag staging file for exchange")?;
                 let staged_conflict = || {
@@ -1439,7 +1475,11 @@ fn advance_mode(
     };
     match run() {
         Ok(step) => Ok(step),
-        Err(error) if published_only || exchanged || error.is::<TagBusy>() => Err(error),
+        Err(error) if published_only || exchanged => Err(error),
+        Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed) => {
+            retry_from_source(&dir, &temp_name, intent)
+        }
+        Err(error) if error.is::<TagBusy>() => Err(error),
         Err(error) => {
             // A codec, ACL, disk capacity, or unsupported-exchange error before
             // installation is terminal once the unchanged source is verified.

@@ -76,7 +76,7 @@ test('selects a release mode from its radio dot, description or padding, and kee
       await page.mouse.click(box.x + box.width / 2, box.y + offset);
       await expect(radio(mode), `${mode}: ${region}`).toBeChecked();
       if (mode !== 'first') {
-        await expect(panel.getByRole('note')).toBeInViewport({ ratio: 0.99 });
+        await expect(panel.getByText(text(`groupAlbums.releaseModeNotes.${mode}`), { exact: true })).toBeInViewport({ ratio: 0.99 });
       }
     }
   }

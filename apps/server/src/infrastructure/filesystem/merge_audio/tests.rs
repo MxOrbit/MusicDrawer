@@ -115,6 +115,66 @@ fn preserves_identical_audio_and_selects_one_free_stem_for_the_pair() -> Result<
 }
 
 #[test]
+fn multilingual_merge_allocates_one_stem_and_respects_literal_audio_owners() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    fs::write(root.join("in/Track.zh.srt"), b"subtitle")?;
+    fs::write(root.join("in/Track.en.ass"), b"literal track")?;
+    fs::write(root.join("in/Track.en.wav"), b"literal")?;
+    fs::write(root.join("out/Release/Track.fr.VTT"), b"occupied")?;
+    fs::write(root.join("out/Release/Track (2).zh.m4a"), b"claimed")?;
+    let intent = plan(&root, "out/Release/Track.FLAC")?;
+    assert_eq!(intent.target_path(), "out/Release/Track (3).FLAC");
+    assert_eq!(intent.affected_paths().len(), 6);
+    let lyric_id = identity(&root, "in/Track.zh.srt")?;
+    assert_eq!(
+        apply(&root, &intent, None, &mut |_| unreachable!())?.status,
+        ItemStatus::Updated
+    );
+    assert_eq!(identity(&root, "out/Release/Track (3).zh.srt")?, lyric_id);
+    assert_eq!(fs::read(root.join("out/Release/Track (3).lrc"))?, b"lyrics");
+    assert_eq!(
+        fs::read(root.join("out/Release/Track.fr.VTT"))?,
+        b"occupied"
+    );
+    assert_eq!(fs::read(root.join("in/Track.en.ass"))?, b"literal track");
+    assert_eq!(reconcile(&root, &intent, None)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
+fn shared_lyric_set_rejects_replaced_stage_and_retires_only_proven_private_entries() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    fs::write(root.join("in/Track.MP3"), b"peer")?;
+    fs::write(root.join("in/Track.繁体.lrc"), b"one")?;
+    fs::write(root.join("in/Track.ja.ass"), b"two")?;
+    let intent = plan(&root, "out/Release/Track.FLAC")?;
+    let mut stored = None;
+    let error = apply(&root, &intent, None, &mut |next| {
+        stored = Some(serde_json::to_vec(next)?);
+        anyhow::bail!("lost DB acknowledgment")
+    })
+    .unwrap_err();
+    assert!(error.is::<CheckpointError>());
+    let saved: Intent = serde_json::from_slice(&stored.unwrap())?;
+    assert_eq!(saved.settings().proof.len(), 3);
+    let stage = |index: usize| root.join("in").join(&saved.settings().shared[index].stage);
+    fs::rename(stage(2), root.join("in/old"))?;
+    fs::write(stage(2), b"foreign")?;
+    assert!(!saved.retire_unpublished(&root)?);
+    assert_eq!(fs::read(stage(2))?, b"foreign");
+    assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
+    fs::remove_file(stage(2))?;
+    assert!(saved.retire_unpublished(&root)?);
+    assert!(saved.retire_unpublished(&root)?);
+    assert!(!stage(0).exists() && !stage(1).exists());
+    assert!(root.join("in/old").exists());
+    assert_eq!(fs::read(root.join("in/Track.繁体.lrc"))?, b"one");
+    assert_eq!(fs::read(root.join("in/Track.ja.ass"))?, b"two");
+    assert_eq!(fs::read(root.join(LYRIC))?, b"lyrics");
+    Ok(())
+}
+
+#[test]
 fn late_normalized_lrc_or_audio_occupancy_never_moves_the_source() -> Result<()> {
     let (_temp, root) = fixture()?;
     let intent = plan(&root, "out/release/cd 2/Track.FLAC")?;
@@ -211,6 +271,40 @@ fn shared_lyric_gets_an_independent_checkpointed_inode() -> Result<()> {
 }
 
 #[test]
+fn legacy_merge_only_recovers_the_recorded_lyric_after_audio_publication() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let mut payload = serde_json::to_value(plan(&root, "out/Release/Track.FLAC")?)?;
+    payload["movement"]["lyrics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("changed");
+    let saved: Intent = serde_json::from_value(payload)?;
+    fs::rename(root.join(SOURCE), root.join(saved.target_path()))?;
+    fs::write(root.join("in/Track.en.lrc"), b"extra source")?;
+    fs::write(root.join("out/Release/Track.pt.vtt"), b"extra target")?;
+    assert!(
+        reconcile(&root, &saved, None)
+            .unwrap_err()
+            .is::<Incomplete>()
+    );
+    assert_eq!(
+        apply(&root, &saved, None, &mut |_| unreachable!())?.status,
+        ItemStatus::Updated
+    );
+    assert_eq!(
+        fs::read(root.join(saved.lyric_target().unwrap()))?,
+        b"lyrics"
+    );
+    assert_eq!(fs::read(root.join("in/Track.en.lrc"))?, b"extra source");
+    assert_eq!(
+        fs::read(root.join("out/Release/Track.pt.vtt"))?,
+        b"extra target"
+    );
+    assert_eq!(reconcile(&root, &saved, None)?.status, ItemStatus::Updated);
+    Ok(())
+}
+
+#[test]
 fn published_only_does_not_finish_a_partial_pair_and_active_replay_does() -> Result<()> {
     let (_temp, root) = fixture()?;
     let intent = plan(&root, "out/Release/Track.FLAC")?;
@@ -293,7 +387,7 @@ fn missing_proof_never_trusts_a_stage_or_identical_foreign_output() -> Result<()
     let (_temp, root) = fixture()?;
     fs::write(root.join("in/track.mp3"), b"other")?;
     let intent = plan(&root, "out/Release/Track.FLAC")?;
-    let stage = &intent.settings().shared.as_ref().unwrap().stage;
+    let stage = &intent.settings().shared[0].stage;
     fs::write(root.join("in").join(stage), b"foreign")?;
     let mut saved = None;
     let error = apply(&root, &intent, None, &mut |checkpoint| {
@@ -361,9 +455,7 @@ fn shared_lyric_locks_keep_the_blocker_and_retirement_rejects_a_replaced_stage()
     assert_eq!(activity::busy_path(&error), Some(LYRIC));
     flock(&lyrics, FlockOperation::Unlock)?;
 
-    let stage = root
-        .join("in")
-        .join(&saved.settings().shared.as_ref().unwrap().stage);
+    let stage = root.join("in").join(&saved.settings().shared[0].stage);
     fs::rename(&stage, root.join("in/previous"))?;
     fs::write(&stage, b"lyrics")?;
     assert!(!saved.retire_unpublished(&root)?);
@@ -388,7 +480,7 @@ fn shared_copy_replays_only_the_checkpointed_inode_after_audio_publication() -> 
         .is_err()
     );
     let saved = saved.context("expected checkpoint")?;
-    let stage = relative_path("in", &saved.settings().shared.as_ref().unwrap().stage);
+    let stage = relative_path("in", &saved.settings().shared[0].stage);
     let staged = identity(&root, &stage)?;
     assert!(saved.unpublished(&root)?);
     fs::rename(root.join(SOURCE), root.join(saved.target_path()))?;

@@ -1,5 +1,6 @@
 import { Checkbox, Fieldset, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
+import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { CatalogOrderField } from './CatalogOrderField';
 import { MatchModeField } from './MatchModeField';
 import { TAG_FIELDS, type TaggingOptions } from './options';
@@ -12,9 +13,10 @@ interface TaggingFieldsProps {
   rememberSources?: boolean;
   rememberPending?: boolean;
   onRememberSourcesChange?: (remember: boolean) => void;
+  showDecisionNotice?: boolean;
 }
 
-export function TaggingFields({ value, onChange, rememberSources, rememberPending, onRememberSourcesChange }: TaggingFieldsProps) {
+export function TaggingFields({ value, onChange, rememberSources, rememberPending, onRememberSourcesChange, showDecisionNotice = true }: TaggingFieldsProps) {
   const { t } = useTranslation();
 
   return (
@@ -60,6 +62,7 @@ export function TaggingFields({ value, onChange, rememberSources, rememberPendin
         checked={value.overwrite}
         onChange={(event) => onChange({ ...value, overwrite: event.currentTarget.checked })}
       />
+      {showDecisionNotice ? <AutomaticDecisionNotice tags={value.overwrite} /> : null}
     </Stack>
   );
 }

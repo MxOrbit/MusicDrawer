@@ -51,7 +51,7 @@ pub(super) async fn create(
     let root_key = current_root(&app)
         .await?
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
-    validate(&app, &config).await?;
+    validate(&app, &config, None).await?;
     let source = Source {
         id: Uuid::new_v4().to_string(),
         config,
@@ -84,7 +84,7 @@ pub(super) async fn update(
     if config.directory != source.config.directory {
         return Err(ApiError(StatusCode::CONFLICT, "source_directory_locked"));
     }
-    validate(&app, &config).await?;
+    validate(&app, &config, Some(&source.config)).await?;
     source.config = config;
     if !app.store.update_source(&source).await.map_err(internal)? {
         return Err(ApiError(StatusCode::CONFLICT, "source_conflict"));
@@ -209,7 +209,11 @@ async fn require_source_root(app: &Application, source: &Source) -> Result<(), A
     Ok(())
 }
 
-async fn validate(app: &Application, config: &SourceConfig) -> Result<(), ApiError> {
+async fn validate(
+    app: &Application,
+    config: &SourceConfig,
+    previous: Option<&SourceConfig>,
+) -> Result<(), ApiError> {
     if config.watch_quiet_seconds == 0 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_source"));
     }
@@ -234,6 +238,14 @@ async fn validate(app: &Application, config: &SourceConfig) -> Result<(), ApiErr
     }
     for rule in &config.actions {
         let kind = rule.action.kind();
+        // A saved legacy schedule may round-trip while editing unrelated
+        // actions. Duplicate comparisons can only be started manually.
+        if kind == JobKind::FindDuplicates
+            && !rule.schedules.is_empty()
+            && previous.and_then(|config| config.rule(kind)) != Some(rule)
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"));
+        }
         if kinds.contains(&kind) || (rule.on_discovery && !rule.action.supports_discovery()) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_source"));
         }

@@ -127,7 +127,17 @@ describe('selection summaries', () => {
 
   it('does not summarize fields a record does not carry', () => {
     expect(summarizeField(records, 'recording_id')).toEqual({ kind: 'unknown' });
-    expect(summarizeField([record('a', { lyrics_bytes: 5 }), record('b')], 'lyrics')).toEqual({ kind: 'lyrics', withLyrics: 1, total: 2 });
+    expect(summarizeField([record('a', { lyrics_bytes: 5 }), record('b')], 'lyrics')).toEqual({ kind: 'lyrics', withLyrics: 1, hasUnverified: false, total: 2 });
+  });
+
+  it('retains both valid lyric counts and unresolved lyric evidence', () => {
+    const unknown = { lyrics_unknown: true, has_cover: false };
+    expect(summarizeField([{ ...record('a'), media: unknown }], 'lyrics')).toEqual({
+      kind: 'lyrics', withLyrics: 0, hasUnverified: true, total: 1,
+    });
+    expect(summarizeField([{ ...record('a'), media: { ...unknown, lyrics_bytes: 5 } }], 'lyrics')).toEqual({
+      kind: 'lyrics', withLyrics: 1, hasUnverified: true, total: 1,
+    });
   });
 });
 

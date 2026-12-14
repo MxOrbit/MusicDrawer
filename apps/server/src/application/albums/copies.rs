@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
 
 use super::{
-    AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, error_message,
+    AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, error_message, move_busy,
     planning::annotate_secondary,
 };
 use crate::{
@@ -23,6 +23,11 @@ use crate::{
     },
 };
 
+pub(super) enum CopyProgress {
+    Finished,
+    AwaitingResume,
+}
+
 impl Application {
     /// A plan names possible destinations. Only a durable staging proof
     /// establishes that this input actually started publishing a copy.
@@ -34,7 +39,8 @@ impl Application {
         original_source: &str,
         destinations: Vec<AlbumDestination>,
         folders: &[FolderPlan],
-    ) -> Result<()> {
+    ) -> Result<CopyProgress> {
+        let mut progress = CopyProgress::Finished;
         let key = self.inventory_root_key()?;
         let published_only = job.status.is_terminal();
         let mut failure = None;
@@ -96,22 +102,47 @@ impl Application {
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) => Ok(Err(error)),
                 Ok(()) => {
-                    spawn_blocking(move || {
+                    crate::application::queue::spawn_publication(move || {
                         let mut evidence = if published_only {
                             None
                         } else {
                             WriteEvidence::copy(&root, &target).ok()
                         };
-                        let mut saved = proof.clone();
-                        let mut ensure_copy = |evidence: Option<&mut WriteEvidence>| {
-                            let previous = saved.clone();
+                        let mut saved = None;
+                        let recover = |proof: &CopyProof| {
+                            album_copy::reconcile(&root, &source, &input, &anchor, &target, proof)
+                        };
+                        let outcome = if published_only {
+                            recover(proof.as_ref().expect("terminal copy has staging evidence"))
+                        } else {
                             let mut persist = |proof: &CopyProof| {
                                 let payload = serde_json::to_string(proof)?;
                                 // This callback runs on the blocking worker while the
                                 // staged descriptors are pinned, before promotion.
-                                tokio::runtime::Handle::current().block_on(
-                                    store.save_copy_proof(&job_id, &input_path, &target, &payload),
-                                )?;
+                                tokio::runtime::Handle::current()
+                                    .block_on(async {
+                                        store
+                                            .save_copy_proof(
+                                                &job_id,
+                                                &input_path,
+                                                &target,
+                                                &payload,
+                                            )
+                                            .await?;
+                                        anyhow::ensure!(
+                                            !store.cancel_requested(&job_id).await?,
+                                            "Cancellation requested before album copy publication"
+                                        );
+                                        anyhow::Ok(())
+                                    })
+                                    .map_err(|error| {
+                                        Deferred::reconciliation(
+                                            FileErrorStage::Copy,
+                                            error_message(&error.context(format!(
+                                                "Checkpoint album copy at {target:?}"
+                                            ))),
+                                        )
+                                    })?;
                                 saved = Some(proof.clone());
                                 Ok(())
                             };
@@ -121,47 +152,71 @@ impl Application {
                                 &input,
                                 &anchor,
                                 &target,
-                                evidence,
+                                evidence.as_mut(),
                                 ProofContext {
-                                    previous: previous.as_ref(),
+                                    previous: proof.as_ref(),
                                     preexisting_audio: preexisting.as_deref(),
                                     save: &mut persist,
                                 },
                             )
                         };
-                        let mut outcome = if published_only {
-                            album_copy::reconcile(
-                                &root,
-                                &source,
-                                &input,
-                                &anchor,
-                                &target,
-                                proof.as_ref().expect("terminal copy has staging evidence"),
-                            )
-                        } else {
-                            ensure_copy(evidence.as_mut())
-                        };
-                        // A directory sync or lyric publication can fail after audio
-                        // is visible. Reconcile that partial pair before reporting it.
                         let published = evidence.as_ref().is_some_and(WriteEvidence::has_copies);
-                        if published && outcome.is_err() {
-                            outcome = ensure_copy(evidence.as_mut());
-                        }
                         if published && let Some(evidence) = evidence {
                             activity.record_own(&root, evidence);
                         }
-                        let (identity, changed, incomplete) = match outcome? {
+                        let defer = |error: anyhow::Error| {
+                            if error.is::<MoveBusy>()
+                                || error.is::<discovery::ScanReadBusy>()
+                                || error.is::<discovery::ReadChanged>()
+                                || error.is::<Deferred>()
+                            {
+                                return error;
+                            }
+                            let detail = error_message(
+                                &error.context(format!("Reconcile album copy at {target:?}")),
+                            );
+                            Deferred::reconciliation(FileErrorStage::Copy, detail).into()
+                        };
+                        let outcome = match outcome {
+                            Err(error) if saved.is_some() => return Err(defer(error)),
+                            other => other?,
+                        };
+                        let mut paused = None;
+                        let (identity, changed, incomplete) = match outcome {
                             Outcome::Unpublished => return Ok(Ok(None)),
+                            Outcome::Conflict(error) if !published_only => {
+                                let Some(proof) = saved.as_ref().or(proof.as_ref()) else {
+                                    return Ok(Err(error));
+                                };
+                                match recover(proof).map_err(defer)? {
+                                    Outcome::Verified { identity, .. }
+                                    | Outcome::Incomplete { identity, .. } => {
+                                        (identity, published, Some(error))
+                                    }
+                                    _ => return Ok(Err(error)),
+                                }
+                            }
                             Outcome::Conflict(error) => return Ok(Err(error)),
                             Outcome::Verified { identity, changed } => {
                                 (identity, changed || published, None)
                             }
-                            Outcome::Incomplete { identity, error } => {
+                            Outcome::Incomplete {
+                                identity,
+                                verified_prefix,
+                                error,
+                            } => {
+                                if let Some(count) = verified_prefix
+                                    && let Some(mut previous) = proof
+                                {
+                                    previous.acknowledged_lyrics = Some(count);
+                                    paused = Some(previous);
+                                }
                                 (identity, false, Some(error))
                             }
                         };
                         let (media, observed) =
-                            discovery::read_cached(&root, &target, &identity, cache.as_ref())?;
+                            discovery::read_cached(&root, &target, &identity, cache.as_ref())
+                                .map_err(defer)?;
                         let observation = InventoryObservation {
                             path: target,
                             expected,
@@ -171,16 +226,33 @@ impl Application {
                                 media,
                             },
                         };
-                        anyhow::Ok(Ok(Some((changed, observation, incomplete))))
+                        anyhow::Ok(Ok(Some((changed, observation, incomplete, paused))))
                     })
                     .await?
                 }
             };
+            if !published_only && outcome.is_err() {
+                check_cancelled()?;
+            }
             let (reason, error) = match outcome {
-                Ok(Ok(None)) => continue,
-                Ok(Ok(Some((changed, observation, incomplete)))) => {
+                Ok(Ok(None)) => {
+                    progress = CopyProgress::AwaitingResume;
+                    continue;
+                }
+                Ok(Ok(Some((changed, observation, incomplete, paused)))) => {
+                    if let Some(proof) = &paused {
+                        self.store
+                            .save_copy_proof(
+                                &job.id,
+                                &item.path,
+                                &path,
+                                &serde_json::to_string(proof)?,
+                            )
+                            .await?;
+                    }
+                    let own_version = incomplete.is_none() && (changed || published_only);
                     self.store
-                        .record_album_output(key, &observation, changed || published_only)
+                        .record_album_output(key, &observation, own_version)
                         .await
                         .with_context(|| format!("Record verified album copy {path:?}"))
                         .map_err(|error| {
@@ -203,20 +275,29 @@ impl Application {
                         .get_or_insert_with(Box::default)
                         .copies
                         .push(path.clone());
+                    if paused.is_some() {
+                        progress = CopyProgress::AwaitingResume;
+                        continue;
+                    }
                     match incomplete {
                         Some(error) => ("album_copy_failed", error),
                         None => continue,
                     }
                 }
                 Ok(Err(error)) => ("album_copy_conflict", error),
+                Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) if published_only => {
                     let detail = error_message(
                         &error.context(format!("Verify the published album copy at {path:?}")),
                     );
                     return Err(Deferred::reconciliation(FileErrorStage::Copy, detail).into());
                 }
-                Err(error) if error.is::<MoveBusy>() || error.is::<discovery::ScanReadBusy>() => {
-                    return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
+                Err(error) if error.is::<MoveBusy>() => return Err(move_busy(&error)),
+                Err(error)
+                    if error.is::<discovery::ReadChanged>()
+                        || error.is::<discovery::ScanReadBusy>() =>
+                {
+                    return Err(Deferred::busy_path(&path));
                 }
                 Err(error) => ("album_copy_failed", error),
             };
@@ -245,6 +326,6 @@ impl Application {
             };
             item.reason = Some(reason.into());
         }
-        Ok(())
+        Ok(progress)
     }
 }

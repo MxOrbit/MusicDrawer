@@ -12,6 +12,7 @@ import { RELEASE_MODES, type GroupAlbumsForm, type ReleaseMode } from './options
 interface GroupAlbumsFieldsProps {
   value: GroupAlbumsForm;
   onChange: (value: GroupAlbumsForm) => void;
+  showDecisionNotice?: boolean;
 }
 
 const actionClassNames = { root: classes.action, label: classes.actionLabel };
@@ -23,7 +24,7 @@ const optionClassNames = {
   description: classes.optionDescription,
 };
 
-export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
+export function GroupAlbumsFields({ value, onChange, showDecisionNotice }: GroupAlbumsFieldsProps) {
   const { t } = useTranslation();
   const [destinationPickerOpened, destinationPicker] = useDisclosure(false);
   const [additionalPickerOpened, additionalPicker] = useDisclosure(false);
@@ -126,7 +127,11 @@ export function GroupAlbumsFields({ value, onChange }: GroupAlbumsFieldsProps) {
         </Stack>
       ) : null}
 
-      <AttachmentPolicyField value={value.attachmentPolicy} onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })} />
+      <AttachmentPolicyField
+        value={value.attachmentPolicy}
+        onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })}
+        showDecisionNotice={showDecisionNotice}
+      />
       <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
 
       <DirectoryPicker

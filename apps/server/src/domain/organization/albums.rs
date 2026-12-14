@@ -172,7 +172,7 @@ fn placement(
     let extension = Path::new(name).extension()?.to_str()?;
     let lyric_name_bytes = name.len() - extension.len() + 3;
     if !relative_component(name)
-        || extension.eq_ignore_ascii_case("lrc")
+        || crate::domain::music_unit::is_lyric(name)
         || lyric_name_bytes > MAX_COMPONENT_BYTES
     {
         return None;

@@ -1,0 +1,18 @@
+.notice {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-inline-start: 3px solid var(--mantine-color-yellow-filled);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-surface);
+}
+
+.icon {
+  flex-shrink: 0;
+  margin-block-start: 2px;
+  color: var(--mantine-color-yellow-light-color);
+}
+
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -9,7 +8,6 @@ use rustix::fd::AsFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::domain::duplicates::DuplicatePreview;
@@ -17,7 +15,7 @@ use crate::infrastructure::audio::is_music;
 
 use super::activity::{FileReader, MoveBusy, guard_for_removal};
 use super::directory::{PinnedDirectory, split_path, stat};
-use super::{DirectoryId, FileIdentity, denied_path, open_parent, relative_path, reopen};
+use super::{DirectoryId, FileIdentity, denied_path, lyrics, open_parent, relative_path, reopen};
 
 const SLOT: &str = "file";
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR).union(Mode::XUSR);
@@ -33,7 +31,7 @@ impl std::fmt::Display for LockedOperands {
 
 struct RemovalGuards {
     current: FileReader,
-    _keepers: Vec<FileReader>,
+    _related: Vec<FileReader>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +44,30 @@ impl Evidence {
     pub fn path(&self) -> &str {
         &self.audio.path
     }
+
+    /// Content comparison uses the same verified bytes as the deletion
+    /// preview. It grants no permission to remove either file.
+    pub fn music_unit(&self) -> crate::domain::music_unit::MusicUnit {
+        let entries = self
+            .lyrics
+            .entries()
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.digest.as_str()));
+        crate::domain::music_unit::MusicUnit::from_evidence(
+            self.path(),
+            &self.audio.digest,
+            (self.lyrics != Lyrics::Unsafe).then_some(entries),
+        )
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path()).chain(
+            self.lyrics
+                .entries()
+                .iter()
+                .map(|entry| entry.path.as_str()),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +75,18 @@ impl Evidence {
 enum Lyrics {
     Absent,
     Paired(Entry),
+    Multiple(Vec<Entry>),
     Unsafe,
+}
+
+impl Lyrics {
+    fn entries(&self) -> &[Entry] {
+        match self {
+            Self::Absent | Self::Unsafe => &[],
+            Self::Paired(entry) => std::slice::from_ref(entry),
+            Self::Multiple(entries) => entries,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +98,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn belongs_to(&self, audio: &Self) -> bool {
+        self.ancestors == audio.ancestors && lyrics::matches(&audio.path, &self.path)
+    }
+
     fn parts(&self) -> Result<(&str, &str)> {
         split_path(&self.path).context("invalid duplicate deletion path")
     }
@@ -164,11 +201,6 @@ impl Stamp {
     }
 }
 
-fn is_lyric(name: &Path) -> bool {
-    name.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"))
-}
-
 fn possible_audio(path: &Path) -> bool {
     is_music(path)
         || path
@@ -206,77 +238,28 @@ fn possible_audio(path: &Path) -> bool {
             })
 }
 
-fn folded_stem(name: &Path) -> Option<String> {
-    Some(
-        name.file_stem()?
-            .to_str()?
-            .nfc()
-            .flat_map(char::to_lowercase)
-            .collect(),
-    )
-}
-
-fn entry_names(dir: &PinnedDirectory) -> Result<impl Iterator<Item = Result<std::ffi::OsString>>> {
-    Ok(Dir::read_from(dir)?
-        .map(|entry| Ok(OsStr::from_bytes(entry?.file_name().to_bytes()).to_owned())))
-}
-
-fn inspect_lyrics(dir: &PinnedDirectory, path: &str, hash_content: bool) -> Result<Lyrics> {
+fn inspect_lyrics(dir: &PinnedDirectory, path: &str) -> Result<Lyrics> {
     let (parent, audio) = split_path(path).context("invalid duplicate audio path")?;
-    let stem = Path::new(audio)
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .unwrap_or(audio);
-    let mut exists = false;
-    // Avoid enumerating the directory for each track without an LRC.
-    for extension in super::LRC_EXTENSIONS {
-        match stat(dir, &format!("{stem}.{extension}")) {
-            Ok(Some(_)) => {
-                exists = true;
-                break;
-            }
-            Ok(None) => {}
-            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NAMETOOLONG) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    if !exists {
-        return Ok(Lyrics::Absent);
-    }
-
-    let folded = folded_stem(Path::new(audio));
-    let mut paired = None;
-    for name in entry_names(dir)? {
-        let name = name?;
-        let candidate = Path::new(&name);
-        if !is_lyric(candidate) || folded_stem(candidate) != folded {
-            continue;
-        }
-        let Some(name) = name.to_str() else {
+    let mut entries = Vec::new();
+    for name in lyrics::observed_names(dir, audio)? {
+        let Some(stamp) = Stamp::at(dir, &name)? else {
             return Ok(Lyrics::Unsafe);
         };
-        if paired.is_some() {
-            return Ok(Lyrics::Unsafe);
-        }
-        let Some(stamp) = Stamp::at(dir, name)? else {
+        let Some(digest) = stamp.hash_at(dir, &name)? else {
             return Ok(Lyrics::Unsafe);
         };
-        let digest = if hash_content {
-            let Some(digest) = stamp.hash_at(dir, name)? else {
-                return Ok(Lyrics::Unsafe);
-            };
-            digest
-        } else {
-            String::new()
-        };
-        paired = Some(Entry {
-            path: relative_path(parent, name),
+        entries.push(Entry {
+            path: relative_path(parent, &name),
             ancestors: dir.ancestors.clone(),
             stamp,
             digest,
         });
     }
-    Ok(paired.map_or(Lyrics::Unsafe, Lyrics::Paired))
+    Ok(match entries.len() {
+        0 => Lyrics::Absent,
+        1 => Lyrics::Paired(entries.pop().unwrap()),
+        _ => Lyrics::Multiple(entries),
+    })
 }
 
 /// Capture deletion evidence independently of duplicate matching.
@@ -298,7 +281,7 @@ pub fn capture(
     let Some(stamp) = Stamp::at(&dir, name)?.filter(|stamp| &stamp.file == expected) else {
         return Ok(None);
     };
-    let lyrics = inspect_lyrics(&dir, path, true)?;
+    let lyrics = inspect_lyrics(&dir, path)?;
     if Stamp::at(&dir, name)?.as_ref() != Some(&stamp) {
         return Ok(None);
     }
@@ -317,45 +300,142 @@ pub fn capture(
     }))
 }
 
-fn surviving_owner(dir: &PinnedDirectory, name: &str, selected: &BTreeSet<&str>) -> Result<bool> {
-    let stem = folded_stem(Path::new(name));
-    for sibling in entry_names(dir)? {
+fn shared_lyrics<'a>(
+    dir: &PinnedDirectory,
+    names: &[&'a str],
+    selected: &BTreeSet<&str>,
+) -> Result<BTreeSet<&'a str>> {
+    let mut shared = BTreeSet::new();
+    if names.is_empty() {
+        return Ok(shared);
+    }
+    for sibling in Dir::read_from(dir)? {
         let sibling = sibling?;
-        let candidate = Path::new(&sibling);
-        if !possible_audio(candidate) || folded_stem(candidate) != stem {
+        let Ok(name) = sibling.file_name().to_str() else {
+            continue;
+        };
+        if selected.contains(name) || !possible_audio(Path::new(name)) {
             continue;
         }
-        if sibling.to_str().is_some_and(|name| selected.contains(name)) {
-            continue;
-        }
-        // A same-stem audio alias can consume the LRC without being a scan candidate.
-        match fs::statat(dir, &sibling, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(entry)
-                if matches!(
+        let mut matching = names
+            .iter()
+            .copied()
+            .filter(|lyric| lyrics::matches(name, lyric))
+            .peekable();
+        if matching.peek().is_some()
+            && stat(dir, name)?.is_some_and(|entry| {
+                matches!(
                     FileType::from_raw_mode(entry.st_mode),
                     FileType::RegularFile | FileType::Symlink
-                ) =>
-            {
-                return Ok(true);
-            }
-            Err(Errno::NOENT) | Ok(_) => {}
-            Err(error) => return Err(error.into()),
+                )
+            })
+        {
+            shared.extend(matching);
         }
     }
-    Ok(false)
+    Ok(shared)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct KeeperLyrics {
+    owners: BTreeMap<String, BTreeSet<String>>,
+    files: BTreeMap<String, Entry>,
+}
+
+impl KeeperLyrics {
+    fn from_scan<'a>(
+        keepers: impl IntoIterator<Item = &'a Evidence>,
+        selected: impl IntoIterator<Item = &'a Evidence>,
+    ) -> Option<Self> {
+        let mut saved = Self::default();
+        for keeper in keepers {
+            if keeper.lyrics == Lyrics::Unsafe {
+                return None;
+            }
+            let mut paths = BTreeSet::new();
+            for lyric in keeper.lyrics.entries() {
+                if !lyric.belongs_to(&keeper.audio) || !paths.insert(lyric.path.clone()) {
+                    return None;
+                }
+                saved.remember(lyric)?;
+            }
+            saved.owners.insert(keeper.path().to_owned(), paths);
+        }
+        for audio in selected {
+            for lyric in audio.lyrics.entries() {
+                if saved
+                    .owners
+                    .keys()
+                    .any(|path| lyrics::matches(path, &lyric.path))
+                {
+                    saved.remember(lyric)?;
+                }
+            }
+        }
+        Some(saved)
+    }
+
+    fn remember(&mut self, lyric: &Entry) -> Option<()> {
+        let saved = self
+            .files
+            .entry(lyric.path.clone())
+            .or_insert_with(|| lyric.clone());
+        (saved == lyric).then_some(())
+    }
+
+    fn verify(&self, root: &Path, keepers: &[Entry], removed: &[Entry], hash: bool) -> Result<()> {
+        for keeper in keepers {
+            let (parent, audio) = keeper.parts()?;
+            let dir = reopen(root, parent, &keeper.ancestors)?
+                .with_context(|| format!("keeper directory changed for {:?}", keeper.path))?;
+            let expected = self
+                .owners
+                .get(&keeper.path)
+                .context("missing keeper lyric evidence")?;
+            let current = lyrics::lyric_names(&dir, audio)?
+                .iter()
+                .map(|name| relative_path(parent, name))
+                .collect::<BTreeSet<_>>();
+            if let Some(path) = expected.difference(&current).next() {
+                anyhow::bail!("keeper lyric missing or reassigned: {path:?}");
+            }
+            for path in current.difference(expected) {
+                let inherited = self.files.get(path).is_some_and(|lyric| {
+                    lyric.belongs_to(keeper) && removed.iter().any(|audio| lyric.belongs_to(audio))
+                });
+                ensure!(inherited, "unexpected keeper lyric: {path:?}");
+            }
+        }
+        for lyric in self.files.values() {
+            ensure!(
+                lyric
+                    .current(root, hash)
+                    .with_context(|| format!("verify keeper lyric {:?}", lyric.path))?,
+                "keeper lyric changed: {:?}",
+                lyric.path
+            );
+        }
+        Ok(())
+    }
 }
 
 struct Selection {
     audio: Vec<Entry>,
     lyrics: Vec<Entry>,
     keepers: Vec<Entry>,
+    keeper_lyrics: KeeperLyrics,
 }
 
 impl Selection {
     fn preview(&self) -> Result<DuplicatePreview> {
-        let evidence = serde_json::to_vec(&(&self.audio, &self.lyrics, &self.keepers))?;
+        let evidence = serde_json::to_vec(&(
+            &self.audio,
+            &self.lyrics,
+            &self.keepers,
+            &self.keeper_lyrics,
+        ))?;
         let mut hash = blake3::Hasher::new();
-        hash.update(b"musicdrawer duplicate removal v1\0");
+        hash.update(b"musicdrawer duplicate removal v2\0");
         hash.update(&evidence);
         let paths = |entries: &[Entry]| entries.iter().map(|entry| entry.path.clone()).collect();
         Ok(DuplicatePreview {
@@ -402,7 +482,7 @@ fn selection(
         },
     )?;
     for evidence in selected {
-        let (parent, name) = evidence.audio.parts()?;
+        let (parent, audio) = evidence.audio.parts()?;
         let Some(dir) = reopen(root, parent, &evidence.audio.ancestors)
             .with_context(|| format!("open deletion preview directory {parent:?}"))?
         else {
@@ -410,29 +490,39 @@ fn selection(
         };
         let lyrics_context =
             || format!("inspect deletion preview lyrics for {:?}", evidence.path());
-        let current_lyrics =
-            inspect_lyrics(&dir, evidence.path(), false).with_context(lyrics_context)?;
-        if matches!(
-            (&evidence.lyrics, &current_lyrics),
-            (Lyrics::Absent, Lyrics::Absent)
-        ) || surviving_owner(&dir, name, &selected_names[&dir.id()])
-            .with_context(lyrics_context)?
-        {
-            continue;
-        }
-        match (&evidence.lyrics, current_lyrics) {
-            (Lyrics::Paired(saved), Lyrics::Paired(current))
-                if saved.path == current.path && saved.stamp == current.stamp =>
-            {
-                if lyrics.get(&saved.path).is_some_and(|entry| entry != saved) {
-                    return Ok(None);
-                }
-                lyrics.insert(saved.path.clone(), saved.clone());
+        let names = lyrics::lyric_names(&dir, audio).with_context(lyrics_context)?;
+        let saved = evidence.lyrics.entries();
+        if evidence.lyrics == Lyrics::Unsafe {
+            if names.is_empty() {
+                return Ok(None);
             }
-            _ => return Ok(None),
+        } else if names.len() != saved.len() {
+            return Ok(None);
+        }
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let shared =
+            shared_lyrics(&dir, &names, &selected_names[&dir.id()]).with_context(lyrics_context)?;
+        for (index, name) in names.into_iter().enumerate() {
+            if shared.contains(name) {
+                continue;
+            }
+            let Some(entry) = saved.get(index) else {
+                return Ok(None);
+            };
+            if entry.path != relative_path(parent, name)
+                || entry.ancestors != dir.ancestors
+                || Stamp::at(&dir, name)?.as_ref() != Some(&entry.stamp)
+                || lyrics.get(&entry.path).is_some_and(|other| other != entry)
+            {
+                return Ok(None);
+            }
+            lyrics.insert(entry.path.clone(), entry.clone());
         }
     }
-    for lyric in lyrics.values() {
+    let Some(keeper_lyrics) = KeeperLyrics::from_scan(keepers, selected) else {
+        return Ok(None);
+    };
+    for lyric in lyrics.values().chain(keeper_lyrics.files.values()) {
         let file = &lyric.stamp.file;
         if !identities.insert((file.device, file.inode)) {
             return Ok(None);
@@ -447,10 +537,15 @@ fn selection(
         files.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         files
     };
+    let keepers = sorted(keepers);
+    if keeper_lyrics.verify(root, &keepers, &[], true).is_err() {
+        return Ok(None);
+    }
     Ok(Some(Selection {
         audio: sorted(selected),
         lyrics: lyrics.into_values().collect(),
-        keepers: sorted(keepers),
+        keepers,
+        keeper_lyrics,
     }))
 }
 
@@ -479,13 +574,14 @@ pub fn prepare(
     }
     let audio_count = selection.audio.len();
     Ok(Some(Intent {
-        version: 1,
+        version: 2,
         entries: selection
             .audio
             .into_iter()
             .chain(selection.lyrics)
             .collect(),
         keepers: selection.keepers,
+        keeper_lyrics: Some(selection.keeper_lyrics),
         audio_count,
         cursor: 0,
         deleted_audio: Vec::new(),
@@ -500,6 +596,8 @@ pub struct Intent {
     version: u8,
     entries: Vec<Entry>,
     keepers: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keeper_lyrics: Option<KeeperLyrics>,
     audio_count: usize,
     cursor: usize,
     deleted_audio: Vec<String>,
@@ -545,6 +643,52 @@ impl WorkspaceId {
 }
 
 impl Intent {
+    pub(crate) fn stop_for_locked_keeper(&mut self, locked: &LockedOperands, queued: bool) -> bool {
+        if queued && self.cursor == 0 && !matches!(self.phase, Phase::Staged { .. }) {
+            return false;
+        }
+        let Some(lyrics) = &self.keeper_lyrics else {
+            return false;
+        };
+        let Some(path) = self
+            .keepers
+            .iter()
+            .chain(lyrics.files.values())
+            .map(|entry| &entry.path)
+            .find(|path| locked.0.contains(Path::new(path)))
+        else {
+            return false;
+        };
+        self.stop_reason = Some(format!("timed out waiting for retained file {path:?}"));
+        true
+    }
+
+    pub(crate) fn restore_keeper_evidence(&mut self, snapshots: &str) {
+        if self.version != 1 {
+            return;
+        }
+        self.version = 2;
+        self.keeper_lyrics = None;
+        let Ok(evidence) = serde_json::from_str::<Vec<Evidence>>(snapshots) else {
+            return;
+        };
+        let Some(audio) = self.entries.get(..self.audio_count) else {
+            return;
+        };
+        let find = |entry: &Entry| evidence.iter().find(|item| &item.audio == entry);
+        let Some(keepers) = self.keepers.iter().map(find).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        let Some(selected) = audio.iter().map(find).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        self.keeper_lyrics = KeeperLyrics::from_scan(keepers, selected).filter(|lyrics| {
+            self.entries
+                .iter()
+                .all(|entry| !lyrics.files.contains_key(&entry.path))
+        });
+    }
+
     /// Only the first, demonstrably unpublished step may return to Open.
     /// A lost rename checkpoint can leave a file in the reserved workspace.
     pub(crate) fn unpublished(&self, root: &Path) -> Result<bool> {
@@ -601,25 +745,68 @@ impl Intent {
         };
         let current = acquire(current, &entry.path)?;
         let mut guards = Vec::with_capacity(self.keepers.len());
-        for keeper in &self.keepers {
-            let (parent, name) = keeper.parts()?;
-            let Some(dir) = reopen(root, parent, &keeper.ancestors)? else {
+        let lyrics = self
+            .keeper_lyrics
+            .as_ref()
+            .context("missing keeper lyric evidence")?;
+        for related in self
+            .keepers
+            .iter()
+            .chain(lyrics.files.values())
+            .chain(self.paired_lyrics(entry))
+        {
+            let (parent, name) = related.parts()?;
+            let Some(dir) = reopen(root, parent, &related.ancestors)? else {
                 return Ok(None);
             };
-            let Some(file) = keeper.stamp.pin(&dir, name)? else {
+            let Some(file) = related.stamp.pin(&dir, name)? else {
                 return Ok(None);
             };
-            if let Some(guard) = acquire(file, &keeper.path)? {
+            if let Some(guard) = acquire(file, &related.path)? {
                 guards.push(guard);
             }
         }
         if !locked.is_empty() {
             return Err(anyhow::Error::new(MoveBusy).context(LockedOperands(locked)));
         }
+        for lyric in lyrics.files.values() {
+            if !lyric.current(root, true)? {
+                return Ok(None);
+            }
+        }
         Ok(current.map(|current| RemovalGuards {
             current,
-            _keepers: guards,
+            _related: guards,
         }))
+    }
+
+    fn paired_lyrics(&self, audio: &Entry) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .skip(self.audio_count)
+            .filter(move |entry| self.cursor < self.audio_count && entry.belongs_to(audio))
+    }
+
+    fn lyrics_changed(&self, dir: &PinnedDirectory, audio: &Entry) -> Result<bool> {
+        let (_, name) = audio.parts()?;
+        let mut selected = BTreeSet::new();
+        for entry in &self.entries[self.cursor..self.audio_count] {
+            if entry.ancestors == audio.ancestors {
+                selected.insert(entry.parts()?.1);
+            }
+        }
+        let current = lyrics::lyric_names(dir, name)?;
+        let mut planned = BTreeSet::new();
+        for lyric in self.paired_lyrics(audio) {
+            planned.insert(lyric.parts()?.1);
+        }
+        let names = current.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        let candidates = names.union(&planned).copied().collect::<Vec<_>>();
+        let shared = shared_lyrics(dir, &candidates, &selected)?;
+        Ok(!planned.is_disjoint(&shared)
+            || names
+                .difference(&planned)
+                .any(|name| !shared.contains(name)))
     }
 
     pub fn deleted_audio(&self) -> &[String] {
@@ -672,16 +859,22 @@ impl Intent {
         root: &Path,
         skip_current: bool,
         hash: bool,
-    ) -> Result<Option<&str>> {
-        for entry in self.keepers.iter().chain(
-            self.entries
-                .iter()
-                .skip(self.cursor + usize::from(skip_current)),
-        ) {
+    ) -> Result<Option<String>> {
+        let start = self.cursor + usize::from(skip_current);
+        let Some(lyrics) = &self.keeper_lyrics else {
+            return Ok(Some(
+                "missing keeper lyric evidence from duplicate scan".into(),
+            ));
+        };
+        let removed = &self.entries[..start.min(self.audio_count)];
+        if let Err(error) = lyrics.verify(root, &self.keepers, removed, hash) {
+            return Ok(Some(format!("verify retained lyrics: {error:#}")));
+        }
+        for entry in self.keepers.iter().chain(self.entries.iter().skip(start)) {
             if !entry.current(root, hash).with_context(|| {
                 format!("verify duplicate deletion evidence for {:?}", entry.path)
             })? {
-                return Ok(Some(&entry.path));
+                return Ok(Some(format!("scan evidence changed for {:?}", entry.path)));
             }
         }
         Ok(None)
@@ -791,7 +984,14 @@ fn advance_with(
     verify_content: bool,
     stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
 ) -> Result<Step> {
-    ensure!(intent.version == 1, "unsupported duplicate deletion intent");
+    ensure!(
+        matches!(intent.version, 1 | 2),
+        "unsupported duplicate deletion intent"
+    );
+    ensure!(
+        (1..=intent.entries.len()).contains(&intent.audio_count),
+        "invalid duplicate audio count"
+    );
     ensure!(
         !intent.keepers.is_empty(),
         "duplicate deletion needs a keeper"
@@ -810,7 +1010,9 @@ fn advance_with(
             && if intent.cursor < intent.audio_count {
                 is_music(Path::new(name))
             } else {
-                is_lyric(Path::new(name))
+                intent.entries[..intent.audio_count]
+                    .iter()
+                    .any(|audio| entry.belongs_to(audio))
             },
         "invalid duplicate deletion stage or entry"
     );
@@ -870,10 +1072,8 @@ fn advance_with(
         if intent.cursor + 1 == intent.entries.len() {
             return Ok(Step::Done);
         }
-        if let Some(path) = intent.changed_remaining(root, true, verify_content)? {
-            return Ok(Step::Conflict(Some(format!(
-                "scan evidence changed for {path:?}"
-            ))));
+        if let Some(reason) = intent.changed_remaining(root, true, verify_content)? {
+            return Ok(Step::Conflict(Some(reason)));
         }
         let mut next = intent.clone();
         next.cursor += 1;
@@ -884,17 +1084,22 @@ fn advance_with(
 
     let visible = stat(&dir, name)?;
     let invalid = |skip_current, hash| -> Result<Option<String>> {
+        if let Some(reason) = &intent.stop_reason {
+            return Ok(Some(reason.clone()));
+        }
+        if intent.cursor < intent.audio_count && intent.lyrics_changed(&dir, entry)? {
+            return Ok(Some(format!("paired lyrics changed for {:?}", entry.path)));
+        }
         if intent.cursor >= intent.audio_count
-            && surviving_owner(&dir, name, &BTreeSet::new())
+            && !shared_lyrics(&dir, &[name], &BTreeSet::new())
                 .context("check for surviving lyrics owners")?
+                .is_empty()
         {
             return Ok(Some(
                 "paired lyrics are now shared by a surviving audio file".into(),
             ));
         }
-        Ok(intent
-            .changed_remaining(root, skip_current, hash)?
-            .map(|path| format!("scan evidence changed for {path:?}")))
+        intent.changed_remaining(root, skip_current, hash)
     };
     if let Phase::Planned = intent.phase {
         if let Some(reason) = invalid(false, verify_content)? {
@@ -994,9 +1199,6 @@ fn advance_with(
                 "the deletion workspace or original path changed before unlink".into(),
             ));
         }
-        if let Some(reason) = invalid(true, false)? {
-            return rollback(root, intent, entry, &dir, &stage, reason);
-        }
         let Some(pinned) = stamp.pin(&stage, SLOT)? else {
             return Ok(Step::Pending(
                 "cannot verify the staged file immediately before unlink".into(),
@@ -1009,12 +1211,15 @@ fn advance_with(
                 entry,
                 &dir,
                 &stage,
-                "retained audio changed during deletion".into(),
+                "retained audio or paired lyrics changed during deletion".into(),
             );
         };
-        if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) {
+        if let Some(reason) = invalid(true, false)? {
+            return rollback(root, intent, entry, &dir, &stage, reason);
+        }
+        if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) || stat(&dir, name)?.is_some() {
             return Ok(Step::Pending(
-                "staged file changed while acquiring deletion lock".into(),
+                "staged file or original path changed while acquiring deletion lock".into(),
             ));
         }
         fs::unlinkat(&stage, SLOT, AtFlags::empty()).context("unlink staged duplicate entry")?;
@@ -1022,7 +1227,7 @@ fn advance_with(
         return Ok(intent.removed(id, None));
     }
 
-    let pinned = if slot.is_none() {
+    let guards = if slot.is_none() {
         if let Some(reason) = invalid(false, verify_content)? {
             return Ok(intent.stopped(id, reason));
         }
@@ -1030,8 +1235,14 @@ fn advance_with(
             return Ok(intent.stopped(id, "cannot verify the selected entry before staging".into()));
         };
         let Some(guards) = intent.guard_removal(root, entry, file)? else {
-            return Ok(intent.stopped(id, "retained audio changed before staging".into()));
+            return Ok(intent.stopped(
+                id,
+                "retained audio or paired lyrics changed before staging".into(),
+            ));
         };
+        if let Some(reason) = invalid(false, false)? {
+            return Ok(intent.stopped(id, reason));
+        }
         if reopen(root, parent, &entry.ancestors)?.is_none()
             || workspace(&dir, stage_name, Some(id))?.is_none()
             || Stamp::at(&dir, name)?.as_ref() != Some(&entry.stamp)
@@ -1061,7 +1272,7 @@ fn advance_with(
             }
             Err(error) => return Err(error).context("move selected entry into deletion workspace"),
         }
-        Some(guards.current)
+        Some(guards)
     } else {
         let known =
             Stamp::at(&stage, SLOT)?.is_some_and(|staged| entry.stamp.after_rename(&staged));
@@ -1084,8 +1295,8 @@ fn advance_with(
         ));
     }
     if let Some(staged) = Stamp::at(&stage, SLOT)? {
-        let known = if let Some(file) = &pinned {
-            Stamp::from_file(file.file())?.is_some_and(|pinned| pinned == staged)
+        let known = if let Some(guards) = &guards {
+            Stamp::from_file(guards.current.file())?.is_some_and(|pinned| pinned == staged)
         } else {
             // Across a lost stage checkpoint, a birth timestamp rules out an
             // inode number reused while no live descriptor was held.
@@ -1095,6 +1306,9 @@ fn advance_with(
             && entry.stamp.after_rename(&staged)
             && staged.hash_at(&stage, SLOT)?.as_deref() == Some(&entry.digest)
         {
+            if let Some(reason) = invalid(true, false)? {
+                return rollback(root, intent, entry, &dir, &stage, reason);
+            }
             fs::fsync(&stage).context("sync the workspace after staging")?;
             fs::fsync(&dir).context("sync the original parent after staging")?;
             return Ok(intent.checkpoint(Phase::Staged {

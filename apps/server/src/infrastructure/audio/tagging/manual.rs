@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use lofty::id3::v2::{
     TextInformationFrame, TimestampFrame, UniqueFileIdentifierFrame, UnsynchronizedTextFrame,
 };
@@ -195,40 +193,11 @@ fn jpeg_frame(bytes: &[u8]) -> Option<()> {
     None
 }
 
-fn lyrics(file: &TaggedFile) -> Option<String> {
-    tags(file).find_map(|tag| {
-        if let Some(text) = LYRICS.iter().find_map(|key| tag.get_strings(*key).next()) {
-            return Some(text.to_owned());
-        }
-        if tag.tag_type() != TagType::Id3v2 || !tag.has_format_specific_items() {
-            return None;
-        }
-        let native = Id3v2Tag::from(tag.clone());
-        let Frame::Binary(frame) = native.get(&sync_id())? else {
-            return None;
-        };
-        let timed = SynchronizedTextFrame::parse(&frame.data, frame.flags()).ok()?;
-        if timed.timestamp_format != TimestampFormat::MS || timed.content.is_empty() {
-            return None;
-        }
-        let mut text = String::new();
-        for (ms, line) in timed.content {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            let _ = write!(
-                text,
-                "[{:02}:{:02}.{:03}]{line}",
-                ms / 60_000,
-                ms / 1000 % 60,
-                ms % 1000
-            );
-        }
-        Some(text)
-    })
+fn editable_tags(file: &TaggedFile) -> EditableTags {
+    displayed_tags(file, &EmbeddedLyrics::read(file))
 }
 
-fn editable_tags(file: &TaggedFile) -> EditableTags {
+fn displayed_tags(file: &TaggedFile, embedded: &EmbeddedLyrics<'_>) -> EditableTags {
     EditableTags {
         title: local(file, &[ItemKey::TrackTitle]),
         artist: local(file, &[ItemKey::TrackArtist, ItemKey::TrackArtists]),
@@ -237,7 +206,7 @@ fn editable_tags(file: &TaggedFile) -> EditableTags {
         date: local(file, DATE),
         recording_id: local(file, &[ItemKey::MusicBrainzRecordingId]),
         release_id: local(file, &[ItemKey::MusicBrainzReleaseId]),
-        lyrics: lyrics(file),
+        lyrics: embedded.displayed(),
         track: tags(file).filter_map(Accessor::track).find(|&n| n != 0),
         disc: tags(file).filter_map(Accessor::disk).find(|&n| n != 0),
     }
@@ -246,12 +215,14 @@ fn editable_tags(file: &TaggedFile) -> EditableTags {
 fn inspect(input: Input<'_>) -> Result<RefinementFile> {
     let revision = input.revision()?;
     let file = input.tagged()?;
+    let embedded = EmbeddedLyrics::read(&file);
+    let bytes = embedded.bytes();
     let snapshot = RefinementFile {
         path: input.path.into(),
         revision,
-        lyrics_bytes: super::super::media_snapshot(&file, None).lyrics_bytes,
+        lyrics_bytes: (bytes > 0).then_some(bytes),
         has_cover: cover(&file).is_some(),
-        tags: editable_tags(&file),
+        tags: displayed_tags(&file, &embedded),
     };
     input.check()?;
     Ok(snapshot)
@@ -713,10 +684,14 @@ fn field_signature(
             && tag.tag_type() == TagType::Id3v2
             && (include_primary_timed_lyrics || file.primary_tag_type() != TagType::Id3v2)
             && tag.has_format_specific_items()
-            && let Some(Frame::Binary(frame)) = Id3v2Tag::from(tag.clone()).get(&sync_id())
         {
-            hash.update(&(frame.data.len() as u64).to_le_bytes());
-            hash.update(&frame.data);
+            for frame in Id3v2Tag::from(tag.clone()) {
+                if let Frame::Binary(binary) = frame
+                    && binary.id() == &sync_id()
+                {
+                    hash_bytes(&mut hash, &binary.data);
+                }
+            }
         }
     }
     Ok(hash.finalize())
@@ -796,7 +771,7 @@ fn id3_bytes(tag: &Id3v2Tag) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_mp4(file: &File) -> Result<Ilst> {
+pub(super) fn read_mp4(file: &File) -> Result<Ilst> {
     let mut file = file;
     file.rewind()?;
     let opts = ParseOptions::new().parsing_mode(ParsingMode::Strict);
@@ -1085,6 +1060,10 @@ impl ManualEdit {
 
     fn build(self, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
         let changes = validated_changes(original, patch)?;
+        lyrics::ensure_writable(
+            original,
+            patch.set.lyrics.as_deref().is_some_and(lyrics_have_body),
+        )?;
         let edit = match self {
             Self::Id3(mut tag) => {
                 let before = id3_bytes(&tag)?;
@@ -1204,7 +1183,7 @@ fn verify_changes(written: &TaggedFile, patch: &TagPatch) -> Result<()> {
                 EditField::Disc => tags(written)
                     .find_map(Accessor::disk)
                     .map(|n| n.to_string()),
-                EditField::Lyrics => lyrics(written),
+                EditField::Lyrics => local(written, LYRICS),
                 _ => local(written, change.keys()),
             };
             ensure!(

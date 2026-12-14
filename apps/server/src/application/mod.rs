@@ -10,7 +10,7 @@ mod library_scan;
 pub(crate) use library_scan::FileScanError;
 mod refinement;
 pub(crate) use refinement::RefinementError;
-mod queue;
+pub(crate) mod queue;
 mod relocation;
 mod sidecars;
 mod source_links;

@@ -155,9 +155,6 @@ pub(super) fn error(err: anyhow::Error) -> ApiError {
             ApiError(StatusCode::NOT_FOUND, "duplicate_group_not_found")
         }
         Some(DuplicateError::WrongJob) => ApiError(StatusCode::BAD_REQUEST, "invalid_job"),
-        Some(DuplicateError::WeakUnavailable) => {
-            ApiError(StatusCode::BAD_REQUEST, "fingerprint_unavailable")
-        }
         None => internal(error_message(&err)),
     }
 }

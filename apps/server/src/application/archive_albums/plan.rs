@@ -78,10 +78,7 @@ fn same_companions(before: &[(String, FileIdentity)], after: &[(String, FileIden
             .all(|((path, old), (current, new))| {
                 path == current
                     && (old == new
-                        || (old.same_file(new)
-                            && Path::new(path)
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))))
+                        || (old.same_file(new) && crate::domain::music_unit::is_lyric(path)))
             })
 }
 

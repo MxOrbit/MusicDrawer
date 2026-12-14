@@ -173,6 +173,294 @@ fn checks_both_destinations_before_moving_either_entry() -> Result<()> {
 }
 
 #[test]
+fn multilingual_rename_locks_the_last_lyric_and_recovers_only_remaining_entries() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let audio = "简单爱.flac";
+    fs::write(root.join(audio), b"audio")?;
+    let suffixes = [".en.sRt", ".lrc", ".zh-Hant.ass", ".繁体.VTT"];
+    for suffix in suffixes {
+        fs::write(root.join(format!("简单爱{suffix}")), suffix)?;
+    }
+    fs::write(root.join("简单爱 (Live).lrc"), b"other")?;
+    let plan: Intent = serde_json::from_slice(&serde_json::to_vec(&intent(&root, audio)?)?)?;
+    assert_eq!(plan.affected_paths("").len(), 10);
+    let locked = File::open(root.join("简单爱.繁体.VTT"))?;
+    flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
+    let error = apply(&root, &plan).unwrap_err();
+    assert_eq!(activity::busy_path(&error), Some("简单爱.繁体.VTT"));
+    assert!(root.join(audio).exists());
+    assert!(!root.join(plan.target_path()).exists());
+    flock(&locked, FlockOperation::Unlock)?;
+    fs::rename(root.join(audio), root.join(plan.target_path()))?;
+    fs::rename(root.join("简单爱.lrc"), root.join("Artist - Title.lrc"))?;
+    let occupied = root.join("Artist - Title.繁体.VTT");
+    fs::write(&occupied, b"external")?;
+    let pending = reconcile(&root, &plan).unwrap_err();
+    assert!(pending.is::<merge_audio::Incomplete>());
+    assert!(root.join("简单爱.en.sRt").exists());
+    assert!(!plan.retire_unpublished(&root)?);
+    let error = apply_checkpointed(&root, &plan, None, &mut |_| unreachable!()).unwrap_err();
+    assert!(error.is::<merge_audio::Incomplete>());
+    assert!(root.join("简单爱.en.sRt").exists());
+    assert_eq!(fs::read(&occupied)?, b"external");
+    fs::remove_file(occupied)?;
+    assert_eq!(reconcile(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    for suffix in suffixes {
+        assert!(!root.join(format!("简单爱{suffix}")).exists());
+        assert_eq!(
+            fs::read_to_string(root.join(format!("Artist - Title{suffix}")))?,
+            suffix
+        );
+    }
+    assert_eq!(fs::read(root.join("简单爱 (Live).lrc"))?, b"other");
+    Ok(())
+}
+
+#[test]
+fn stale_language_owner_and_untrusted_serialized_suffix_never_move_the_audio() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("song.wav"), b"audio")?;
+    fs::write(root.join("song.zh.lrc"), b"zh")?;
+    fs::write(root.join("song.en.lrc"), b"en")?;
+    let plan = intent(&root, "song.wav")?;
+    let mut payload = serde_json::to_value(&plan)?;
+    for invalid in [
+        "../escape.lrc",
+        "Artist - Title.fr.lrc",
+        "Artist - Title.en.srt",
+    ] {
+        payload["lyrics"][0]["destination"] = invalid.into();
+        assert!(apply(&root, &serde_json::from_value(payload.clone())?).is_err());
+    }
+    fs::write(root.join("Artist - Title.en.flac"), b"external")?;
+    assert_eq!(
+        apply(&root, &plan)?.reason.as_deref(),
+        Some("lyrics_conflict")
+    );
+    fs::remove_file(root.join("Artist - Title.en.flac"))?;
+    fs::write(root.join("song.en.flac"), b"literal stem")?;
+    assert_eq!(
+        apply(&root, &plan)?.reason.as_deref(),
+        Some("lyrics_conflict")
+    );
+    let current = intent(&root, "song.wav")?;
+    assert_eq!(current.lyrics.len(), 1);
+    assert_eq!(apply(&root, &current)?.status, ItemStatus::Updated);
+    assert_eq!(fs::read(root.join("song.en.lrc"))?, b"en");
+    assert_eq!(fs::read(root.join("Artist - Title.zh.lrc"))?, b"zh");
+    Ok(())
+}
+
+#[test]
+fn legacy_null_and_single_lyric_records_replay_without_new_evidence() -> Result<()> {
+    for attached in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::write(root.join("old.mp3"), b"audio")?;
+        if attached {
+            fs::write(root.join("old.LRC"), b"lyrics")?;
+        }
+        let mut old = serde_json::to_value(intent(&root, "old.mp3")?)?;
+        if attached {
+            old["lyrics"].as_object_mut().unwrap().remove("changed");
+            if root.join("old.lrc").exists() {
+                old["lyrics"]["source"] = "old.lrc".into();
+            }
+        } else {
+            assert!(old["lyrics"].is_null());
+        }
+        let plan = serde_json::from_value(old)?;
+        fs::rename(root.join("old.mp3"), root.join("Artist - Title.mp3"))?;
+        assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+        assert_eq!(root.join("Artist - Title.lrc").exists(), attached);
+    }
+    Ok(())
+}
+
+#[test]
+fn published_legacy_pair_recovers_only_the_checkpointed_bare_lyric() -> Result<()> {
+    for terminal in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::write(root.join("Old.wav"), b"audio")?;
+        fs::write(root.join("Old.lrc"), b"original")?;
+        let mut payload = serde_json::to_value(intent(&root, "Old.wav")?)?;
+        payload["lyrics"].as_object_mut().unwrap().remove("changed");
+        payload["audio"].as_object_mut().unwrap().remove("changed");
+        let old: Intent = serde_json::from_value(payload)?;
+        fs::write(root.join("Old.en.lrc"), b"translation")?;
+        fs::write(root.join("Old.zh.vtt"), b"subtitle")?;
+        assert_eq!(
+            apply(&root, &old)?.reason.as_deref(),
+            Some("lyrics_conflict")
+        );
+        let original = identity(&root, "Old.lrc")?;
+        fs::rename(root.join("Old.wav"), root.join(old.target_path()))?;
+        fs::write(root.join("Artist - Title.fr.ass"), b"foreign")?;
+        fs::rename(root.join("Old.lrc"), root.join("original"))?;
+        fs::write(root.join("Old.lrc"), b"original")?;
+        assert!(
+            reconcile(&root, &old)
+                .unwrap_err()
+                .is::<merge_audio::Incomplete>()
+        );
+        assert!(!root.join("Artist - Title.lrc").exists());
+        assert_eq!(fs::read(root.join("Old.lrc"))?, b"original");
+        fs::remove_file(root.join("Old.lrc"))?;
+        fs::rename(root.join("original"), root.join("Old.lrc"))?;
+        let item = if terminal {
+            reconcile(&root, &old)?
+        } else {
+            apply(&root, &old)?
+        };
+        assert_eq!(item.status, ItemStatus::Updated);
+        assert_eq!(identity(&root, "Artist - Title.lrc")?, original);
+        assert_eq!(fs::read(root.join("Old.en.lrc"))?, b"translation");
+        assert_eq!(fs::read(root.join("Old.zh.vtt"))?, b"subtitle");
+        assert_eq!(fs::read(root.join("Artist - Title.fr.ass"))?, b"foreign");
+        assert_eq!(reconcile(&root, &old)?.status, ItemStatus::Updated);
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_rename_and_archive_replan_if_audio_changes_during_staging() -> Result<()> {
+    for archive in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::create_dir(root.join("out"))?;
+        let source = root.join("Old.wav");
+        fs::write(&source, b"New")?;
+        fs::write(root.join("Old.mp3"), b"peer")?;
+        fs::write(root.join("Old.en.lrc"), b"translation")?;
+        fs::write(root.join("Old.zh.vtt"), b"subtitle")?;
+        let original = identity(&root, "Old.wav")?;
+        let mtime = fs::metadata(&source)?.modified()?;
+        let edit = || -> Result<()> {
+            fs::write(&source, b"Bad")?;
+            File::options()
+                .write(true)
+                .open(&source)?
+                .set_modified(mtime)?;
+            assert_eq!(identity(&root, "Old.wav")?, original);
+            Ok(())
+        };
+        if archive {
+            let archive::Decision::Move(plan) = archive::prepare_target(
+                &root,
+                "Old.wav",
+                &media(),
+                "out",
+                "out/New.wav",
+                &original,
+            )?
+            else {
+                anyhow::bail!("expected archive plan");
+            };
+            let mut payload = None;
+            let error = archive::apply_checkpointed(&root, &plan, None, &mut |next| {
+                payload = Some(serde_json::to_vec(next)?);
+                edit()
+            })
+            .unwrap_err();
+            assert!(error.is::<ReadChanged>(), "{error:#}");
+            let staged: archive::Intent = serde_json::from_slice(&payload.unwrap())?;
+            assert!(staged.activity(&root)?.1);
+            assert!(staged.retire_unpublished(&root)?);
+            assert_eq!(fs::read_dir(root.join("out"))?.count(), 0);
+        } else {
+            let mut tags = media();
+            tags.title = Some("New".into());
+            let options = RenameOptions {
+                loose_template: "{title}".into(),
+                ..RenameOptions::default()
+            };
+            let Decision::Move(plan) =
+                prepare_checked(&root, "Old.wav", &tags, &options, &original)?
+            else {
+                anyhow::bail!("expected rename plan");
+            };
+            assert_eq!(plan.target_path(), "New.wav");
+            let mut payload = None;
+            let error = apply_checkpointed(&root, &plan, None, &mut |next| {
+                payload = Some(serde_json::to_vec(next)?);
+                edit()
+            })
+            .unwrap_err();
+            assert!(error.is::<ReadChanged>(), "{error:#}");
+            let staged: Intent = serde_json::from_slice(&payload.unwrap())?;
+            assert!(staged.activity(&root)?.1);
+            assert!(staged.retire_unpublished(&root)?);
+        }
+        assert_eq!(fs::read(&source)?, b"Bad");
+        assert_eq!(fs::read(root.join("Old.mp3"))?, b"peer");
+        assert_eq!(fs::read(root.join("Old.en.lrc"))?, b"translation");
+        assert_eq!(fs::read(root.join("Old.zh.vtt"))?, b"subtitle");
+        assert_eq!(fs::read_dir(&root)?.count(), 5);
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_lyric_with_restored_mtime_and_size_never_moves_other_inputs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("song.wav"), b"audio")?;
+    fs::write(root.join("song.zh.lrc"), b"present")?;
+    let variant = root.join("song.en.vtt");
+    fs::write(&variant, b"old lyrics")?;
+    let original_time = fs::metadata(&variant)?.modified()?;
+    let original = identity(&root, "song.en.vtt")?;
+    let plan = intent(&root, "song.wav")?;
+    fs::write(&variant, b"new lyrics")?;
+    File::options()
+        .write(true)
+        .open(&variant)?
+        .set_modified(original_time)?;
+    assert_eq!(identity(&root, "song.en.vtt")?, original);
+    assert!(plan.activity(&root)?.1);
+    let result = apply(&root, &plan)?;
+    assert_eq!(result.reason.as_deref(), Some("rename_conflict"));
+    assert!(root.join("song.wav").exists());
+    assert!(!root.join(plan.target_path()).exists());
+    assert_eq!(fs::read(&variant)?, b"new lyrics");
+    assert_eq!(fs::read(root.join("song.zh.lrc"))?, b"present");
+    Ok(())
+}
+
+#[test]
+fn fresh_plan_retires_only_unpublished_private_lyrics_after_audio_edit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("song.wav"), b"audio")?;
+    fs::write(root.join("song.mp3"), b"peer")?;
+    fs::write(root.join("song.zh.lrc"), b"zh")?;
+    fs::write(root.join("song.en.vtt"), b"en")?;
+    let initial = intent(&root, "song.wav")?;
+    let mut checkpoint = None;
+    let error = apply_checkpointed(&root, &initial, None, &mut |staged| {
+        checkpoint = Some(staged.clone());
+        anyhow::bail!("interrupt before publication")
+    })
+    .unwrap_err();
+    assert!(error.is::<merge_audio::CheckpointError>());
+    let staged = checkpoint.unwrap();
+    assert_eq!(fs::read_dir(&root)?.count(), 6);
+    fs::write(root.join("song.wav"), b"edited audio")?;
+    assert!(staged.activity(&root)?.1);
+    assert!(staged.retire_unpublished(&root)?);
+    assert_eq!(fs::read_dir(&root)?.count(), 4);
+    assert_eq!(fs::read(root.join("song.wav"))?, b"edited audio");
+    assert_eq!(fs::read(root.join("song.zh.lrc"))?, b"zh");
+    assert_eq!(fs::read(root.join("song.en.vtt"))?, b"en");
+    Ok(())
+}
+
+#[test]
 fn keeps_shared_lyrics_and_rechecks_ownership_on_replay() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -186,10 +474,22 @@ fn keeps_shared_lyrics_and_rechecks_ownership_on_replay() -> Result<()> {
     assert_eq!(item.actual_path, "old.mp3");
 
     let shared = intent(&root, "old.mp3")?;
-    assert_eq!(apply(&root, &shared)?.status, ItemStatus::Updated);
+    let original = identity(&root, "old.lrc")?;
+    let mut saved = None;
+    assert_eq!(
+        apply_checkpointed(&root, &shared, None, &mut |next| {
+            saved = Some(serde_json::to_vec(next)?);
+            Ok(())
+        })?
+        .status,
+        ItemStatus::Updated
+    );
+    let checkpoint = serde_json::from_slice(&saved.unwrap())?;
+    assert_eq!(reconcile(&root, &checkpoint)?.status, ItemStatus::Updated);
     assert_eq!(fs::read(root.join("old.lrc"))?, b"lyrics");
     assert_eq!(fs::read(root.join("old.m4A"))?, b"other track");
-    assert!(!root.join("Artist - Title.lrc").exists());
+    assert_eq!(fs::read(root.join("Artist - Title.lrc"))?, b"lyrics");
+    assert!(!identity(&root, "Artist - Title.lrc")?.same_file(&original));
     Ok(())
 }
 

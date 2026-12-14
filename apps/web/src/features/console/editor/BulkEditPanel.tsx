@@ -288,7 +288,9 @@ function describeSummary(summary: FieldSummary, summarized: boolean, t: TFunctio
     return '';
   }
   if (summary.kind === 'lyrics') {
-    return summary.withLyrics === 0 ? t('bulkEdit.lyricsNone') : t('bulkEdit.lyricsIn', { count: summary.withLyrics, total: summary.total });
+    if (summary.withLyrics === 0) return t(summary.hasUnverified ? 'files.lyricsUnknown' : 'bulkEdit.lyricsNone');
+    const found = t('bulkEdit.lyricsIn', { count: summary.withLyrics, total: summary.total });
+    return summary.hasUnverified ? `${found} · ${t('files.lyricsUnknown')}` : found;
   }
   if (summary.empty === summary.total) {
     return t('bulkEdit.emptyAll');

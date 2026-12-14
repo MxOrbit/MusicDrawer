@@ -1,6 +1,6 @@
 pub mod matching;
 
-use super::{diagnostics::FileError, media::Media};
+use super::{diagnostics::FileError, media::Media, quality::AudioQualityReason};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -18,6 +18,10 @@ pub struct DuplicateFile {
     pub file_id: Option<String>,
     #[serde(default)]
     pub media: Media,
+    /// Bytes of lyrics that matched this track at comparison time, zero if
+    /// none qualified. Missing on scans predating per-track lyric evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_lyrics_bytes: Option<u64>,
     pub codec: Option<String>,
     pub lossless: Option<bool>,
     pub duration_ms: Option<u64>,
@@ -61,6 +65,8 @@ pub struct DuplicateGroup {
     /// Only pairs with direct audio evidence are listed.
     pub pairs: Vec<DuplicatePair>,
     pub recommended: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation_reason: Option<AudioQualityReason>,
     pub state: DuplicateState,
     /// A confirmed removal expired before any selected file was moved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

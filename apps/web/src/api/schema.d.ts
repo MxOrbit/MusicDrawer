@@ -739,6 +739,8 @@ export interface components {
             source: string;
             target: string;
         };
+        /** @enum {string} */
+        AudioQualityReason: "decodable" | "lossless" | "bit_depth" | "sample_rate" | "bitrate" | "modified_time" | "valid_lyrics" | "stable_order";
         BrowseQuery: {
             album?: string | null;
             album_artist?: string | null;
@@ -826,6 +828,12 @@ export interface components {
             path: string;
             /** Format: int32 */
             sample_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes of lyrics that matched this track at comparison time, zero if
+             *     none qualified. Missing on scans predating per-track lyric evidence.
+             */
+            scan_lyrics_bytes?: number | null;
             /** Format: int64 */
             size: number;
         };
@@ -839,6 +847,7 @@ export interface components {
             id: string;
             /** @description Only pairs with direct audio evidence are listed. */
             pairs: components["schemas"]["DuplicatePair"][];
+            recommendation_reason?: null | components["schemas"]["AudioQualityReason"];
             recommended: string;
             state: components["schemas"]["DuplicateState"];
         };
@@ -1100,9 +1109,10 @@ export interface components {
             has_cover: boolean;
             /**
              * Format: int64
-             * @description UTF-8 bytes of embedded lyrics plus the size of a paired LRC, when present.
+             * @description UTF-8 bytes of valid embedded lyrics plus the sizes of valid paired lyrics.
              */
             lyrics_bytes?: number | null;
+            lyrics_unknown?: boolean;
             title?: string | null;
             /** Format: int32 */
             track?: number | null;

@@ -13,11 +13,14 @@ use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
 use crate::infrastructure::{audio::is_music, discovery};
 
 use super::activity::{FileGuard, GuardResult, MoveBusy, WriteEvidence, try_guard};
-use super::lyrics::{has_other_audio, lyric_names};
+use super::lyrics::{for_target, has_other_audio, lyric_names};
 use super::{
     FileIdentity, PinnedDirectory, archive, denied_path, lock_move_path, open_directory,
-    relative_path, reopen_observed, split_path, stat,
+    relative_path, reopen_observed, split_path, stat, valid_name,
 };
+
+mod sidecars;
+use sidecars::{LyricProof, LyricsProof, SourceLyrics};
 
 #[derive(Debug)]
 pub(crate) enum Outcome {
@@ -27,6 +30,7 @@ pub(crate) enum Outcome {
     },
     Incomplete {
         identity: FileIdentity,
+        verified_prefix: Option<usize>,
         error: anyhow::Error,
     },
     Unpublished,
@@ -58,7 +62,11 @@ impl CopyFileProof {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CopyProof {
     pub audio: CopyFileProof,
-    pub lyrics: Option<CopyFileProof>,
+    lyrics: Option<LyricsProof>,
+    // Terminal reconciliation verified the audio and this many ordered lyrics.
+    // An explicit resume may only extend that prefix, never recreate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) acknowledged_lyrics: Option<usize>,
 }
 
 pub(crate) struct ProofContext<'a> {
@@ -80,7 +88,7 @@ impl std::fmt::Display for CopyConflict {
 
 impl std::error::Error for CopyConflict {}
 
-/// Copy audio and its exclusive lyric sidecar after saving the verified
+/// Copy audio and all associated lyric sidecars after saving the verified
 /// staged identities. Existing outputs must match the saved proof or the
 /// caller's trusted inventory identity.
 pub(crate) fn ensure_recorded(
@@ -137,49 +145,36 @@ pub(crate) fn reconcile(
         );
 
         let names = lyric_names(&target, name)?;
-        let lyric = match (&proof.lyrics, names.as_slice()) {
-            (None, []) => Ok(None),
-            (Some(expected), [lyric_name]) => (|| {
-                let path = relative_path(parent, lyric_name);
-                let file = CheckedFile::open(root, &path, Some(&expected.identity))?;
-                ensure!(
-                    expected.matches(&file)? && !has_other_audio(&target, name)?,
-                    CopyConflict(anyhow!(
-                        "Lyric copy {path:?} does not match the saved publication proof"
-                    ))
-                );
-                Ok(Some(file))
-            })(),
-            (Some(_), []) => Err(CopyConflict(anyhow!(
-                "Lyric copy for {destination:?} was not published"
-            ))
-            .into()),
-            _ => Err(CopyConflict(anyhow!(
-                "Unexpected lyric sidecars at the destination of {destination:?}: {names:?}"
-            ))
-            .into()),
-        };
+        let lyrics = proof.verify_lyrics(root, parent, name, &names);
         fs::fsync(&target).with_context(|| format!("Sync album copy directory {parent:?}"))?;
         reopen_observed(root, parent, &target.ancestors)?.map_err(CopyConflict)?;
+        let verified = lyrics.and_then(|files| {
+            ensure!(names == lyric_names(&target, name)?, discovery::ReadChanged);
+            ensure!(
+                !has_other_audio(&target, name)?,
+                CopyConflict(anyhow!("Another audio shares the stem of {destination:?}"))
+            );
+            for file in files {
+                file.recheck()?;
+            }
+            Ok(())
+        });
         audio.recheck()?;
-        ensure!(
-            lyric_names(&target, name)? == names,
-            CopyConflict(anyhow!(
-                "Lyric entries for {destination:?} changed during recovery"
-            ))
-        );
-        match lyric {
-            Ok(file) => {
-                if let Some(file) = file {
-                    file.recheck()?;
-                }
-                Ok(Outcome::Verified {
+        match verified {
+            Ok(()) => match proof.check_names(name, &names) {
+                Ok(()) => Ok(Outcome::Verified {
                     identity: audio.identity,
                     changed: false,
-                })
-            }
+                }),
+                Err(error) => Ok(Outcome::Incomplete {
+                    identity: audio.identity,
+                    verified_prefix: Some(names.len()),
+                    error,
+                }),
+            },
             Err(error) if error.is::<CopyConflict>() => Ok(Outcome::Incomplete {
                 identity: audio.identity,
+                verified_prefix: None,
                 error,
             }),
             Err(error) => Err(error),
@@ -205,35 +200,23 @@ fn ensure_with(
         let source_dir = open_directory(root, source_parent).map_err(path_error)?;
         lock_move_path(&source_dir, source_parent)?;
         let audio = CheckedFile::open(root, source, Some(expected))?;
-        let sidecar = SourceLyrics::inspect(&source_dir, source_name)?;
-        let source_lyric = match sidecar.exclusive() {
-            Some(name) => Some(CheckedFile::open(
-                root,
-                &relative_path(source_parent, name),
-                None,
-            )?),
-            None => None,
-        };
-        let lyric_name = Path::new(target_name).with_extension("lrc");
-        let lyric_name = lyric_name.to_str().context("invalid copy lyric name")?;
-        ensure!(
-            source_lyric.is_none() || path_fits(root, &relative_path(target_parent, lyric_name)),
-            CopyConflict(anyhow!(
-                "Lyric destination for {destination:?} exceeds path limits"
-            ))
-        );
+        let sidecars = SourceLyrics::inspect(&source_dir, source_name)?;
+        let inputs = sidecars.open(root, source_parent, source_name, target_parent, target_name)?;
         let target_dir = open_target(root, anchor, parts, &source_dir, evidence.as_deref_mut())?;
         if target_dir.id() != source_dir.id() {
             lock_move_path(&target_dir, target_parent)?;
         }
-        let mut audio_copy = CopyEntry::inspect(
-            root,
-            &target_dir,
-            target_parent,
-            target_name,
-            audio,
-            "audio",
-        )?;
+        let mut audio_copy =
+            CopyEntry::inspect(root, &target_dir, target_parent, target_name, audio)?;
+        ensure!(
+            audio_copy.output.is_some()
+                || receipt
+                    .previous
+                    .is_none_or(|proof| proof.acknowledged_lyrics.is_none()),
+            CopyConflict(anyhow!(
+                "The verified album copy at {destination:?} was removed before resume"
+            ))
+        );
         if let Some(output) = &audio_copy.output {
             let authenticated = match receipt.previous {
                 Some(previous) => previous.audio.matches(output)?,
@@ -249,99 +232,57 @@ fn ensure_with(
                 ))
             );
         }
-        let target_lyrics = lyric_names(&target_dir, target_name)?;
-        let mut lyric_copy = match (source_lyric, target_lyrics.as_slice()) {
-            (None, []) => None,
-            (Some(lyric), []) => Some(CopyEntry::inspect(
-                root,
-                &target_dir,
-                target_parent,
-                lyric_name,
-                lyric,
-                "lyrics",
-            )?),
-            (Some(lyric), [existing]) => Some(CopyEntry::inspect(
-                root,
-                &target_dir,
-                target_parent,
-                existing,
-                lyric,
-                "lyrics",
-            )?),
-            _ => return Err(CopyConflict(anyhow!(
-                "Unexpected lyric sidecars at the destination of {destination:?}: {target_lyrics:?}"
-            ))
-            .into()),
-        };
-        if let Some(output) = lyric_copy.as_ref().and_then(|copy| copy.output.as_ref()) {
-            let authenticated = match receipt.previous {
-                Some(previous) => match &previous.lyrics {
-                    Some(lyric) => lyric.matches(output)?,
-                    None => false,
-                },
-                // A normal rerun verified the registered audio above. Its
-                // exclusive lyric was opened and compared against the source.
-                None => audio_copy.output.is_some(),
-            };
-            ensure!(
-                authenticated,
-                CopyConflict(anyhow!(
-                    "Existing lyrics at {:?} have no matching copy proof",
-                    output.path
-                ))
-            );
-        }
+        let mut lyrics = sidecars::inspect_targets(
+            root,
+            &target_dir,
+            target_parent,
+            target_name,
+            inputs,
+            receipt.previous,
+            audio_copy.output.is_some(),
+        )?;
 
-        let check = |audio: &CopyEntry, lyric: Option<&CopyEntry>| -> Result<()> {
+        let check = |audio: &CopyEntry, lyrics: &[CopyEntry]| -> Result<()> {
             reopen_observed(root, source_parent, &source_dir.ancestors)?.map_err(CopyConflict)?;
             reopen_observed(root, target_parent, &target_dir.ancestors)?.map_err(CopyConflict)?;
             audio.recheck()?;
-            if let Some(lyric) = lyric {
-                lyric.recheck()?;
-            }
-            let expected_lyric = lyric
-                .filter(|copy| copy.output.is_some())
-                .map(|copy| copy.name);
             ensure!(
-                SourceLyrics::inspect(&source_dir, source_name)? == sidecar,
+                SourceLyrics::inspect(&source_dir, source_name)? == sidecars,
                 CopyConflict(anyhow!("Lyric ownership changed at {source:?}"))
             );
-            ensure!(
-                !has_other_audio(&target_dir, target_name)?
-                    && lyric_names(&target_dir, target_name)?
-                        .iter()
-                        .map(String::as_str)
-                        .eq(expected_lyric),
-                CopyConflict(anyhow!(
-                    "Audio or lyric stem already in use at {destination:?}"
-                ))
-            );
-            Ok(())
+            sidecars::recheck(&target_dir, target_name, lyrics)
         };
-        check(&audio_copy, lyric_copy.as_ref())?;
-        let changed = audio_copy.output.is_none()
-            || lyric_copy
-                .as_ref()
-                .is_some_and(|lyric| lyric.output.is_none());
+        check(&audio_copy, &lyrics)?;
+        let changed =
+            audio_copy.output.is_none() || lyrics.iter().any(|lyric| lyric.output.is_none());
         if changed {
             let mut stage = Stage::create(&target_dir)?;
-            let audio_stage = stage.write(&audio_copy)?;
-            let lyric_stage = lyric_copy
-                .as_ref()
-                .map(|lyric| stage.write(lyric))
-                .transpose()?
-                .flatten();
+            let audio_stage = stage.write(&audio_copy, "audio".into())?;
+            let mut staged = Vec::with_capacity(lyrics.len());
+            for (index, lyric) in lyrics.iter().enumerate() {
+                staged.push(stage.write(lyric, format!("lyrics-{index}"))?);
+            }
             fs::fsync(&stage.directory).context("Sync album copy staging directory")?;
-            check(&audio_copy, lyric_copy.as_ref())?;
+            check(&audio_copy, &lyrics)?;
+            let mut entries = Vec::with_capacity(lyrics.len());
+            for (lyric, index) in lyrics.iter().zip(&staged) {
+                entries.push(LyricProof::capture(
+                    lyric,
+                    lyric.ready_proof(&stage, *index)?,
+                )?);
+            }
             let proof = CopyProof {
+                acknowledged_lyrics: receipt.previous.and_then(|proof| proof.acknowledged_lyrics),
                 audio: audio_copy.ready_proof(&stage, audio_stage)?,
-                lyrics: lyric_copy
-                    .as_ref()
-                    .map(|lyric| lyric.ready_proof(&stage, lyric_stage))
-                    .transpose()?,
+                lyrics: Some(LyricsProof::Named(entries)),
             };
             (receipt.save)(&proof).context("Save staged album copy publication proof")?;
-            check(&audio_copy, lyric_copy.as_ref())?;
+            check(&audio_copy, &lyrics)?;
+            for (lyric, index) in lyrics.iter().zip(&staged) {
+                if let Some(index) = index {
+                    stage.proof(*index, &lyric.path)?;
+                }
+            }
             if let Some(index) = audio_stage {
                 audio_copy.promote(
                     root,
@@ -352,27 +293,39 @@ fn ensure_with(
                     evidence.as_deref_mut(),
                 )?;
             }
-            if let Some((lyric, index)) = lyric_copy.as_mut().zip(lyric_stage) {
-                check(&audio_copy, Some(lyric))?;
-                let proof = proof
-                    .lyrics
-                    .as_ref()
-                    .context("missing staged lyric proof")?;
-                lyric.promote(root, &stage, index, proof, &publish, evidence)?;
+            for (position, slot) in staged.into_iter().enumerate() {
+                let Some(index) = slot else { continue };
+                check(&audio_copy, &lyrics)?;
+                let lyric = &mut lyrics[position];
+                let (output, named) = proof.lyric(position)?;
+                lyric.promote(
+                    root,
+                    &stage,
+                    index,
+                    output,
+                    &publish,
+                    evidence.as_deref_mut(),
+                )?;
+                named
+                    .context("missing staged lyric evidence")?
+                    .verify_bytes(lyric.output.as_ref().context("missing published lyric")?)?;
             }
         } else if receipt.previous.is_none() {
             let proof = CopyProof {
+                acknowledged_lyrics: Some(lyrics.len()),
                 audio: audio_copy.output_proof()?,
-                lyrics: lyric_copy
-                    .as_ref()
-                    .map(CopyEntry::output_proof)
-                    .transpose()?,
+                lyrics: Some(LyricsProof::Named(
+                    lyrics
+                        .iter()
+                        .map(|lyric| LyricProof::capture(lyric, lyric.output_proof()?))
+                        .collect::<Result<_>>()?,
+                )),
             };
             (receipt.save)(&proof).context("Save verified existing album copy proof")?;
         }
         fs::fsync(&target_dir)
             .with_context(|| format!("Sync album copy directory {target_parent:?}"))?;
-        check(&audio_copy, lyric_copy.as_ref())?;
+        check(&audio_copy, &lyrics)?;
         let identity = audio_copy
             .output
             .context("copy audio was not published")?
@@ -476,33 +429,6 @@ fn open_target<'a>(
     Ok(dir)
 }
 
-#[derive(PartialEq, Eq)]
-struct SourceLyrics {
-    names: Vec<String>,
-    shared: bool,
-}
-
-impl SourceLyrics {
-    fn inspect(dir: &PinnedDirectory, audio: &str) -> Result<Self> {
-        let names = lyric_names(dir, audio)?;
-        ensure!(
-            names.len() <= 1,
-            CopyConflict(anyhow!(
-                "Multiple lyric sidecars match {audio:?}: {names:?}"
-            ))
-        );
-        let shared = !names.is_empty() && has_other_audio(dir, audio)?;
-        Ok(Self { names, shared })
-    }
-
-    fn exclusive(&self) -> Option<&str> {
-        self.names
-            .first()
-            .filter(|_| !self.shared)
-            .map(String::as_str)
-    }
-}
-
 struct CheckedFile {
     path: String,
     guard: FileGuard,
@@ -519,7 +445,7 @@ impl CheckedFile {
                 );
             }
             GuardResult::Busy => {
-                return Err(anyhow!(MoveBusy).context(format!("Read album copy file {path:?}")));
+                return Err(MoveBusy::at(path).context(format!("Read album copy file {path:?}")));
             }
         };
         let entry = fs::fstat(guard.file())?;
@@ -546,22 +472,20 @@ impl CheckedFile {
     }
 }
 
-struct CopyEntry<'a> {
-    name: &'a str,
-    slot: &'static str,
+struct CopyEntry {
+    name: String,
     path: String,
     input: CheckedFile,
     output: Option<CheckedFile>,
 }
 
-impl<'a> CopyEntry<'a> {
+impl CopyEntry {
     fn inspect(
         root: &Path,
         directory: &PinnedDirectory,
         parent: &str,
-        name: &'a str,
+        name: &str,
         input: CheckedFile,
-        slot: &'static str,
     ) -> Result<Self> {
         let path = relative_path(parent, name);
         let output = match stat(directory, name)? {
@@ -584,8 +508,7 @@ impl<'a> CopyEntry<'a> {
             }
         };
         Ok(Self {
-            name,
-            slot,
+            name: name.to_owned(),
             path,
             input,
             output,
@@ -632,7 +555,8 @@ impl<'a> CopyEntry<'a> {
                 self.path
             ))
         );
-        match publish(&stage.directory, staged.slot, stage.parent, self.name) {
+        crate::application::queue::check_cancelled()?;
+        match publish(&stage.directory, &staged.slot, stage.parent, &self.name) {
             Ok(()) => {}
             Err(Errno::EXIST) => {
                 return Err(CopyConflict(anyhow!(Errno::EXIST).context(format!(
@@ -696,7 +620,7 @@ struct Stage<'a> {
 }
 
 struct StagedFile {
-    slot: &'static str,
+    slot: String,
     file: File,
     ready: Option<(FileIdentity, (i64, i64))>,
 }
@@ -728,21 +652,21 @@ impl<'a> Stage<'a> {
         })
     }
 
-    fn write(&mut self, entry: &CopyEntry) -> Result<Option<usize>> {
+    fn write(&mut self, entry: &CopyEntry, slot: String) -> Result<Option<usize>> {
         if entry.output.is_some() {
             return Ok(None);
         }
         let mode = fs::fstat(entry.input.guard.file())?.st_mode;
         let fd = fs::openat(
             &self.directory,
-            entry.slot,
+            slot.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(mode & 0o666) | Mode::RUSR,
         )
         .with_context(|| format!("Create stage for album copy {:?}", entry.path))?;
         let index = self.files.len();
         self.files.push(StagedFile {
-            slot: entry.slot,
+            slot,
             file: fd.into(),
             ready: None,
         });
@@ -789,11 +713,15 @@ impl<'a> Stage<'a> {
     }
 
     fn owns(&self, staged: &StagedFile) -> bool {
-        match (fs::fstat(&staged.file), stat(&self.directory, staged.slot)) {
+        match (fs::fstat(&staged.file), stat(&self.directory, &staged.slot)) {
             (Ok(opened), Ok(Some(entry))) => {
                 opened.st_nlink == 1
                     && entry.st_nlink == 1
                     && FileIdentity::of(&opened) == FileIdentity::of(&entry)
+                    && staged.ready.as_ref().is_none_or(|(identity, changed)| {
+                        FileIdentity::of(&opened).as_ref() == Some(identity)
+                            && ctime(&opened) == *changed
+                    })
             }
             _ => false,
         }
@@ -807,7 +735,7 @@ impl Drop for Stage<'_> {
         }
         for staged in &self.files {
             if self.owns(staged) {
-                let _ = fs::unlinkat(&self.directory, staged.slot, AtFlags::empty());
+                let _ = fs::unlinkat(&self.directory, staged.slot.as_str(), AtFlags::empty());
             }
         }
         // rmdir only; an interrupted or tampered stage can contain foreign entries.

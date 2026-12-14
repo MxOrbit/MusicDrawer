@@ -17,6 +17,7 @@ use super::{
 };
 use crate::domain::{
     diagnostics::FileErrorStage,
+    music_unit::{is_lyric, language_base, stem, stem_key},
     organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES, album_root_for},
 };
 use crate::infrastructure::audio::is_music;
@@ -565,25 +566,25 @@ pub(super) fn extension(path: &str) -> String {
 }
 
 pub(super) fn companion(path: &str) -> bool {
-    matches!(
-        extension(path).as_str(),
-        "lrc"
-            | "jpg"
-            | "jpeg"
-            | "png"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "avif"
-            | "heic"
-            | "pdf"
-            | "cue"
-            | "log"
-            | "nfo"
-            | "txt"
-    )
+    is_lyric(path)
+        || matches!(
+            extension(path).as_str(),
+            "jpg"
+                | "jpeg"
+                | "png"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "tif"
+                | "tiff"
+                | "avif"
+                | "heic"
+                | "pdf"
+                | "cue"
+                | "log"
+                | "nfo"
+                | "txt"
+        )
 }
 
 fn read_tree(root: &MusicRoot<'_>, album_path: &str, directory: &PinnedDirectory) -> Result<Tree> {
@@ -714,11 +715,12 @@ fn scan_contents(
     };
     let audio_stems: BTreeSet<_> = audio
         .iter()
-        .map(|(file, _)| Path::new(file).with_extension(""))
+        .map(|(file, _)| (Path::new(file).parent(), stem_key(stem(file))))
         .collect();
     companions.retain(|(path, _)| {
+        let known = |base: &str| audio_stems.contains(&(Path::new(path).parent(), stem_key(base)));
         let belongs =
-            extension(path) != "lrc" || audio_stems.contains(&Path::new(path).with_extension(""));
+            !is_lyric(path) || known(stem(path)) || language_base(stem(path)).is_some_and(known);
         if !belongs {
             retained.push(path.clone());
         }

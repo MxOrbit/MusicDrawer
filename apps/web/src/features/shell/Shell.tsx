@@ -1,4 +1,5 @@
 import { ActionIcon, Badge } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -74,14 +75,24 @@ function ShellFrame() {
   const jobMatch = useMatch('/jobs/:id');
   const { request, announcement, close } = useShell();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Same breakpoint as the off-canvas sidebar in Sidebar.module.css.
+  const narrow = useMediaQuery('(max-width: 63.99em)', undefined, { getInitialValueInEffect: false });
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const sidebarStart = useRef<HTMLAnchorElement>(null);
   const { graph } = useQueue();
   const activeCount = graph.nodes.length;
   const rememberedDirectory = useRememberedDirectory();
   // The same fallback as the library page, so the tree highlights the folder the list shows.
   const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? rememberedDirectory) : null;
-  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+    if (narrow && menuOpen) menuButton.current?.focus({ preventScroll: true });
+  }, [menuOpen, narrow]);
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
+  useLayoutEffect(() => {
+    if (narrow && menuOpen) sidebarStart.current?.focus({ preventScroll: true });
+  }, [menuOpen, narrow]);
 
   // A panel belongs to the page that opened it. Going to another page closes it, unless the new
   // address names the very file the panel shows, as when a scan opens a replacement in the library.
@@ -97,9 +108,22 @@ function ShellFrame() {
   return (
     <div className={classes.root}>
       <a className="skip-link" href="#main">{t('app.skipToContent')}</a>
-      <aside className={sidebar.sidebar} data-open={menuOpen || undefined} aria-label={t('app.name')}>
+      <aside
+        id="shell-sidebar"
+        className={sidebar.sidebar}
+        data-open={menuOpen || undefined}
+        inert={narrow && !menuOpen}
+        aria-label={t('app.name')}
+        onKeyDown={(event) => {
+          if (narrow && menuOpen && event.key === 'Escape' && !event.defaultPrevented
+            && event.currentTarget.contains(event.target as Node)) {
+            event.preventDefault();
+            closeMenu();
+          }
+        }}
+      >
         <h1 className={sidebar.brand}>
-          <Link className={classes.brandLink} to="/" onClick={closeMenu}>{t('app.name')}</Link>
+          <Link ref={sidebarStart} className={classes.brandLink} to="/" onClick={closeMenu}>{t('app.name')}</Link>
         </h1>
         <section className={`${sidebar.section} ${sidebar.folders}`} aria-label={t('folders.label')}>
           <h2 className={sidebar.sectionTitle}>{t('folders.heading')}</h2>
@@ -127,7 +151,14 @@ function ShellFrame() {
       <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
       <main ref={mainRef} className={classes.main} id="main" tabIndex={-1}>
         <div ref={topBarRef} className={classes.topBar}>
-          <ActionIcon variant="subtle" aria-label={t('shell.menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+          <ActionIcon
+            ref={menuButton}
+            variant="subtle"
+            aria-label={t('shell.menu')}
+            aria-expanded={menuOpen}
+            aria-controls="shell-sidebar"
+            onClick={menuOpen ? closeMenu : () => setMenuOpen(true)}
+          >
             <IconMenu2 size={20} aria-hidden />
           </ActionIcon>
           <p className={classes.topTitle}>

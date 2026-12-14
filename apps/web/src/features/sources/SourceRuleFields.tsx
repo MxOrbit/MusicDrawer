@@ -1,28 +1,26 @@
-import { Alert, Button, Checkbox, Group, Loader, Select, Stack, Text } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, Loader, Select, Stack } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import type { SourceActionKind } from '../../api/types';
 import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
 import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
 import { ArchiveFields } from '../archive/ArchiveFields';
-import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { TemplateFields } from '../organization/TemplateFields';
 import { DEFAULT_RENAME_OPTIONS } from '../organization/templates';
 import { useCatalogs } from '../refinement/queries';
 import { TaggingFields } from '../tagging/TaggingFields';
 import type { TaggingOptions } from '../tagging/options';
-import { supportsDiscovery, type SourceForm } from './form';
+import { supportsDiscovery, type EditableSourceAction, type SourceForm } from './form';
 import { ScheduleFields } from './ScheduleFields';
 import classes from './SourcesPanel.module.css';
 
 interface SourceRuleFieldsProps {
-  kind: SourceActionKind;
+  kind: EditableSourceAction;
   form: SourceForm;
   tagging: TaggingOptions | null;
   timezone: string;
   timezones: string[];
   showErrors: boolean;
   update: (changes: Partial<SourceForm>) => void;
-  updateRule: (kind: SourceActionKind, changes: Partial<SourceForm['rules'][SourceActionKind]>) => void;
+  updateRule: (kind: EditableSourceAction, changes: Partial<SourceForm['rules'][EditableSourceAction]>) => void;
 }
 
 export function SourceRuleFields({ kind, form, tagging, timezone, timezones, showErrors, update, updateRule }: SourceRuleFieldsProps) {
@@ -85,7 +83,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
             }}
           />
           {tagging === null ? <PendingTaggingFields /> : (
-            <TaggingFields value={tagging} onChange={(value) => updateOptions({ tagging: value })} />
+            <TaggingFields value={tagging} onChange={(value) => updateOptions({ tagging: value })} showDecisionNotice={false} />
           )}
           <Checkbox
             label={t('folderAutomation.includeExisting')}
@@ -113,19 +111,10 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
         <ArchiveFields value={form.archive} onChange={(archive) => updateOptions({ archive })} showErrors={showErrors} />
       ) : null}
       {kind === 'group_albums' ? (
-        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} />
+        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showDecisionNotice={false} />
       ) : null}
       {kind === 'archive_albums' ? (
-        <ArchiveAlbumsFields value={form.archiveAlbums} onChange={(archiveAlbums) => updateOptions({ archiveAlbums })} showErrors={showErrors} />
-      ) : null}
-      {kind === 'find_duplicates' ? (
-        <Stack gap="xs">
-          <Text size="sm" c="dimmed">{t('folderAutomation.duplicatesDescription')}</Text>
-          <DuplicateFields
-            includeWeak={form.duplicates.include_weak ?? false}
-            onChange={(includeWeak) => updateOptions({ duplicates: { include_weak: includeWeak } })}
-          />
-        </Stack>
+        <ArchiveAlbumsFields value={form.archiveAlbums} onChange={(archiveAlbums) => updateOptions({ archiveAlbums })} showErrors={showErrors} showDecisionNotice={false} />
       ) : null}
     </Stack>
   );

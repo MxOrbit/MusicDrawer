@@ -77,7 +77,8 @@
     "rename_failed": "Não foi possível renomear o arquivo",
     "rename_conflict": "Conflito ao renomear",
     "rename_incomplete": "A renomeação não foi concluída",
-    "lyrics_conflict": "Conflito com o arquivo de letra",
+    "lyrics_conflict": "Conflito de arquivos de letras ou legendas",
+    "lyrics_unverified": "Não foi possível verificar as letras ou legendas. O conteúdo existente foi mantido.",
     "source_changed": "A verificação do arquivo falhou",
     "source_file_changed": "Não foi possível confirmar o arquivo original",
     "file_busy_timeout": "Ignorado porque o tempo de espera pela disponibilidade do arquivo acabou",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Encontra cópias da mesma gravação na pasta e nas subpastas. Depois, você revisa cada grupo e escolhe o que excluir. A busca não exclui nada.",
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
-      "rename": "Usa as tags existentes para renomear os arquivos de áudio da pasta e das subpastas, junto com os arquivos de letra .lrc correspondentes. Os arquivos ficam nas pastas atuais.",
+      "rename": "Usa as tags existentes para renomear no próprio local os arquivos de áudio e seus arquivos de letras e legendas associados, inclusive nas subpastas.",
       "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes.",
-      "archive_tracks": "Por padrão, só são arquivadas as faixas com a tag de álbum vazia. As faixas vão para pastas com base nas tags, e o arquivo de letra .lrc correspondente acompanha cada uma.",
-      "group_albums": "Move as faixas para pastas de álbuns com base nas tags já presentes nos arquivos. Nenhuma consulta é feita on-line. Os arquivos .lrc acompanham as respectivas faixas.",
+      "archive_tracks": "Por padrão, só arquiva faixas sem tag de álbum. Cada faixa é movida com seus arquivos de letras e legendas associados para uma pasta baseada nas tags.",
+      "group_albums": "Agrupa as faixas em pastas usando apenas as tags de álbum existentes. Os arquivos de letras e legendas associados acompanham as faixas.",
       "archive_albums": "Arquiva pastas que contêm uma edição completa. As tags do álbum definem o nome da pasta de destino."
     },
     "directory": "Pasta",
@@ -348,6 +349,7 @@
     "disc": "Disco {{disc}}",
     "cover": "Capa",
     "lyrics": "Letra ({{size}})",
+    "lyricsUnknown": "Não foi possível verificar as letras ou legendas",
     "noTags": "Nenhuma tag ou capa encontrada",
     "updatedFields": "Campos atualizados",
     "remainingFields": "Campos pendentes",
@@ -479,8 +481,8 @@
       "copy": "O original vai para o primeiro álbum. Cada um dos demais recebe uma cópia própria."
     },
     "releaseModeNotes": {
-      "link": "Seu reprodutor precisa aceitar arquivos acessados por links. Um link deixa de funcionar se o original for excluído ou movido fora do MusicDrawer. O arquivo .lrc acompanha apenas o original.",
-      "copy": "As cópias ocupam espaço extra em disco e mantêm as tags originais. O arquivo .lrc correspondente também é copiado. Edições posteriores em uma cópia não são aplicadas às outras."
+      "link": "O reprodutor de mídia precisa aceitar links simbólicos. Excluir o áudio original ou movê-lo com outro aplicativo pode quebrar os links. Os arquivos de letras e legendas associados ficam junto do áudio original.",
+      "copy": "Copiar o áudio e seus arquivos de letras e legendas associados ocupa espaço extra no disco. Cada cópia de áudio mantém as tags originais. Edições posteriores afetam apenas a cópia editada."
     },
     "additionalEnable": "Criar também um link de cada faixa em mais uma pasta",
     "additionalEnableHint": "Além dos links nos outros álbuns, cada faixa ganha um link nesta pasta.",
@@ -556,10 +558,30 @@
       "tooLong": "O nome da pasta pode ter no máximo 255 bytes."
     }
   },
+  "automaticDecision": {
+    "warning": "A seleção automática pode errar.",
+    "recommendations": "A transcodificação pode fazer uma cópia parecer de melhor qualidade. Ao confirmar a exclusão, os arquivos da lista serão apagados permanentemente.",
+    "attachments": "Manter o melhor anexo pode excluir permanentemente outras cópias com o mesmo nome.",
+    "tags": "O preenchimento automático pode sobrescrever as tags existentes com valores incorretos."
+  },
   "duplicates": {
     "heading": "Resultados da busca de duplicatas",
     "includeWeak": "Incluir correspondências aproximadas",
-    "includeWeakDescription": "As correspondências exatas incluem arquivos idênticos e arquivos com áudio decodificado idêntico. As aproximadas também detectam a mesma gravação em outra codificação, o que requer impressões digitais de áudio e leva mais tempo.",
+    "weakScanHelp": "As correspondências aproximadas usam impressões digitais de áudio e podem detectar a mesma gravação em outra codificação. Arquivos sem impressão digital só passam pela comparação exata.",
+    "directStrictMatches": "São exibidas apenas correspondências diretas. As exatas têm o mesmo conteúdo de arquivo ou o mesmo áudio decodificado.",
+    "directMatches": "São exibidas apenas correspondências diretas. As exatas têm o mesmo conteúdo de arquivo ou o mesmo áudio decodificado. As aproximadas usam impressões digitais semelhantes e começam desmarcadas.",
+    "fingerprintFallback": "Arquivos com comparação apenas exata por falta de impressão digital de áudio · {{count, number}}",
+    "scanIncomplete": "A busca terminou antes da conclusão. Não há grupos de duplicatas disponíveis.",
+    "recommendationReason": {
+      "decodable": "áudio decodificável",
+      "lossless": "áudio sem perdas",
+      "bit_depth": "maior profundidade de bits",
+      "sample_rate": "maior taxa de amostragem",
+      "bitrate": "maior taxa de bits",
+      "modified_time": "alteração mais recente",
+      "valid_lyrics": "tinha letra válida",
+      "stable_order": "mesma qualidade, ordem fixa dos arquivos"
+    },
     "scanRunning": "Os resultados aparecem quando a busca termina.",
     "scanFailed": "A busca falhou e não gerou resultados.",
     "loadFailed": "Não foi possível carregar os grupos de duplicatas.",
@@ -581,7 +603,7 @@
     "evidence": {
       "identical_file": "Conteúdo do arquivo idêntico",
       "identical_pcm": "Áudio decodificado idêntico",
-      "similar_audio": "Áudio semelhante, codificação diferente"
+      "similar_audio": "Impressões digitais de áudio semelhantes"
     },
     "matchLine": "Cópia {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -606,6 +628,8 @@
       "compare_other": "Comparação de {{count, number}} cópias",
       "copy": "Cópia {{number}}",
       "recommended": "Vale a pena manter",
+      "historicalRecommendation": "Recomendação anterior · Cópia {{number}}",
+      "recommendation": "Manter cópia {{number}} · {{reason}}",
       "deleted": "Excluída",
       "deleteThis": "Excluir",
       "deleteCopy": "Excluir cópia {{number}}",
@@ -636,12 +660,14 @@
       "size": "Tamanho do áudio",
       "modified": "Última alteração",
       "metadata": "Tags",
-      "lyrics": "Letra"
+      "lyrics": "Letras válidas"
     },
     "unknown": "Desconhecido",
     "noTags": "Sem tags",
-    "noLyrics": "Sem letra",
-    "lyrics": "Com letra ({{size}})",
+    "noLyrics": "Nenhuma letra correspondente",
+    "lyricsBytes": "{{size, number}} B",
+    "scanLyrics": "No momento da busca · {{summary}}",
+    "libraryLyrics": "Dados da biblioteca · {{summary}}",
     "lossless": "sem perdas",
     "lossy": "com perdas",
     "kbps": "{{value}} kbps",
@@ -650,12 +676,12 @@
     "delete": {
       "title": "Excluir cópias permanentemente",
       "loading": "Preparando a exclusão…",
-      "summary": "Arquivos de áudio a excluir: {{audio, number}}. Arquivos de letra a excluir: {{lyrics, number}}.",
+      "summary": "Arquivos a excluir · Áudio {{audio, number}} · Letras e legendas {{lyrics, number}}",
       "audioFiles": "Arquivos de áudio",
-      "lyricsFiles": "Arquivos de letra",
-      "linksTitle": "Links que apontam para estes arquivos",
-      "linksDescription": "Esses links permanecem no disco e podem parar de funcionar depois que os arquivos forem excluídos.",
-      "permanent": "Não é possível recuperar os arquivos excluídos. Se uma cópia mantida também usa um arquivo de letra, esse arquivo é preservado.",
+      "lyricsFiles": "Arquivos de letras e legendas",
+      "linksTitle": "Links para os arquivos de áudio",
+      "linksDescription": "Esses links ficam no disco e podem parar de funcionar depois que os arquivos de áudio de destino forem excluídos.",
+      "permanent": "A exclusão é permanente. Os arquivos de letras e legendas ainda usados pelos áudios mantidos ficam no disco.",
       "conflict": "Os arquivos mudaram após esta prévia. Revise a exclusão novamente.",
       "reviewAgain": "Revisar novamente",
       "failed": "Não foi possível excluir os arquivos.",
@@ -738,7 +764,7 @@
     "organizeOnDiscovery": "Executar quando uma varredura encontrar novos arquivos",
     "includeExisting": "Etiquetar também as músicas já importadas",
     "includeExistingDescription": "Ao salvar, uma tarefa única e separada de etiquetagem com essas configurações entra na fila.",
-    "duplicatesDescription": "As varreduras programadas listam possíveis duplicatas. A exclusão requer sua confirmação.",
+    "duplicatesManualOnly": "A busca automática de duplicatas foi desativada. As configurações salvas são mantidas. Inicie a busca manualmente.",
     "scope": {
       "parentPreview": "Após salvar, {{folder}} usará estas regras. A automação de {{parent}} ignorará esta pasta.",
       "parent": "Independente da pasta superior",
@@ -1107,10 +1133,10 @@
       "keep_all": "Manter todos"
     },
     "policyHint": {
-      "best": "Exclui permanentemente as outras cópias de anexos com o mesmo nome. As imagens são comparadas pela possibilidade de abertura, quantidade de pixels e tamanho do arquivo. Para os demais anexos, vence o maior arquivo. Em caso de empate, o arquivo de destino é mantido.",
+      "best": "As imagens são comparadas pela possibilidade de abertura, quantidade de pixels e tamanho do arquivo. Para os demais anexos, vence o maior arquivo. Em caso de empate, o arquivo de destino é mantido.",
       "keep_all": "Acrescenta um número quando os conteúdos diferem. Apenas uma cópia de anexos com conteúdo comprovadamente idêntico é mantida."
     },
-    "audioPolicy": "Faixas com o mesmo nome são mantidas com nomes numerados, mesmo com conteúdo idêntico. As letras associadas recebem o mesmo número.",
+    "audioPolicy": "Faixas com o mesmo nome são mantidas com nomes numerados, mesmo com conteúdo idêntico. Os arquivos de letras e legendas associados recebem o mesmo número.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "As duas faixas foram mantidas. A busca de duplicatas pode verificar se são a mesma gravação.",
     "findDuplicatesHere": "Buscar duplicatas nesta pasta de destino…",

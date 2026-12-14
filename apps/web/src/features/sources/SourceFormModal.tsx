@@ -3,10 +3,11 @@ import { useDisclosure } from '@mantine/hooks';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import type { Job, Source, SourceActionKind } from '../../api/types';
+import type { Job, Source } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
 import { needsCatalogs } from '../albumArchive/options';
 import { DirectoryPicker } from '../library/DirectoryPicker';
+import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { useCatalogs } from '../refinement/queries';
 import { defaultTaggingOptions } from '../tagging/options';
 import { FolderScope } from './FolderScope';
@@ -14,6 +15,7 @@ import {
   browserTimezone,
   createSourceForm,
   getSourceFormErrors,
+  hasRule,
   needsSourceList,
   MAX_GRACE_SECONDS,
   SOURCE_ACTION_KINDS,
@@ -21,6 +23,7 @@ import {
   timezoneOptions,
   toSourceConfig,
   validScheduleCount,
+  type EditableSourceAction,
   type SourceForm,
 } from './form';
 import { sourceFolderLabel } from './labels';
@@ -51,7 +54,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
     ...Object.values(form.rules).flatMap((rule) => rule.schedules.map((schedule) => schedule.timezone)),
   ]));
   const [attempted, setAttempted] = useState(false);
-  const [openedRules, setOpenedRules] = useState<SourceActionKind[]>([]);
+  const [openedRules, setOpenedRules] = useState<EditableSourceAction[]>([]);
   const [saved, setSaved] = useState<Source | null>(null);
   const catalogs = useCatalogs();
   const tagging = form.tagging ?? defaultTaggingOptions(catalogs.data);
@@ -73,12 +76,16 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   const waitingForCatalogs = needsSourceList(form) && !catalogs.isSuccess;
   const catalogPickerVisible = openedRules.includes('tag')
     || (openedRules.includes('archive_albums') && needsCatalogs(form.archiveAlbums));
+  const showsPolicy = (kind: EditableSourceAction) =>
+    form.rules[kind].enabled && (hasRule(form, kind) || openedRules.includes(kind));
+  const choosesAttachments = (showsPolicy('group_albums') && form.groupAlbums.attachmentPolicy !== 'keep_all')
+    || (showsPolicy('archive_albums') && form.archiveAlbums.attachmentPolicy !== 'keep_all');
 
   function update(changes: Partial<SourceForm>) {
     setForm((current) => ({ ...current, ...changes }));
   }
 
-  function updateRule(kind: SourceActionKind, changes: Partial<SourceForm['rules'][SourceActionKind]>) {
+  function updateRule(kind: EditableSourceAction, changes: Partial<SourceForm['rules'][EditableSourceAction]>) {
     setForm((current) => ({
       ...current,
       includeExisting: kind === 'tag' && changes.enabled === false ? false : current.includeExisting,
@@ -106,8 +113,10 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
     <Modal
       opened
       onClose={close}
+      returnFocus={false}
       title={t(editing ? 'folderAutomation.editTitle' : 'folderAutomation.addTitle')}
       closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: pending }}
+      classNames={saved === null ? { content: classes.editorContent, body: classes.editorLayout } : undefined}
       size="lg"
       centered
     >
@@ -126,9 +135,9 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
           </Group>
         </Stack>
       ) : (
-        <form onSubmit={submit} noValidate>
-          <fieldset disabled={save.isPending} className={classes.formFields}>
-            <Stack gap="md">
+        <form onSubmit={submit} className={classes.editorLayout} noValidate>
+          <div className={classes.editorScroll}>
+            <fieldset disabled={save.isPending} className={classes.formFields}>
               <Stack gap="xs">
                 <Group gap="xs" align="flex-end" wrap="nowrap">
                   <TextInput
@@ -172,6 +181,9 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                 error={attempted && errors.grace ? t('folderAutomation.graceInvalid', { max: MAX_GRACE_SECONDS }) : undefined}
               />
               <Text size="sm" c="dimmed">{t('folderAutomation.schedule.missed')}</Text>
+              {form.legacyDuplicateRules.length > 0 ? (
+                <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
+              ) : null}
               <Accordion
                 multiple
                 variant="separated"
@@ -220,14 +232,17 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                   </Group>
                 </Alert>
               ) : null}
-              <Group justify="flex-end" gap="xs">
-                <Button variant="default" onClick={close}>{t('sources.form.cancel')}</Button>
-                <Button type="submit" loading={save.isPending} disabled={waitingForCatalogs}>
-                  {t('folderAutomation.save')}
-                </Button>
-              </Group>
-            </Stack>
-          </fieldset>
+            </fieldset>
+          </div>
+          <Stack gap="xs" className={classes.saveArea} role="group" aria-label={t('folderAutomation.save')}>
+            <AutomaticDecisionNotice attachments={choosesAttachments} tags={showsPolicy('tag') && tagging.overwrite} />
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" onClick={close} disabled={pending}>{t('sources.form.cancel')}</Button>
+              <Button type="submit" loading={save.isPending} disabled={waitingForCatalogs}>
+                {t('folderAutomation.save')}
+              </Button>
+            </Group>
+          </Stack>
           <DirectoryPicker opened={pickerOpened} initialPath={form.directory} onClose={picker.close} onSelect={(directory) => update({ directory })} />
         </form>
       )}

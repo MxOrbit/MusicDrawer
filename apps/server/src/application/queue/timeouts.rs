@@ -215,11 +215,11 @@ fn unpublished_input(
             return Some((intent.source_path().to_owned(), cleanup));
         }
         Operation::Rename(intent) => {
-            intent.activity(root).ok()?;
+            intent.retire_unpublished(root).ok()?.then_some(())?;
             intent.source_path().to_owned()
         }
         Operation::Archive(intent) => {
-            intent.activity(root).ok()?;
+            intent.retire_unpublished(root).ok()?.then_some(())?;
             intent.source_path().to_owned()
         }
         Operation::Group(_) | Operation::Links { .. } => return None,
@@ -319,6 +319,7 @@ mod tests {
           data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
         )?;
         fs::write(root.join("before.lrc"), b"paired lyrics")?;
+        fs::write(root.join("before.zh.lrc"), b"translated lyrics")?;
         let mut job = queued(JobKind::Rename, String::new())?;
         job.options.loose_template = "{title}".into();
         let (mut media, identity) = audio::read_with_identity(&root, path)?;
@@ -380,6 +381,7 @@ mod tests {
             JobStatus::Cancelled
         );
         assert_eq!(fs::read(root.join("after.lrc"))?, b"paired lyrics");
+        assert_eq!(fs::read(root.join("after.zh.lrc"))?, b"translated lyrics");
         assert_eq!(store.snapshot(&job.id).await?.unwrap().updated, 1);
         assert!(store.file_intent(&job.id, path).await?.is_none());
         Ok(())

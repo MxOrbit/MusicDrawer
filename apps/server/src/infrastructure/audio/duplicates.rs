@@ -36,7 +36,7 @@ use symphonia::{
 use crate::{
     domain::{
         diagnostics::FileErrorStage, duplicates::DuplicateFile, inventory::CachedMedia,
-        media::Media,
+        lyrics::LyricTrack, media::Media,
     },
     infrastructure::{
         discovery::{FileObservation, ReadChanged, physical_identity},
@@ -45,8 +45,8 @@ use crate::{
 };
 
 use super::{
-    media_snapshot, media_with_cache, open_regular_file, parse_snapshot, preferred_lyrics,
-    supported_types,
+    media_snapshot, media_with_cache, open_regular_file, parse_snapshot, supported_types,
+    tagging::EmbeddedLyrics,
 };
 
 pub struct Inspected {
@@ -94,10 +94,14 @@ pub(crate) fn inspect_cached(
     let bytes = hash.finalize().to_hex().to_string();
 
     let mut diagnostics = Vec::new();
+    let mut sidecars = Vec::new();
     let (lyrics, cacheable_lyrics) =
-        match preferred_lyrics(&parent, name).context("inspect paired lyrics") {
+        match super::super::monitor::comparison_lyrics(&parent, name, &mut sidecars)
+            .context("inspect paired lyrics")
+        {
             Ok(lyrics) => (lyrics, true),
             Err(error) => {
+                sidecars.clear();
                 diagnostics.push((FileErrorStage::Read, error));
                 (None, false)
             }
@@ -111,6 +115,8 @@ pub(crate) fn inspect_cached(
         Some((observed, cached))
             if skip_tags
                 && cacheable_lyrics
+                // Reinspect embedded tracks for title and timestamp conflicts.
+                && cached.media.lyrics_bytes.unwrap_or_default() <= lyrics.as_ref().map_or(0, |l| l.size)
                 && changed == observed.changed
                 && lyrics == observed.lyrics
                 && cached.matches(observed, path) =>
@@ -126,7 +132,10 @@ pub(crate) fn inspect_cached(
     let (tagged, media) = if let Some((tagged, media)) = cached {
         (Some(tagged), media.clone())
     } else {
-        let lyrics_bytes = lyrics.as_ref().map(|entry| entry.size);
+        let lyrics_bytes = lyrics
+            .as_ref()
+            .map(|entry| entry.size)
+            .filter(|&size| size > 0);
         match parse_snapshot(&file, path, ParseOptions::new())
             .context("read tags and audio properties")
         {
@@ -159,6 +168,20 @@ pub(crate) fn inspect_cached(
             None
         }
     };
+
+    let track = LyricTrack {
+        title: display.media.title.as_deref(),
+        duration_ms: display.duration_ms,
+    };
+    let external = sidecars
+        .iter()
+        .filter(|(_, analysis)| analysis.suitable_for(track))
+        .map(|(size, _)| size)
+        .sum::<u64>();
+    let embedded = tagged.as_ref().map_or(0, |tagged| {
+        EmbeddedLyrics::read(tagged).suitable_bytes(track)
+    });
+    display.scan_lyrics_bytes = Some(embedded + external);
 
     let fingerprint = if include_weak {
         match file
@@ -260,6 +283,7 @@ fn display_file(
         _ => None,
     });
     DuplicateFile {
+        scan_lyrics_bytes: None,
         path: path.into(),
         file_id: None,
         media,
@@ -470,10 +494,6 @@ const MAX_FPCALC_DIAGNOSTIC: usize = 1_024;
 const LOOKUP_WINDOW_SECS: u64 = 120;
 
 /// Checks that fpcalc is executable and its libraries are available on this host.
-pub fn weak_available() -> bool {
-    check_weak_availability().is_ok()
-}
-
 pub(crate) fn check_weak_availability() -> Result<()> {
     let output = fpcalc(
         Command::new("fpcalc").arg("-version"),

@@ -398,6 +398,10 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
         AtomIdent::Fourcc(*b"\xa9ART"),
         AtomData::UTF8("Two".into()),
     ));
+    let lyric_key = AtomIdent::Fourcc(*b"\xa9lyr");
+    for text in ["[ti:Title]", "Words"] {
+        tag.insert(Atom::new(lyric_key.clone(), AtomData::UTF8(text.into())));
+    }
     let custom = AtomIdent::Freeform {
         mean: "test.custom".into(),
         name: "name".into(),
@@ -407,6 +411,11 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
 
     let automatic = inspect_current(&root, path, &TaggingOptions::default())?;
     assert_eq!(automatic.hints, Some(inspect(&root, path)?.0));
+    assert_eq!(automatic.media.lyrics_bytes, Some(5));
+    assert_eq!(
+        inspect_edit(&root, path)?.tags.lyrics.as_deref(),
+        Some("Words")
+    );
     assert_eq!(
         automatic.media.cache.unwrap().albums.track_artists,
         ["One", "Two"]
@@ -441,6 +450,7 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
         .remove_ilst()
         .context("missing edited MP4 tag")?;
     assert_eq!(native.track_total(), Some(19));
+    assert_eq!(native.get(&lyric_key), tag.get(&lyric_key));
     let artist = native
         .get(&AtomIdent::Fourcc(*b"\xa9ART"))
         .context("missing artists")?;
@@ -452,6 +462,15 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
         native.get(&custom).and_then(|atom| atom.data().next()),
         Some(&AtomData::UTF8("Keep".into()))
     );
+    let input = TagValues {
+        title: Some("Retitled".into()),
+        lyrics: Some("Provider".into()),
+        ..Default::default()
+    };
+    let intent = super::ready(&root, path, &input, false)?;
+    assert_eq!(done(&root, &intent)?.media.unwrap().lyrics_bytes, Some(5));
+    let native = manual::read_mp4(&File::open(&disk_path)?)?;
+    assert_eq!(native.get(&lyric_key), tag.get(&lyric_key));
     Ok(())
 }
 

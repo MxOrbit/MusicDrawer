@@ -49,8 +49,8 @@ impl Library {
     }
 
     fn finish(&self, mut intent: Intent) -> Result<(Step, Intent)> {
-        for first in std::iter::once(true).chain(std::iter::repeat_n(false, 30)) {
-            match advance(&self.root, &intent, first)? {
+        for step in 0..=intent.entries.len() * 4 {
+            match advance(&self.root, &intent, step == 0)? {
                 Step::Checkpoint(next) => intent = round_trip(&next)?,
                 step => return Ok((step, intent)),
             }
@@ -71,9 +71,45 @@ fn checkpoint(step: Step) -> Result<Intent> {
 }
 
 #[test]
+fn strict_unit_evidence_includes_the_whole_file_and_every_language_but_ignores_location()
+-> Result<()> {
+    use crate::domain::music_unit::UnitComparison::*;
+    let library = Library::new()?;
+    for stem in ["Keep", "Copies/Song"] {
+        stdfs::write(library.root.join(format!("{stem}.en.LRC")), "one")?;
+        stdfs::write(library.root.join(format!("{stem}.繁体.srt")), "two")?;
+    }
+    let desired = library.keeper()?.music_unit();
+    let compare = || -> Result<_> { Ok(desired.compare(&library.chosen()?.music_unit())) };
+    assert_eq!(compare()?, Identical);
+    let lyric = library.root.join("Copies/Song.繁体.srt");
+    stdfs::write(&lyric, "new")?;
+    assert_eq!(compare()?, DifferentSidecars);
+    stdfs::remove_file(&lyric)?;
+    assert_eq!(compare()?, DifferentSidecars);
+    symlink("../Keep.繁体.srt", &lyric)?;
+    assert_eq!(compare()?, InsufficientEvidence);
+    stdfs::remove_file(&lyric)?;
+    stdfs::write(&lyric, "two")?;
+    stdfs::write(library.root.join("Copies/Song.flac"), b"1234private tag")?;
+    assert_eq!(compare()?, DifferentFile);
+    Ok(())
+}
+
+#[test]
 fn preview_and_delete_exclusive_lyrics_once_alongside_attachments() -> Result<()> {
     let library = Library::new()?;
-    for suffix in ["mP3", "LrC", "jpg", "nfo", "txt"] {
+    for suffix in [
+        "mP3",
+        "LrC",
+        "en.SRT",
+        "zh.ass",
+        "繁体.vTt",
+        "jpg",
+        "nfo",
+        "txt",
+        "cue",
+    ] {
         stdfs::write(library.root.join(format!("Copies/Song.{suffix}")), b"1234")?;
     }
     let first = library.chosen()?;
@@ -85,7 +121,15 @@ fn preview_and_delete_exclusive_lyrics_once_alongside_attachments() -> Result<()
     let reversed = preview(&library.root, &reverse, &keepers)?.context("reverse preview")?;
     assert_eq!(before.token, reversed.token);
     assert_eq!(before.audio, ["Copies/Song.flac", "Copies/Song.mP3"]);
-    assert_eq!(before.lyrics, ["Copies/Song.LrC"]);
+    assert_eq!(
+        before.lyrics,
+        [
+            "Copies/Song.LrC",
+            "Copies/Song.en.SRT",
+            "Copies/Song.zh.ass",
+            "Copies/Song.繁体.vTt",
+        ]
+    );
     let (step, intent) = library.finish(library.intent(&selected, &keepers)?)?;
     assert!(matches!(step, Step::Done));
     assert_eq!(intent.deleted_audio(), before.audio);
@@ -97,10 +141,11 @@ fn preview_and_delete_exclusive_lyrics_once_alongside_attachments() -> Result<()
         "Copies/Song.jpg",
         "Copies/Song.nfo",
         "Copies/Song.txt",
+        "Copies/Song.cue",
     ] {
         assert_eq!(stdfs::read(library.root.join(path))?, b"1234");
     }
-    assert_eq!(stdfs::read_dir(library.root.join("Copies"))?.count(), 3);
+    assert_eq!(stdfs::read_dir(library.root.join("Copies"))?.count(), 4);
     Ok(())
 }
 
@@ -124,6 +169,49 @@ fn unselected_audio_and_audio_symlinks_protect_shared_lyrics() -> Result<()> {
         assert_eq!(stdfs::read(library.root.join("Copies/Song.LRC"))?, b"lyric");
         assert!(owner.exists());
     }
+    Ok(())
+}
+
+#[test]
+fn language_suffix_preserves_fallback_owner_after_exact_owner_is_removed() -> Result<()> {
+    for remove in ["Copies/Song.en.wav", "Copies/Song.flac"] {
+        let library = Library::new()?;
+        let english = "Copies/Song.en.wav";
+        let subtitle = "Copies/Song.en.sRt";
+        let private = "Copies/Song.zh.LRC";
+        stdfs::write(library.root.join(english), b"1234")?;
+        stdfs::write(library.root.join(subtitle), b"shared")?;
+        stdfs::write(library.root.join(private), b"private")?;
+        let chosen = [library.evidence(remove)?];
+        let keepers = [library.keeper()?];
+        let plan = preview(&library.root, &chosen, &keepers)?.context("preview")?;
+        if remove == english {
+            assert!(plan.lyrics.is_empty());
+        } else {
+            assert_eq!(plan.lyrics, [private]);
+        }
+        let (step, _) = library.finish(library.intent(&chosen, &keepers)?)?;
+        assert!(matches!(step, Step::Done), "{step:?}");
+        assert_eq!(stdfs::read(library.root.join(subtitle))?, b"shared");
+        assert_eq!(library.root.join(private).exists(), remove == english);
+    }
+    Ok(())
+}
+
+#[test]
+fn selecting_both_language_stems_removes_the_shared_subtitle_once() -> Result<()> {
+    let library = Library::new()?;
+    let english = "Copies/Song.en.wav";
+    let subtitle = "Copies/Song.en.sRt";
+    stdfs::write(library.root.join(english), b"1234")?;
+    stdfs::write(library.root.join(subtitle), b"shared")?;
+    let chosen = [library.chosen()?, library.evidence(english)?];
+    let keepers = [library.keeper()?];
+    let plan = preview(&library.root, &chosen, &keepers)?.context("preview")?;
+    assert_eq!(plan.lyrics, [subtitle]);
+    let (step, _) = library.finish(library.intent(&chosen, &keepers)?)?;
+    assert!(matches!(step, Step::Done), "{step:?}");
+    assert_eq!(stdfs::read_dir(library.root.join("Copies"))?.count(), 0);
     Ok(())
 }
 
@@ -183,6 +271,202 @@ fn stale_lyric_at_preview_and_after_confirmation_is_untouched() -> Result<()> {
 }
 
 #[test]
+fn preview_token_binds_only_the_reviewed_keeper_lyrics_and_legacy_replay_uses_scan_proof()
+-> Result<()> {
+    let library = Library::new()?;
+    let path = library.root.join("Keep.lrc");
+    stdfs::write(&path, b"reviewed")?;
+    let selected = [library.chosen()?];
+    let keepers = [library.keeper()?];
+    let before = preview(&library.root, &selected, &keepers)?.context("preview")?;
+    let mut legacy = library.intent(&selected, &keepers)?;
+    legacy.version = 1;
+    legacy.keeper_lyrics = None;
+    let snapshots = serde_json::to_string(&[&selected[0], &keepers[0]])?;
+    stdfs::write(&path, b"changed!")?;
+    let updated = [library.keeper()?];
+    let new = preview(&library.root, &selected, &updated)?.context("refreshed preview")?;
+    assert_ne!(before.token, new.token);
+    assert!(prepare(&library.root, &selected, &updated, &before.token)?.is_none());
+    let mut wrong_digest = updated.clone();
+    let Lyrics::Paired(lyric) = &mut wrong_digest[0].lyrics else {
+        anyhow::bail!("missing lyric");
+    };
+    lyric.digest = blake3::hash(b"reviewed").to_hex().to_string();
+    assert!(preview(&library.root, &selected, &wrong_digest)?.is_none());
+    let mut missing = round_trip(&legacy)?;
+    missing.restore_keeper_evidence("[]");
+    assert!(matches!(library.finish(missing)?.0, Step::Conflict(_)));
+    legacy.restore_keeper_evidence(&snapshots);
+    assert!(matches!(library.finish(legacy)?.0, Step::Conflict(_)));
+    let mut valid = library.intent(&selected, &updated)?;
+    valid.version = 1;
+    valid.keeper_lyrics = None;
+    valid.restore_keeper_evidence(&serde_json::to_string(&[&selected[0], &updated[0]])?);
+    assert!(matches!(library.finish(valid)?.0, Step::Done));
+    Ok(())
+}
+
+#[test]
+fn shared_keeper_lyrics_are_bound_once_and_locked_through_staging_and_unlink() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let library = Library::new()?;
+    let subtitle = "Keep.zh.VTT";
+    let path = library.root.join(subtitle);
+    stdfs::write(&path, b"original")?;
+    stdfs::write(library.root.join("Keep.mp3"), b"1234")?;
+    stdfs::write(library.root.join("Copies/Song.lrc"), b"selected")?;
+    let selected = [library.chosen()?];
+    let keepers = [library.keeper()?, library.evidence("Keep.mp3")?];
+    let preview = preview(&library.root, &selected, &keepers)?.context("preview")?;
+    assert_eq!(preview.lyrics, ["Copies/Song.lrc"]);
+    let intent = library.intent(&selected, &keepers)?;
+    assert_eq!(intent.keeper_lyrics.as_ref().unwrap().files.len(), 1);
+    let locked = File::open(&path)?;
+    let mut intent = library.advance(&intent, true)?;
+    for _ in 0..2 {
+        flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
+        let error = advance(&library.root, &round_trip(&intent)?, false).unwrap_err();
+        assert!(error.is::<MoveBusy>());
+        assert_eq!(
+            error.downcast_ref::<LockedOperands>().unwrap().0,
+            BTreeSet::from([subtitle.into()])
+        );
+        flock(&locked, FlockOperation::Unlock)?;
+        intent = library.advance(&intent, false)?;
+    }
+    assert!(matches!(library.finish(intent)?.0, Step::Done));
+    assert_eq!(stdfs::read(path)?, b"original");
+    Ok(())
+}
+
+#[test]
+fn keeper_lyrics_follow_only_verified_ownership_changes_during_deletion() -> Result<()> {
+    let library = Library::new()?;
+    let subtitle = "Copies/Song.en.srt";
+    let exact = "Copies/Song.en.wav";
+    stdfs::write(library.root.join(exact), b"1234")?;
+    stdfs::write(library.root.join(subtitle), b"shared")?;
+    let intent = library.intent(&[library.evidence(exact)?], &[library.chosen()?])?;
+    assert!(matches!(library.finish(intent)?.0, Step::Done));
+    assert_eq!(stdfs::read(library.root.join(subtitle))?, b"shared");
+    let intent = library.intent(&[library.keeper()?], &[library.chosen()?])?;
+    let reserved = library.advance(&intent, true)?;
+    let staged = library.advance(&reserved, false)?;
+    stdfs::write(library.root.join(exact), b"unreviewed owner")?;
+    assert!(matches!(library.finish(staged)?.0, Step::Conflict(_)));
+    assert_eq!(stdfs::read(library.root.join("Keep.wav"))?, b"1234");
+    assert_eq!(stdfs::read(library.root.join(subtitle))?, b"shared");
+    Ok(())
+}
+
+#[test]
+fn keeper_lyric_changes_invalidate_preview_and_restore_staged_entries() -> Result<()> {
+    for change in ["add", "remove", "replace", "edit"] {
+        let library = Library::new()?;
+        let lyric = library.root.join("Keep.en.lrc");
+        let selected_lyric = library.root.join("Copies/Song.lrc");
+        stdfs::write(&lyric, b"words")?;
+        stdfs::write(&selected_lyric, b"selected")?;
+        let selected = [library.chosen()?];
+        let keepers = [library.keeper()?];
+        let before = preview(&library.root, &selected, &keepers)?.context("preview")?;
+        let intent = library.intent(&selected, &keepers)?;
+        let reserved = library.advance(&intent, true)?;
+        let staged = library.advance(&reserved, false)?;
+        match change {
+            "add" => stdfs::write(library.root.join("Keep.ass"), b"extra")?,
+            "remove" => stdfs::remove_file(&lyric)?,
+            "replace" => {
+                stdfs::rename(&lyric, library.root.join("old.lrc"))?;
+                stdfs::write(&lyric, b"words")?;
+            }
+            _ => stdfs::write(&lyric, b"     ")?,
+        }
+        let recovery = if change == "replace" {
+            reserved
+        } else {
+            staged
+        };
+        let (result, stopped) = library.finish(recovery)?;
+        assert!(matches!(result, Step::Conflict(_)), "{change}: {result:?}");
+        assert!(stopped.deleted_audio().is_empty());
+        assert_eq!(stdfs::read(library.root.join("Copies/Song.flac"))?, b"1234");
+        assert_eq!(stdfs::read(&selected_lyric)?, b"selected");
+        let selected = [library.chosen()?];
+        assert!(preview(&library.root, &selected, &keepers)?.is_none());
+        let fresh = [library.keeper()?];
+        let refreshed = preview(&library.root, &selected, &fresh)?.context("new preview")?;
+        assert!(prepare(&library.root, &selected, &keepers, &refreshed.token)?.is_none());
+        assert_ne!(before.token, refreshed.token);
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_keeper_digest_prevents_lyric_unlink_even_after_audio_removal() -> Result<()> {
+    let library = Library::new()?;
+    let lyric = library.root.join("Copies/Song.lrc");
+    stdfs::write(&lyric, b"selected")?;
+    stdfs::write(library.root.join("Keep.lrc"), b"keeper")?;
+    let mut intent = library.standard_intent()?;
+    for _ in 0..6 {
+        intent = library.advance(&intent, false)?;
+    }
+    assert!(!lyric.exists());
+    let saved = intent.keeper_lyrics.as_mut().unwrap();
+    saved.files.get_mut("Keep.lrc").unwrap().digest = blake3::hash(b"old").to_hex().to_string();
+    let stopped = library.advance(&round_trip(&intent)?, false)?;
+    assert!(matches!(stopped.phase, Phase::Stopped { .. }));
+    assert!(matches!(library.finish(stopped)?.0, Step::Conflict(_)));
+    assert_eq!(stdfs::read(lyric)?, b"selected");
+    Ok(())
+}
+
+#[test]
+fn changed_or_added_secondary_lyrics_restore_a_staged_audio_on_replay() -> Result<()> {
+    for addition in [false, true] {
+        let library = Library::new()?;
+        let primary = library.root.join("Copies/Song.lrc");
+        let secondary = library.root.join("Copies/Song.zh.VTT");
+        stdfs::write(&primary, b"lyrics")?;
+        stdfs::write(&secondary, b"before")?;
+        let selected = [library.chosen()?];
+        let kept = [library.keeper()?];
+        let plan = preview(&library.root, &selected, &kept)?.context("preview")?;
+        let reserved = library.advance(&library.intent(&selected, &kept)?, true)?;
+        let staged = library.advance(&reserved, false)?;
+        if addition {
+            stdfs::write(library.root.join("Copies/Song.en.ass"), b"new")?;
+        } else {
+            let mtime = stdfs::metadata(&secondary)?.modified()?;
+            stdfs::write(&secondary, b"after!")?;
+            File::options()
+                .write(true)
+                .open(&secondary)?
+                .set_times(FileTimes::new().set_modified(mtime))?;
+        }
+        let (step, finished) = library.finish(round_trip(&staged)?)?;
+        assert!(matches!(step, Step::Conflict(_)), "{step:?}");
+        assert!(finished.deleted_audio().is_empty());
+        assert!(prepare(&library.root, &selected, &kept, &plan.token)?.is_none());
+        assert_eq!(stdfs::read(library.root.join("Copies/Song.flac"))?, b"1234");
+        assert_eq!(stdfs::read(primary)?, b"lyrics");
+        if addition {
+            assert_eq!(stdfs::read(secondary)?, b"before");
+            assert_eq!(
+                stdfs::read(library.root.join("Copies/Song.en.ass"))?,
+                b"new"
+            );
+        } else {
+            assert_eq!(stdfs::read(secondary)?, b"after!");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn scan_hash_rejects_in_place_edits_with_same_size_and_mtime() -> Result<()> {
     for edited in ["Keep.wav", "Copies/Song.flac"] {
         let library = Library::new()?;
@@ -217,6 +501,72 @@ fn scan_hash_rejects_in_place_edits_with_same_size_and_mtime() -> Result<()> {
         assert!(library.root.join("Copies/Song.flac").exists());
         assert!(library.root.join("Keep.wav").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn byte_locked_subtitle_blocks_audio_and_its_own_staged_unlink() -> Result<()> {
+    use rustix::fs::{FlockOperation, fcntl_lock};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+
+    const WRITER: &str = "MUSICDRAWER_DUPLICATE_TEST_SUBTITLE";
+    if let Some(path) = std::env::var_os(WRITER) {
+        let writer = File::options().write(true).open(path)?;
+        fcntl_lock(&writer, FlockOperation::NonBlockingLockExclusive)?;
+        println!("subtitle locked");
+        std::io::stdout().flush()?;
+        std::io::stdin().read_line(&mut String::new())?;
+        return Ok(());
+    }
+    let library = Library::new()?;
+    let subtitle = "Copies/Song.zh.VTT";
+    stdfs::write(library.root.join("Copies/Song.lrc"), b"lyrics")?;
+    stdfs::write(library.root.join(subtitle), b"caption")?;
+    let mut intent = library.advance(&library.standard_intent()?, true)?;
+    for current in ["Copies/Song.flac", subtitle] {
+        while intent.current_path() != Some(current)
+            || !matches!(intent.phase, Phase::Staged { .. })
+        {
+            intent = library.advance(&intent, false)?;
+        }
+        let locked = if current == subtitle {
+            library
+                .root
+                .join(intent.staging_path().context("slot")?)
+                .join(SLOT)
+        } else {
+            library.root.join(subtitle)
+        };
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "byte_locked_subtitle_blocks_audio_and_its_own_staged_unlink",
+                "--nocapture",
+            ])
+            .env(WRITER, &locked)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let ready = output
+            .by_ref()
+            .lines()
+            .any(|line| line.is_ok_and(|line| line.ends_with("subtitle locked")));
+        let attempt = advance(&library.root, &intent, true);
+        drop(child.stdin.take());
+        output.read_to_end(&mut Vec::new())?;
+        assert!(child.wait()?.success());
+        assert!(ready);
+        let error = attempt.unwrap_err();
+        assert!(error.is::<MoveBusy>());
+        assert_eq!(
+            error.downcast::<LockedOperands>()?.0,
+            BTreeSet::from([subtitle.into()])
+        );
+        assert_eq!(stdfs::read(locked)?, b"caption");
+    }
+    assert!(matches!(library.finish(intent)?.0, Step::Done));
+    assert_eq!(stdfs::read_dir(library.root.join("Copies"))?.count(), 0);
     Ok(())
 }
 

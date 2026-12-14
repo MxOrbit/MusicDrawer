@@ -77,7 +77,8 @@
     "rename_failed": "重新命名失敗",
     "rename_conflict": "重新命名時發生衝突",
     "rename_incomplete": "重新命名未完成",
-    "lyrics_conflict": "歌詞檔案發生衝突",
+    "lyrics_conflict": "歌詞或字幕檔案衝突",
+    "lyrics_unverified": "無法確認歌詞或字幕，已保留原有內容。",
     "source_changed": "檔案驗證未通過",
     "source_file_changed": "無法確認原始檔案",
     "file_busy_timeout": "等待檔案解除占用逾時，已略過",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "在資料夾及其子資料夾中尋找同一錄音的副本。掃描不會刪除任何檔案。掃描後可逐組檢查，再決定要刪除哪些檔案。",
       "scan": "讀取資料夾及其子資料夾內音訊檔案現有的標籤、封面和歌詞。掃描不會修改檔案。",
-      "rename": "依現有標籤重新命名資料夾及其子資料夾內的音訊檔案，連同配對的 .lrc 歌詞檔一起改名。檔案會留在原本的資料夾。",
+      "rename": "依據現有標籤，原地重新命名資料夾及其子資料夾中的音訊，以及關聯的歌詞和字幕檔案。",
       "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。",
-      "archive_tracks": "預設只歸檔「專輯」標籤為空的曲目。曲目依標籤移入對應資料夾，同名 .lrc 歌詞檔一併移動。",
-      "group_albums": "依檔案內現有的專輯標籤將曲目移入對應的專輯資料夾，不會在線上查詢。配對的 .lrc 檔案也會一併移動。",
+      "archive_tracks": "預設只封存專輯標籤空白的曲目。每首曲目與關聯的歌詞和字幕檔案一起移到依標籤命名的資料夾。",
+      "group_albums": "只用現有專輯標籤將曲目整理到專輯資料夾。關聯的歌詞和字幕檔案會隨曲目移動。",
       "archive_albums": "封存只包含一個完整發行版本的資料夾。目的地資料夾會依專輯標籤命名。"
     },
     "directory": "資料夾",
@@ -346,6 +347,7 @@
     "disc": "第 {{disc}} 碟",
     "cover": "封面",
     "lyrics": "歌詞（{{size}}）",
+    "lyricsUnknown": "無法確認歌詞或字幕",
     "noTags": "找不到標籤或封面",
     "updatedFields": "已更新欄位",
     "remainingFields": "仍缺少的欄位",
@@ -469,8 +471,8 @@
       "copy": "原始檔移入第一張專輯，其他專輯各放一份獨立副本。"
     },
     "releaseModeNotes": {
-      "link": "播放器需要支援符號連結。刪除原始檔或用其他程式移動它，可能導致連結失效。外掛歌詞只會保留在原始檔旁。",
-      "copy": "每份副本都會額外佔用磁碟空間，保留原標籤和對應的 .lrc 歌詞。之後修改任一份，其他檔案不會同步更新。"
+      "link": "播放器必須支援符號連結。刪除原始音訊或用其他應用程式移動它，可能使連結失效。關聯的歌詞和字幕檔案會留在原始音訊旁。",
+      "copy": "複製音訊及其關聯的歌詞和字幕檔案會占用額外空間。音訊副本保留原有標籤，之後的編輯只會影響被編輯的副本。"
     },
     "additionalEnable": "同時在另一個資料夾中為每首曲目建立連結",
     "additionalEnableHint": "只有一個專輯標籤的曲目也會建立連結。",
@@ -546,10 +548,30 @@
       "tooLong": "資料夾名稱最多可占 255 位元組。"
     }
   },
+  "automaticDecision": {
+    "warning": "自動選擇可能出錯。",
+    "recommendations": "轉碼可能讓副本看起來音質更高。確認刪除後，清單中的檔案將永久刪除。",
+    "attachments": "擇優保留附件可能永久刪除其他同名副本。",
+    "tags": "自動補全可能用錯誤的值覆寫現有標籤。"
+  },
   "duplicates": {
     "heading": "重複檔案掃描結果",
     "includeWeak": "納入弱比對結果",
-    "includeWeakDescription": "嚴格比對會找出檔案內容完全相同，或解碼後音訊完全相同的檔案。弱比對也會找出使用不同編碼的同一錄音，需要比對音訊指紋，耗時較長。",
+    "weakScanHelp": "弱比對會比較音訊指紋，可找出編碼不同的同一錄音。無法取得指紋的檔案只做嚴格比對。",
+    "directStrictMatches": "只顯示有直接證據的比對。嚴格比對要求檔案內容或解碼後的音訊完全相同。",
+    "directMatches": "只顯示有直接證據的比對。嚴格比對要求檔案內容或解碼後的音訊完全相同。弱比對依據相似指紋，預設不勾選。",
+    "fingerprintFallback": "因無法取得指紋而只做嚴格比對的檔案數 · {{count, number}}",
+    "scanIncomplete": "掃描提前結束，沒有可用的重複群組。",
+    "recommendationReason": {
+      "decodable": "音訊可解碼",
+      "lossless": "無損音訊",
+      "bit_depth": "位元深度較高",
+      "sample_rate": "取樣率較高",
+      "bitrate": "位元率較高",
+      "modified_time": "修改時間較晚",
+      "valid_lyrics": "有有效歌詞",
+      "stable_order": "品質相同，按固定檔案順序選取"
+    },
     "scanRunning": "掃描完成後會顯示結果。",
     "scanFailed": "掃描失敗，沒有可顯示的結果。",
     "loadFailed": "無法載入重複檔案群組。",
@@ -571,7 +593,7 @@
     "evidence": {
       "identical_file": "檔案內容完全相同",
       "identical_pcm": "解碼後的音訊完全相同",
-      "similar_audio": "音訊相似，編碼不同"
+      "similar_audio": "音訊指紋相似"
     },
     "matchLine": "副本 {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -594,6 +616,8 @@
       "compare_other": "比較 {{count, number}} 個副本",
       "copy": "副本 {{number}}",
       "recommended": "建議保留",
+      "historicalRecommendation": "歷史推薦 · 副本 {{number}}",
+      "recommendation": "保留副本 {{number}} · {{reason}}",
       "deleted": "已刪除",
       "deleteThis": "刪除",
       "deleteCopy": "刪除副本 {{number}}",
@@ -621,12 +645,14 @@
       "size": "音訊檔案大小",
       "modified": "修改時間",
       "metadata": "標籤",
-      "lyrics": "歌詞"
+      "lyrics": "有效歌詞"
     },
     "unknown": "未知",
     "noTags": "無標籤",
-    "noLyrics": "無歌詞",
-    "lyrics": "有歌詞（{{size}}）",
+    "noLyrics": "無符合的歌詞",
+    "lyricsBytes": "{{size, number}} 位元組",
+    "scanLyrics": "掃描時 · {{summary}}",
+    "libraryLyrics": "音樂庫記錄 · {{summary}}",
     "lossless": "無損",
     "lossy": "有損",
     "kbps": "{{value}} kbps",
@@ -635,12 +661,12 @@
     "delete": {
       "title": "永久刪除副本",
       "loading": "正在準備刪除預覽…",
-      "summary": "將刪除 {{audio, number}} 個音訊檔案和 {{lyrics, number}} 個歌詞檔案。",
+      "summary": "將刪除的檔案 · 音訊 {{audio, number}} 個 · 歌詞和字幕 {{lyrics, number}} 個",
       "audioFiles": "音訊檔案",
-      "lyricsFiles": "歌詞檔案",
-      "linksTitle": "指向這些檔案的連結",
-      "linksDescription": "這些連結會留在磁碟上，檔案刪除後可能失效。",
-      "permanent": "檔案一經刪除就無法復原。保留的副本若也使用同一個歌詞檔案，該歌詞檔案會一併保留。",
+      "lyricsFiles": "歌詞和字幕檔案",
+      "linksTitle": "指向這些音訊檔案的連結",
+      "linksDescription": "這些連結仍會留在磁碟上，所指向的音訊刪除後，連結可能失效。",
+      "permanent": "刪除後無法復原。仍與保留音訊關聯的歌詞和字幕檔案會留在磁碟上。",
       "conflict": "檔案在預覽後已變更。請重新確認要刪除的檔案。",
       "reviewAgain": "重新檢查",
       "failed": "無法刪除檔案。",
@@ -722,7 +748,7 @@
     "organizeOnDiscovery": "掃描發現新檔案時執行",
     "includeExisting": "同時補全已匯入的音樂",
     "includeExistingDescription": "儲存時會依此設定提交獨立的一次性標籤更新任務。",
-    "duplicatesDescription": "定時查重會列出候選項目。刪除需由你確認。",
+    "duplicatesManualOnly": "自動搜尋重複檔案已停用，原有設定會保留。請手動啟動搜尋。",
     "scope": {
       "parentPreview": "儲存後，{{folder}} 將使用本頁規則。{{parent}} 的自動化將略過此資料夾。",
       "parent": "獨立於上層資料夾",
@@ -1080,10 +1106,10 @@
       "keep_all": "全部保留"
     },
     "policyHint": {
-      "best": "永久刪除未保留的同名附件。圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
+      "best": "圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
       "keep_all": "內容不同時加上序號。經驗證內容完全相同的附件只保留一份。"
     },
-    "audioPolicy": "同名曲目會加上序號保留，即使內容完全相同。隨附歌詞使用相同序號。",
+    "audioPolicy": "即使內容相同，同名曲目也會用編號分開保留。關聯的歌詞和字幕檔案會使用相同的編號。",
     "reasonCount": "{{reason}}（{{value}}）",
     "collisionHint": "兩首曲目都已保留。可搜尋重複音樂來確認是否為相同錄音。",
     "findDuplicatesHere": "在此目的地資料夾搜尋重複音樂…",

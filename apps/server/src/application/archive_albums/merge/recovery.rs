@@ -216,12 +216,15 @@ impl Application {
             });
             let app = self.clone();
             let settings = options.clone();
-            let (returned, step) = spawn_blocking(move || {
+            let (returned, step) = queue::spawn_publication(move || {
                 let result = journal.advance_companions(&app, &settings);
                 (journal, result)
             })
             .await?;
             journal = returned;
+            if step.is_err() {
+                queue::check_cancelled()?;
+            }
             match step {
                 Ok(more) => {
                     if let Some((path, identity)) = pair {

@@ -77,7 +77,8 @@
     "rename_failed": "Impossibile rinominare il file",
     "rename_conflict": "Conflitto durante la rinomina",
     "rename_incomplete": "Rinomina incompleta",
-    "lyrics_conflict": "Conflitto con il file del testo del brano",
+    "lyrics_conflict": "Conflitto tra file di testi o sottotitoli",
+    "lyrics_unverified": "Non è stato possibile verificare i testi o i sottotitoli. Il contenuto esistente è stato conservato.",
     "source_changed": "Verifica del file non riuscita",
     "source_file_changed": "Impossibile confermare il file originale",
     "file_busy_timeout": "Ignorato perché il file non è tornato disponibile in tempo",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Cerca copie della stessa registrazione nella cartella e nelle sottocartelle. Potrai esaminare ogni gruppo e scegliere quali copie eliminare. La scansione non elimina nulla.",
       "scan": "Legge tag, copertine e testi già presenti nei file audio della cartella e delle sottocartelle. Non modifica i file.",
-      "rename": "Rinomina i file audio della cartella e delle sottocartelle usando i tag esistenti. Rinomina anche gli eventuali file .lrc abbinati. I file restano nelle cartelle attuali.",
+      "rename": "Usa i tag esistenti per rinominare nella stessa cartella i file audio e i file di testi e sottotitoli associati, anche nelle sottocartelle.",
       "tag": "Cerca online i tag di ogni file audio nella cartella e nelle sottocartelle e salva quelli trovati. Per impostazione predefinita compila solo i tag mancanti.",
-      "archive_tracks": "Per impostazione predefinita, vengono archiviati solo i brani con il tag album vuoto. I brani vengono spostati in cartelle in base ai tag e il file dei testi .lrc associato li segue.",
-      "group_albums": "Sposta i brani nelle cartelle degli album usando i tag già presenti nei file, senza ricerche online. Gli eventuali file .lrc vengono spostati insieme ai brani.",
+      "archive_tracks": "Per impostazione predefinita, archivia solo i brani senza tag dell’album. Ogni brano viene spostato con i file di testi e sottotitoli associati in una cartella basata sui suoi tag.",
+      "group_albums": "Raggruppa i brani in cartelle usando solo i tag dell’album già presenti. I file di testi e sottotitoli associati seguono i brani.",
       "archive_albums": "Archivia le cartelle che contengono un’edizione completa. I tag dell’album determinano il nome della cartella di destinazione."
     },
     "directory": "Cartella",
@@ -348,6 +349,7 @@
     "disc": "Disco {{disc}}",
     "cover": "Copertina",
     "lyrics": "Testo ({{size}})",
+    "lyricsUnknown": "Impossibile verificare testi o sottotitoli",
     "noTags": "Nessun tag o copertina",
     "updatedFields": "Campi aggiornati",
     "remainingFields": "Campi mancanti",
@@ -479,8 +481,8 @@
       "copy": "L’originale va nel primo album. Ogni altro album riceve una copia propria."
     },
     "releaseModeNotes": {
-      "link": "Il lettore multimediale deve supportare i file collegati. Un collegamento smette di funzionare se l’originale viene eliminato o spostato fuori da MusicDrawer. Il file .lrc segue solo l’originale.",
-      "copy": "Le copie occupano spazio su disco aggiuntivo e mantengono i tag originali. Anche il file .lrc associato viene copiato. Le modifiche successive a una copia non vengono applicate alle altre."
+      "link": "Il lettore multimediale deve supportare i collegamenti simbolici. Se elimini l’audio originale o lo sposti con un’altra app, i collegamenti possono smettere di funzionare. I file di testi e sottotitoli associati restano con l’audio originale.",
+      "copy": "Copiare l’audio e i file di testi e sottotitoli associati occupa più spazio sul disco. Ogni copia audio conserva i tag originali. Le modifiche successive riguardano solo la copia modificata."
     },
     "additionalEnable": "Crea anche un collegamento a ogni brano in un’altra cartella",
     "additionalEnableHint": "Oltre ai collegamenti negli altri album, ogni brano riceve un collegamento in questa cartella.",
@@ -556,10 +558,30 @@
       "tooLong": "Il nome di una cartella può occupare al massimo 255 byte."
     }
   },
+  "automaticDecision": {
+    "warning": "La selezione automatica può sbagliare.",
+    "recommendations": "La ricodifica può far sembrare una copia di qualità superiore. Se confermi l’eliminazione, i file elencati verranno rimossi definitivamente.",
+    "attachments": "Conservare l’allegato migliore può eliminare definitivamente altre copie con lo stesso nome.",
+    "tags": "La compilazione automatica può sovrascrivere i tag esistenti con valori errati."
+  },
   "duplicates": {
     "heading": "Risultati della ricerca duplicati",
     "includeWeak": "Includi le corrispondenze per somiglianza",
-    "includeWeakDescription": "Le corrispondenze esatte includono file identici e file il cui audio è identico dopo la decodifica. Il confronto per somiglianza cerca anche la stessa registrazione con una codifica diversa, usa le impronte audio e richiede più tempo.",
+    "weakScanHelp": "Il confronto per somiglianza usa impronte audio e può trovare la stessa registrazione con una codifica diversa. I file senza impronta vengono confrontati solo per corrispondenza esatta.",
+    "directStrictMatches": "Vengono mostrate solo le corrispondenze dirette. Quelle esatte hanno file con lo stesso contenuto oppure lo stesso audio decodificato.",
+    "directMatches": "Vengono mostrate solo le corrispondenze dirette. Quelle esatte condividono il contenuto del file o l’audio decodificato. Quelle per somiglianza usano le impronte audio e non sono preselezionate.",
+    "fingerprintFallback": "File verificati solo per corrispondenza esatta perché privi di impronta audio · {{count, number}}",
+    "scanIncomplete": "La ricerca si è interrotta prima di terminare. Non ci sono gruppi di duplicati disponibili.",
+    "recommendationReason": {
+      "decodable": "audio decodificabile",
+      "lossless": "audio senza perdita",
+      "bit_depth": "profondità di bit maggiore",
+      "sample_rate": "frequenza di campionamento maggiore",
+      "bitrate": "bitrate maggiore",
+      "modified_time": "modifica più recente",
+      "valid_lyrics": "testo valido presente",
+      "stable_order": "stessa qualità, ordine fisso dei file"
+    },
     "scanRunning": "I risultati saranno disponibili al termine della scansione.",
     "scanFailed": "Scansione non riuscita. Nessun risultato disponibile.",
     "loadFailed": "Impossibile caricare i gruppi di duplicati.",
@@ -581,7 +603,7 @@
     "evidence": {
       "identical_file": "Contenuto dei file identico",
       "identical_pcm": "Audio decodificato identico",
-      "similar_audio": "Audio simile con codifica diversa"
+      "similar_audio": "Impronte audio simili"
     },
     "matchLine": "Copia {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -606,6 +628,8 @@
       "compare_many": "Confronto di {{count, number}} copie",
       "copy": "Copia {{number}}",
       "recommended": "Consigliata da conservare",
+      "historicalRecommendation": "Raccomandazione precedente · Copia {{number}}",
+      "recommendation": "Conserva copia {{number}} · {{reason}}",
       "deleted": "Eliminata",
       "deleteThis": "Elimina",
       "deleteCopy": "Elimina la copia {{number}}",
@@ -636,12 +660,14 @@
       "size": "Dimensione del file audio",
       "modified": "Ultima modifica",
       "metadata": "Tag",
-      "lyrics": "Testo del brano"
+      "lyrics": "Testi validi"
     },
     "unknown": "Sconosciuto",
     "noTags": "Nessun tag",
-    "noLyrics": "Nessun testo",
-    "lyrics": "Testo presente ({{size}})",
+    "noLyrics": "Nessun testo corrispondente",
+    "lyricsBytes": "{{size, number}} B",
+    "scanLyrics": "Al momento della scansione · {{summary}}",
+    "libraryLyrics": "Dati della raccolta · {{summary}}",
     "lossless": "senza perdita",
     "lossy": "con perdita",
     "kbps": "{{value}} kbps",
@@ -650,12 +676,12 @@
     "delete": {
       "title": "Elimina definitivamente le copie",
       "loading": "Preparazione dell’eliminazione…",
-      "summary": "File audio da eliminare: {{audio, number}}. File dei testi da eliminare: {{lyrics, number}}.",
+      "summary": "File da eliminare · Audio {{audio, number}} · Testi e sottotitoli {{lyrics, number}}",
       "audioFiles": "File audio",
-      "lyricsFiles": "File dei testi",
-      "linksTitle": "Collegamenti a questi file",
-      "linksDescription": "Questi collegamenti resteranno sul disco e potrebbero smettere di funzionare dopo l’eliminazione dei file.",
-      "permanent": "Non potrai recuperare i file eliminati. Se una copia conservata usa lo stesso file del testo, quel file non verrà eliminato.",
+      "lyricsFiles": "File di testi e sottotitoli",
+      "linksTitle": "Collegamenti ai file audio",
+      "linksDescription": "Questi collegamenti restano sul disco e possono smettere di funzionare dopo l’eliminazione dei file audio a cui puntano.",
+      "permanent": "L’eliminazione è definitiva. I file di testi e sottotitoli ancora associati all’audio conservato restano sul disco.",
       "conflict": "I file sono cambiati dopo questa anteprima. Controlla di nuovo i file da eliminare.",
       "reviewAgain": "Controlla di nuovo",
       "failed": "Impossibile eliminare i file.",
@@ -738,7 +764,7 @@
     "organizeOnDiscovery": "Esegui quando una scansione rileva nuovi file",
     "includeExisting": "Assegna tag anche alla musica già importata",
     "includeExistingDescription": "Il salvataggio mette in coda un’attività separata per assegnare i tag una sola volta con queste impostazioni.",
-    "duplicatesDescription": "Le scansioni programmate elencano i possibili duplicati. L’eliminazione richiede la tua conferma.",
+    "duplicatesManualOnly": "La ricerca automatica dei duplicati è disattivata. Le impostazioni restano salvate. Avvia la ricerca manualmente.",
     "scope": {
       "parentPreview": "Dopo il salvataggio, {{folder}} userà queste regole. L’automazione di {{parent}} salterà questa cartella.",
       "parent": "Indipendente dalla cartella superiore",
@@ -1107,10 +1133,10 @@
       "keep_all": "Conserva tutti"
     },
     "policyHint": {
-      "best": "Elimina definitivamente le altre copie degli allegati con lo stesso nome. Per le immagini si confrontano la possibilità di aprirle, il numero di pixel e la dimensione. Per gli altri allegati si conserva il file più grande. A parità di condizioni si conserva il file di destinazione.",
+      "best": "Per le immagini si confrontano la possibilità di aprirle, il numero di pixel e la dimensione. Per gli altri allegati si conserva il file più grande. A parità di condizioni si conserva il file di destinazione.",
       "keep_all": "Aggiunge un numero quando i contenuti sono diversi. Degli allegati con contenuto verificato come identico resta una sola copia."
     },
-    "audioPolicy": "I brani con lo stesso nome vengono conservati con nomi numerati, anche se il contenuto è identico. I testi associati ricevono lo stesso numero.",
+    "audioPolicy": "I brani con lo stesso nome vengono conservati con nomi numerati, anche se il contenuto è identico. I file di testi e sottotitoli associati ricevono lo stesso numero.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Entrambi i brani sono stati conservati. La ricerca dei duplicati può verificare se sono la stessa registrazione.",
     "findDuplicatesHere": "Cerca duplicati in questa cartella di destinazione…",

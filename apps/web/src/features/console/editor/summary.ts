@@ -6,7 +6,7 @@ const RECORDED_FIELDS: readonly EditField[] = ['title', 'artist', 'album', 'albu
 
 export type FieldSummary =
   | { kind: 'unknown' }
-  | { kind: 'lyrics'; withLyrics: number; total: number }
+  | { kind: 'lyrics'; withLyrics: number; hasUnverified: boolean; total: number }
   | { kind: 'values'; total: number; empty: number; distinct: number; sample: string | null };
 
 export function isRecordedField(field: EditField): boolean {
@@ -17,7 +17,8 @@ export function isRecordedField(field: EditField): boolean {
 export function summarizeField(records: readonly FileRecord[], field: EditField): FieldSummary {
   if (field === 'lyrics') {
     const withLyrics = records.filter((record) => (record.media?.lyrics_bytes ?? 0) > 0).length;
-    return { kind: 'lyrics', withLyrics, total: records.length };
+    const hasUnverified = records.some((record) => record.media?.lyrics_unknown === true);
+    return { kind: 'lyrics', withLyrics, hasUnverified, total: records.length };
   }
   if (!isRecordedField(field)) {
     return { kind: 'unknown' };

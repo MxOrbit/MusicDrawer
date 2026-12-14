@@ -225,27 +225,9 @@ fn take_text(target: &mut Option<String>, value: &mut Option<String>) -> bool {
 }
 
 pub(crate) fn lyrics_have_body(lyrics: &str) -> bool {
-    lyrics.trim_start_matches('\u{feff}').lines().any(|line| {
-        let mut content = line.trim();
-        while let Some(after) = content
-            .strip_prefix('[')
-            .and_then(|value| value.split_once(']'))
-            .filter(|(label, _)| label.contains(':'))
-            .map(|(_, after)| after.trim_start())
-        {
-            content = after;
-        }
-        // Enhanced LRC can also place word timestamps inside a line.
-        while let Some(after) = content
-            .strip_prefix('<')
-            .and_then(|value| value.split_once('>'))
-            .filter(|(label, _)| label.contains(':'))
-            .map(|(_, after)| after.trim_start())
-        {
-            content = after;
-        }
-        !content.is_empty()
-    })
+    use crate::domain::lyrics::{LyricState, classify};
+
+    classify(lyrics, "lrc") == LyricState::Valid
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

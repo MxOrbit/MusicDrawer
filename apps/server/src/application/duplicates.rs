@@ -19,7 +19,6 @@ pub(crate) enum DuplicateError {
     Conflict,
     NotFound,
     WrongJob,
-    WeakUnavailable,
 }
 
 impl std::fmt::Display for DuplicateError {
@@ -31,7 +30,6 @@ impl std::fmt::Display for DuplicateError {
             Self::Conflict => "duplicate results changed",
             Self::NotFound => "duplicate group not found",
             Self::WrongJob => "expected a duplicate scan",
-            Self::WeakUnavailable => "audio fingerprinting unavailable",
         })
     }
 }

@@ -221,13 +221,13 @@ fn album_date(tracks: &[ArchiveReleaseTrack]) -> Result<Option<&str>, ArchiveAlb
             continue;
         };
         if let Some((first, other, precision)) = &known {
-            if !precision.starts_with(&normalized) && !normalized.starts_with(precision) {
+            let Some(order) = crate::domain::quality::date_precision(precision, &normalized) else {
                 return Err(ArchiveAlbumsTarget::DateConflict {
                     first: (*first, (*other).into()),
                     other: (index, date.into()),
                 });
-            }
-            if precision.len() >= normalized.len() {
+            };
+            if !order.is_lt() {
                 continue;
             }
         }

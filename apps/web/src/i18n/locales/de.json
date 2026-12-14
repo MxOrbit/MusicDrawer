@@ -77,7 +77,8 @@
     "rename_failed": "Umbenennen fehlgeschlagen",
     "rename_conflict": "Konflikt beim Umbenennen",
     "rename_incomplete": "Umbenennen nicht abgeschlossen",
-    "lyrics_conflict": "Konflikt mit Liedtextdatei",
+    "lyrics_conflict": "Konflikt bei Liedtext- oder Untertiteldateien",
+    "lyrics_unverified": "Liedtexte oder Untertitel konnten nicht geprüft werden. Die vorhandenen Inhalte wurden beibehalten.",
     "source_changed": "Dateiprüfung nicht bestanden",
     "source_file_changed": "Originaldatei konnte nicht bestätigt werden",
     "file_busy_timeout": "Übersprungen, weil die Datei nicht rechtzeitig verfügbar wurde",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
-      "rename": "Benennt Audiodateien im Ordner und seinen Unterordnern anhand ihrer vorhandenen Tags um. Zugehörige .lrc-Dateien werden ebenfalls umbenannt. Alle Dateien bleiben in ihren Ordnern.",
+      "rename": "Benennt Audiodateien und die zugehörigen Liedtext- und Untertiteldateien anhand der vorhandenen Tags um. Die Dateien bleiben in ihren jeweiligen Ordnern und Unterordnern.",
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt.",
-      "archive_tracks": "Standardmäßig werden nur Titel archiviert, deren Album-Tag leer ist. Titel werden anhand ihrer Tags in Ordner verschoben, die zugehörige .lrc-Textdatei wandert mit.",
-      "group_albums": "Verschiebt Titel anhand ihrer vorhandenen Album-Tags in Albumordner. Es findet keine Online-Suche statt. Zugehörige .lrc-Dateien werden mitverschoben.",
+      "archive_tracks": "Standardmäßig werden nur Titel ohne Album-Tag archiviert. Jeder Titel wird mit den zugehörigen Liedtext- und Untertiteldateien in einen anhand seiner Tags benannten Ordner verschoben.",
+      "group_albums": "Gruppiert Titel ausschließlich anhand ihrer vorhandenen Album-Tags. Die zugehörigen Liedtext- und Untertiteldateien werden zusammen mit den Titeln verschoben.",
       "archive_albums": "Archiviert Ordner, die eine vollständige Veröffentlichung enthalten. Die Album-Tags bestimmen den Namen des Zielordners."
     },
     "directory": "Ordner",
@@ -346,6 +347,7 @@
     "disc": "Disc {{disc}}",
     "cover": "Cover",
     "lyrics": "Liedtext {{size}}",
+    "lyricsUnknown": "Liedtexte oder Untertitel konnten nicht geprüft werden",
     "noTags": "Keine Tags oder Cover gefunden",
     "updatedFields": "Aktualisierte Felder",
     "remainingFields": "Fehlende Felder",
@@ -469,8 +471,8 @@
       "copy": "Das Original kommt ins erste Album. Jedes andere Album erhält eine eigene Kopie."
     },
     "releaseModeNotes": {
-      "link": "Dein Musikplayer muss verknüpfte Dateien unterstützen. Ein Link funktioniert nicht mehr, wenn das Original gelöscht oder außerhalb von MusicDrawer verschoben wird. Die .lrc-Datei folgt nur dem Original.",
-      "copy": "Kopien belegen zusätzlichen Speicherplatz und behalten die ursprünglichen Tags. Die zugehörige .lrc-Datei wird mitkopiert. Spätere Änderungen an einer Kopie werden nicht auf die anderen übertragen."
+      "link": "Der Mediaplayer muss symbolische Links unterstützen. Wird die Originaldatei gelöscht oder mit einer anderen App verschoben, können die Links ungültig werden. Die zugehörigen Liedtext- und Untertiteldateien bleiben bei der Originaldatei.",
+      "copy": "Kopien der Audiodateien und der zugehörigen Liedtext- und Untertiteldateien brauchen zusätzlichen Speicherplatz. Die Audio-Kopien behalten die ursprünglichen Tags. Spätere Änderungen betreffen nur die bearbeitete Kopie."
     },
     "additionalEnable": "Zusätzlich jeden Titel in einem weiteren Ordner verknüpfen",
     "additionalEnableHint": "Zusätzlich zu den Links in den anderen Alben erhält jeder Titel einen Link in diesem Ordner.",
@@ -546,10 +548,30 @@
       "tooLong": "Ein Ordnername darf höchstens 255 Byte lang sein."
     }
   },
+  "automaticDecision": {
+    "warning": "Die automatische Auswahl kann sich irren.",
+    "recommendations": "Durch Umkodierung kann eine Kopie hochwertiger erscheinen. Nach der Bestätigung werden die aufgelisteten Dateien endgültig gelöscht.",
+    "attachments": "Bei der Auswahl des besten Anhangs können andere gleichnamige Kopien endgültig gelöscht werden.",
+    "tags": "Die automatische Tag-Ergänzung kann vorhandene Tags mit falschen Werten überschreiben."
+  },
   "duplicates": {
     "heading": "Ergebnisse der Duplikatsuche",
     "includeWeak": "Auch ähnliche Treffer suchen",
-    "includeWeakDescription": "Exakte Treffer sind identische Dateien oder Dateien mit identischem dekodiertem Audio. Ähnliche Treffer erfassen auch dieselbe Aufnahme in einer anderen Kodierung. Dafür sind Audiofingerabdrücke nötig, und die Suche dauert länger.",
+    "weakScanHelp": "Ähnliche Treffer basieren auf Audiofingerabdrücken und können dieselbe Aufnahme in anderer Kodierung erkennen. Ohne Fingerabdruck wird nur nach exakten Treffern gesucht.",
+    "directStrictMatches": "Es werden nur direkte Treffer angezeigt. Exakte Treffer haben identische Dateiinhalte oder identisches dekodiertes Audio.",
+    "directMatches": "Es werden nur direkte Treffer angezeigt. Exakte Treffer haben identische Dateiinhalte oder identisches dekodiertes Audio. Ähnliche Treffer basieren auf Audiofingerabdrücken und sind nicht vorausgewählt.",
+    "fingerprintFallback": "Dateien, die mangels Audiofingerabdruck nur auf exakte Treffer geprüft wurden · {{count, number}}",
+    "scanIncomplete": "Die Suche wurde vorzeitig beendet. Es sind keine Duplikatgruppen verfügbar.",
+    "recommendationReason": {
+      "decodable": "dekodierbares Audio",
+      "lossless": "verlustfreies Audio",
+      "bit_depth": "höhere Bittiefe",
+      "sample_rate": "höhere Abtastrate",
+      "bitrate": "höhere Bitrate",
+      "modified_time": "vor kürzerer Zeit geändert",
+      "valid_lyrics": "gültiger Liedtext vorhanden",
+      "stable_order": "gleiche Qualität, feste Dateireihenfolge"
+    },
     "scanRunning": "Die Ergebnisse erscheinen nach Abschluss der Suche.",
     "scanFailed": "Die Suche ist fehlgeschlagen. Es liegen keine Ergebnisse vor.",
     "loadFailed": "Die Duplikatgruppen konnten nicht geladen werden.",
@@ -571,7 +593,7 @@
     "evidence": {
       "identical_file": "Identischer Dateiinhalt",
       "identical_pcm": "Identisches dekodiertes Audio",
-      "similar_audio": "Ähnliches Audio, andere Kodierung"
+      "similar_audio": "Ähnliche Audiofingerabdrücke"
     },
     "matchLine": "Kopie {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -594,6 +616,8 @@
       "compare_other": "Vergleich von {{count, number}} Kopien",
       "copy": "Kopie {{number}}",
       "recommended": "Zum Behalten empfohlen",
+      "historicalRecommendation": "Frühere Empfehlung · Kopie {{number}}",
+      "recommendation": "Kopie {{number}} behalten · {{reason}}",
       "deleted": "Gelöscht",
       "deleteThis": "Löschen",
       "deleteCopy": "Kopie {{number}} löschen",
@@ -621,12 +645,14 @@
       "size": "Größe der Audiodatei",
       "modified": "Geändert",
       "metadata": "Tags",
-      "lyrics": "Liedtext"
+      "lyrics": "Gültige Liedtexte"
     },
     "unknown": "Unbekannt",
     "noTags": "Keine Tags",
-    "noLyrics": "Kein Liedtext",
-    "lyrics": "Liedtext vorhanden ({{size}})",
+    "noLyrics": "Kein passender Liedtext",
+    "lyricsBytes": "{{size, number}} B",
+    "scanLyrics": "Beim Scan · {{summary}}",
+    "libraryLyrics": "Bibliotheksdaten · {{summary}}",
     "lossless": "verlustfrei",
     "lossy": "verlustbehaftet",
     "kbps": "{{value}} kbit/s",
@@ -635,12 +661,12 @@
     "delete": {
       "title": "Kopien endgültig löschen",
       "loading": "Löschen wird vorbereitet…",
-      "summary": "Zu löschende Audiodateien: {{audio, number}}. Zu löschende Liedtextdateien: {{lyrics, number}}.",
+      "summary": "Zu löschende Dateien · Audio {{audio, number}} · Liedtexte und Untertitel {{lyrics, number}}",
       "audioFiles": "Audiodateien",
-      "lyricsFiles": "Liedtextdateien",
-      "linksTitle": "Verknüpfungen zu diesen Dateien",
-      "linksDescription": "Diese Verknüpfungen bleiben auf dem Datenträger und können nach dem Löschen ins Leere zeigen.",
-      "permanent": "Gelöschte Dateien lassen sich nicht wiederherstellen. Liedtextdateien bleiben erhalten, wenn sie auch von einer beibehaltenen Kopie verwendet werden.",
+      "lyricsFiles": "Liedtext- und Untertiteldateien",
+      "linksTitle": "Links auf die Audiodateien",
+      "linksDescription": "Diese Links bleiben auf dem Datenträger und können nach dem Löschen der verlinkten Audiodateien ungültig werden.",
+      "permanent": "Das Löschen ist endgültig. Liedtext- und Untertiteldateien, die noch zu behaltenen Audiodateien gehören, bleiben auf dem Datenträger.",
       "conflict": "Die Dateien wurden seit dieser Vorschau geändert. Prüfe erneut, welche Dateien gelöscht werden sollen.",
       "reviewAgain": "Erneut prüfen",
       "failed": "Die Dateien konnten nicht gelöscht werden.",
@@ -722,7 +748,7 @@
     "organizeOnDiscovery": "Ausführen, wenn ein Scan neue Dateien findet",
     "includeExisting": "Auch bereits importierte Musik mit Tags versehen",
     "includeExistingDescription": "Beim Speichern wird ein einmaliger, separater Tagging-Auftrag mit diesen Einstellungen eingereiht.",
-    "duplicatesDescription": "Geplante Scans listen mögliche Duplikate auf. Das Löschen erfordert deine Bestätigung.",
+    "duplicatesManualOnly": "Die automatische Duplikatsuche wurde eingestellt. Gespeicherte Einstellungen bleiben erhalten. Starte die Suche manuell.",
     "scope": {
       "parentPreview": "Nach dem Speichern verwendet {{folder}} diese Regeln. Die Automatisierung von {{parent}} überspringt diesen Ordner.",
       "parent": "Unabhängig vom übergeordneten Ordner",
@@ -1080,10 +1106,10 @@
       "keep_all": "Alle behalten"
     },
     "policyHint": {
-      "best": "Löscht die übrigen Kopien gleichnamiger Begleitdateien dauerhaft. Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
+      "best": "Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
       "keep_all": "Nummeriert Dateien mit unterschiedlichen Inhalten. Von nachweislich inhaltsgleichen Begleitdateien bleibt eine Kopie erhalten."
     },
-    "audioPolicy": "Gleichnamige Titel werden auch bei identischem Inhalt unter nummerierten Namen behalten. Zugehörige Liedtexte erhalten dieselbe Nummer.",
+    "audioPolicy": "Gleichnamige Titel werden auch bei identischem Inhalt unter nummerierten Namen behalten. Die zugehörigen Liedtext- und Untertiteldateien bekommen dieselbe Nummer.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Beide Titel wurden behalten. Die Duplikatsuche kann prüfen, ob es sich um dieselbe Aufnahme handelt.",
     "findDuplicatesHere": "Duplikate in diesem Zielordner suchen…",

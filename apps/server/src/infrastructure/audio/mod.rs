@@ -11,18 +11,18 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
-use lofty::mp4::Mp4File;
+use lofty::mp4::{AtomData, AtomIdent, Mp4File};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey};
+use lofty::tag::{Accessor, ItemKey, ItemValue, TagItem};
 use rustix::fd::AsFd;
-use rustix::fs::{AtFlags, FileType as EntryType, Mode, OFlags, openat, statat};
-use rustix::io::Errno;
+use rustix::fs::{Mode, OFlags, openat};
 
 use crate::domain::media::{Media, MediaCache, PreferredLyrics};
 use crate::domain::organization::AlbumTags;
 
 use super::discovery::ReadChanged;
-use super::filesystem::{FileIdentity, LRC_EXTENSIONS, open_parent};
+use super::filesystem::{FileIdentity, PinnedDirectory, open_parent};
+pub(super) use super::monitor::paired_lyrics as preferred_lyrics;
 
 pub(crate) const MUSIC_EXTENSIONS: [&str; 7] = ["mp3", "flac", "m4a", "ogg", "oga", "opus", "wav"];
 
@@ -126,14 +126,36 @@ pub(super) fn parse_snapshot(
         let mp4 = Mp4File::read_from(&mut probe.into_inner(), options)
             .with_context(|| format!("read tags in {path:?}"))?;
         let albums = mp4.ilst().map(albums::mp4_tags).unwrap_or_default();
-        Ok((mp4.into(), albums))
+        Ok((mp4_snapshot(mp4), albums))
     } else {
-        let tagged = probe
+        let mut tagged = probe
             .read()
             .with_context(|| format!("read tags in {path:?}"))?;
+        tagging::restore_uslt(file, &mut tagged)?;
         let albums = albums::generic_tags(&tagged);
         Ok((tagged, albums))
     }
+}
+
+fn mp4_snapshot(mut file: Mp4File) -> TaggedFile {
+    let lyrics = AtomIdent::Fourcc(*b"\xa9lyr");
+    let entries = file
+        .ilst_mut()
+        .into_iter()
+        .flat_map(|ilst| ilst.remove(&lyrics))
+        .flat_map(|atom| atom.into_data())
+        .collect::<Vec<_>>();
+    let mut tagged = TaggedFile::from(file);
+    if let Some(tag) = tagged.primary_tag_mut() {
+        for entry in entries {
+            let value = match entry {
+                AtomData::UTF8(text) | AtomData::UTF16(text) => ItemValue::Text(text),
+                _ => ItemValue::Binary(Vec::new()),
+            };
+            tag.push_unchecked(TagItem::new(ItemKey::Lyrics, value));
+        }
+    }
+    tagged
 }
 
 pub(super) fn media_with_cache(
@@ -143,12 +165,13 @@ pub(super) fn media_with_cache(
     path: &str,
     lyrics: Option<PreferredLyrics>,
 ) -> Media {
-    let mut media = media_snapshot(tagged, lyrics.as_ref().map(|entry| entry.size));
+    let embedded = tagging::EmbeddedLyrics::read(tagged);
+    let mut media = snapshot(tagged, lyrics.as_ref(), &embedded);
     if let Some(extension) = music_extension(Path::new(path)) {
         media.cache = Some(Box::new(MediaCache::new(
             albums,
             changed,
-            tagging::embedded_fields(tagged),
+            tagging::embedded_fields(tagged, &embedded),
             extension,
             lyrics,
         )));
@@ -157,6 +180,27 @@ pub(super) fn media_with_cache(
 }
 
 fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
+    let embedded = tagging::EmbeddedLyrics::read(tagged);
+    build_media(
+        tagged,
+        embedded.bytes() + sidecar_bytes.unwrap_or_default(),
+        embedded.unknown(),
+    )
+}
+
+fn snapshot(
+    tagged: &TaggedFile,
+    lyrics: Option<&PreferredLyrics>,
+    embedded: &tagging::EmbeddedLyrics<'_>,
+) -> Media {
+    build_media(
+        tagged,
+        embedded.bytes() + lyrics.map_or(0, |entry| entry.size),
+        embedded.unknown() || lyrics.is_some_and(|entry| entry.lyrics_unknown),
+    )
+}
+
+fn build_media(tagged: &TaggedFile, lyrics_bytes: u64, lyrics_unknown: bool) -> Media {
     let primary = tagged.primary_tag();
     let tags = primary.into_iter().chain(
         tagged
@@ -164,25 +208,6 @@ fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
             .iter()
             .filter(|tag| primary.is_none_or(|primary| !std::ptr::eq(*tag, primary))),
     );
-
-    let lyrics_bytes = tags.clone().fold(sidecar_bytes, |total, tag| {
-        let text = tag
-            .get_strings(ItemKey::Lyrics)
-            .chain(tag.get_strings(ItemKey::UnsyncLyrics))
-            .map(|line| line.len() as u64)
-            .reduce(|a, b| a + b);
-        // Count timed lyrics once when the ID3 also carries a plain rendition.
-        let embedded = text.or_else(|| {
-            tagging::sync_lyrics(tag).map(|lines| {
-                lines.iter().map(|(_, line)| line.len() as u64).sum::<u64>()
-                    + lines.len().saturating_sub(1) as u64
-            })
-        });
-        match (total, embedded) {
-            (Some(a), Some(b)) => Some(a + b),
-            (value, None) | (None, value) => value,
-        }
-    });
 
     Media {
         title: tags
@@ -206,36 +231,23 @@ fn media_snapshot(tagged: &TaggedFile, sidecar_bytes: Option<u64>) -> Media {
         disc: tags.clone().find_map(Accessor::disk),
         track: tags.clone().find_map(Accessor::track),
         has_cover: tags.clone().any(|tag| !tag.pictures().is_empty()),
-        lyrics_bytes,
+        lyrics_bytes: (lyrics_bytes > 0).then_some(lyrics_bytes),
+        lyrics_unknown,
         cache: None,
     }
 }
 
-fn lrc_bytes(directory: impl AsFd, name: &str) -> Result<Option<u64>> {
-    Ok(preferred_lyrics(directory, name)?.map(|entry| entry.size))
-}
-
-#[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-pub(super) fn preferred_lyrics(
-    directory: impl AsFd,
+fn media_with_sidecars(
+    tagged: &TaggedFile,
+    directory: &PinnedDirectory,
     name: &str,
-) -> Result<Option<PreferredLyrics>> {
-    // Prefer the conventional lowercase extension if multiple variants coexist.
-    for extension in LRC_EXTENSIONS {
-        let sidecar = Path::new(name).with_extension(extension);
-        match statat(&directory, sidecar, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if EntryType::from_raw_mode(stat.st_mode) == EntryType::RegularFile => {
-                return Ok(Some(PreferredLyrics {
-                    device: stat.st_dev as u64,
-                    inode: stat.st_ino as u64,
-                    size: u64::try_from(stat.st_size)?,
-                }));
-            }
-            Ok(_) | Err(Errno::NOENT) => {}
-            Err(error) => return Err(error).context("inspect paired LRC"),
-        }
-    }
-    Ok(None)
+) -> Result<Media> {
+    let lyrics = preferred_lyrics(directory, name)?;
+    Ok(snapshot(
+        tagged,
+        lyrics.as_ref(),
+        &tagging::EmbeddedLyrics::read(tagged),
+    ))
 }
 
 #[cfg(test)]

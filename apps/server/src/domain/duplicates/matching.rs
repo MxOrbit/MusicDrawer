@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicatePair, DuplicateState};
+use crate::domain::organization::{ReleaseIdentity, normalize, normalized_artist};
+use crate::domain::quality::{AudioQuality, AudioQualityReason};
 
 pub struct Candidate {
     pub file: DuplicateFile,
@@ -14,6 +16,27 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub fn quality(&self) -> AudioQuality<'_> {
+        AudioQuality {
+            decodable: self.pcm.as_ref().is_some_and(|digest| !digest.is_empty())
+                || self
+                    .fingerprint
+                    .as_ref()
+                    .is_some_and(|words| !words.is_empty()),
+            lossless: self.file.lossless,
+            bit_depth: self.file.bit_depth,
+            sample_rate: self.file.sample_rate,
+            bitrate_kbps: self.file.bitrate_kbps,
+            modified_nanos: self.modified_nanos,
+            valid_lyrics: self
+                .file
+                .scan_lyrics_bytes
+                .or(self.file.media.lyrics_bytes)
+                .is_some_and(|bytes| bytes > 0),
+            path: &self.file.path,
+        }
+    }
+
     pub(crate) fn weak_diagnostic(&self) -> Option<&'static str> {
         Fingerprint::from_candidate(self).err()
     }
@@ -24,12 +47,11 @@ type Edge = (usize, usize, DuplicateEvidence);
 /// Candidates are ordered by discovery. Each group and pair preserves that order.
 pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
     let mut edges = exact_pairs(candidates);
-    let mut exact = Components::new(candidates.len());
+    let mut connected = Components::new(candidates.len());
     for &(left, right, _) in &edges {
-        exact.join(left, right);
+        connected.join(left, right);
     }
 
-    let mut connected = exact.clone();
     for (left, right) in weak_pairs(candidates) {
         connected.join(left, right);
         edges.push((left, right, DuplicateEvidence::SimilarAudio));
@@ -41,12 +63,8 @@ pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
         members[connected.root(index)].push(index);
     }
     let mut pairs = vec![Vec::new(); candidates.len()];
-    for (left, right, evidence) in edges {
-        pairs[connected.root(left)].push(DuplicatePair {
-            left: candidates[left].file.path.clone(),
-            right: candidates[right].file.path.clone(),
-            evidence,
-        });
+    for edge in edges {
+        pairs[connected.root(edge.0)].push(edge);
     }
 
     let mut result = members
@@ -55,15 +73,23 @@ pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
         .filter(|(members, _)| members.len() > 1)
         .map(|(members, pairs)| {
             let first = members[0];
-            let keeper = recommend(candidates, &mut exact, &members);
+            let (keeper, reason) = recommend(candidates, &members, &pairs);
             let group = DuplicateGroup {
                 id: first.to_string(),
                 files: members
                     .into_iter()
                     .map(|index| candidates[index].file.clone())
                     .collect(),
-                pairs,
+                pairs: pairs
+                    .into_iter()
+                    .map(|(left, right, evidence)| DuplicatePair {
+                        left: candidates[left].file.path.clone(),
+                        right: candidates[right].file.path.clone(),
+                        evidence,
+                    })
+                    .collect(),
                 recommended: candidates[keeper].file.path.clone(),
+                recommendation_reason: Some(reason),
                 state: DuplicateState::Open,
                 deletion_timed_out: false,
                 deleted: Vec::new(),
@@ -115,7 +141,134 @@ fn identical_pcm(left: &Candidate, right: &Candidate) -> bool {
         .is_some_and(|pcm| !pcm.is_empty() && Some(pcm) == right.pcm.as_deref())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug)]
+pub enum ArchiveIdentity<'a> {
+    Unverified,
+    Single,
+    VerifiedRelease {
+        release: &'a ReleaseIdentity,
+        disc: Option<u32>,
+        track: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveMismatch {
+    UnverifiedRelease,
+    UnverifiedAudio,
+    DifferentRelease,
+    TrackIdentity,
+    FingerprintUnavailable,
+    DifferentAudio,
+}
+
+pub fn direct_evidence(
+    left: &Candidate,
+    right: &Candidate,
+) -> Result<DuplicateEvidence, ArchiveMismatch> {
+    if identical_bytes(left, right) {
+        return Ok(DuplicateEvidence::IdenticalFile);
+    }
+    if identical_pcm(left, right) {
+        return Ok(DuplicateEvidence::IdenticalPcm);
+    }
+    let left =
+        Fingerprint::from_candidate(left).map_err(|_| ArchiveMismatch::FingerprintUnavailable)?;
+    let right =
+        Fingerprint::from_candidate(right).map_err(|_| ArchiveMismatch::FingerprintUnavailable)?;
+    let limit = MAX_WORD_OFFSET as isize;
+    if (-limit..=limit).any(|offset| similar(&left, &right, offset)) {
+        Ok(DuplicateEvidence::SimilarAudio)
+    } else {
+        Err(ArchiveMismatch::DifferentAudio)
+    }
+}
+
+pub fn archive_evidence(
+    left: &Candidate,
+    left_identity: ArchiveIdentity<'_>,
+    right: &Candidate,
+    right_identity: ArchiveIdentity<'_>,
+) -> Result<DuplicateEvidence, ArchiveMismatch> {
+    use ArchiveIdentity::*;
+    use ArchiveMismatch::*;
+
+    match (left_identity, right_identity) {
+        (Unverified, _) | (_, Unverified) => return Err(UnverifiedRelease),
+        (Single, Single) => {
+            if [left, right].iter().any(|audio| {
+                audio
+                    .file
+                    .media
+                    .album
+                    .as_deref()
+                    .is_some_and(|title| !title.trim().is_empty())
+            }) {
+                return Err(UnverifiedRelease);
+            }
+        }
+        (
+            VerifiedRelease {
+                release: first,
+                disc: first_disc,
+                track: first_track,
+            },
+            VerifiedRelease {
+                release: second,
+                disc: second_disc,
+                track: second_track,
+            },
+        ) => {
+            if !first.usable() || !second.usable() {
+                return Err(UnverifiedRelease);
+            }
+            if !first.same_release(second) {
+                return Err(DifferentRelease);
+            }
+            if first_disc
+                .zip(second_disc)
+                .is_some_and(|(first, second)| first != second)
+                || first_track
+                    .zip(second_track)
+                    .is_some_and(|(first, second)| first != second)
+            {
+                return Err(TrackIdentity);
+            }
+        }
+        _ => return Err(DifferentRelease),
+    }
+    let evidence = direct_evidence(left, right)?;
+    // Byte equality also holds for two empty or corrupt files. It is useful
+    // for a manual comparison, but cannot authorize an archive choice.
+    if [left, right]
+        .iter()
+        .any(|candidate| candidate.file.size == 0 || !candidate.quality().decodable)
+    {
+        return Err(UnverifiedAudio);
+    }
+    if evidence == DuplicateEvidence::SimilarAudio {
+        let same_text =
+            |first: Option<&str>, second: Option<&str>, canonical: fn(&str) -> String| {
+                first.zip(second).is_some_and(|(first, second)| {
+                    let first = canonical(first);
+                    !first.is_empty() && first == canonical(second)
+                })
+            };
+        let first = &left.file.media;
+        let second = &right.file.media;
+        if !same_text(first.title.as_deref(), second.title.as_deref(), normalize)
+            || !same_text(
+                first.artist.as_deref(),
+                second.artist.as_deref(),
+                normalized_artist,
+            )
+        {
+            return Err(TrackIdentity);
+        }
+    }
+    Ok(evidence)
+}
+
 struct Components {
     parent: Vec<usize>,
     size: Vec<usize>,
@@ -151,45 +304,39 @@ impl Components {
     }
 }
 
-type Quality = (Option<bool>, Option<u32>, Option<u16>, Option<u32>);
-
-fn quality(file: &DuplicateFile) -> Quality {
-    (
-        file.lossless,
-        file.sample_rate,
-        file.bit_depth,
-        file.bitrate_kbps.filter(|_| file.lossless == Some(false)),
-    )
-}
-
-fn recommend(candidates: &[Candidate], exact: &mut Components, members: &[usize]) -> usize {
-    let tie_break = |index: usize| {
-        let candidate = &candidates[index];
-        (
-            candidate.modified_nanos,
-            candidate.file.media.lyrics_bytes.is_some(),
-            std::cmp::Reverse(index),
-        )
+fn recommend(
+    candidates: &[Candidate],
+    members: &[usize],
+    pairs: &[Edge],
+) -> (usize, AudioQualityReason) {
+    let compare = |&left: &usize, &right: &usize| {
+        candidates[left]
+            .quality()
+            .compare(&candidates[right].quality())
+            .0
     };
-
-    // Exact equality is transitive for the keeper decision. Pick its newest copy independently
-    // of how it was encoded, then rank that audio class against the other (weak) matches.
-    let mut classes: HashMap<usize, (Quality, usize)> = HashMap::new();
-    for &index in members {
-        let audio_quality = quality(&candidates[index].file);
-        let (best_quality, keeper) = classes
-            .entry(exact.root(index))
-            .or_insert((audio_quality, index));
-        *best_quality = (*best_quality).max(audio_quality);
-        if tie_break(index) > tie_break(*keeper) {
-            *keeper = index;
-        }
-    }
-    classes
-        .into_values()
-        .max_by_key(|&(quality, keeper)| (quality, tie_break(keeper)))
-        .expect("duplicate group has members")
-        .1
+    let keeper = members
+        .iter()
+        .copied()
+        .max_by(compare)
+        .expect("duplicate group has members");
+    let peer = pairs
+        .iter()
+        .filter_map(|&(left, right, _)| {
+            if left == keeper {
+                Some(right)
+            } else if right == keeper {
+                Some(left)
+            } else {
+                None
+            }
+        })
+        .max_by(compare)
+        .expect("duplicate group member has a direct match");
+    let (_, reason) = candidates[keeper]
+        .quality()
+        .compare(&candidates[peer].quality());
+    (keeper, reason)
 }
 
 // Chromaprint's default configuration yields roughly eight 32-bit words per second.
@@ -419,10 +566,12 @@ fn informative(words: &[u32]) -> bool {
 mod tests {
     use super::*;
     use crate::domain::media::Media;
+    use crate::domain::organization::{AlbumTags, release_identities};
 
     fn candidate(path: &str) -> Candidate {
         Candidate {
             file: DuplicateFile {
+                scan_lyrics_bytes: None,
                 path: path.into(),
                 file_id: None,
                 media: Media {
@@ -492,7 +641,11 @@ mod tests {
         assert_eq!(result.len(), 1);
         let group = &result[0];
         assert_eq!(group.id, "1");
-        assert_eq!(group.recommended, "z.flac");
+        assert_eq!(group.recommended, "x.wav");
+        assert_eq!(
+            group.recommendation_reason,
+            Some(AudioQualityReason::StableOrder)
+        );
         assert_eq!(group.state, DuplicateState::Open);
         assert!(group.deleted.is_empty());
         assert_eq!(
@@ -531,7 +684,149 @@ mod tests {
     }
 
     #[test]
-    fn equivalent_audio_uses_nanoseconds_then_lyrics_presence_then_discovery() {
+    fn recommendation_roundtrips_without_recomputing_historical_evidence() {
+        let mut first = candidate("first");
+        let mut second = candidate("second");
+        second.bytes.clone_from(&first.bytes);
+        second.file.codec = Some("flac".into());
+        second.file.lossless = Some(true);
+        second.file.sample_rate = Some(192_000);
+        second.file.bit_depth = Some(32);
+        second.file.media.has_cover = true;
+        second.file.media.lyrics_bytes = Some(10_000);
+        first.pcm = Some("decoded frames".into());
+        let mut group = groups(&[first, second]).remove(0);
+        assert_eq!(group.recommended, "first");
+        let mut wire = serde_json::to_value(&group).unwrap();
+        assert_eq!(wire["recommendation_reason"], "decodable");
+        assert_eq!(
+            serde_json::from_value::<DuplicateGroup>(wire.clone()).unwrap(),
+            group
+        );
+        wire.as_object_mut()
+            .unwrap()
+            .remove("recommendation_reason");
+        group.recommendation_reason = None;
+        assert_eq!(
+            serde_json::from_value::<DuplicateGroup>(wire.clone()).unwrap(),
+            group
+        );
+        assert_eq!(serde_json::to_value(group).unwrap(), wire);
+    }
+
+    fn release(id: &str) -> ReleaseIdentity {
+        release_identities(&AlbumTags {
+            albums: vec!["Record".into()],
+            album_artists: vec!["Artist".into()],
+            release_ids: vec![id.into()],
+            ..Default::default()
+        })
+        .remove(0)
+    }
+
+    fn slot(release: &ReleaseIdentity, track: u32) -> ArchiveIdentity<'_> {
+        ArchiveIdentity::VerifiedRelease {
+            release,
+            disc: Some(1),
+            track: Some(track),
+        }
+    }
+
+    #[test]
+    fn exact_audio_crosses_editions_only_for_duplicate_search() {
+        let first = release("ce8bc458-d683-4ae3-a1f1-e0a17b0f07d8");
+        let second = release("1f2a8d0f-2124-4c24-b8d0-c7f59e4510b1");
+        let mut left = candidate("first/song.wav");
+        let mut right = candidate("second/song.wav");
+        left.file.media.album = Some("Record".into());
+        right.file.media.album = Some("Reissue".into());
+        left.pcm = Some("frames".into());
+        right.pcm.clone_from(&left.pcm);
+        let matches =
+            |left_slot, right_slot| archive_evidence(&left, left_slot, &right, right_slot);
+        assert_eq!(
+            matches(slot(&first, 1), slot(&second, 1)),
+            Err(ArchiveMismatch::DifferentRelease)
+        );
+        assert_eq!(
+            matches(slot(&first, 1), slot(&first, 2)),
+            Err(ArchiveMismatch::TrackIdentity)
+        );
+        assert_eq!(
+            matches(slot(&first, 1), ArchiveIdentity::Unverified),
+            Err(ArchiveMismatch::UnverifiedRelease)
+        );
+        assert_eq!(
+            matches(slot(&first, 1), slot(&first, 1)),
+            Ok(DuplicateEvidence::IdenticalPcm)
+        );
+        assert_eq!(
+            matches(ArchiveIdentity::Single, ArchiveIdentity::Single),
+            Err(ArchiveMismatch::UnverifiedRelease)
+        );
+        assert_eq!(
+            groups(&[left, right])[0].pairs[0].evidence,
+            DuplicateEvidence::IdenticalPcm
+        );
+    }
+
+    #[test]
+    fn fingerprints_need_track_identity_and_matching_duration() {
+        use ArchiveIdentity::Single;
+
+        let mut first = with_print("one", words(19));
+        let mut second = with_print("two", words(19));
+        let release = release("ce8bc458-d683-4ae3-a1f1-e0a17b0f07d8");
+        let same_slot = slot(&release, 1);
+        first.file.media.artist = Some("Artist A / Artist B".into());
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::TrackIdentity)
+        );
+        second.file.media.artist = Some("artist a、artist b".into());
+        second.file.media.title = Some("Same title (Live)".into());
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::TrackIdentity)
+        );
+        assert_eq!(
+            archive_evidence(&first, same_slot, &second, same_slot),
+            Err(ArchiveMismatch::TrackIdentity)
+        );
+        second.file.media.title = Some("  Ｓame TITLE ".into());
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Ok(DuplicateEvidence::SimilarAudio)
+        );
+        assert_eq!(
+            archive_evidence(&first, same_slot, &second, same_slot),
+            Ok(DuplicateEvidence::SimilarAudio)
+        );
+        second.file.duration_ms = Some(60_000);
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::DifferentAudio)
+        );
+        second.file.duration_ms = Some(40_000);
+        second.fingerprint = None;
+        assert_eq!(
+            archive_evidence(&first, same_slot, &second, same_slot),
+            Err(ArchiveMismatch::FingerprintUnavailable)
+        );
+        second.bytes.clone_from(&first.bytes);
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::UnverifiedAudio)
+        );
+        second.pcm = Some("decoded".into());
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Ok(DuplicateEvidence::IdenticalFile)
+        );
+    }
+
+    #[test]
+    fn pcm_matches_rank_each_copy_by_its_own_evidence_then_stable_path() {
         let mut candidates = [
             candidate("old.flac"),
             candidate("new.mp3"),
@@ -544,23 +839,38 @@ mod tests {
         candidates[0].file.lossless = Some(true);
         candidates[0].file.codec = Some("flac".into());
         candidates[0].file.bitrate_kbps = Some(900);
-        candidates[0].file.media.lyrics_bytes = Some(1000);
-        candidates[0].modified_nanos += 1;
         candidates[1].file.lossless = Some(false);
         candidates[1].file.codec = Some("mp3".into());
         candidates[1].file.bitrate_kbps = Some(128);
-        candidates[2].file.media.lyrics_bytes = Some(0);
-        assert_eq!(groups(&candidates)[0].recommended, "old.flac");
-
         candidates[0].modified_nanos -= 2;
+        let result = groups(&candidates);
+        assert_eq!(result[0].recommended, "old.flac");
+        assert_eq!(
+            result[0].recommendation_reason,
+            Some(AudioQualityReason::Lossless)
+        );
+
+        candidates[2].file.lossless = Some(true);
+        candidates[3].file.lossless = Some(true);
+        candidates[2].file.media.lyrics_bytes = Some(0);
+        candidates[3].file.media.lyrics_bytes = Some(10);
+        let result = groups(&candidates);
+        assert_eq!(result[0].recommended, "more-lyrics.wav");
+        assert_eq!(
+            result[0].recommendation_reason,
+            Some(AudioQualityReason::ValidLyrics)
+        );
+        candidates[2].file.media.lyrics_bytes = Some(1);
+        candidates.reverse();
         assert_eq!(groups(&candidates)[0].recommended, "first-lyrics.wav");
 
-        candidates[2].file.media.lyrics_bytes = Some(10);
-        candidates[3].file.media.lyrics_bytes = Some(100);
-        assert_eq!(groups(&candidates)[0].recommended, "first-lyrics.wav");
-
-        candidates[1].modified_nanos += 1;
-        assert_eq!(groups(&candidates)[0].recommended, "new.mp3");
+        candidates[3].modified_nanos += 3;
+        let result = groups(&candidates);
+        assert_eq!(result[0].recommended, "old.flac");
+        assert_eq!(
+            result[0].recommendation_reason,
+            Some(AudioQualityReason::ModifiedTime)
+        );
     }
 
     #[test]
@@ -577,6 +887,7 @@ mod tests {
         let mut lossy = with_print("transcode.opus", shifted);
         let mut exact_copy = with_print("exact-copy.wav", fingerprint);
         lossless.file.lossless = Some(true);
+        exact_copy.file.lossless = Some(true);
         lossless.pcm = Some("frames".into());
         exact_copy.pcm.clone_from(&lossless.pcm);
         exact_copy.modified_nanos += 1;
@@ -601,14 +912,32 @@ mod tests {
     #[test]
     fn weak_chain_does_not_create_a_pair_between_its_endpoints() {
         let fingerprint = words(17);
-        let first = with_print("first", fingerprint.clone());
+        let mut first = with_print("first", fingerprint.clone());
         let mut middle = with_print("middle", fingerprint.clone());
         let mut last = with_print("last", fingerprint);
+        for candidate in [&mut first, &mut middle, &mut last] {
+            candidate.file.media.artist = Some("Artist".into());
+        }
+        first.file.lossless = Some(true);
+        last.file.lossless = Some(true);
+        first.modified_nanos += 1;
         middle.file.duration_ms = Some(40_700);
         last.file.duration_ms = Some(41_400);
+        use ArchiveIdentity::Single;
+        assert!(archive_evidence(&first, Single, &middle, Single).is_ok());
+        assert!(archive_evidence(&middle, Single, &last, Single).is_ok());
+        assert_eq!(
+            archive_evidence(&first, Single, &last, Single),
+            Err(ArchiveMismatch::DifferentAudio)
+        );
         let result = groups(&[first, middle, last]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].files.len(), 3);
+        assert_eq!(result[0].recommended, "first");
+        assert_eq!(
+            result[0].recommendation_reason,
+            Some(AudioQualityReason::Lossless)
+        );
         use DuplicateEvidence::SimilarAudio;
         assert_eq!(
             pairs(&result[0]),

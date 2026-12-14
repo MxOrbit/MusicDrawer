@@ -15,7 +15,7 @@ use musicdrawer::{
         jobs::{Job, JobStatus},
     },
     http::router,
-    infrastructure::{providers::Providers, storage::Store},
+    infrastructure::{filesystem::duplicate_delete as disk, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -55,17 +55,138 @@ async fn post(app: &Router, path: &str, body: Value, expected: StatusCode) -> Re
     Ok(serde_json::from_slice(&data)?)
 }
 
+const WAV: &[u8] =
+    b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
+              data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+#[test]
+fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    for case in ["legacy", "changed", "locked"] {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let root = base.join("music");
+        fs::create_dir(&root)?;
+        for stem in ["keep", "remove"] {
+            fs::write(root.join(format!("{stem}.wav")), WAV)?;
+            fs::write(root.join(format!("{stem}.en.lrc")), b"[00:01.00]words")?;
+        }
+        let url = format!("sqlite://{}", base.join("jobs.db").display());
+        let (job, id) = runtime(async {
+            let store = Store::connect(&url).await?;
+            let app = start(&root, &store)?;
+            let job = post(
+                &app,
+                "/api/jobs",
+                json!({"kind":"find_duplicates"}),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+            let job = job["id"].as_str().context("job id")?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(group) = store.duplicate_groups(job, None, 0, 1).await?.pop() {
+                        return anyhow::Ok((job.to_owned(), group.id));
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?
+        })?;
+        runtime(async {
+            let store = Store::connect(&url).await?;
+            let (mut group, snapshots) =
+                store.duplicate_group(&job, &id).await?.context("group")?;
+            let evidence: Vec<disk::Evidence> = serde_json::from_str(&snapshots)?;
+            let (selected, keepers): (Vec<_>, Vec<_>) = evidence
+                .into_iter()
+                .partition(|item| item.path() == "remove.wav");
+            let preview = disk::preview(&root, &selected, &keepers)?.context("preview")?;
+            let mut intent =
+                disk::prepare(&root, &selected, &keepers, &preview.token)?.context("intent")?;
+            for _ in 0..2 {
+                let disk::Step::Checkpoint(next) = disk::advance(&root, &intent, true)? else {
+                    anyhow::bail!("expected staging checkpoint");
+                };
+                intent = *next;
+            }
+            assert!(!root.join("remove.wav").exists());
+            let mut action =
+                json!({"intent":intent, "audio":preview.audio, "files":[], "links":[]});
+            if case == "legacy" {
+                action["intent"]["version"] = json!(1);
+                action["intent"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("keeper_lyrics");
+            }
+            group.state = DuplicateState::Deleting;
+            assert!(
+                store
+                    .begin_duplicate_action(&job, &id, &group, Some(&action.to_string()))
+                    .await?
+            );
+            if case != "legacy" {
+                let mut db = SqliteConnection::connect(&url).await?;
+                sqlx::query("INSERT INTO duplicate_queue (id, position, job_id, group_id, paths, request, started)
+                    VALUES ('late-delete', 2, $1, $2, $3, $4, TRUE)")
+                    .bind(&job).bind(&id)
+                    .bind(json!(["keep.wav","keep.en.lrc","remove.wav","remove.en.lrc"]).to_string())
+                    .bind(json!({"paths":preview.audio,"token":preview.token}).to_string())
+                    .execute(&mut db).await?;
+            }
+            Ok(())
+        })?;
+        let lyric = root.join("keep.en.lrc");
+        let lock = fs::File::open(&lyric)?;
+        if case == "locked" {
+            flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        } else {
+            fs::write(&lyric, b"[00:01.00]")?;
+        }
+        runtime(async {
+            let store = Store::connect(&url).await?;
+            let _app = Application::start_with_file_busy_timeout(
+                root.clone(),
+                store.clone(),
+                Providers::new()?,
+                Duration::from_millis(100),
+            );
+            let group = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let (group, _) = store.duplicate_group(&job, &id).await?.context("group")?;
+                    if group.state != DuplicateState::Deleting {
+                        return anyhow::Ok(group);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await??;
+            assert_eq!(group.state, DuplicateState::Conflict, "{case}");
+            assert!(group.deleted.is_empty());
+            let reason = group.diagnostic.context("conflict diagnostic")?.message;
+            assert!(reason.contains("keep.en.lrc"), "{case}: {reason}");
+            Ok(())
+        })?;
+        assert_eq!(fs::read(root.join("remove.wav"))?, WAV);
+        assert_eq!(fs::read(root.join("remove.en.lrc"))?, b"[00:01.00]words");
+        assert_eq!(fs::read_dir(&root)?.count(), 4);
+    }
+    Ok(())
+}
+
 #[test]
 fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().canonicalize()?;
     let root = base.join("music");
     fs::create_dir(&root)?;
-    let wav = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
-              data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let wav = WAV;
     for stem in ["keep", "remove"] {
         fs::write(root.join(format!("{stem}.wav")), wav)?;
         fs::write(root.join(format!("{stem}.lrc")), stem)?;
+        fs::write(root.join(format!("{stem}.zh.VTT")), b"original subtitle")?;
     }
     let url = format!("sqlite://{}", base.join("jobs.db").display());
     let (job_id, group_id, file_id, root_key) = runtime(async {
@@ -104,7 +225,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             StatusCode::OK,
         )
         .await?;
-        assert_eq!(preview["lyrics"], json!(["remove.lrc"]));
+        assert_eq!(preview["lyrics"], json!(["remove.lrc", "remove.zh.VTT"]));
         let mut db = SqliteConnection::connect(&url).await?;
         sqlx::query("CREATE TRIGGER fail_duplicate_ack BEFORE UPDATE ON duplicate_groups WHEN NEW.state = 'resolved' BEGIN SELECT RAISE(ABORT, 'injected acknowledgement failure'); END").execute(&mut db).await?;
         let mut confirmation = choice;
@@ -118,6 +239,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         .await?;
         assert!(!root.join("remove.wav").exists());
         assert!(!root.join("remove.lrc").exists());
+        assert!(!root.join("remove.zh.VTT").exists());
         let pending = store
             .duplicate_group(id, &group.id)
             .await?
@@ -128,7 +250,10 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             .diagnostic
             .context("missing pending deletion diagnostic")?;
         assert_eq!(diagnostic.stage, FileErrorStage::Delete);
-        assert!(diagnostic.message.contains("remove.lrc"), "{diagnostic:?}");
+        assert!(
+            diagnostic.message.contains("remove.zh.VTT"),
+            "{diagnostic:?}"
+        );
         assert!(
             diagnostic
                 .message
@@ -147,6 +272,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
     *new_audio.last_mut().unwrap() = 1;
     fs::write(root.join("remove.wav"), &new_audio)?;
     fs::write(root.join("remove.lrc"), b"foreign lyrics")?;
+    fs::write(root.join("remove.zh.VTT"), b"foreign subtitle")?;
     runtime(async {
         let mut db = SqliteConnection::connect(&url).await?;
         sqlx::query("DROP TRIGGER fail_duplicate_ack")
@@ -172,8 +298,10 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         assert!(group.diagnostic.is_none());
         assert_eq!(fs::read(root.join("keep.wav"))?, wav);
         assert_eq!(fs::read(root.join("keep.lrc"))?, b"keep");
+        assert_eq!(fs::read(root.join("keep.zh.VTT"))?, b"original subtitle");
         assert_eq!(fs::read(root.join("remove.wav"))?, new_audio);
         assert_eq!(fs::read(root.join("remove.lrc"))?, b"foreign lyrics");
+        assert_eq!(fs::read(root.join("remove.zh.VTT"))?, b"foreign subtitle");
         let scan: Job = serde_json::from_value(
             post(
                 &app,

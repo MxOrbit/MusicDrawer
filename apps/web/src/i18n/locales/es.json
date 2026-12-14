@@ -77,7 +77,8 @@
     "rename_failed": "No se pudo cambiar el nombre",
     "rename_conflict": "Conflicto al cambiar el nombre",
     "rename_incomplete": "El cambio de nombre quedó incompleto",
-    "lyrics_conflict": "Conflicto con el archivo de letra",
+    "lyrics_conflict": "Conflicto de archivos de letras o subtítulos",
+    "lyrics_unverified": "No se pudieron verificar las letras o los subtítulos. Se conservó el contenido existente.",
     "source_changed": "La verificación del archivo no se superó",
     "source_file_changed": "No se pudo confirmar el archivo original",
     "file_busy_timeout": "Omitido porque se agotó el tiempo de espera para acceder al archivo",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Busca copias de la misma grabación en la carpeta y sus subcarpetas. Después puedes revisar cada grupo y elegir qué eliminar. La búsqueda no elimina nada.",
       "scan": "Lee las etiquetas, las portadas y las letras de los archivos de audio de la carpeta y sus subcarpetas. No modifica nada.",
-      "rename": "Cambia el nombre de los archivos de audio de la carpeta y sus subcarpetas según sus etiquetas, junto con el de cada archivo de letra .lrc asociado. Los archivos permanecen en su carpeta.",
+      "rename": "Usa las etiquetas existentes para cambiar el nombre de los archivos de audio y de sus archivos de letras y subtítulos asociados, sin moverlos de su carpeta. Incluye las subcarpetas.",
       "tag": "Busca en línea las etiquetas de cada archivo de audio de la carpeta y sus subcarpetas, y escribe las que encuentra. De forma predeterminada, solo se completan las etiquetas que faltan.",
-      "archive_tracks": "De forma predeterminada, solo se archivan las pistas con la etiqueta de álbum vacía. Las pistas se mueven a carpetas según sus etiquetas, y el archivo de letras .lrc asociado se mueve con cada una.",
-      "group_albums": "Mueve las pistas a carpetas de álbum usando las etiquetas de álbum de los archivos. No hace búsquedas en línea. Los archivos .lrc asociados se mueven con sus pistas.",
+      "archive_tracks": "De forma predeterminada, solo archiva las pistas sin etiqueta de álbum. Cada pista se mueve a una carpeta basada en sus etiquetas junto con sus archivos de letras y subtítulos asociados.",
+      "group_albums": "Agrupa las pistas en carpetas usando solo sus etiquetas de álbum existentes. Los archivos de letras y subtítulos asociados se mueven con sus pistas.",
       "archive_albums": "Archiva las carpetas que contienen una edición completa. El nombre de la carpeta de destino se toma de las etiquetas del álbum."
     },
     "directory": "Carpeta",
@@ -348,6 +349,7 @@
     "disc": "Disco {{disc}}",
     "cover": "Portada",
     "lyrics": "Letra: {{size}}",
+    "lyricsUnknown": "No se pudieron verificar las letras o los subtítulos",
     "noTags": "No se encontraron etiquetas ni portada",
     "updatedFields": "Campos actualizados",
     "remainingFields": "Campos pendientes",
@@ -479,8 +481,8 @@
       "copy": "El original va al primer álbum. Cada uno de los demás recibe su propia copia."
     },
     "releaseModeNotes": {
-      "link": "Tu reproductor debe admitir archivos enlazados. Un enlace deja de funcionar si se elimina el original o se mueve fuera de MusicDrawer. El archivo .lrc solo acompaña al original.",
-      "copy": "Las copias ocupan más espacio en disco y conservan las etiquetas originales. El archivo .lrc asociado también se copia. Los cambios posteriores en una copia no se aplican a las demás."
+      "link": "El reproductor debe admitir enlaces simbólicos. Si se elimina el audio original o se mueve con otra aplicación, los enlaces pueden dejar de funcionar. Los archivos de letras y subtítulos asociados permanecen junto al audio original.",
+      "copy": "Las copias del audio y de sus archivos de letras y subtítulos asociados ocupan más espacio en el disco. Cada copia de audio conserva las etiquetas originales. Los cambios posteriores solo afectan a la copia editada."
     },
     "additionalEnable": "Enlazar también cada pista en una carpeta más",
     "additionalEnableHint": "Además de los enlaces en los demás álbumes, cada pista recibe un enlace en esta carpeta.",
@@ -556,10 +558,30 @@
       "tooLong": "El nombre de una carpeta puede tener hasta 255 bytes."
     }
   },
+  "automaticDecision": {
+    "warning": "La selección automática puede equivocarse.",
+    "recommendations": "La transcodificación puede hacer que una copia parezca de mayor calidad. Si confirmas el borrado, los archivos de la lista se eliminarán de forma permanente.",
+    "attachments": "Conservar el mejor archivo adjunto puede eliminar de forma permanente otras copias con el mismo nombre.",
+    "tags": "El etiquetado automático puede sobrescribir etiquetas existentes con valores erróneos."
+  },
   "duplicates": {
     "heading": "Resultados de duplicados",
     "includeWeak": "Incluir coincidencias aproximadas",
-    "includeWeakDescription": "Las coincidencias estrictas incluyen archivos idénticos o con el mismo audio al decodificarlos. Las aproximadas también detectan la misma grabación con otra codificación. Para ello se necesitan huellas acústicas y la búsqueda tarda más.",
+    "weakScanHelp": "Las coincidencias aproximadas usan huellas acústicas y pueden encontrar la misma grabación con otra codificación. En los archivos sin huella solo se buscan coincidencias exactas.",
+    "directStrictMatches": "Solo se muestran coincidencias directas. Las exactas tienen el mismo contenido de archivo o el mismo audio decodificado.",
+    "directMatches": "Solo se muestran coincidencias directas. Las exactas comparten el contenido del archivo o el audio decodificado. Las aproximadas usan huellas similares y empiezan sin seleccionar.",
+    "fingerprintFallback": "Archivos comprobados solo con coincidencia exacta por falta de huella acústica · {{count, number}}",
+    "scanIncomplete": "La búsqueda terminó antes de completarse. No hay grupos de duplicados disponibles.",
+    "recommendationReason": {
+      "decodable": "audio decodificable",
+      "lossless": "audio sin pérdida",
+      "bit_depth": "mayor profundidad de bits",
+      "sample_rate": "mayor frecuencia de muestreo",
+      "bitrate": "mayor tasa de bits",
+      "modified_time": "modificación más reciente",
+      "valid_lyrics": "tenía letra válida",
+      "stable_order": "misma calidad, orden fijo de archivos"
+    },
     "scanRunning": "Los resultados aparecen al terminar la búsqueda.",
     "scanFailed": "La búsqueda falló y no hay resultados.",
     "loadFailed": "No se pudieron cargar los grupos de duplicados.",
@@ -581,7 +603,7 @@
     "evidence": {
       "identical_file": "Contenido de archivo idéntico",
       "identical_pcm": "Audio decodificado idéntico",
-      "similar_audio": "Audio similar con otra codificación"
+      "similar_audio": "Huellas acústicas similares"
     },
     "matchLine": "Copia {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -606,6 +628,8 @@
       "compare_many": "Comparación de {{count, number}} copias",
       "copy": "Copia {{number}}",
       "recommended": "Se recomienda conservar",
+      "historicalRecommendation": "Recomendación histórica · Copia {{number}}",
+      "recommendation": "Conservar copia {{number}} · {{reason}}",
       "deleted": "Eliminada",
       "deleteThis": "Eliminar",
       "deleteCopy": "Eliminar copia {{number}}",
@@ -636,12 +660,14 @@
       "size": "Tamaño del audio",
       "modified": "Última modificación",
       "metadata": "Etiquetas",
-      "lyrics": "Letra"
+      "lyrics": "Letras válidas"
     },
     "unknown": "Desconocido",
     "noTags": "Sin etiquetas",
-    "noLyrics": "Sin letra",
-    "lyrics": "Con letra ({{size}})",
+    "noLyrics": "No se encontraron letras coincidentes",
+    "lyricsBytes": "{{size, number}} B",
+    "scanLyrics": "Al hacer la búsqueda · {{summary}}",
+    "libraryLyrics": "Datos de la biblioteca · {{summary}}",
     "lossless": "sin pérdida",
     "lossy": "con pérdida",
     "kbps": "{{value}} kbps",
@@ -650,12 +676,12 @@
     "delete": {
       "title": "Eliminar copias de forma permanente",
       "loading": "Preparando la eliminación…",
-      "summary": "Archivos de audio que se eliminarán: {{audio, number}}. Archivos de letra que se eliminarán: {{lyrics, number}}.",
+      "summary": "Archivos que se eliminarán · Audio {{audio, number}} · Letras y subtítulos {{lyrics, number}}",
       "audioFiles": "Archivos de audio",
-      "lyricsFiles": "Archivos de letra",
-      "linksTitle": "Enlaces que apuntan a estos archivos",
-      "linksDescription": "Estos enlaces se quedan en el disco y pueden dejar de funcionar cuando se eliminen los archivos.",
-      "permanent": "Los archivos eliminados no se pueden recuperar. Si alguna de las copias que se conservan usa un archivo de letra, ese archivo no se elimina.",
+      "lyricsFiles": "Archivos de letras y subtítulos",
+      "linksTitle": "Enlaces a los archivos de audio",
+      "linksDescription": "Estos enlaces permanecen en el disco y pueden dejar de funcionar cuando se borre el audio al que apuntan.",
+      "permanent": "La eliminación es permanente. Los archivos de letras y subtítulos que aún usa el audio conservado permanecen en el disco.",
       "conflict": "Los archivos cambiaron después de esta vista previa. Vuelve a revisar lo que se eliminará.",
       "reviewAgain": "Revisar de nuevo",
       "failed": "No se pudieron eliminar los archivos.",
@@ -738,7 +764,7 @@
     "organizeOnDiscovery": "Ejecutar cuando un escaneo detecte archivos nuevos",
     "includeExisting": "Etiquetar también la música ya importada",
     "includeExistingDescription": "Al guardar, se pone en cola una tarea de etiquetado independiente de una sola ejecución con estos ajustes.",
-    "duplicatesDescription": "Los escaneos programados muestran posibles duplicados. Para borrarlos se necesita tu confirmación.",
+    "duplicatesManualOnly": "La búsqueda automática de duplicados está desactivada. Se conserva la configuración original. Inicia las búsquedas manualmente.",
     "scope": {
       "parentPreview": "Al guardar, {{folder}} usará estas reglas. La automatización de {{parent}} omitirá esta carpeta.",
       "parent": "Independiente de la carpeta superior",
@@ -1107,10 +1133,10 @@
       "keep_all": "Conservar todos"
     },
     "policyHint": {
-      "best": "Elimina de forma permanente las demás copias de los archivos adjuntos del mismo nombre. Las imágenes se comparan por si se pueden abrir, número de píxeles y tamaño. Para los demás archivos adjuntos, se conserva el de mayor tamaño. Si hay empate, se conserva el archivo de destino.",
+      "best": "Las imágenes se comparan por si se pueden abrir, número de píxeles y tamaño. Para los demás archivos adjuntos, se conserva el de mayor tamaño. Si hay empate, se conserva el archivo de destino.",
       "keep_all": "Añade un número si los contenidos difieren. De los archivos adjuntos con contenido idéntico verificado se conserva una sola copia."
     },
-    "audioPolicy": "Las pistas del mismo nombre se conservan con nombres numerados, aunque tengan el mismo contenido. Las letras asociadas reciben el mismo número.",
+    "audioPolicy": "Las pistas del mismo nombre se conservan con nombres numerados, aunque tengan el mismo contenido. Los archivos de letras y subtítulos asociados reciben el mismo número.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Se han conservado ambas pistas. Busca duplicados para comprobar si son la misma grabación.",
     "findDuplicatesHere": "Buscar duplicados en esta carpeta de destino…",

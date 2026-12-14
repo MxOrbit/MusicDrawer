@@ -255,12 +255,15 @@ impl Application {
                 .await?;
             let app = self.clone();
             let track = member.clone();
-            let (returned, outcome) = spawn_blocking(move || {
+            let (returned, outcome) = queue::spawn_publication(move || {
                 let result = journal.move_member(&app, &track, repair);
                 (journal, result)
             })
             .await?;
             journal = returned;
+            if !repair && outcome.is_err() {
+                queue::check_cancelled()?;
+            }
             let item = match outcome {
                 Ok(item) => item,
                 Err(error) if error.is::<queue::Deferred>() => return Err(error),

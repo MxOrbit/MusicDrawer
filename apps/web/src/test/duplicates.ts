@@ -14,6 +14,7 @@ export function makeGroup(paths: string[], pairs: [string, string, DuplicateEvid
     })),
     pairs: pairs.map(([left, right, evidence]) => ({ left, right, evidence })),
     recommended: paths[0] ?? '',
+    recommendation_reason: 'stable_order',
     state: 'open',
     deleted: [],
     ...overrides,

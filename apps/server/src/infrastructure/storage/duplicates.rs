@@ -14,6 +14,22 @@ const BATCH_SIZE: usize = 128;
 macro_rules! mark_deleted_items {
     ($tx:expr, $job_id:expr, $deleted:expr) => {{
         for removed in $deleted.chunks(BATCH_SIZE) {
+            // A deletion changes the row's primary outcome, but the original
+            // comparison still ran without this evidence. Use the same
+            // secondary-reason index as the album results, in this transaction.
+            let mut reasons = QueryBuilder::new(
+                "INSERT INTO job_album_actions (result_id, reason)
+                 SELECT id, reason FROM job_items
+                 WHERE reason IN ('fingerprint_unavailable_for_file', 'lyrics_unverified')
+                   AND job_id = ",
+            );
+            reasons.push_bind($job_id).push(" AND actual_path IN (");
+            let mut paths = reasons.separated(", ");
+            for path in removed {
+                paths.push_bind(path);
+            }
+            paths.push_unseparated(") ON CONFLICT (result_id, reason) DO NOTHING");
+            reasons.build().execute($tx).await?;
             let mut query = QueryBuilder::new(
                 "UPDATE job_items SET status = 'updated', actual_path = '', reason = 'duplicate_deleted'
                  WHERE actual_path <> '' AND job_id = ",

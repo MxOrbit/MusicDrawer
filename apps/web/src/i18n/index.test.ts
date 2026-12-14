@@ -99,6 +99,24 @@ describe('translation catalogs', () => {
     expect(grace).toContain(formatted);
     expect(result + workWait + grace).not.toContain('{{');
 
+    for (const key of [
+      'newJob.kindDescription.rename',
+      'newJob.kindDescription.archive_tracks',
+      'newJob.kindDescription.group_albums',
+      'groupAlbums.releaseModeNotes.link',
+      'groupAlbums.releaseModeNotes.copy',
+      'fileOrganization.audioPolicy',
+    ]) {
+      expect(i18n.t(key), key).not.toMatch(/\.lrc\b/i);
+    }
+    const deletion = i18n.t('duplicates.delete.summary', { audio: 2, lyrics: count });
+    expect(deletion).toContain(formatted);
+    expect(deletion).toContain(new Intl.NumberFormat(locale).format(2));
+    const lyricBytes = i18n.t('duplicates.lyricsBytes', { size: count });
+    expect(lyricBytes).toContain(formatted);
+    expect(i18n.t('duplicates.scanLyrics', { summary: lyricBytes })).toContain(lyricBytes);
+    expect(i18n.t('duplicates.libraryLyrics', { summary: lyricBytes })).toContain(lyricBytes);
+
     for (const count of [0, 1, 1234]) {
       const schedules = i18n.t('folderAutomation.scheduleCount', { count });
       expect(schedules).toContain(new Intl.NumberFormat(locale).format(count));

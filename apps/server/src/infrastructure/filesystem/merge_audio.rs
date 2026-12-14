@@ -4,8 +4,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Decision, FileIdentity, FileMove, PinnedDirectory, activity, archive, item, open_directory,
-    open_parent, relative_path, reopen, split_path, stat,
+    Decision, FileIdentity, FileMove, Observation, PinnedDirectory, Position, activity, archive,
+    item, open_directory, open_parent, relative_path, reopen, split_path, stat,
 };
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
@@ -16,8 +16,9 @@ use crate::domain::organization::MAX_COMPONENT_BYTES;
 mod names;
 mod shared;
 
-pub(super) use names::component;
 use names::{Names, numbered};
+pub(super) use names::{component, normalized};
+pub(super) use shared::ctime;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // JobItem is the existing terminal value.
@@ -65,7 +66,19 @@ impl std::error::Error for CheckpointError {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Intent(archive::Intent);
+#[serde(try_from = "archive::Intent")]
+pub(crate) struct Intent(pub(super) archive::Intent);
+
+impl TryFrom<archive::Intent> for Intent {
+    type Error = anyhow::Error;
+
+    fn try_from(plan: archive::Intent) -> Result<Self> {
+        let (parent, _) = split_path(plan.source_path()).context("invalid merge source")?;
+        ensure!(plan.movement.merge.is_some(), "missing merge settings");
+        super::validate_move(&plan.movement, parent == plan.parent)?;
+        Ok(Self(plan))
+    }
+}
 
 impl Intent {
     pub(crate) fn require_source_stamp(&mut self, changed: (i64, i64)) {
@@ -95,41 +108,48 @@ impl Intent {
             return primary;
         }
         let movement = &self.0.movement;
-        let Some(lyric) = &movement.lyrics else {
+        if movement.lyrics.is_empty() {
             return primary;
-        };
+        }
         let (parent, _) = split_path(self.source_path()).context("invalid merge source")?;
         let Some(source) = reopen(root, parent, &movement.ancestors)? else {
             return primary;
         };
         let target_path = self.target_path();
         let (target, audio) = open_parent(root, &target_path)?;
-        if !self.output_identity().matches(&target, audio)?
-            || !lyric.identity.matches(&source, &lyric.source)?
-        {
+        if !self.output_identity().matches(&target, audio)? {
             return primary;
         }
-        // An interrupted merge may only need to publish the verified lyric.
-        let paths = vec![(
-            relative_path(parent, &lyric.source),
-            relative_path(&self.0.parent, &lyric.destination),
-        )];
+        let mut paths = Vec::new();
+        for lyric in &movement.lyrics {
+            match lyric
+                .observe(&source, parent, &target, &self.0.parent)?
+                .position
+            {
+                Position::Ready => paths.push((
+                    relative_path(parent, &lyric.source),
+                    relative_path(&self.0.parent, &lyric.destination),
+                )),
+                Position::Moved => (),
+                _ => return primary,
+            }
+        }
+        if paths.is_empty() {
+            return primary;
+        }
         Ok((activity::WriteEvidence::track_move(root, paths)?, false))
     }
 
     /// A private lyric copy may already be durable while both names are
     /// unpublished. It still needs an edition check before the audio can move.
     pub(crate) fn unpublished(&self, root: &Path) -> Result<bool> {
-        if self.settings().proof.is_some() && self.0.still_at_source(root)? {
-            return Ok(true);
-        }
-        self.still_at_source(root)
+        self.check_source(root, true)
     }
 
     /// Keep the checkpoint until the verified private copy is gone. A
     /// replacement at either public name must never be removed here.
     pub(crate) fn retire_stage(&self, root: &Path) -> Result<()> {
-        if self.settings().proof.is_some() {
+        if !self.settings().proof.is_empty() {
             ensure!(
                 self.retire_unpublished(root)?,
                 "Could not retire the shared lyric stage"
@@ -139,53 +159,69 @@ impl Intent {
     }
 
     pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
-        if self.settings().proof.is_some() && self.0.still_at_source(root)? {
+        if self.0.activity(root).is_ok_and(|(_, stale)| stale) {
+            let mut current = self.clone();
+            let audio = &mut current.0.movement.audio;
+            let observed = super::identity(root, self.source_path())?;
+            if !audio.identity.same_file(&observed) {
+                return Ok(false);
+            }
+            audio.identity = observed;
+            return current.retire_checked(root);
+        }
+        self.retire_checked(root)
+    }
+
+    fn retire_checked(&self, root: &Path) -> Result<bool> {
+        if !self.settings().proof.is_empty() && self.unpublished(root)? {
             shared::discard(root, self)?;
         }
         self.still_at_source(root)
     }
 
     pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
-        if let Some((shared, proof)) = self
-            .settings()
-            .shared
-            .as_ref()
-            .zip(self.settings().proof.as_ref())
-        {
-            ensure!(
-                shared.valid_stage_name(),
-                "invalid shared lyric staging name"
-            );
+        self.check_source(root, false)
+    }
+
+    fn check_source(&self, root: &Path, allow_stage: bool) -> Result<bool> {
+        let settings = self.settings();
+        if !settings.proof.is_empty() {
             let (parent, _) = split_path(self.source_path()).context("invalid merge source")?;
+            super::validate_move(&self.0.movement, parent == self.0.parent)?;
             let Some(dir) = reopen(root, parent, &self.0.movement.ancestors)? else {
                 return Ok(false);
             };
-            if stat(&dir, &shared.stage)?.is_some() {
-                return Ok(false); // Apply must replay or retire the stage first.
-            }
-            let target = relative_path(&self.0.parent, &shared.destination);
-            match open_parent(root, &target) {
-                Ok((dir, name)) if proof.matches(&dir, name, true)? => return Ok(false),
-                Ok(_) => (),
-                Err(err) if super::denied_path(&err) => (),
-                Err(err) => return Err(err),
+            for (shared, proof) in settings.shared.iter().zip(&settings.proof) {
+                if stat(&dir, &shared.stage)?.is_some()
+                    && (!allow_stage || !proof.matches(&dir, &shared.stage, false)?)
+                {
+                    return Ok(false);
+                }
+                let target = relative_path(&self.0.parent, &shared.destination);
+                match open_parent(root, &target) {
+                    Ok((dir, name))
+                        if stat(&dir, name)?
+                            .as_ref()
+                            .and_then(FileIdentity::of)
+                            .is_some_and(|entry| proof.identity.same_file(&entry)) =>
+                    {
+                        return Ok(false);
+                    }
+                    Ok(_) => (),
+                    Err(err) if super::denied_path(&err) => (),
+                    Err(err) => return Err(err),
+                }
             }
             let mut plan = self.0.clone();
-            plan.movement.lyrics = None;
+            plan.movement.lyrics.clear();
+            plan.movement.merge = None;
             return plan.still_at_source(root);
         }
         self.0.still_at_source(root)
     }
 
     pub(crate) fn affected_paths(&self) -> Vec<String> {
-        let mut paths = self.0.affected_paths();
-        if let Some(shared) = self.settings().shared.as_ref() {
-            let parent = self.source_path().rsplit_once('/').map_or("", |(p, _)| p);
-            paths.truncate(2); // The private stage path isn't a library member.
-            paths.push(relative_path(parent, &shared.name));
-            paths.push(relative_path(&self.0.parent, &shared.destination));
-        }
-        paths
+        self.0.affected_paths()
     }
 
     pub(crate) fn renamed(&self) -> bool {
@@ -196,13 +232,13 @@ impl Intent {
     pub(crate) fn lyric_target(&self) -> Option<String> {
         self.settings()
             .shared
-            .as_ref()
+            .first()
             .map(|shared| &shared.destination)
             .or_else(|| {
                 self.0
                     .movement
                     .lyrics
-                    .as_ref()
+                    .first()
                     .map(|lyric| &lyric.destination)
             })
             .map(|lyric| relative_path(&self.0.parent, lyric))
@@ -225,21 +261,75 @@ pub(super) struct Settings {
     source_stamp: Option<(i64, i64)>,
     destination_anchor: String,
     renamed: bool,
-    shared: Option<shared::SharedLyrics>,
-    proof: Option<shared::StageProof>,
+    #[serde(default, with = "super::entries")]
+    shared: Vec<shared::SharedLyrics>,
+    #[serde(default, with = "super::entries")]
+    proof: Vec<shared::StageProof>,
 }
 
 impl Settings {
-    pub(super) fn valid_lyric_source(&self, source: &str, lyric: &str) -> bool {
-        match &self.shared {
-            Some(shared) => {
-                shared.valid_stage_name()
-                    && shared.stage == lyric
-                    && self.proof.is_some()
-                    && names::same_stem(&shared.name, source)
-            }
-            None => names::same_stem(lyric, source),
+    pub(super) fn new(anchor: &str, renamed: bool, originals: Vec<FileMove>) -> Self {
+        Self {
+            source_stamp: None,
+            destination_anchor: anchor.to_owned(),
+            renamed,
+            shared: originals
+                .into_iter()
+                .map(shared::SharedLyrics::new)
+                .collect(),
+            proof: Vec::new(),
         }
+    }
+
+    pub(super) fn original(&self, index: usize) -> Option<&str> {
+        self.shared.get(index).map(|shared| shared.name.as_str())
+    }
+
+    pub(super) fn shared_paths(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.shared
+            .iter()
+            .map(|shared| (shared.name.as_str(), shared.destination.as_str()))
+    }
+
+    pub(super) fn validate(&self, plan: &super::Intent) -> Result<()> {
+        ensure!(
+            self.proof.is_empty() || self.shared.len() == self.proof.len(),
+            "incomplete lyric staging proof"
+        );
+        if self.has_shared_lyrics() {
+            ensure!(
+                self.proof.len() == plan.lyrics.len(),
+                "missing shared lyric movement"
+            );
+        }
+        let mut stages = std::collections::HashSet::new();
+        let mut targets = std::collections::HashSet::new();
+        for (index, shared) in self.shared.iter().enumerate() {
+            ensure!(
+                shared.valid_stage_name()
+                    && stages.insert(&shared.stage)
+                    && targets.insert(normalized(&shared.destination))
+                    && !shared.identity.same_file(&plan.audio.identity)
+                    && super::valid_lyric_target(
+                        &shared.name,
+                        &plan.audio.source,
+                        &plan.audio.destination,
+                        &shared.destination,
+                        shared.changed.is_none()
+                    ),
+                "invalid shared lyric plan"
+            );
+            if let Some(proof) = self.proof.get(index) {
+                let entry = &plan.lyrics[index];
+                ensure!(
+                    entry.source == shared.stage
+                        && entry.destination == shared.destination
+                        && entry.identity == proof.identity,
+                    "invalid shared lyric checkpoint"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The ancestry already pins the inodes. Also verify normalized names so a
@@ -263,43 +353,31 @@ impl Settings {
         Ok(Ok(()))
     }
 
-    pub(super) fn verify_stage(
-        &self,
-        source: &PinnedDirectory,
-        target: &PinnedDirectory,
-        published: bool,
-    ) -> Result<bool> {
-        if let Some((shared, proof)) = self.shared.as_ref().zip(self.proof.as_ref()) {
-            let (parent, name) = if published {
-                (target, &shared.destination)
-            } else {
-                (source, &shared.stage)
-            };
-            return proof.matches(parent, name, published);
-        }
-        Ok(self.shared.is_none())
-    }
-
     pub(super) fn has_shared_lyrics(&self) -> bool {
-        self.shared.is_some()
+        !self.shared.is_empty()
     }
 
     pub(super) fn guard_shared(
         &self,
         root: &Path,
         source_parent: &str,
-    ) -> Result<Result<Option<activity::FileGuard>>> {
-        let Some(shared) = &self.shared else {
-            return Ok(Ok(None));
-        };
-        let path = relative_path(source_parent, &shared.name);
-        match activity::try_guard(root, &path, Some(&shared.identity))? {
-            activity::GuardResult::Ready(guard) => Ok(Ok(Some(guard))),
-            activity::GuardResult::Busy => Err(activity::MoveBusy::at(&path)),
-            activity::GuardResult::Changed => {
-                Ok(Err(anyhow!("Shared lyric {path:?} changed after staging")))
+    ) -> Result<Result<Vec<activity::FileGuard>>> {
+        let mut guards = Vec::with_capacity(self.shared.len());
+        for shared in &self.shared {
+            let path = relative_path(source_parent, &shared.name);
+            match activity::try_guard(root, &path, Some(&shared.identity))? {
+                activity::GuardResult::Ready(guard) if shared.unchanged(&guard)? => {
+                    guards.push(guard)
+                }
+                activity::GuardResult::Busy => return Err(activity::MoveBusy::at(&path)),
+                _ => {
+                    return Ok(Err(anyhow!(
+                        "Shared lyric {path:?} changed before publication"
+                    )));
+                }
             }
         }
+        Ok(Ok(guards))
     }
 
     pub(super) fn verify_entries(
@@ -308,24 +386,23 @@ impl Settings {
         target: &PinnedDirectory,
         plan: &super::Intent,
         audio_moved: bool,
-        lyric_moved: bool,
+        lyrics: &[Observation],
     ) -> Result<Option<(&'static str, anyhow::Error)>> {
-        if let Some(conflict) = self.verify_target(target, plan, audio_moved, lyric_moved)? {
+        if let Some(conflict) = self.verify_target(target, plan, audio_moved, Some(lyrics))? {
             return Ok(Some(conflict));
         }
-        if self.has_shared_lyrics() && !lyric_moved && !self.verify_stage(source, target, false)? {
-            return Ok(Some((
-                "lyrics_conflict",
-                anyhow!(
-                    "Staged lyric for {:?} no longer matches its checkpoint",
-                    plan.audio.destination
-                ),
-            )));
+        for ((shared, proof), entry) in self.shared.iter().zip(&self.proof).zip(lyrics) {
+            if entry.position == Position::Ready && !proof.matches(source, &shared.stage, false)? {
+                return Ok(Some((
+                    "lyrics_conflict",
+                    anyhow!(
+                        "Staged lyric for {:?} no longer matches its checkpoint",
+                        shared.destination
+                    ),
+                )));
+            }
         }
-        if audio_moved && lyric_moved {
-            return Ok(None);
-        }
-        self.verify_source(source, plan, audio_moved, lyric_moved)
+        self.verify_source(source, plan, audio_moved, lyrics)
     }
 
     pub(super) fn verify_target(
@@ -333,9 +410,15 @@ impl Settings {
         target: &PinnedDirectory,
         plan: &super::Intent,
         audio_moved: bool,
-        lyric_moved: bool,
+        observations: Option<&[Observation]>,
     ) -> Result<Option<(&'static str, anyhow::Error)>> {
         let audio = &plan.audio;
+        if self.has_shared_lyrics() && self.proof.is_empty() {
+            return Ok(Some((
+                "lyrics_conflict",
+                anyhow!("Missing shared lyric checkpoint for {:?}", plan.path),
+            )));
+        }
         let target_names = Names::read(target)?;
         if let Some(name) = target_names.other_audio(
             &audio.destination,
@@ -349,30 +432,47 @@ impl Settings {
                 ),
             )));
         }
-        let target_lyrics = target_names.lyrics(&audio.destination);
-        let expected_lyric = plan
-            .lyrics
-            .as_ref()
-            .filter(|_| lyric_moved)
-            .map(|lyric| vec![lyric.destination.as_str()])
-            .unwrap_or_default();
-        if target_lyrics != expected_lyric
-            || (expected_lyric.is_empty()
-                && stat(target, &names::lrc_name(&audio.destination))?.is_some())
-        {
+        let mut target_lyrics = target_names.lyrics(&audio.destination);
+        if audio_moved && plan.legacy_lyric_pair() {
+            target_lyrics.retain(|name| super::bare_lrc(&audio.destination, name));
+        }
+        let mut expected = Vec::new();
+        for (index, lyric) in plan.lyrics.iter().enumerate() {
+            if target_names.shadows(&audio.destination, &lyric.destination) {
+                return Ok(Some((
+                    "destination_exists",
+                    anyhow!(
+                        "Lyric {:?} belongs to another audio entry",
+                        lyric.destination
+                    ),
+                )));
+            }
+            if observations.is_none_or(|entries| entries[index].position == Position::Moved) {
+                expected.push(&lyric.destination);
+                if let Some(proof) = self.proof.get(index)
+                    && !proof.matches(target, &lyric.destination, true)?
+                {
+                    return Ok(Some((
+                        "lyrics_conflict",
+                        anyhow!(
+                            "Shared lyric copy {:?} no longer matches its checkpoint",
+                            lyric.destination
+                        ),
+                    )));
+                }
+            } else if target_names.normalized_entry(&lyric.destination) {
+                return Ok(Some((
+                    "destination_exists",
+                    anyhow!("Lyric destination {:?} is occupied", lyric.destination),
+                )));
+            }
+        }
+        expected.sort_unstable();
+        if !target_lyrics.iter().eq(expected) {
             return Ok(Some((
                 "destination_exists",
                 anyhow!(
                     "Lyric entries {target_lyrics:?} conflict with {:?}",
-                    audio.destination
-                ),
-            )));
-        }
-        if self.has_shared_lyrics() && lyric_moved && !self.verify_stage(target, target, true)? {
-            return Ok(Some((
-                "lyrics_conflict",
-                anyhow!(
-                    "Shared lyric copy for {:?} no longer matches its checkpoint",
                     audio.destination
                 ),
             )));
@@ -393,7 +493,7 @@ impl Settings {
         if let Err(error) = super::reopen_observed(root, parent, &target.ancestors)? {
             return Ok(Err(error));
         }
-        if let Some((_, error)) = self.verify_target(target, plan, true, true)? {
+        if let Some((_, error)) = self.verify_target(target, plan, true, None)? {
             return Ok(Err(error));
         }
         for entry in std::iter::once(&plan.audio).chain(&plan.lyrics) {
@@ -418,7 +518,7 @@ impl Settings {
         source: &PinnedDirectory,
         plan: &super::Intent,
         audio_moved: bool,
-        lyric_moved: bool,
+        lyrics: &[Observation],
     ) -> Result<Option<(&'static str, anyhow::Error)>> {
         let audio = &plan.audio;
         if !audio_moved
@@ -431,25 +531,35 @@ impl Settings {
             )));
         }
         let source_names = Names::read(source)?;
-        let observed = source_names.lyrics(&audio.source);
-        let expected = match (&self.shared, &plan.lyrics, lyric_moved) {
-            (Some(shared), _, _) if !audio_moved => Some(shared.name.as_str()),
-            (None, Some(lyric), false) => {
-                if let Some(other) = source_names.source_peer(source, &audio.source)? {
-                    return Ok(Some((
-                        "lyrics_conflict",
-                        anyhow!(
-                            "Audio entry {other:?} now shares source lyric {:?}",
-                            lyric.source
-                        ),
-                    )));
-                }
-                Some(lyric.source.as_str())
+        let mut observed = source_names.lyrics(&audio.source);
+        if audio_moved && plan.legacy_lyric_pair() {
+            observed.retain(|name| super::bare_lrc(&audio.source, name));
+        }
+        let expected = if self.has_shared_lyrics() {
+            if audio_moved {
+                return Ok(None);
             }
-            (Some(_), _, _) => return Ok(None),
-            _ => None,
+            self.shared
+                .iter()
+                .map(|shared| &shared.name)
+                .collect::<Vec<_>>()
+        } else {
+            let remaining = plan
+                .lyrics
+                .iter()
+                .zip(lyrics)
+                .filter(|(_, entry)| entry.position == Position::Ready)
+                .map(|(lyric, _)| &lyric.source)
+                .collect::<Vec<_>>();
+            if !remaining.is_empty() && super::lyrics::has_other_audio(source, &audio.source)? {
+                return Ok(Some((
+                    "lyrics_conflict",
+                    anyhow!("Another audio entry now shares source lyrics {remaining:?}"),
+                )));
+            }
+            remaining
         };
-        if observed != expected.into_iter().collect::<Vec<_>>() {
+        if !observed.iter().eq(expected) {
             return Ok(Some((
                 "lyrics_conflict",
                 anyhow!(
@@ -494,7 +604,7 @@ pub(crate) fn apply(
     save: &mut dyn FnMut(&Intent) -> Result<()>,
 ) -> Result<JobItem> {
     let mut staged;
-    let intent = if intent.settings().shared.is_some() && intent.settings().proof.is_none() {
+    let intent = if intent.settings().has_shared_lyrics() && intent.settings().proof.is_empty() {
         staged = intent.clone();
         if let Some(failure) = shared::stage(root, &mut staged, save)? {
             return Ok(failure);
@@ -510,6 +620,7 @@ pub(crate) fn apply(
     };
     let result = match archive::apply_observed(root, &intent.0, false, evidence) {
         Err(error) if intent.0.audio_published(root).unwrap_or(false) => {
+            crate::application::queue::check_cancelled()?;
             return Err(incomplete_error(intent, FileErrorStage::Move, &error));
         }
         result => result?,
@@ -533,7 +644,9 @@ pub(crate) fn reconcile(
     evidence: Option<&mut activity::WriteEvidence>,
 ) -> Result<JobItem> {
     let observed = archive::apply_observed(root, &intent.0, true, evidence).map_err(|error| {
-        if !error.is::<super::UnpublishedMove>() && intent.0.audio_published(root).unwrap_or(false)
+        if !error.is::<super::UnpublishedMove>()
+            && !error.is::<Incomplete>()
+            && intent.0.audio_published(root).unwrap_or(false)
         {
             incomplete_error(intent, FileErrorStage::Verify, &error)
         } else {
@@ -584,44 +697,28 @@ pub(super) fn plan_move(
         }
         Ok(Decision::Done(row))
     };
-    let max_name = max_name.min(MAX_COMPONENT_BYTES);
     let same_directory = target.is_some_and(|target| source.id() == target.id());
+    let source_names = Names::read(source)?;
+    let names = source_names.lyrics(&audio.source);
+    let mut lyrics = match super::capture_lyrics(path, source, &audio, &names)? {
+        Ok(entries) => entries,
+        Err(error) => return done(ItemStatus::Skipped, Some("lyrics_conflict"), Some(error)),
+    };
+    let shared = !lyrics.is_empty() && super::lyrics::has_other_audio(source, &audio.source)?;
+    let extra = lyrics
+        .iter()
+        .map(|entry| {
+            entry
+                .destination
+                .len()
+                .saturating_sub(audio.destination.len())
+        })
+        .max()
+        .unwrap_or_default();
+    let max_name = max_name.min(MAX_COMPONENT_BYTES).saturating_sub(extra);
     if same_directory && names::is_candidate(&audio.source, &audio.destination, max_name) {
         return done(ItemStatus::Unchanged, None, None);
     }
-
-    let source_names = Names::read(source)?;
-    let lyrics = source_names.lyrics(&audio.source);
-    let (lyric, shared) = match lyrics.as_slice() {
-        [] => (None, false),
-        [name] => {
-            let Some(identity) = stat(source, name)?.as_ref().and_then(FileIdentity::of) else {
-                return done(
-                    ItemStatus::Skipped,
-                    Some("lyrics_conflict"),
-                    Some(anyhow!(
-                        "Lyric entry {name:?} for {path:?} is unavailable or not a regular file"
-                    )),
-                );
-            };
-            if identity.same_file(&audio.identity) {
-                return done(
-                    ItemStatus::Skipped,
-                    Some("lyrics_conflict"),
-                    Some(anyhow!("Lyric entry {name:?} refers to audio {path:?}")),
-                );
-            }
-            let shared = source_names.source_peer(source, &audio.source)?.is_some();
-            (Some((name.to_string(), identity)), shared)
-        }
-        _ => {
-            return done(
-                ItemStatus::Skipped,
-                Some("lyrics_conflict"),
-                Some(anyhow!("Multiple lyric entries match {path:?}: {lyrics:?}")),
-            );
-        }
-    };
 
     let target_names = target.map(Names::read).transpose()?;
     let proposed = &audio.destination;
@@ -632,14 +729,27 @@ pub(super) fn plan_move(
             let Some(candidate) = numbered(proposed, index, max_name) else {
                 return done(ItemStatus::Skipped, Some("invalid_filename"), None);
             };
-            let lrc = names::lrc_name(&candidate);
+            let mut available = true;
+            for lyric in &mut lyrics {
+                lyric.destination =
+                    super::lyrics::for_target(&lyric.source, &audio.source, &candidate)
+                        .context("cannot render the selected lyric suffix")?;
+                if same_directory && super::lyrics::matches(&candidate, &lyric.source)
+                    || names.shadows(&candidate, &lyric.destination)
+                    || names.normalized_entry(&lyric.destination)
+                    || stat(target, &lyric.destination)?.is_some()
+                {
+                    available = false;
+                    break;
+                }
+            }
             if names
                 .other_audio(&candidate, if same_directory { &audio.source } else { "" })
                 .is_none()
                 && names.lyrics(&candidate).is_empty()
                 && !names.normalized_entry(&candidate)
                 && stat(target, &candidate)?.is_none()
-                && stat(target, &lrc)?.is_none()
+                && available
             {
                 renamed = index > 1;
                 audio.destination = candidate;
@@ -660,26 +770,10 @@ pub(super) fn plan_move(
         return done(ItemStatus::Skipped, Some("invalid_filename"), None);
     }
 
-    let lyric_destination = names::lrc_name(&audio.destination);
-    let (lyrics, shared) = match lyric {
-        Some((name, identity)) if shared => (
-            None,
-            Some(shared::SharedLyrics {
-                name,
-                identity,
-                destination: lyric_destination,
-                stage: shared::stage_name(),
-            }),
-        ),
-        Some((source, identity)) => (
-            Some(FileMove {
-                source,
-                destination: lyric_destination,
-                identity,
-            }),
-            None,
-        ),
-        None => (None, None),
+    let originals = if shared {
+        std::mem::take(&mut lyrics)
+    } else {
+        Vec::new()
     };
     ensure!(
         audio.destination.len() <= max_name,
@@ -690,13 +784,7 @@ pub(super) fn plan_move(
         ancestors: source.ancestors.clone(),
         audio,
         lyrics,
-        merge: Some(Settings {
-            source_stamp: None,
-            destination_anchor: destination_anchor.to_owned(),
-            renamed,
-            shared,
-            proof: None,
-        }),
+        merge: Some(Settings::new(destination_anchor, renamed, originals)),
         leaves_shared_lyrics: false,
         media: media.clone(),
     }))

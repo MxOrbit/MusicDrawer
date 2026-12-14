@@ -77,7 +77,8 @@
     "rename_failed": "Échec du renommage",
     "rename_conflict": "Conflit de renommage",
     "rename_incomplete": "Renommage interrompu",
-    "lyrics_conflict": "Conflit avec le fichier de paroles",
+    "lyrics_conflict": "Conflit de fichiers de paroles ou de sous-titres",
+    "lyrics_unverified": "Les paroles ou les sous-titres n’ont pas pu être vérifiés. Le contenu existant a été conservé.",
     "source_changed": "La vérification du fichier a échoué",
     "source_file_changed": "Impossible de confirmer le fichier d’origine",
     "file_busy_timeout": "Fichier ignoré après expiration du délai d’attente de sa disponibilité",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
-      "rename": "Renomme les fichiers audio du dossier et de ses sous-dossiers à partir de leurs tags, ainsi que les fichiers de paroles .lrc associés. Les fichiers restent dans leur dossier actuel.",
+      "rename": "Renomme sur place les fichiers audio et les fichiers de paroles et de sous-titres associés à partir des tags existants, y compris dans les sous-dossiers.",
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés.",
-      "archive_tracks": "Par défaut, seules les pistes dont le tag d’album est vide sont archivées. Les pistes sont déplacées dans des dossiers selon leurs tags, et le fichier de paroles .lrc associé les suit.",
-      "group_albums": "Déplace les pistes dans des dossiers d’album selon les tags déjà présents dans les fichiers. Aucune recherche en ligne n’est effectuée. Les fichiers .lrc associés suivent leurs pistes.",
+      "archive_tracks": "Par défaut, seules les pistes sans tag d’album sont archivées. Chaque piste est déplacée avec ses fichiers de paroles et de sous-titres associés dans un dossier défini par ses tags.",
+      "group_albums": "Regroupe les pistes dans des dossiers en utilisant uniquement leurs tags d’album existants. Les fichiers de paroles et de sous-titres associés suivent leurs pistes.",
       "archive_albums": "Archive les dossiers qui contiennent une édition complète. Les tags de l’album déterminent le nom du dossier de destination."
     },
     "directory": "Dossier",
@@ -348,6 +349,7 @@
     "disc": "Disque {{disc}}",
     "cover": "Pochette",
     "lyrics": "Paroles ({{size}})",
+    "lyricsUnknown": "Vérification des paroles ou sous-titres impossible",
     "noTags": "Aucun tag ni pochette",
     "updatedFields": "Champs mis à jour",
     "remainingFields": "Champs manquants",
@@ -479,8 +481,8 @@
       "copy": "L’original va dans le premier album. Chacun des autres reçoit sa propre copie."
     },
     "releaseModeNotes": {
-      "link": "Votre lecteur doit prendre en charge les fichiers liés. Un lien cesse de fonctionner si l’original est supprimé ou déplacé hors de MusicDrawer. Le fichier .lrc suit uniquement l’original.",
-      "copy": "Les copies occupent de l’espace disque supplémentaire et gardent les tags d’origine. Le fichier .lrc associé est copié aussi. Les modifications ultérieures d’une copie ne sont pas reportées sur les autres."
+      "link": "Le lecteur multimédia doit prendre en charge les liens symboliques. Supprimer le fichier audio d’origine ou le déplacer avec une autre application peut rompre les liens. Les fichiers de paroles et de sous-titres associés restent à côté du fichier audio d’origine.",
+      "copy": "Copier l’audio et les fichiers de paroles et de sous-titres associés prend de la place sur le disque. Chaque copie audio conserve les tags d’origine. Les changements ultérieurs s’appliquent uniquement à la copie modifiée."
     },
     "additionalEnable": "Créer aussi un lien vers chaque piste dans un dossier de plus",
     "additionalEnableHint": "En plus des liens dans les autres albums, chaque piste reçoit un lien dans ce dossier.",
@@ -556,10 +558,30 @@
       "tooLong": "Un nom de dossier est limité à 255 octets."
     }
   },
+  "automaticDecision": {
+    "warning": "La sélection automatique peut se tromper.",
+    "recommendations": "Le transcodage peut donner l’impression qu’une copie est de meilleure qualité. Confirmer la suppression efface définitivement les fichiers répertoriés.",
+    "attachments": "Conserver la meilleure pièce jointe peut supprimer définitivement d’autres copies de même nom.",
+    "tags": "Le remplissage automatique peut remplacer les tags existants par des valeurs incorrectes."
+  },
   "duplicates": {
     "heading": "Résultats de la recherche de doublons",
     "includeWeak": "Inclure les correspondances par similarité",
-    "includeWeakDescription": "Les correspondances strictes regroupent les fichiers identiques ou dont l’audio décodé est identique. La recherche par similarité détecte aussi les encodages différents d’un même enregistrement. Elle utilise des empreintes audio et prend plus de temps.",
+    "weakScanHelp": "La recherche par similarité compare les empreintes audio et peut retrouver le même enregistrement dans un autre encodage. La recherche reste stricte pour les fichiers sans empreinte.",
+    "directStrictMatches": "Seules les correspondances directes sont affichées. Une correspondance stricte indique un contenu identique ou un son identique après décodage.",
+    "directMatches": "Seules les correspondances directes sont affichées. Les correspondances strictes ont un contenu ou un son décodé identique. Les correspondances par similarité reposent sur les empreintes et restent décochées par défaut.",
+    "fingerprintFallback": "Fichiers comparés uniquement en mode strict faute d’empreinte audio · {{count, number}}",
+    "scanIncomplete": "L’analyse s’est arrêtée avant la fin. Aucun groupe de doublons n’est disponible.",
+    "recommendationReason": {
+      "decodable": "audio décodable",
+      "lossless": "audio sans perte",
+      "bit_depth": "résolution en bits supérieure",
+      "sample_rate": "fréquence d’échantillonnage plus élevée",
+      "bitrate": "débit plus élevé",
+      "modified_time": "modification plus récente",
+      "valid_lyrics": "paroles valides",
+      "stable_order": "qualité égale, ordre fixe des fichiers"
+    },
     "scanRunning": "Les résultats s’afficheront à la fin de l’analyse.",
     "scanFailed": "L’analyse a échoué. Aucun résultat n’est disponible.",
     "loadFailed": "Impossible de charger les groupes de doublons.",
@@ -581,7 +603,7 @@
     "evidence": {
       "identical_file": "Contenu du fichier identique",
       "identical_pcm": "Audio décodé identique",
-      "similar_audio": "Audio similaire, encodage différent"
+      "similar_audio": "Empreintes audio similaires"
     },
     "matchLine": "Copie {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -606,6 +628,8 @@
       "compare_many": "Comparaison de {{count, number}} copies",
       "copy": "Copie {{number}}",
       "recommended": "À conserver de préférence",
+      "historicalRecommendation": "Recommandation antérieure · Copie {{number}}",
+      "recommendation": "Conserver la copie {{number}} · {{reason}}",
       "deleted": "Supprimée",
       "deleteThis": "Supprimer",
       "deleteCopy": "Supprimer la copie {{number}}",
@@ -636,12 +660,14 @@
       "size": "Taille du fichier audio",
       "modified": "Dernière modification",
       "metadata": "Tags",
-      "lyrics": "Paroles"
+      "lyrics": "Paroles valides"
     },
     "unknown": "Inconnu",
     "noTags": "Aucun tag",
-    "noLyrics": "Aucune parole",
-    "lyrics": "Paroles présentes ({{size}})",
+    "noLyrics": "Aucune parole correspondante",
+    "lyricsBytes": "{{size, number}} o",
+    "scanLyrics": "Lors de l’analyse · {{summary}}",
+    "libraryLyrics": "Données de la bibliothèque · {{summary}}",
     "lossless": "sans perte",
     "lossy": "avec perte",
     "kbps": "{{value}} kbit/s",
@@ -650,12 +676,12 @@
     "delete": {
       "title": "Supprimer définitivement les copies",
       "loading": "Préparation de la suppression…",
-      "summary": "Fichiers audio à supprimer : {{audio, number}}. Fichiers de paroles à supprimer : {{lyrics, number}}.",
+      "summary": "Fichiers à supprimer · Audio {{audio, number}} · Paroles et sous-titres {{lyrics, number}}",
       "audioFiles": "Fichiers audio",
-      "lyricsFiles": "Fichiers de paroles",
-      "linksTitle": "Liens vers ces fichiers",
-      "linksDescription": "Ces liens resteront sur le disque, mais risquent de ne plus fonctionner après la suppression des fichiers.",
-      "permanent": "Les fichiers supprimés ne pourront pas être récupérés. Tout fichier de paroles également utilisé par une copie conservée sera préservé.",
+      "lyricsFiles": "Fichiers de paroles et de sous-titres",
+      "linksTitle": "Liens vers les fichiers audio",
+      "linksDescription": "Ces liens restent sur le disque et peuvent cesser de fonctionner après la suppression des fichiers audio ciblés.",
+      "permanent": "La suppression est définitive. Les fichiers de paroles et de sous-titres encore utilisés par les fichiers audio conservés restent sur le disque.",
       "conflict": "Les fichiers ont changé depuis cet aperçu. Vérifiez de nouveau les éléments à supprimer.",
       "reviewAgain": "Vérifier de nouveau",
       "failed": "Impossible de supprimer les fichiers.",
@@ -738,7 +764,7 @@
     "organizeOnDiscovery": "Exécuter quand une analyse détecte de nouveaux fichiers",
     "includeExisting": "Traiter aussi les tags de la musique déjà importée",
     "includeExistingDescription": "L’enregistrement met en file d’attente une tâche ponctuelle distincte de traitement des tags avec ces réglages.",
-    "duplicatesDescription": "Les analyses planifiées listent les doublons possibles. Leur suppression requiert votre confirmation.",
+    "duplicatesManualOnly": "La recherche automatique de doublons est arrêtée. Les réglages sont conservés. Lancez la recherche manuellement.",
     "scope": {
       "parentPreview": "Une fois enregistré, {{folder}} utilisera ces règles. L’automatisation de {{parent}} ignorera ce dossier.",
       "parent": "Indépendant du dossier parent",
@@ -1107,10 +1133,10 @@
       "keep_all": "Tout garder"
     },
     "policyHint": {
-      "best": "Supprime définitivement les autres copies des pièces jointes de même nom. Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
+      "best": "Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
       "keep_all": "Ajoute un numéro si les contenus diffèrent. Une seule copie est conservée lorsque les contenus des pièces jointes sont confirmés identiques."
     },
-    "audioPolicy": "Les titres de même nom sont conservés sous des noms numérotés, même si leur contenu est identique. Les paroles associées reçoivent le même numéro.",
+    "audioPolicy": "Les pistes portant le même nom sont conservées sous des noms numérotés, même si leur contenu est identique. Les fichiers de paroles et de sous-titres associés reçoivent le même numéro.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Les deux titres ont été conservés. La recherche de doublons permet de vérifier s’il s’agit du même enregistrement.",
     "findDuplicatesHere": "Rechercher les doublons dans ce dossier de destination…",

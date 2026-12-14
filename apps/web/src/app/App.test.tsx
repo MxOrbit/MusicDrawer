@@ -108,6 +108,21 @@ describe('library', () => {
     expect(await screen.findByText('3 files')).toBeInTheDocument();
   });
 
+  it('marks unverified lyrics without hiding the valid lyrics recorded for the same file', async () => {
+    const unknown = { has_cover: false, lyrics_unknown: true };
+    renderApp('/', { files: [
+      makeFile(1, { media: unknown }),
+      makeFile(2, { media: { ...unknown, lyrics_bytes: 256 } }),
+    ] });
+
+    const first = (await screen.findByRole('button', { name: 'View track-0001.flac' })).closest('[role="listitem"]');
+    const second = (await screen.findByRole('button', { name: 'View track-0002.flac' })).closest('[role="listitem"]');
+    const unverified = 'Lyrics or subtitles could not be verified';
+    expect(within(first as HTMLElement).getByTitle(unverified)).toBeInTheDocument();
+    expect(within(first as HTMLElement).queryByTitle(/^Lyrics \d/)).not.toBeInTheDocument();
+    expect(within(second as HTMLElement).getByTitle(unverified)).toBeInTheDocument();
+    expect(within(second as HTMLElement).getByTitle('Lyrics 256 byte')).toBeInTheDocument();
+  });
   it('explains a folder that was never scanned and starts the first scan from the list', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/?dir=Jazz', { directories: { '': ['Jazz'] } });
@@ -172,6 +187,36 @@ describe('library', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'Folder Automation' })).toBeInTheDocument();
     expect(await within(await screen.findByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Filename rename/ })).toBeInTheDocument();
   });
+
+  it('makes the closed narrow sidebar inert and moves focus in and out of the open navigation', async () => {
+    const user = userEvent.setup();
+    const matchMedia = window.matchMedia;
+    const viewport = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === '(max-width: 63.99em)',
+    }));
+    try {
+      renderApp('/automation');
+      const menu = await screen.findByRole('button', { name: 'Open navigation' });
+      const sidebar = document.getElementById(menu.getAttribute('aria-controls')!);
+      expect(sidebar).toBeInstanceOf(HTMLElement);
+      expect(sidebar).toHaveAttribute('inert');
+
+      await user.click(menu);
+      expect(sidebar).not.toHaveAttribute('inert');
+      expect(menu).toHaveAttribute('aria-expanded', 'true');
+      expect(within(sidebar!).getByRole('link', { name: 'MusicDrawer' })).toHaveFocus();
+      await user.tab();
+      expect(sidebar).toContainElement(document.activeElement as HTMLElement);
+
+      await user.keyboard('{Escape}');
+      expect(sidebar).toHaveAttribute('inert');
+      expect(menu).toHaveAttribute('aria-expanded', 'false');
+      expect(menu).toHaveFocus();
+    } finally {
+      viewport.mockRestore();
+    }
+  });
 });
 
 describe('job results', () => {
@@ -220,6 +265,7 @@ describe('job results', () => {
     ['archive_albums', 'album_disambiguated', 'Album folder name adjusted', 'updated'],
     ['archive_albums', 'album_merge_required', 'Skipped because the album folder needs a merge', 'skipped'],
     ['archive_albums', 'album_dependency_cycle', 'Skipped because album moves depend on each other', 'skipped'],
+    ['tag', 'lyrics_unverified', 'Lyrics or subtitles could not be verified. Existing content was kept.', 'skipped'],
   ] as const)('filters %s by %s using the normal result filter', async (kind, reason, label, status) => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {

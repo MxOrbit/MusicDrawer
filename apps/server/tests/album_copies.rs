@@ -26,6 +26,7 @@ use musicdrawer::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection};
 use tower::ServiceExt;
 
 const SOURCE: &str = "Inbox/input.wav";
@@ -36,6 +37,16 @@ const SECONDARY: &str = "Albums/Collection/Song.wav";
 const FIRST_RELEASE: &str = "00000000-0000-4000-8000-000000000001";
 const SECOND_RELEASE: &str = "00000000-0000-4000-8000-000000000002";
 const LYRICS: &[u8] = b"[00:01.00]One line\n[00:02.00]Another line\n";
+const SIDECARS: [(&str, &[u8]); 5] = [
+    ("lrc", LYRICS),
+    ("en.lrc", b"[00:01.00]English\n"),
+    ("zh.SRT", b"1\n00:00:01,000 --> 00:00:02,000\nSubtitle\n"),
+    (
+        "繁体.ass",
+        b"[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default\n",
+    ),
+    ("ja.vtt", b"WEBVTT\n\n00:01.000 --> 00:03.000\nSubtitle\n"),
+];
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -155,6 +166,13 @@ impl Fixture {
             )
             .await?;
         self.finish(&queued.id).await
+    }
+
+    fn add_translations(&self) -> Result<()> {
+        for (suffix, content) in SIDECARS {
+            fs::write(self.root.join(SOURCE).with_extension(suffix), content)?;
+        }
+        Ok(())
     }
 
     async fn finish(&self, id: &str) -> Result<(Job, Vec<JobFile>)> {
@@ -342,6 +360,271 @@ async fn copy_preserves_audio_and_lyrics_and_publishes_a_distinct_inventory_file
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn selected_group_copy_carries_all_languages_and_preserves_the_unselected_owner() -> Result<()>
+{
+    let fixture = Fixture::new(true).await?;
+    fixture.add_translations()?;
+    let input = fixture.root.join(SOURCE);
+    let sibling = input.with_extension("flac");
+    fs::write(&sibling, b"unselected audio")?;
+    let sibling_inode = fs::metadata(&sibling)?.ino();
+    let other = input.with_file_name("input (Live).lrc");
+    fs::write(&other, b"unrelated")?;
+    let _: Value = fixture
+        .request(
+            Method::POST,
+            "/api/library/scan-file",
+            json!({"path":SOURCE}),
+            StatusCode::OK,
+        )
+        .await?;
+    let files: Vec<FileRecord> = fixture.get("/api/library/files").await?;
+    let file = files
+        .iter()
+        .find(|file| file.path == SOURCE)
+        .context("selected WAV")?;
+    let queued: Job = fixture
+        .request(
+            Method::POST,
+            "/api/jobs",
+            json!({
+                "kind":"group_albums", "directory":"Inbox",
+                "selection":{"mode":"files","ids":[file.id]},
+                "group_albums":{"destination":"Albums","release_mode":"copy"}
+            }),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+    let (job, rows) = fixture.finish(&queued.id).await?;
+    assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
+    assert_eq!(only_row(&rows).result.copies, [SECONDARY]);
+    assert_eq!(fs::metadata(&sibling)?.ino(), sibling_inode);
+    assert_eq!(fs::read(sibling)?, b"unselected audio");
+    assert_eq!(fs::read(other)?, b"unrelated");
+    assert!(!input.exists());
+    let mut copies = Vec::new();
+    for (suffix, content) in SIDECARS {
+        let mut inodes = std::collections::HashSet::new();
+        for audio in [SOURCE, PRIMARY, SECONDARY] {
+            let path = fixture.root.join(audio).with_extension(suffix);
+            assert_eq!(fs::read(&path)?, content, "{path:?}");
+            let metadata = fs::symlink_metadata(&path)?;
+            assert!(metadata.is_file());
+            assert!(inodes.insert(metadata.ino()), "{path:?}");
+            copies.push((path, metadata.ino()));
+        }
+    }
+    let (again, rows) = fixture.group("Albums", Some("copy")).await?;
+    assert_eq!((again.unchanged, again.failed), (2, 0), "{rows:?}");
+    for (path, inode) in copies {
+        assert_eq!(fs::metadata(&path)?.ino(), inode, "{path:?}");
+    }
+    for folder in [PRIMARY_DIR, SECONDARY_DIR] {
+        assert_eq!(
+            fs::read_dir(fixture.root.join(folder))?.count(),
+            SIDECARS.len() + 1
+        );
+    }
+    Ok(())
+}
+
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+fn cancelled_copy() -> Result<(tempfile::TempDir, PathBuf, String, String, u64)> {
+    runtime()?.block_on(async {
+        let fixture = Fixture::new(true).await?;
+        fixture.add_translations()?;
+        let url = format!(
+            "sqlite://{}",
+            fixture._temp.path().join("jobs.db").display()
+        );
+        let mut db = SqliteConnection::connect(&url).await?;
+        sqlx::query(
+            "CREATE TRIGGER defer_copy BEFORE INSERT ON inventory_files
+             WHEN NEW.path = 'Albums/Collection/Song.wav'
+             BEGIN SELECT RAISE(ABORT, 'interrupt album copy receipt'); END",
+        )
+        .execute(&mut db)
+        .await?;
+        db.close().await?;
+        let queued: Job = fixture
+            .request(
+                Method::POST,
+                "/api/jobs",
+                json!({"kind":"group_albums","directory":"Inbox",
+                   "group_albums":{"destination":"Albums","release_mode":"copy"}}),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let copy = fixture.root.join(SECONDARY);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !copy.is_file() || !fixture.store.deferred_file(&queued.id, SOURCE).await? {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        for (suffix, bytes) in SIDECARS {
+            assert_eq!(fs::read(copy.with_extension(suffix))?, bytes);
+        }
+        let route = format!("/api/jobs/{}", queued.id);
+        let _: Job = fixture
+            .request(
+                Method::POST,
+                &format!("{route}/cancel"),
+                json!({}),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.get::<Job>(&route).await?.status != JobStatus::Cancelled {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert!(fixture.store.next_intent(&queued.id, None).await?.is_some());
+        anyhow::Ok((
+            fixture._temp,
+            fixture.root,
+            url,
+            queued.id,
+            fs::metadata(copy)?.ino(),
+        ))
+    })
+}
+
+#[test]
+fn cancelled_copy_keeps_a_verified_prefix_until_explicit_resume() -> Result<()> {
+    let (temp, root, url, id, inode) = cancelled_copy()?;
+    let copy = root.join(SECONDARY);
+    // Reconstruct a crash after the first publication in filename order.
+    let lyrics = copy.with_extension("en.lrc");
+    let first = fs::metadata(&lyrics)?.ino();
+    for (suffix, _) in SIDECARS {
+        if suffix != "en.lrc" {
+            fs::rename(copy.with_extension(suffix), temp.path().join(suffix))?;
+        }
+    }
+    runtime()?.block_on(async {
+        let mut db = SqliteConnection::connect(&url).await?;
+        sqlx::query("DROP TRIGGER defer_copy")
+            .execute(&mut db)
+            .await?;
+        db.close().await?;
+        let store = Store::connect(&url).await?;
+        const OFFLINE: &str = "http://127.0.0.1:0";
+        let app = router(
+            Application::start(
+                root.clone(),
+                store.clone(),
+                Providers::with_endpoints(OFFLINE, OFFLINE, OFFLINE)?,
+            ),
+            temp.path().join("web"),
+        );
+        let fixture = Fixture {
+            root,
+            app,
+            store,
+            _temp: temp,
+        };
+        let route = format!("/api/jobs/{id}");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.store.items(&id, 0, 1, None).await?.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert!(fixture.store.next_intent(&id, None).await?.is_some());
+        assert_eq!(
+            fixture.get::<Job>(&route).await?.status,
+            JobStatus::Cancelled
+        );
+        assert!(!copy.with_extension("ja.vtt").exists());
+        let _: Job = fixture
+            .request(
+                Method::POST,
+                &format!("{route}/resume"),
+                json!({}),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let done = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let job = fixture.get::<Job>(&route).await?;
+                if job.status.is_terminal() {
+                    return anyhow::Ok(job);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        assert_eq!(
+            (done.status, done.updated, done.failed),
+            (JobStatus::Completed, 1, 0)
+        );
+        assert!(fixture.store.next_intent(&id, None).await?.is_none());
+        assert_eq!(fs::metadata(&copy)?.ino(), inode);
+        assert_eq!(fs::metadata(&lyrics)?.ino(), first);
+        for (suffix, bytes) in SIDECARS {
+            assert_eq!(fs::read(copy.with_extension(suffix))?, bytes);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn cancelled_group_replays_only_proven_multilingual_outputs_after_restart() -> Result<()> {
+    let (temp, root, url, id, inode) = cancelled_copy()?;
+    let copy = root.join(SECONDARY);
+    let missing = copy.with_extension("ja.vtt");
+    fs::rename(&missing, temp.path().join("removed.vtt"))?;
+    let replaced = copy.with_extension("en.lrc");
+    fs::rename(&replaced, temp.path().join("replaced.lrc"))?;
+    fs::write(&replaced, b"external lyrics")?;
+    let replaced_inode = fs::metadata(&replaced)?.ino();
+    runtime()?.block_on(async {
+        let mut db = SqliteConnection::connect(&url).await?;
+        sqlx::query("DROP TRIGGER defer_copy")
+            .execute(&mut db)
+            .await?;
+        db.close().await?;
+        let store = Store::connect(&url).await?;
+        const OFFLINE: &str = "http://127.0.0.1:0";
+        let _app = Application::start(
+            root.clone(),
+            store.clone(),
+            Providers::with_endpoints(OFFLINE, OFFLINE, OFFLINE)?,
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while store.next_intent(&id, None).await?.is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        let job = store.snapshot(&id).await?.context("cancelled job")?;
+        assert_eq!(job.status, JobStatus::Cancelled);
+        assert_eq!((job.failed, job.updated), (1, 0));
+        let scope = store.root_key(&id).await?.context("inventory root")?;
+        assert!(store.inventory_path(&scope, SECONDARY).await?.is_some());
+        assert_eq!(fs::metadata(&copy)?.ino(), inode);
+        assert!(!missing.exists());
+        assert_eq!(fs::metadata(&replaced)?.ino(), replaced_inode);
+        assert_eq!(fs::read(replaced)?, b"external lyrics");
+        for (suffix, bytes) in SIDECARS {
+            assert_eq!(fs::read(root.join(PRIMARY).with_extension(suffix))?, bytes);
+        }
+        Ok(())
+    })
 }
 
 #[tokio::test]

@@ -5,19 +5,18 @@ use std::{fmt::Write as _, fs::File, io::Read as _, path::Path};
 use anyhow::{Context, Result};
 use lofty::{
     file::{TaggedFile, TaggedFileExt},
-    id3::v2::{
-        Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat,
-    },
+    id3::v2::TimestampFormat,
     picture::PictureType,
-    tag::{ItemKey, TagType},
+    tag::TagType,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
         inventory::FileVersion,
+        lyrics::{LyricState, classify},
         source_cache::AssetKeys,
-        tagging::{Artwork, TagField, TagValues, lyrics_have_body},
+        tagging::{Artwork, TagField, TagValues},
     },
     infrastructure::{
         discovery::{self, ReadChanged, ScanReadBusy},
@@ -29,7 +28,7 @@ use crate::{
     },
 };
 
-use super::tagging::{COVER_BYTES, change_time, parse, timed_lyrics};
+use super::tagging::{COVER_BYTES, EmbeddedLyrics, change_time, parse, timed_lyrics};
 
 const LYRICS_BYTES: usize = 1024 * 1024;
 
@@ -140,13 +139,13 @@ impl AssetProof {
     ) -> Result<Option<EmbeddedReference>> {
         guarded(root, path, Some(published), |file| {
             let tagged = parse(file, path).context("read published provider tags")?;
-            Ok(embedded_asset(tagged, self.kind)
-                .filter(|read| read.digest() == self.digest)
-                .map(|_| EmbeddedReference {
+            Ok(
+                embedded_asset(tagged, self.kind, &self.digest).map(|_| EmbeddedReference {
                     file_id: file_id.to_owned(),
                     kind: self.kind,
                     digest: self.digest.clone(),
-                }))
+                }),
+            )
         })
     }
 }
@@ -195,7 +194,7 @@ pub(crate) fn read_embedded(
             }
         }
         let tagged = parse(file, path).context("read embedded provider asset")?;
-        Ok(embedded_asset(tagged, reference.kind).filter(|read| read.digest() == reference.digest))
+        Ok(embedded_asset(tagged, reference.kind, &reference.digest))
     })
 }
 
@@ -212,7 +211,7 @@ pub(crate) fn capture_external(
         ExpectedAsset::Artwork(artwork) => (ExternalKind::Cover, verified_cover_digest(artwork)),
         ExpectedAsset::Lyrics(lyrics) => (
             ExternalKind::Lyrics,
-            canonical_text(lyrics).map(|text| digest(text.as_bytes())),
+            canonical_text(lyrics, &extension(path)).map(|text| digest(text.as_bytes())),
         ),
     };
     let Some(digest) = expected_digest else {
@@ -221,7 +220,7 @@ pub(crate) fn capture_external(
     guarded(root, path, Some(published), |file| {
         let physical = discovery::physical_identity(file, published)?;
         let birthless = birthless_stamp(file, &physical, published)?;
-        Ok(external_asset(file, kind)?
+        Ok(external_asset(file, kind, path)?
             .filter(|read| read.digest() == digest)
             .map(|_| ExternalReference {
                 path: path.to_owned(),
@@ -242,7 +241,8 @@ pub(crate) fn read_external(root: &Path, reference: &ExternalReference) -> Resul
         {
             return Ok(None);
         }
-        Ok(external_asset(file, reference.kind)?.filter(|read| read.digest() == reference.digest))
+        Ok(external_asset(file, reference.kind, &reference.path)?
+            .filter(|read| read.digest() == reference.digest))
     })
 }
 
@@ -288,7 +288,7 @@ fn expected_embedded(expected: ExpectedAsset<'_>, tag: TagType) -> Option<(Embed
             Some((EmbeddedKind::FrontCover, verified_cover_digest(artwork)?))
         }
         ExpectedAsset::Lyrics(lyrics) => {
-            let text = canonical_text(lyrics)?;
+            let text = canonical_text(lyrics, "lrc")?;
             if tag == TagType::Id3v2 {
                 // Bound the multiple-timestamp expansion before using the writer's parser.
                 lyrics.lines().try_fold(0_usize, |total, line| {
@@ -308,7 +308,7 @@ fn expected_embedded(expected: ExpectedAsset<'_>, tag: TagType) -> Option<(Embed
     }
 }
 
-fn embedded_asset(mut tagged: TaggedFile, kind: EmbeddedKind) -> Option<Asset> {
+fn embedded_asset(tagged: TaggedFile, kind: EmbeddedKind, expected: &str) -> Option<Asset> {
     let tag = tagged.primary_tag()?;
     match kind {
         EmbeddedKind::FrontCover => {
@@ -322,39 +322,24 @@ fn embedded_asset(mut tagged: TaggedFile, kind: EmbeddedKind) -> Option<Asset> {
                 return None;
             }
             let mime = cover_mime(bytes)?;
-            Some(Asset::Artwork(Artwork {
-                mime: mime.to_owned(),
-                data: bytes.to_vec(),
-            }))
+            (digest(bytes) == expected).then(|| {
+                Asset::Artwork(Artwork {
+                    mime: mime.to_owned(),
+                    data: bytes.to_vec(),
+                })
+            })
         }
-        EmbeddedKind::PlainLyrics => {
-            let mut entries = tag
-                .get_strings(ItemKey::Lyrics)
-                .chain(tag.get_strings(ItemKey::UnsyncLyrics));
-            let text = canonical_text(entries.next()?)?;
-            if entries.any(|other| canonical_text(other).as_ref() != Some(&text)) {
-                return None;
-            }
-            Some(Asset::Lyrics(text))
-        }
-        EmbeddedKind::SynchronizedLyrics => {
-            let id3 = Id3v2Tag::from(tagged.remove(TagType::Id3v2)?);
-            let id = FrameId::Valid("SYLT".into());
-            let mut frames = id3.into_iter().filter(|frame| frame.id() == &id);
-            let Frame::Binary(frame) = frames.next()? else {
-                return None;
-            };
-            if frames.next().is_some() {
-                return None;
-            }
-            let timed = SynchronizedTextFrame::parse(&frame.data, frame.flags()).ok()?;
-            if timed.timestamp_format != TimestampFormat::MS
-                || timed.content_type != SyncTextContentType::Lyrics
-            {
-                return None;
-            }
-            render_timed(timed.content).map(Asset::Lyrics)
-        }
+        EmbeddedKind::PlainLyrics => EmbeddedLyrics::from_tags([tag])
+            .texts()
+            .filter_map(|text| canonical_text(text, "lrc"))
+            .find(|text| digest(text.as_bytes()) == expected)
+            .map(Asset::Lyrics),
+        EmbeddedKind::SynchronizedLyrics => EmbeddedLyrics::from_tags([tag])
+            .into_timed()
+            .filter(|timed| timed.timestamp_format == TimestampFormat::MS)
+            .filter_map(|timed| render_timed(timed.content))
+            .find(|text| digest(text.as_bytes()) == expected)
+            .map(Asset::Lyrics),
     }
 }
 
@@ -378,11 +363,14 @@ fn render_timed(mut entries: Vec<(u32, String)>) -> Option<String> {
         )
         .ok()?;
     }
-    lyrics_have_body(&result).then_some(result)
+    (classify(&result, "lrc") == LyricState::Valid).then_some(result)
 }
 
-fn canonical_text(text: &str) -> Option<String> {
-    if text.len() > LYRICS_BYTES || text.contains('\0') || !lyrics_have_body(text) {
+fn canonical_text(text: &str, extension: &str) -> Option<String> {
+    if text.len() > LYRICS_BYTES
+        || text.contains('\0')
+        || classify(text, extension) != LyricState::Valid
+    {
         return None;
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -411,7 +399,15 @@ fn cover_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn external_asset(file: &File, kind: ExternalKind) -> Result<Option<Asset>> {
+fn extension(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn external_asset(file: &File, kind: ExternalKind, path: &str) -> Result<Option<Asset>> {
     let limit = match kind {
         ExternalKind::Cover => COVER_BYTES,
         ExternalKind::Lyrics => LYRICS_BYTES * 2 + 2,
@@ -428,11 +424,11 @@ fn external_asset(file: &File, kind: ExternalKind) -> Result<Option<Asset>> {
                 data: bytes,
             })
         }),
-        ExternalKind::Lyrics => decode_text(&bytes).map(Asset::Lyrics),
+        ExternalKind::Lyrics => decode_text(&bytes, &extension(path)).map(Asset::Lyrics),
     })
 }
 
-fn decode_text(bytes: &[u8]) -> Option<String> {
+fn decode_text(bytes: &[u8], extension: &str) -> Option<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little_endian = bytes[0] == 0xff;
         let (units, remainder) = bytes[2..].as_chunks::<2>();
@@ -448,9 +444,9 @@ fn decode_text(bytes: &[u8]) -> Option<String> {
         }))
         .collect::<std::result::Result<String, _>>()
         .ok()?;
-        canonical_text(&text)
+        canonical_text(&text, extension)
     } else {
-        canonical_text(std::str::from_utf8(bytes).ok()?)
+        canonical_text(std::str::from_utf8(bytes).ok()?, extension)
     }
 }
 

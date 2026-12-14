@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/errors';
+import type { DuplicateEvidence } from '../../api/types';
 import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
+import { appI18n } from '../../i18n';
 import { makeGroup } from '../../test/duplicates';
 import { createFakeApi, makeItem, makeJob } from '../../test/fakeApi';
 
@@ -26,12 +28,12 @@ const timeoutReason = 'File stayed busy until the wait timed out';
 const duplicateJob = (includeWeak: boolean) =>
   makeJob({ kind: 'find_duplicates', directory: 'Music', unchanged: 3, duplicates: { include_weak: includeWeak } });
 
-function threeCopies(overrides = {}) {
+function threeCopies(overrides = {}, thirdMatch: DuplicateEvidence = 'identical_pcm') {
   return makeGroup(
     [original, twin, lossy],
     [
       [original, twin, 'identical_file'],
-      [original, lossy, 'similar_audio'],
+      [original, lossy, thirdMatch],
     ],
     { id: 'group-1', ...overrides },
   );
@@ -56,11 +58,11 @@ describe('duplicate results', () => {
     window.localStorage.clear();
   });
 
-  it('compares the copies side by side and proposes deleting everything but the recommended copy', async () => {
+  it('shows direct evidence and preselects only the copy with a strict match', async () => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
-      duplicates: { 'job-1': [threeCopies()] },
+      duplicates: { 'job-1': [threeCopies({}, 'similar_audio')] },
     });
 
     const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
@@ -68,10 +70,121 @@ describe('duplicate results', () => {
     expect(card.getByText('Recommended to keep')).toBeInTheDocument();
     expect(card.getByRole('checkbox', { name: 'Delete copy 1' })).not.toBeChecked();
     expect(card.getByRole('checkbox', { name: 'Delete copy 2' })).toBeChecked();
-    expect(card.getByRole('checkbox', { name: 'Delete copy 3' })).toBeChecked();
+    expect(card.getByRole('checkbox', { name: 'Delete copy 3' })).not.toBeChecked();
     expect(card.getAllByText('Copy 1 · Strict · Identical file content')).toHaveLength(1);
-    expect(card.getAllByText('Copy 1 · Weak · Similar audio, different encoding')).toHaveLength(1);
-    expect(card.getByRole('button', { name: 'Delete 2 selected copies…' })).toBeEnabled();
+    expect(card.getAllByText('Copy 1 · Weak · Similar audio fingerprints')).toHaveLength(1);
+    expect(card.getByRole('button', { name: 'Delete 1 selected copy…' })).toBeEnabled();
+    expect(card.getByText(/^Keep copy 1 ·/)).toBeVisible();
+    expect(screen.getByRole('note')).toHaveTextContent('Transcoding can make a copy appear higher quality.');
+  });
+
+  it.each([undefined, null])('labels a historical recommendation without preselecting a strict match (%s)', async (recommendation_reason) => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)],
+      items: {},
+      duplicates: { 'job-1': [threeCopies({ recommendation_reason })] },
+    });
+
+    const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
+    expect(card.getByText('Historical recommendation · Copy 1')).toBeVisible();
+    expect(card.queryByText(/^Keep copy 1 ·/)).not.toBeInTheDocument();
+    for (const checkbox of card.getAllByRole('checkbox')) expect(checkbox).not.toBeChecked();
+    expect(card.getByRole('button', { name: 'Delete 0 selected copies…' })).toBeDisabled();
+    await user.click(card.getByRole('checkbox', { name: 'Delete copy 2' }));
+    expect(card.getByRole('button', { name: 'Delete 1 selected copy…' })).toBeEnabled();
+  });
+
+  it('shows the supplied recommendation reason and puts that copy first without renumbering', async () => {
+    const recommendation = {
+      ...threeCopies({ recommended: twin }),
+      recommendation_reason: 'valid_lyrics' as const,
+    };
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)],
+      items: {},
+      duplicates: { 'job-1': [recommendation] },
+    });
+
+    const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
+    expect(card.getByText('Keep copy 2 · had valid lyrics')).toBeVisible();
+    expect(card.getByRole('row', { name: /^Valid lyrics/ })).not.toHaveTextContent('At scan time');
+    expect(card.getAllByRole('columnheader').map((header) =>
+      within(header).getByRole('checkbox').getAttribute('aria-label'))).toEqual(['Delete copy 2', 'Delete copy 1', 'Delete copy 3']);
+    expect(card.getByRole('checkbox', { name: 'Delete copy 1' })).toBeChecked();
+    expect(card.getByRole('checkbox', { name: 'Delete copy 3' })).not.toBeChecked();
+  });
+
+  it('keeps scan-time lyric evidence and shows where older results use library metadata', async () => {
+    const older = 'Music/Older/01 Song.flac';
+    const group = makeGroup([original, twin, lossy, older], [
+      [twin, original, 'identical_pcm'],
+      [twin, lossy, 'identical_pcm'],
+      [twin, older, 'identical_pcm'],
+    ], { recommended: twin, recommendation_reason: 'valid_lyrics' });
+    const files = [
+      { ...group.files[0]!, scan_lyrics_bytes: 0, media: { has_cover: false, lyrics_bytes: 1024 } },
+      { ...group.files[1]!, scan_lyrics_bytes: 1_025, media: { has_cover: false } },
+      { ...group.files[2]!, scan_lyrics_bytes: null, media: { has_cover: false, lyrics_bytes: 512 } },
+      { ...group.files[3]!, media: { has_cover: false, lyrics_bytes: 128 } },
+    ];
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(false)],
+      items: {},
+      duplicates: { 'job-1': [{ ...group, files }] },
+    });
+
+    const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
+    expect(card.getByText('Keep copy 2 · had valid lyrics')).toBeVisible();
+    const row = card.getByRole('row', { name: /^Valid lyrics/ });
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
+      'At scan time · 1,025 B',
+      'At scan time · No matching lyrics',
+      'Library metadata · 512 B',
+      'Library metadata · 128 B',
+    ]);
+  });
+
+  it('shows unverified lyrics alongside valid lyrics and avoids claiming absence', async () => {
+    const group = makeGroup([original, twin, lossy], [
+      [original, twin, 'identical_file'],
+      [original, lossy, 'identical_pcm'],
+    ]);
+    const files = [
+      { ...group.files[0]!, scan_lyrics_bytes: 0, media: { has_cover: false, lyrics_unknown: true } },
+      { ...group.files[1]!, scan_lyrics_bytes: 1024, media: { has_cover: false, lyrics_unknown: true } },
+      { ...group.files[2]!, media: { has_cover: false, lyrics_unknown: true, lyrics_bytes: 256 } },
+    ];
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(false)], items: {}, duplicates: { 'job-1': [{ ...group, files }] },
+    });
+
+    const row = await screen.findByRole('row', { name: /^Valid lyrics/ });
+    const [unknown, scanned, library] = within(row).getAllByRole('cell');
+    const unverified = appI18n.t('files.lyricsUnknown');
+    for (const cell of [unknown, scanned, library]) expect(cell).toHaveTextContent(unverified);
+    expect(within(row).queryByText('No matching lyrics')).not.toBeInTheDocument();
+    expect(scanned).toHaveTextContent('At scan time · 1,024 B');
+    expect(library).toHaveTextContent('Library metadata · 256 B');
+  });
+
+  it('hides the comparison edge hint after scrolling to the last column', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(false)],
+      items: {},
+      duplicates: { 'job-1': [threeCopies()] },
+    });
+    const table = await screen.findByRole('region', { name: 'Comparison of 3 copies' });
+    Object.defineProperties(table, {
+      clientWidth: { value: 296 },
+      scrollWidth: { value: 600 },
+    });
+    fireEvent.scroll(table, { target: { scrollLeft: 0 } });
+    expect(table.parentElement).toHaveAttribute('data-more-columns');
+    fireEvent.scroll(table, { target: { scrollLeft: 304 } });
+    expect(table.parentElement).not.toHaveAttribute('data-more-columns');
+    fireEvent.scroll(table, { target: { scrollLeft: 0 } });
+    expect(table.parentElement).toHaveAttribute('data-more-columns');
   });
 
   it('shows only the copies of the chosen match level and asks the server for that level', async () => {
@@ -79,7 +192,7 @@ describe('duplicate results', () => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
-      duplicates: { 'job-1': [threeCopies()] },
+      duplicates: { 'job-1': [threeCopies({}, 'similar_audio')] },
     });
 
     await screen.findByRole('article', { name: '01 Song.flac' });
@@ -95,7 +208,9 @@ describe('duplicate results', () => {
     await waitFor(() => expect(duplicateRequests.at(-1)).toMatchObject({ match_level: 'weak' }));
     await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Delete copy 2' })).not.toBeInTheDocument());
     const weak = within(group());
-    expect(weak.getByRole('checkbox', { name: 'Delete copy 3' })).toBeChecked();
+    expect(weak.getByRole('checkbox', { name: 'Delete copy 3' })).not.toBeChecked();
+    await user.click(weak.getByRole('checkbox', { name: 'Delete copy 3' }));
+    expect(weak.getByRole('button', { name: 'Delete 1 selected copy…' })).toBeEnabled();
     expect(weak.getByText('1 other copy in this group does not match at this level and is not shown.')).toBeInTheDocument();
   });
 
@@ -192,24 +307,33 @@ describe('duplicate results', () => {
 
   it('previews the exact files and deletes only after the confirmation', async () => {
     const user = userEvent.setup();
+    const lyrics = ['Music/Copy/01 Song.lrc', 'Music/Copy/01 Song.zh.lrc', 'Music/Copy/01 Song.en.vtt'];
     const { previews, deletions } = renderApp('/jobs/job-1', {
       jobs: [duplicateJob(true)],
       items: { 'job-1': [] },
-      duplicates: { 'job-1': [threeCopies()] },
-      lyricsOf: { [twin]: ['Music/Copy/01 Song.lrc'] },
+      duplicates: { 'job-1': [threeCopies({}, 'similar_audio')] },
+      lyricsOf: { [twin]: lyrics },
       affectedLinks: ['Playlist/01 Song.flac'],
     });
 
-    await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
+    const weak = await screen.findByRole('checkbox', { name: 'Delete copy 3' });
+    expect(weak).not.toBeChecked();
+    await user.click(weak);
+    await user.click(screen.getByRole('button', { name: 'Delete 2 selected copies…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete copies permanently' });
     expect(previews).toEqual([{ groupId: 'group-1', paths: [twin, lossy] }]);
     expect(deletions).toEqual([]);
     expect(await within(dialog).findByRole('list', { name: 'Audio files' })).toHaveTextContent(twin);
-    expect(within(dialog).getByRole('list', { name: 'Lyrics files' })).toHaveTextContent('Music/Copy/01 Song.lrc');
-    expect(within(dialog).getByRole('list', { name: 'Links that point at these files' })).toHaveTextContent('Playlist/01 Song.flac');
-    expect(within(dialog).getByText('Audio files to delete: 2. Lyrics files to delete: 1.')).toBeInTheDocument();
+    const lyricsList = within(dialog).getByRole('list', { name: 'Lyrics and subtitle files' });
+    expect(lyricsList).toHaveAttribute('tabindex', '0');
+    expect(within(lyricsList).getAllByRole('listitem').map((entry) => entry.textContent)).toEqual(lyrics);
+    expect(within(dialog).getByRole('list', { name: 'Links to the audio files' })).toHaveTextContent('Playlist/01 Song.flac');
+    expect(within(dialog).getByText(appI18n.t('duplicates.delete.summary', { audio: 2, lyrics: 3 }))).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText(appI18n.t('duplicates.delete.permanent'))).toBeVisible());
 
-    await user.click(within(dialog).getByRole('button', { name: 'Delete 2 files permanently' }));
+    const confirm = within(dialog).getByRole('button', { name: 'Delete 5 files permanently' });
+    expect(confirm.style.getPropertyValue('--button-bg')).toBe('var(--mantine-color-red-9)');
+    await user.click(confirm);
     await waitFor(() => expect(deletions).toEqual([{ groupId: 'group-1', paths: [twin, lossy], token: 'token-1' }]));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     const card = within(screen.getByRole('article', { name: '01 Song.flac' }));
@@ -434,6 +558,27 @@ describe('duplicate results', () => {
 
     expect(await screen.findByText('Results appear when the scan finishes.')).toBeInTheDocument();
     expect(duplicateRequests).toEqual([]);
+  });
+
+  it.each(['cancelled', 'interrupted'] as const)('reports an incomplete %s scan without a running message', async (status) => {
+    const { duplicateRequests } = renderApp('/jobs/job-1', {
+      jobs: [{ ...duplicateJob(false), status }],
+      items: {},
+    });
+    expect(await screen.findByText('The scan ended before completion. No duplicate groups are available.')).toBeVisible();
+    expect(screen.queryByText('Results appear when the scan finishes.')).not.toBeInTheDocument();
+    expect(duplicateRequests).toEqual([]);
+  });
+
+  it('reports the recorded number of files that fell back to strict matching', async () => {
+    renderApp('/jobs/job-1', {
+      jobs: [duplicateJob(true)],
+      items: {},
+      reasonCounts: { 'job-1': { fingerprint_unavailable_for_file: 1234 } },
+      duplicates: { 'job-1': [threeCopies()] },
+    });
+    expect(await screen.findByText(/fingerprints were unavailable · 1,234/)).toBeVisible();
+    expect(screen.getByText(/Strict matches have identical file contents or decoded audio/)).toBeVisible();
   });
 });
 

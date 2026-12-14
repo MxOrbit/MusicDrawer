@@ -115,11 +115,7 @@ pub fn archive_target(path: &str, media: &Media, options: &ArchiveOptions) -> Ar
         return ArchiveTarget::Skipped("invalid_filename");
     }
     let name = path.rsplit('/').next().unwrap_or_default();
-    if Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"))
-    {
+    if crate::domain::music_unit::is_lyric(name) {
         return ArchiveTarget::Skipped("invalid_filename");
     }
     let disc = media

@@ -12,7 +12,7 @@ use super::super::{
     FileIdentity, FileMove, PinnedDirectory, activity, item, lock_move_path, relative_path, reopen,
     split_path, stat, sync_move_directory,
 };
-use super::{CheckpointError, Intent, names};
+use super::{CheckpointError, Intent};
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem};
@@ -24,6 +24,8 @@ pub(super) struct SharedLyrics {
     pub(super) destination: String,
     pub(super) identity: FileIdentity,
     pub(super) stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) changed: Option<(i64, i64)>,
 }
 
 pub(super) fn stage_name() -> String {
@@ -31,6 +33,23 @@ pub(super) fn stage_name() -> String {
 }
 
 impl SharedLyrics {
+    pub(super) fn new(entry: FileMove) -> Self {
+        Self {
+            name: entry.source,
+            destination: entry.destination,
+            identity: entry.identity,
+            changed: entry.changed,
+            stage: stage_name(),
+        }
+    }
+
+    pub(super) fn unchanged(&self, guard: &activity::FileGuard) -> Result<bool> {
+        let current = fs::fstat(guard.file())?;
+        Ok(self
+            .changed
+            .is_none_or(|changed| ctime(&current) == changed))
+    }
+
     pub(super) fn valid_stage_name(&self) -> bool {
         self.stage
             .strip_prefix(".musicdrawer-merge-")
@@ -41,7 +60,7 @@ impl SharedLyrics {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct StageProof {
-    identity: FileIdentity,
+    pub(super) identity: FileIdentity,
     physical: String,
     changed: (i64, i64),
     digest: String,
@@ -106,7 +125,7 @@ fn observed_same(a: &Stat, b: &Stat) -> bool {
 }
 
 #[allow(clippy::unnecessary_cast)]
-pub(super) fn ctime(stat: &Stat) -> (i64, i64) {
+pub(in crate::infrastructure::filesystem) fn ctime(stat: &Stat) -> (i64, i64) {
     (stat.st_ctime as i64, stat.st_ctime_nsec as i64)
 }
 
@@ -116,20 +135,11 @@ pub(super) fn stage(
     save: &mut dyn FnMut(&Intent) -> Result<()>,
 ) -> Result<Option<JobItem>> {
     let movement = &intent.0.movement;
-    let shared = intent.settings().shared.as_ref().expect("shared lyric");
-    ensure!(
-        shared.valid_stage_name(),
-        "invalid shared lyric staging name"
-    );
+    let settings = intent.settings();
+    settings.validate(movement)?;
     let (source_parent, audio) =
         split_path(intent.source_path()).context("invalid merge source")?;
-    ensure!(
-        super::super::valid_name(&shared.name)
-            && names::same_stem(audio, &shared.name)
-            && names::lrc_name(&movement.audio.destination) == shared.destination,
-        "invalid shared lyric plan"
-    );
-    let source_path = relative_path(source_parent, &shared.name);
+    super::super::validate_move(movement, source_parent == intent.0.parent)?;
     let failure = |actual, error: anyhow::Error| {
         Some(
             item(
@@ -149,6 +159,12 @@ pub(super) fn stage(
         ));
     };
     lock_move_path(&directory, source_parent)?;
+    if stat(&directory, audio)?
+        .as_ref()
+        .is_some_and(|entry| movement.audio.changed_in_place(entry))
+    {
+        return Err(crate::infrastructure::discovery::ReadChanged.into());
+    }
     if !movement.audio.identity.matches(&directory, audio)? {
         return Ok(failure(
             "",
@@ -159,7 +175,11 @@ pub(super) fn stage(
         ));
     }
     let names = super::Names::read(&directory)?;
-    if names.lyrics(audio).as_slice() != [shared.name.as_str()] {
+    if !names
+        .lyrics(audio)
+        .iter()
+        .eq(settings.shared.iter().map(|shared| &shared.name))
+    {
         return Ok(failure(
             intent.source_path(),
             anyhow!(
@@ -168,32 +188,18 @@ pub(super) fn stage(
             ),
         ));
     }
-    let guard = match activity::try_guard(root, &source_path, Some(&shared.identity))? {
-        activity::GuardResult::Ready(guard) => guard,
-        activity::GuardResult::Busy => return Err(activity::MoveBusy::at(&source_path)),
-        activity::GuardResult::Changed => {
-            return Ok(failure(
-                intent.source_path(),
-                anyhow!("Shared lyric {source_path:?} changed"),
-            ));
-        }
+    let guards = match settings.guard_shared(root, source_parent)? {
+        Ok(guards) => guards,
+        Err(error) => return Ok(failure(intent.source_path(), error)),
     };
-    let mut name = shared.stage.clone();
-    let file = loop {
-        match fs::openat(
-            &directory,
-            &name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        ) {
-            Ok(file) => break File::from(file),
-            // A crash before the checkpoint can leave an opaque entry. The
-            // saved plan is insufficient proof to touch it; use a fresh name.
-            Err(Errno::EXIST) => name = stage_name(),
-            Err(errno) => {
-                let error = anyhow::Error::from(errno).context(format!(
-                    "Create private copy for shared lyric {source_path:?}"
-                ));
+    let mut staged = Vec::with_capacity(guards.len());
+    for (shared, guard) in settings.shared.iter().zip(&guards) {
+        match copy(&directory, source_parent, shared, guard) {
+            Ok(entry) => staged.push(entry),
+            Err(error) => {
+                for (name, _, file) in &staged {
+                    remove_open_file(&directory, name, file)?;
+                }
                 return Ok(Some(
                     item(
                         intent.source_path(),
@@ -204,6 +210,49 @@ pub(super) fn stage(
                     )
                     .with_file_error(FileErrorStage::Move, error_message(&error)),
                 ));
+            }
+        }
+    }
+    let movement = &mut intent.0.movement;
+    let settings = movement.merge.as_mut().expect("merge settings");
+    for (shared, (name, proof, _)) in settings.shared.iter_mut().zip(staged) {
+        shared.stage.clone_from(&name);
+        movement.lyrics.push(FileMove {
+            source: name,
+            destination: shared.destination.clone(),
+            identity: proof.identity.clone(),
+            changed: Some(proof.changed),
+        });
+        settings.proof.push(proof);
+    }
+    save(intent).map_err(CheckpointError)?;
+    crate::application::queue::check_cancelled()?;
+    Ok(None)
+}
+
+fn copy(
+    directory: &PinnedDirectory,
+    source_parent: &str,
+    shared: &SharedLyrics,
+    guard: &activity::FileGuard,
+) -> Result<(String, StageProof, File)> {
+    let source_path = relative_path(source_parent, &shared.name);
+    let mut name = shared.stage.clone();
+    let file = loop {
+        match fs::openat(
+            directory,
+            &name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(file) => break File::from(file),
+            // A crash before the checkpoint can leave an opaque entry. The
+            // saved plan is insufficient proof to touch it; use a fresh name.
+            Err(Errno::EXIST) => name = stage_name(),
+            Err(errno) => {
+                return Err(anyhow::Error::from(errno).context(format!(
+                    "Create private copy for shared lyric {source_path:?}"
+                )));
             }
         }
     };
@@ -224,11 +273,11 @@ pub(super) fn stage(
             "shared lyric {source_path:?} changed during copy"
         );
         file.sync_all()?;
-        sync_move_directory(&directory, source_parent)?;
+        sync_move_directory(directory, source_parent)?;
         let proof = StageProof::read(&file, digest.finalize().to_hex().to_string())?;
         ensure!(
             proof.identity.size == shared.identity.size
-                && proof.matches(&directory, &name, false)?,
+                && proof.matches(directory, &name, false)?,
             "staged lyric {name:?} changed while copying {source_path:?}"
         );
         Ok(proof)
@@ -236,24 +285,11 @@ pub(super) fn stage(
     let proof = match write() {
         Ok(proof) => proof,
         Err(error) => {
-            remove_open_file(&directory, &name, &file)?;
+            remove_open_file(directory, &name, &file)?;
             return Err(error.context(format!("Stage shared lyric {source_path:?}")));
         }
     };
-    let movement = &mut intent.0.movement;
-    let settings = movement.merge.as_mut().expect("merge settings");
-    let shared = settings.shared.as_mut().expect("shared lyric");
-    shared.stage = name.clone();
-    movement.lyrics = Some(FileMove {
-        source: name,
-        destination: shared.destination.clone(),
-        identity: proof.identity.clone(),
-    });
-    settings.proof = Some(proof);
-    // A returned error can be ambiguous after committing a checkpoint. Keep
-    // the stage, so a replay using the saved proof can continue.
-    save(intent).map_err(CheckpointError)?;
-    Ok(None)
+    Ok((name, proof, file))
 }
 
 fn remove_open_file(dir: &PinnedDirectory, name: &str, file: &File) -> Result<()> {
@@ -268,25 +304,28 @@ fn remove_open_file(dir: &PinnedDirectory, name: &str, file: &File) -> Result<()
 
 pub(super) fn discard(root: &Path, intent: &Intent) -> Result<()> {
     let settings = intent.settings();
-    let Some((shared, proof)) = settings.shared.as_ref().zip(settings.proof.as_ref()) else {
+    if settings.proof.is_empty() {
         return Ok(());
-    };
-    ensure!(
-        shared.valid_stage_name(),
-        "invalid shared lyric staging name"
-    );
+    }
     let (parent, _) = split_path(intent.source_path()).context("invalid merge source")?;
     let movement = &intent.0.movement;
+    settings.validate(movement)?;
     let Some(directory) = reopen(root, parent, &movement.ancestors)? else {
         return Ok(());
     };
     lock_move_path(&directory, parent)?;
-    if movement
-        .audio
-        .identity
-        .matches(&directory, &movement.audio.source)?
-        && proof.matches(&directory, &shared.stage, false)?
-    {
+    for (shared, proof) in settings.shared.iter().zip(&settings.proof) {
+        if !movement
+            .audio
+            .identity
+            .matches(&directory, &movement.audio.source)?
+            || !proof.matches(&directory, &shared.stage, false)?
+        {
+            continue;
+        }
+        // Retire our own unpublished temporary name under the parent lock.
+        // Waiting for a read lock here would defeat the timeout on this very
+        // stage. The original lyric and every public target stay untouched.
         fs::unlinkat(&directory, &shared.stage, AtFlags::empty())?;
         sync_move_directory(&directory, parent)?;
     }

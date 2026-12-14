@@ -1,6 +1,7 @@
 use super::{
     Application, Operation,
     diagnostics::error_message,
+    library_scan::{LYRICS_UNVERIFIED, add_lyrics_diagnostics, lyrics_file_errors},
     queue::{Deferred, check_cancelled, interruptible},
     root_key,
     tagging_match::MatchInput,
@@ -183,6 +184,14 @@ impl Application {
                         super::refinement::finalize_release_refinement(&mut item);
                     }
                     if let Some((replacement, observed, mut media)) = replacement {
+                        if job.kind == JobKind::Tag
+                            && job.tagging.fields.contains(&TagField::Lyrics)
+                        {
+                            add_lyrics_diagnostics(
+                                &mut item,
+                                lyrics_file_errors(&physical_path, &media),
+                            );
+                        }
                         // Automatic tagging writes the matched edition date to the format's
                         // common date tag. Only the verified output of that write has this
                         // provenance. A fresh read of an external file cannot assume it.
@@ -380,6 +389,14 @@ impl Application {
                 return Ok(());
             }
         };
+        let options = &job.tagging;
+        let lyrics_unverified =
+            options.fields.contains(&TagField::Lyrics) && inspected.media.lyrics_unknown;
+        if lyrics_unverified {
+            details
+                .file_errors
+                .extend(lyrics_file_errors(&path, &inspected.media));
+        }
         let observed_identity = observed.identity.clone();
         let file_id = match self
             .register_file_read(
@@ -399,13 +416,25 @@ impl Application {
         let stable_id = file_id
             .as_deref()
             .context("verified track has no inventory ID")?;
-        let options = &job.tagging;
         let mut pending = inspected.pending(options);
+        if lyrics_unverified && !options.overwrite {
+            pending.retain(|field| *field != TagField::Lyrics);
+        }
         if pending.is_empty() {
+            let reason = if lyrics_unverified {
+                LYRICS_UNVERIFIED
+            } else {
+                "tags_already_complete"
+            };
             for source in &mut details.sources {
-                source.reason = Some("tags_already_complete".into());
+                source.reason = Some(reason.into());
             }
-            let mut item = inspected.item(path, ItemStatus::Unchanged, None, options);
+            let mut item = inspected.item(
+                path,
+                ItemStatus::Unchanged,
+                lyrics_unverified.then_some(reason),
+                options,
+            );
             item.details = Some(details);
             return self
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
@@ -594,6 +623,9 @@ impl Application {
                         item.status = ItemStatus::Skipped;
                         item.reason = Some("tag_no_data".into());
                     }
+                }
+                if lyrics_unverified {
+                    item.reason.get_or_insert_with(|| LYRICS_UNVERIFIED.into());
                 }
                 self.put_observed_item(&job.id, &original, file_id.as_deref(), item.clone())
                     .await?;
@@ -845,7 +877,7 @@ fn tag_reconciliation(stage: FileErrorStage, path: &str, error: anyhow::Error) -
 fn log_tag_file_errors(job: &Job, path: &str, item: &JobItem) {
     if let Some(details) = &item.details {
         for error in &details.file_errors {
-            tracing::warn!(job=%job.id, kind=?job.kind, %path, original=%item.path, stage=?error.stage, reason=?item.reason, error=%error.message, "tag operation failed");
+            tracing::warn!(job=%job.id, kind=?job.kind, %path, original=%item.path, stage=?error.stage, reason=?item.reason, error=%error.message, "tag operation diagnostic");
         }
     }
 }

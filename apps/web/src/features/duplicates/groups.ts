@@ -13,7 +13,7 @@ export function parseMatchFilter(value: string | null): DuplicateMatchLevel {
 }
 
 export function levelOf(evidence: DuplicateEvidence): MatchLevel {
-  return evidence === 'similar_audio' ? 'weak' : 'strict';
+  return evidence === 'identical_file' || evidence === 'identical_pcm' ? 'strict' : 'weak';
 }
 
 export function pairQualifies(pair: DuplicatePair, filter: DuplicateMatchLevel): boolean {
@@ -48,53 +48,12 @@ function adjacency(group: DuplicateGroup, filter: DuplicateMatchLevel): Map<stri
   return neighbours;
 }
 
-function collectComponent(start: string, neighbours: Map<string, string[]>): string[] {
-  const seen = new Set([start]);
-  const queue = [start];
-  for (const current of queue) {
-    for (const next of neighbours.get(current) ?? []) {
-      if (!seen.has(next)) {
-        seen.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  return [...seen];
-}
-
-/**
- * Proposes the copies to delete. Each connected set of copies keeps the recommended one, or its first copy when
- * the recommendation lies elsewhere. Copies one step from a kept copy are deleted, so each of them has a direct
- * match that survives. A copy two steps away is kept and can in turn anchor the copies behind it.
- */
 export function defaultDeletion(group: DuplicateGroup, filter: DuplicateMatchLevel): Set<string> {
-  const neighbours = adjacency(group, filter);
-  const depth = new Map<string, number>();
-  const deletion = new Set<string>();
-
-  for (const { path: start } of activeFiles(group, filter)) {
-    if (depth.has(start)) {
-      continue;
-    }
-    const component = collectComponent(start, neighbours);
-    const keeper = component.includes(group.recommended) ? group.recommended : start;
-    depth.set(keeper, 0);
-    const queue = [keeper];
-    for (const current of queue) {
-      for (const next of neighbours.get(current) ?? []) {
-        if (!depth.has(next)) {
-          depth.set(next, (depth.get(current) ?? 0) + 1);
-          queue.push(next);
-        }
-      }
-    }
-    for (const path of component) {
-      if ((depth.get(path) ?? 0) % 2 === 1) {
-        deletion.add(path);
-      }
-    }
-  }
-  return deletion;
+  if (group.state !== 'open' || filter === 'weak' || group.recommendation_reason == null) return new Set();
+  const active = activeFiles(group, 'strict');
+  if (!active.some((file) => file.path === group.recommended)) return new Set();
+  const direct = new Set(matchesOf(group, 'strict', group.recommended).map(({ other }) => other));
+  return new Set(active.filter(({ path }) => path !== group.recommended && direct.has(path)).map(({ path }) => path));
 }
 
 /** Returns the chosen copies that have no directly matching copy left after the deletion. */

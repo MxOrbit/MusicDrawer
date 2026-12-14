@@ -1707,6 +1707,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
 fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup, String) {
     let files = (0..=evidence.len())
         .map(|index| DuplicateFile {
+            scan_lyrics_bytes: None,
             file_id: None,
             path: format!("音楽/{id}-{index}.flac"),
             media: Media::default(),
@@ -1734,6 +1735,7 @@ fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup,
         DuplicateGroup {
             id: id.into(),
             recommended: files[0].path.clone(),
+            recommendation_reason: None,
             files,
             pairs,
             state: DuplicateState::Open,
@@ -1786,7 +1788,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     store.put_item(id, &item(&strict.0.files[0].path)).await?;
     let mut first_removed = item(&strict.0.files[1].path);
     first_removed.status = ItemStatus::Unchanged;
-    first_removed.reason = None;
+    first_removed.reason = Some("fingerprint_unavailable_for_file".into());
     first_removed.missing.clear();
     let mut last_removed = item(&strict.0.files[2].path);
     last_removed.status = ItemStatus::Failed;
@@ -1944,6 +1946,29 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         std::slice::from_ref(&first_deleted_item)
     );
     let checkpoint_snapshot = reopened.snapshot(id).await?.unwrap();
+    let original_reason = "fingerprint_unavailable_for_file";
+    assert_eq!(
+        reopened.reason_counts(id).await?.get(original_reason),
+        Some(&1)
+    );
+    let filtered = reopened
+        .job_files(
+            root,
+            id,
+            &FileFilter {
+                reason: Some(original_reason.into()),
+                ..Default::default()
+            },
+            0,
+            10,
+        )
+        .await?;
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(
+        filtered[0].result.reason.as_deref(),
+        Some("duplicate_deleted")
+    );
+    assert_eq!(filtered[0].result.other_reasons, [original_reason]);
     assert_eq!(
         (
             checkpoint_snapshot.updated,

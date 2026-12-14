@@ -6,6 +6,7 @@
 }
 
 .group {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--mantine-spacing-sm);
@@ -18,6 +19,23 @@
   overflow-x: auto;
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-sm);
+}
+
+.comparison {
+  position: relative;
+  container-type: inline-size;
+}
+
+.comparison[data-more-columns]::after {
+  content: '';
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  width: 1.125rem;
+  border-radius: 0 var(--mantine-radius-sm) var(--mantine-radius-sm) 0;
+  background: linear-gradient(to left, var(--md-surface), transparent);
+  pointer-events: none;
+  z-index: 2;
 }
 
 .table {
@@ -60,6 +78,29 @@
   min-width: 7rem;
   width: 7rem;
   background: var(--md-surface);
+}
+
+@container (max-width: 30rem) {
+  .table {
+    --comparison-label-width: 5rem;
+    --comparison-copy-width: clamp(7.5rem, calc(100cqi - var(--comparison-label-width) - 2.75rem), 13rem);
+    table-layout: fixed;
+  }
+
+  .table th,
+  .table td {
+    box-sizing: border-box;
+    width: var(--comparison-copy-width);
+    min-width: var(--comparison-copy-width);
+    max-width: var(--comparison-copy-width);
+  }
+
+  .table .rowHead,
+  .table thead td {
+    width: var(--comparison-label-width);
+    min-width: var(--comparison-label-width);
+    max-width: var(--comparison-label-width);
+  }
 }
 
 .fileHead {
@@ -117,11 +158,22 @@
   border-radius: var(--mantine-radius-sm);
 }
 
+.pathList:focus-visible,
+.scroller:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+
+.matchFilter {
+  max-width: 100%;
+}
+
 .groupTitle {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .viewName {
   align-self: flex-start;

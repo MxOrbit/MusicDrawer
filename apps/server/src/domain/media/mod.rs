@@ -16,11 +16,19 @@ pub struct Media {
     pub disc: Option<u32>,
     pub track: Option<u32>,
     pub has_cover: bool,
-    /// UTF-8 bytes of embedded lyrics plus the size of a paired LRC, when present.
+    /// UTF-8 bytes of valid embedded lyrics plus the sizes of valid paired lyrics.
     pub lyrics_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lyrics_unknown: bool,
     #[serde(skip)]
     #[schema(ignore)]
     pub cache: Option<Box<MediaCache>>,
+}
+
+impl Media {
+    pub(crate) fn sidecar_issue(&self) -> Option<&str> {
+        self.cache.as_ref()?.lyrics.as_ref()?.issue.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,9 +41,13 @@ pub struct MediaCache {
     pub hints: Option<SearchHints>,
     extension: String,
     lyrics: Option<PreferredLyrics>,
+    #[serde(default)]
+    lyric_version: u8,
 }
 
 impl MediaCache {
+    const LYRIC_VERSION: u8 = 3;
+
     pub(crate) fn new(
         albums: AlbumTags,
         changed: (i64, i64),
@@ -50,6 +62,7 @@ impl MediaCache {
             hints: None,
             extension: extension.into(),
             lyrics,
+            lyric_version: Self::LYRIC_VERSION,
         }
     }
 
@@ -59,18 +72,23 @@ impl MediaCache {
         extension: &str,
         lyrics: Option<&PreferredLyrics>,
     ) -> bool {
-        self.changed == changed
+        self.lyric_version == Self::LYRIC_VERSION
+            && self.changed == changed
             && self.extension == extension
             && self.lyrics.as_ref() == lyrics
             && (self.albums.dates.is_empty() || self.albums.release_dates.is_some())
     }
 }
 
-/// The sidecar selected for the displayed lyric size. The version includes all
-/// matching sidecars but does not encode which one wins by extension spelling.
+/// Unknown sidecars still protect the local lyrics from fill-only edits.
+/// Only verified lyrics contribute bytes to the display and ranking.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PreferredLyrics {
-    pub(crate) device: u64,
-    pub(crate) inode: u64,
+    #[serde(default)]
+    pub(crate) digest: String,
     pub(crate) size: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lyrics_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) issue: Option<String>,
 }

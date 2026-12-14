@@ -27,7 +27,7 @@ use crate::{
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
         tagging::{MatchMode, TaggingOptions},
     },
-    infrastructure::{audio, discovery, storage::InventorySelectionChanged},
+    infrastructure::{discovery, storage::InventorySelectionChanged},
 };
 use axum::{
     Json, Router,
@@ -252,17 +252,6 @@ async fn create_job(
     }
     let duplicates =
         (input.kind == JobKind::FindDuplicates).then(|| input.duplicates.unwrap_or_default());
-    if duplicates
-        .as_ref()
-        .is_some_and(|options| options.include_weak)
-        && !spawn_blocking(audio::duplicates::weak_available)
-            .await
-            .map_err(internal)?
-    {
-        return Err(duplicates::error(
-            crate::application::DuplicateError::WeakUnavailable.into(),
-        ));
-    }
     let job = Job {
         options: input.options,
         tagging: input.tagging.unwrap_or_default(),

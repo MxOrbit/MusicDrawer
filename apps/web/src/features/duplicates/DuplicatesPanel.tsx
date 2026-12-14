@@ -1,14 +1,15 @@
 import { Alert, Button, Checkbox, Group, Loader, SegmentedControl, Stack, Text, Title } from '@mantine/core';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job } from '../../api/types';
+import { isJobActive, type Job } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
+import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import classes from './Duplicates.module.css';
 import { DuplicateGroupCard } from './DuplicateGroupCard';
 import { isUnresolvedTimeout, MATCH_FILTERS, parseMatchFilter } from './groups';
 import { useDuplicateGroups, useRefreshJobOnNewDeletions } from './queries';
 
-export function DuplicatesPanel({ job }: { job: Job }) {
+export function DuplicatesPanel({ job, unavailableFingerprints }: { job: Job; unavailableFingerprints: number }) {
   const { t } = useTranslation();
   const [filterParam, setFilterParam] = useQueryParam('match');
   const [timeoutParam, setTimeoutParam] = useQueryParam('timed_out');
@@ -35,6 +36,7 @@ export function DuplicatesPanel({ job }: { job: Job }) {
               {t('duplicates.filter.label')}
             </Text>
             <SegmentedControl
+              className={classes.matchFilter}
               aria-labelledby="duplicates-filter-label"
               value={filter}
               onChange={(value) => setFilterParam(value === 'all' ? null : value, { replace: true })}
@@ -43,19 +45,26 @@ export function DuplicatesPanel({ job }: { job: Job }) {
           </Stack>
         ) : null}
       </Group>
+      {unavailableFingerprints > 0 ? (
+        <Alert color="yellow" mb="sm" role="status">
+          {t('duplicates.fingerprintFallback', { count: unavailableFingerprints })}
+        </Alert>
+      ) : null}
       {finished ? (
-        <Checkbox
-          size="xs"
-          mb="sm"
-          label={t('reasons.file_busy_timeout')}
-          checked={timedOut}
-          onChange={(event) => setTimeoutParam(event.currentTarget.checked ? 'true' : null, { replace: true })}
-        />
+        <Stack gap="xs" mb="sm">
+          <Text size="sm" c="dimmed">{t(includesWeak ? 'duplicates.directMatches' : 'duplicates.directStrictMatches')}</Text>
+          <Checkbox
+            size="xs"
+            label={t('reasons.file_busy_timeout')}
+            checked={timedOut}
+            onChange={(event) => setTimeoutParam(event.currentTarget.checked ? 'true' : null, { replace: true })}
+          />
+        </Stack>
       ) : null}
 
       {!finished ? (
         <Text c="dimmed" size="sm" role="status">
-          {job.status === 'failed' ? t('duplicates.scanFailed') : t('duplicates.scanRunning')}
+          {t(isJobActive(job) ? 'duplicates.scanRunning' : job.status === 'failed' ? 'duplicates.scanFailed' : 'duplicates.scanIncomplete')}
         </Text>
       ) : groups.isPending ? (
         <Group justify="center" p="xl">
@@ -76,6 +85,7 @@ export function DuplicatesPanel({ job }: { job: Job }) {
         </Text>
       ) : (
         <Stack gap="md">
+          <AutomaticDecisionNotice recommendations />
           <Stack gap="md" role="list" aria-label={t('duplicates.list')}>
             {loaded.map((group) => (
               <div key={group.id} role="listitem">

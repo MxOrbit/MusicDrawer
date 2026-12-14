@@ -25,10 +25,7 @@ use musicdrawer::{
         sources::{Source, SourceRunMode},
     },
     http::router,
-    infrastructure::{
-        audio::duplicates::weak_available, filesystem, monitor, providers::Providers,
-        storage::Store,
-    },
+    infrastructure::{filesystem, monitor, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -803,21 +800,6 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
         .await?,
         error(StatusCode::BAD_REQUEST, "invalid_source")
     );
-    let weak_scan = json!({
-        "kind":"find_duplicates",
-        "directory":"Outside",
-        "duplicates":{"include_weak":true}
-    });
-    if tokio::task::spawn_blocking(weak_available).await? {
-        let weak_job = f.submit(weak_scan).await?;
-        assert!(weak_job.duplicates.context("weak options")?.include_weak);
-    } else {
-        assert_eq!(
-            f.request("POST", "/api/jobs", Some(weak_scan)).await?,
-            error(StatusCode::BAD_REQUEST, "fingerprint_unavailable")
-        );
-    }
-
     let (status, kept) = f.request("POST", &format!("{url}/keep"), None).await?;
     assert_eq!(status, StatusCode::OK, "{kept}");
     let kept: DuplicateGroup = serde_json::from_value(kept)?;
@@ -837,6 +819,133 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
 }
 
 #[tokio::test]
+async fn missing_fingerprint_tool_preserves_strict_results_and_reports_degradation() -> Result<()> {
+    const EMPTY_BIN: &str = "MUSICDRAWER_DUPLICATES_EMPTY_BIN";
+    let Some(empty) = std::env::var_os(EMPTY_BIN) else {
+        let empty = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "missing_fingerprint_tool_preserves_strict_results_and_reports_degradation",
+                "--nocapture",
+            ])
+            .env(EMPTY_BIN, empty.path())
+            .env("PATH", empty.path())
+            .output()?;
+        ensure!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    };
+    assert_eq!(std::env::split_paths(&empty).count(), 1);
+    assert_eq!(std::env::var_os("PATH").as_ref(), Some(&empty));
+    assert!(fs::read_dir(empty)?.next().is_none());
+
+    let fixture = Fixture::new().await?;
+    let first = "Inbox/first.wav";
+    let second = "Inbox/second.wav";
+    fixture.wav(first, 17)?;
+    fixture.copy(first, second)?;
+    let job = fixture
+        .submit(json!({"kind":"find_duplicates","duplicates":{"include_weak":true}}))
+        .await?;
+    assert!(
+        job.duplicates
+            .as_ref()
+            .context("weak options")?
+            .include_weak
+    );
+    assert_eq!(job.failed, 0);
+    let group = fixture.only_group(&job).await?;
+    assert_eq!(
+        evidence(&group, first, second),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    let items = format!("/api/jobs/{}/items?include_unchanged=true", job.id);
+    let (status, body) = fixture.request("GET", &items, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<JobFile> = serde_json::from_value(body)?;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.result.status, ItemStatus::Unchanged);
+        assert_eq!(
+            row.result.reason.as_deref(),
+            Some("fingerprint_unavailable_for_file")
+        );
+        let endpoint = format!("/api/jobs/{}/items/{}/details", job.id, row.id);
+        let (status, body) = fixture.request("GET", &endpoint, None).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let details: JobFileDetails = serde_json::from_value(body)?;
+        assert!(
+            details
+                .file_errors
+                .iter()
+                .any(|error| error.stage == FileErrorStage::Fingerprint)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn weak_chain_cannot_authorize_deleting_an_endpoint_and_its_only_match() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection};
+
+    let fixture = Fixture::new().await?;
+    let first = "Inbox/first.wav";
+    let bridge = "Inbox/bridge.wav";
+    let last = "Inbox/last.wav";
+    fixture.wav(first, 17)?;
+    fixture.copy(first, bridge)?;
+    fixture.copy(first, last)?;
+    let job = fixture.submit(json!({"kind":"find_duplicates"})).await?;
+    let group = fixture.only_group(&job).await?;
+    let url = group_url(&job, &group);
+    let preview = fixture.preview(&url, &[first, bridge]).await?;
+    let mut db = SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        fixture.temp.path().join("jobs.db").display()
+    ))
+    .await?;
+    let pairs = json!([
+        {"left": first, "right": bridge, "evidence": "similar_audio"},
+        {"left": bridge, "right": last, "evidence": "similar_audio"}
+    ]);
+    sqlx::query(
+        "UPDATE duplicate_groups SET group_json = json_set(group_json,'$.pairs',json(?)),
+         has_weak = TRUE, has_strict = FALSE WHERE job_id = ? AND group_id = ?",
+    )
+    .bind(pairs.to_string())
+    .bind(&job.id)
+    .bind(&group.id)
+    .execute(&mut db)
+    .await?;
+    for (endpoint, body) in [
+        ("preview", json!({"paths":[first,bridge]})),
+        (
+            "delete",
+            json!({"paths":[first,bridge],"token":preview.token}),
+        ),
+    ] {
+        assert_eq!(
+            fixture
+                .request("POST", &format!("{url}/{endpoint}"), Some(body))
+                .await?,
+            error(StatusCode::BAD_REQUEST, "invalid_selection")
+        );
+    }
+    assert_eq!(fixture.only_group(&job).await?.state, DuplicateState::Open);
+    for path in [first, bridge, last] {
+        assert!(fixture.root.join(path).is_file());
+    }
+    let direct = fixture.preview(&url, &[first, last]).await?;
+    assert_eq!(direct.audio, [first, last]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn timed_out_removal_can_be_filtered_and_confirmed_again() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
     let f = Fixture::with_busy_limit(Duration::from_millis(200)).await?;
@@ -844,29 +953,85 @@ async fn timed_out_removal_can_be_filtered_and_confirmed_again() -> Result<()> {
     let remove = "Inbox/remove.wav";
     f.wav(keep, 17)?;
     f.copy(keep, remove)?;
+    let keeper_lyric = "Inbox/keep.zh.lrc";
+    fs::write(f.root.join(keeper_lyric), b"keeper lyric")?;
     let job = f
         .submit(json!({"kind":"find_duplicates","directory":"Inbox"}))
         .await?;
     let url = group_url(&job, &f.only_group(&job).await?);
     let preview = f.preview(&url, &[remove]).await?;
-    let lock = File::open(f.root.join(remove))?;
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
     let delete_url = format!("{url}/delete");
     let request = json!({"paths":[remove],"token":preview.token});
-    let result = f
-        .request("POST", &delete_url, Some(request.clone()))
-        .await?;
-    assert_eq!(result, error(StatusCode::CONFLICT, "file_busy_timeout"));
-    let skipped = f.groups(&job, "?timed_out=true&match_level=strict").await?;
-    assert_eq!(skipped.len(), 1);
-    assert!(skipped[0].deletion_timed_out);
-    assert_eq!(skipped[0].state, DuplicateState::Open);
-    assert!(f.root.join(remove).is_file());
-    flock(&lock, FlockOperation::Unlock)?;
+    for path in [remove, keeper_lyric] {
+        let lock = File::open(f.root.join(path))?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            f.request("POST", &delete_url, Some(request.clone())),
+        )
+        .await??;
+        assert_eq!(result, error(StatusCode::CONFLICT, "file_busy_timeout"));
+        let skipped = f.groups(&job, "?timed_out=true&match_level=strict").await?;
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].deletion_timed_out);
+        assert_eq!(skipped[0].state, DuplicateState::Open);
+        assert!(f.root.join(remove).is_file());
+        flock(&lock, FlockOperation::Unlock)?;
+    }
     let (status, result) = f.request("POST", &delete_url, Some(request)).await?;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert!(f.groups(&job, "?timed_out=true").await?.is_empty());
     assert!(!f.root.join(remove).exists());
+    assert_eq!(fs::read(f.root.join(keeper_lyric))?, b"keeper lyric");
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_subtitle_lock_and_replacement_protect_the_whole_selection() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let fixture = Fixture::with_busy_limit(Duration::from_millis(200)).await?;
+    let keep = "Inbox/keep.wav";
+    let remove = "Inbox/remove.wav";
+    let lyrics = "Inbox/remove.en.lrc";
+    let subtitle = "Inbox/remove.zh.VTT";
+    fixture.wav(keep, 17)?;
+    fixture.copy(keep, remove)?;
+    fs::write(fixture.root.join(lyrics), b"lyrics")?;
+    fs::write(fixture.root.join(subtitle), b"before")?;
+    let job = fixture.submit(json!({"kind":"find_duplicates"})).await?;
+    let url = group_url(&job, &fixture.only_group(&job).await?);
+    let preview = fixture.preview(&url, &[remove]).await?;
+    assert_eq!(preview.lyrics, [lyrics, subtitle]);
+    let request = json!({"paths":[remove],"token":preview.token});
+    let lock = File::open(fixture.root.join(subtitle))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let endpoint = format!("{url}/delete");
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.request("POST", &endpoint, Some(request.clone())),
+    )
+    .await??;
+    assert_eq!(response, error(StatusCode::CONFLICT, "file_busy_timeout"));
+    assert!(fixture.only_group(&job).await?.deletion_timed_out);
+    flock(&lock, FlockOperation::Unlock)?;
+    let replacement = fixture.root.join("Outside/new.vtt");
+    fs::write(&replacement, b"after!")?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_times(FileTimes::new().set_modified(lock.metadata()?.modified()?))?;
+    fs::rename(replacement, fixture.root.join(subtitle))?;
+    assert_eq!(
+        fixture.request("POST", &endpoint, Some(request)).await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert_eq!(fs::read(fixture.root.join(subtitle))?, b"after!");
+    assert_eq!(fs::read(fixture.root.join(lyrics))?, b"lyrics");
+    assert_eq!(
+        fs::read(fixture.root.join(remove))?,
+        fs::read(fixture.root.join(keep))?
+    );
     Ok(())
 }
 
@@ -1003,6 +1168,67 @@ async fn deletion_queues_behind_a_writer_and_rechecks_the_survivor_before_remova
 }
 
 #[tokio::test]
+async fn timestamp_only_keeper_lyrics_invalidate_the_recommended_deletion() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let keep = "Inbox/A.wav";
+    let remove = "Inbox/B.wav";
+    fixture.wav(keep, 17)?;
+    fixture.copy(keep, remove)?;
+    File::options()
+        .write(true)
+        .open(fixture.root.join(remove))?
+        .set_times(
+            FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_500_000_000)),
+        )?;
+    let kept_lyric = fixture.root.join("Inbox/A.lrc");
+    let selected_lyric = fixture.root.join("Inbox/B.lrc");
+    let original = b"[00:01.00]Hello";
+    fs::write(&kept_lyric, original)?;
+    fs::write(&selected_lyric, original)?;
+    let job = fixture.submit(json!({"kind":"find_duplicates"})).await?;
+    let group = fixture.only_group(&job).await?;
+    assert_eq!(group.recommended, keep);
+    assert!(
+        group
+            .files
+            .iter()
+            .all(|file| file.scan_lyrics_bytes.unwrap_or_default() > 0)
+    );
+    let url = group_url(&job, &group);
+    let preview = fixture.preview(&url, &[remove]).await?;
+    assert_eq!(preview.lyrics, ["Inbox/B.lrc"]);
+    let endpoint = format!("{url}/delete");
+    let request = json!({"paths":[remove],"token":preview.token});
+    let modified = kept_lyric.metadata()?.modified()?;
+    fs::write(&kept_lyric, b"[00:01.00]     ")?;
+    File::options()
+        .write(true)
+        .open(&kept_lyric)?
+        .set_times(FileTimes::new().set_modified(modified))?;
+    assert_eq!(
+        fixture.request("POST", &endpoint, Some(request)).await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert_eq!(
+        fixture
+            .request(
+                "POST",
+                &format!("{url}/preview"),
+                Some(json!({"paths":[remove]}))
+            )
+            .await?,
+        error(StatusCode::CONFLICT, "duplicate_conflict")
+    );
+    assert_eq!(fixture.only_group(&job).await?.state, DuplicateState::Open);
+    assert_eq!(
+        fs::read(fixture.root.join(remove))?,
+        fs::read(fixture.root.join(keep))?
+    );
+    assert_eq!(fs::read(selected_lyric)?, original);
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_delete_when_audio_is_replaced_after_preview() -> Result<()> {
     const A: &str = "Inbox/retained.wav";
     const B: &str = "Inbox/selected.wav";
@@ -1055,6 +1281,12 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
     let shared_audio = f.root.join("Inbox/shared.flac");
     fs::write(f.root.join("Inbox/selected.lrc"), b"private lyrics")?;
     fs::write(f.root.join("Inbox/shared.lrc"), b"shared lyrics")?;
+    for suffix in ["en.SrT", "zh.aSS", "繁体.VtT"] {
+        for stem in ["selected", "shared"] {
+            fs::write(f.root.join(format!("Inbox/{stem}.{suffix}")), suffix)?;
+        }
+    }
+    fs::write(f.root.join("Inbox/selected (Live).lrc"), b"Live")?;
 
     let job = f
         .submit(json!({
@@ -1064,10 +1296,16 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
     let url = group_url(&job, &f.only_group(&job).await?);
     let delete_url = format!("{url}/delete");
     let before_owner_arrived = f.preview(&url, &[C, B]).await?;
-    assert_eq!(
-        before_owner_arrived.lyrics,
-        ["Inbox/selected.lrc", "Inbox/shared.lrc"]
-    );
+    let private = [
+        "Inbox/selected.en.SrT",
+        "Inbox/selected.lrc",
+        "Inbox/selected.zh.aSS",
+        "Inbox/selected.繁体.VtT",
+    ];
+    let shared = private.map(|path| path.replace("selected", "shared"));
+    let mut expected = private.map(String::from).to_vec();
+    expected.extend_from_slice(&shared);
+    assert_eq!(before_owner_arrived.lyrics, expected);
     fs::write(&shared_audio, OTHER_AUDIO)?;
     assert!(lofty::read_from_path(&shared_audio).is_ok());
     assert_eq!(
@@ -1084,7 +1322,7 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
     let mut audio = preview.audio.clone();
     audio.sort_unstable();
     assert_eq!(audio, [B, C]);
-    assert_eq!(preview.lyrics, ["Inbox/selected.lrc"]);
+    assert_eq!(preview.lyrics, private);
     assert!(preview.affected_links.is_empty());
     assert!(!preview.token.is_empty());
 
@@ -1135,7 +1373,13 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
     assert_eq!(fs::read(f.root.join(B))?, replacement);
     assert!(f.root.join(A).is_file());
     assert!(!f.root.join(C).exists());
-    assert!(!f.root.join("Inbox/selected.lrc").exists());
+    for path in private {
+        assert!(!f.root.join(path).exists(), "{path}");
+    }
+    for path in shared {
+        assert!(f.root.join(&path).is_file(), "{path}");
+    }
+    assert_eq!(fs::read(f.root.join("Inbox/selected (Live).lrc"))?, b"Live");
     assert_eq!(fs::read(shared_audio)?, OTHER_AUDIO);
     assert_eq!(fs::read(f.root.join("Inbox/shared.lrc"))?, b"shared lyrics");
     Ok(())

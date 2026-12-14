@@ -88,6 +88,7 @@ export const DUPLICATE_FIXTURE = {
   /** Has a paired lyrics file. */
   second: 'echo-b.wav',
   secondLyrics: 'echo-b.lrc',
+  translatedLyrics: ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'id', 'pt', 'it', 'es', 'ru', 'hi', '繁体'].map((language) => `echo-b.${language}.lrc`),
   /** The same audio under different tags, and the newest file, so it is the recommended copy. */
   third: 'echo-c.wav',
   thirdTitle: 'Echo (retag)',
@@ -240,7 +241,7 @@ function writeEditorFixture(musicRoot: string): void {
 }
 
 function writeDuplicateFixture(musicRoot: string): void {
-  const { directory, artist, first, second, secondLyrics, third, thirdTitle, unrelated } = DUPLICATE_FIXTURE;
+  const { directory, artist, first, second, secondLyrics, translatedLyrics, third, thirdTitle, unrelated } = DUPLICATE_FIXTURE;
   const folder = join(musicRoot, directory);
   mkdirSync(folder, { recursive: true });
   const durationMs = 3000;
@@ -248,7 +249,9 @@ function writeDuplicateFixture(musicRoot: string): void {
   copyFileSync(join(folder, first), join(folder, second));
   writeFileSync(join(folder, third), wavFile({ artist, title: thirdTitle }, durationMs));
   writeFileSync(join(folder, unrelated), wavFile({ artist, title: 'Unrelated' }, durationMs * 2));
-  writeFileSync(join(folder, secondLyrics), '[00:00.00]Echo\n');
+  for (const name of [secondLyrics, ...translatedLyrics]) {
+    writeFileSync(join(folder, name), '[00:00.00]Echo\n');
+  }
   [first, second, third].forEach((file, index) => {
     const modified = new Date(Date.UTC(2020 + index, 0, 1));
     utimesSync(join(folder, file), modified, modified);

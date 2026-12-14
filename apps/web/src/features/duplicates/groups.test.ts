@@ -30,27 +30,31 @@ describe('match filters', () => {
 });
 
 describe('default deletion', () => {
-  it('keeps the recommended copy and deletes the copies that match it', () => {
+  it('preselects only existing copies with strict evidence directly to the recommendation', () => {
     const group = makeGroup([a, b, c], [[a, b, 'identical_file'], [a, c, 'similar_audio']]);
-    expect([...defaultDeletion(group, 'all')]).toEqual([b, c]);
+    expect([...defaultDeletion(group, 'all')]).toEqual([b]);
   });
 
-  it('keeps the first visible copy when the recommendation is not part of the filter', () => {
+  it('leaves the Weak filter and groups without a visible recommendation unselected', () => {
     const group = makeGroup([a, b, c, d], [[a, b, 'identical_file'], [c, d, 'similar_audio']], { recommended: a });
-    expect([...defaultDeletion(group, 'weak')]).toEqual([d]);
-    expect([...defaultDeletion(group, 'all')]).toEqual([b, d]);
+    expect([...defaultDeletion(group, 'weak')]).toEqual([]);
+    expect([...defaultDeletion(group, 'all')]).toEqual([b]);
+    const weakRecommendation = makeGroup([a, b, c], [[a, b, 'identical_pcm'], [b, c, 'similar_audio']], { recommended: c });
+    expect(defaultDeletion(weakRecommendation, 'strict').size).toBe(0);
+    expect(defaultDeletion(weakRecommendation, 'all').size).toBe(0);
   });
 
-  it('keeps every second copy of a chain so each deleted copy has a surviving match', () => {
+  it('never preselects a copy through a chain of other matches', () => {
     const group = makeGroup([a, b, c, d], [[a, b, 'identical_file'], [b, c, 'identical_file'], [c, d, 'identical_file']]);
     const deletion = defaultDeletion(group, 'all');
-    expect([...deletion]).toEqual([b, d]);
+    expect([...deletion]).toEqual([b]);
     expect(unprotectedCopies(group, 'all', deletion)).toEqual([]);
   });
 
   it('never proposes a copy whose only match was deleted earlier', () => {
     const group = makeGroup([a, b], [[a, b, 'identical_file']], { deleted: [a], recommended: a });
     expect(defaultDeletion(group, 'all').size).toBe(0);
+    expect(defaultDeletion(makeGroup([a, b], [[a, b, 'identical_pcm']], { deleted: [b] }), 'all').size).toBe(0);
   });
 });
 

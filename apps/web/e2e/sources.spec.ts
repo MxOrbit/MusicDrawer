@@ -34,7 +34,8 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await page.getByRole('button', { name: 'Add folder' }).click();
   const addDialog = page.getByRole('dialog', { name: 'Add folder' });
-  await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(7);
+  await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(6);
+  await expect(addDialog.getByText(text('jobKind.find_duplicates'), { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Enabled', { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Disabled', { exact: true })).toHaveCount(0);
   const watch = addDialog.getByLabel('Watch for file changes', { exact: true });
@@ -159,4 +160,31 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await removeDialog.getByRole('button', { name: 'Remove folder automation' }).click();
   await expect(page.getByText('No folders configured for automation yet.')).toBeVisible();
   expect(await listSources(request)).toEqual([]);
+});
+
+test('keeps automatic decisions and Save visible while scrolling the folder form', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/automation');
+  const title = text('folderAutomation.addTitle');
+  await page.getByRole('button', { name: title }).click();
+  const dialog = page.getByRole('dialog', { name: title });
+  const tag = dialog.getByRole('button', { name: `${text('jobKind.tag')} ${text('sources.scheduleNone')}` });
+  await tag.click();
+  const overwrite = dialog.getByLabel(text('tagging.overwrite'), { exact: true });
+  await expect(overwrite).toBeVisible();
+  await tag.hover();
+  const initialTop = await tag.evaluate(button => button.getBoundingClientRect().top);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => tag.evaluate(button => button.getBoundingClientRect().top)).toBeLessThan(initialTop);
+  await overwrite.check();
+  await dialog.getByLabel(text('folderAutomation.includeExisting'), { exact: true }).check();
+  const risk = dialog.getByRole('note', { name: text('automaticDecision.warning') });
+  await expect(risk).toContainText(text('automaticDecision.tags'));
+  const save = dialog.getByRole('button', { name: text('folderAutomation.save') });
+  await expect(risk).toBeInViewport({ ratio: 0.99 });
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await tag.click();
+  await expect(risk).toBeInViewport({ ratio: 0.99 });
+  await expect(save).toBeInViewport({ ratio: 0.99 });
 });

@@ -1,12 +1,11 @@
-use std::{io::Read, path::Path};
+use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use lofty::{
     file::{TaggedFile, TaggedFileExt},
     picture::PictureType,
     tag::{Accessor, ItemKey, Tag, TagType},
 };
-use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,7 +13,7 @@ use crate::{
         inventory::CachedMedia,
         jobs::{ItemStatus, JobItem},
         media::Media,
-        tagging::{SearchHints, TagField, TaggingOptions, lyrics_have_body},
+        tagging::{SearchHints, TagField, TaggingOptions},
     },
     infrastructure::{
         discovery::{self, FileObservation, ReadChanged, ScanReadBusy},
@@ -26,9 +25,7 @@ use crate::{
     },
 };
 
-use super::{
-    super::media_with_cache, change_time, local, open_regular_file, parse_tagged, sync_lyrics, tags,
-};
+use super::{super::media_with_cache, change_time, local, parse_tagged, tags};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TagBusy {
@@ -69,7 +66,7 @@ pub(crate) fn inspect(
         GuardResult::Busy => return Err(TagBusy::Locked.into()),
         GuardResult::Changed => return Err(TagBusy::Changed.into()),
     };
-    let (directory, name) = open_parent(root, path)
+    let (directory, _) = open_parent(root, path)
         .map_err(tag_read_error)
         .context("open parent directory for tag inspection")?;
     let file = guard.file();
@@ -82,8 +79,7 @@ pub(crate) fn inspect(
         let sidecar = options
             .fields
             .contains(&TagField::Lyrics)
-            .then(|| has_sidecar(&directory, name))
-            .transpose()?;
+            .then_some(before.lyrics.is_some());
         if let Some(cached) = cached
             && cached.matches(&before, path)
             && let Some(cache) = &cached.media.cache
@@ -106,13 +102,9 @@ pub(crate) fn inspect(
         let (tagged, album_tags) = parse_tagged(file, path, true)?;
         let mut media = media_with_cache(&tagged, album_tags, time, path, before.lyrics.clone());
         let hints = super::search_hints(&tagged);
-        if let Some(cache) = &mut media.cache {
-            cache.hints = Some(hints.clone());
-        }
-        let present = media.cache.as_ref().map_or_else(
-            || super::embedded_fields(&tagged),
-            |cache| cache.present.clone(),
-        );
+        let cache = media.cache.as_mut().context("missing parsed audio cache")?;
+        cache.hints = Some(hints.clone());
+        let present = cache.present.clone();
         Ok((Some(hints), media, present, sidecar))
     })();
     let after = discovery::observe_file(root, path, expected).map_err(tag_read_error)?;
@@ -140,7 +132,7 @@ pub(crate) fn inspect(
     ))
 }
 
-fn tag_read_error(error: anyhow::Error) -> anyhow::Error {
+pub(super) fn tag_read_error(error: anyhow::Error) -> anyhow::Error {
     if error.is::<ReadChanged>() || denied_path(&error) {
         TagBusy::Changed.into()
     } else if error.is::<ScanReadBusy>() {
@@ -213,7 +205,7 @@ impl Report {
 
 pub(super) fn present_fields(
     file: &TaggedFile,
-    sidecar: bool,
+    lyrics: bool,
     selected: &[TagField],
 ) -> Vec<TagField> {
     selected
@@ -233,7 +225,7 @@ pub(super) fn present_fields(
             TagField::ReleaseId => local(file, &[ItemKey::MusicBrainzReleaseId]).is_some(),
             TagField::Track => tags(file).any(|tag| tag.track().is_some_and(|n| n > 0)),
             TagField::Disc => tags(file).any(|tag| tag.disk().is_some_and(|n| n > 0)),
-            TagField::Lyrics => sidecar || has_embedded_lyrics(file),
+            TagField::Lyrics => lyrics,
             TagField::Artwork => front_cover(file).is_some(),
         })
         .collect()
@@ -247,79 +239,8 @@ pub(super) fn front_cover(file: &TaggedFile) -> Option<&lofty::picture::Picture>
     })
 }
 
-pub(super) fn has_embedded_lyrics(file: &TaggedFile) -> bool {
-    tags(file).any(|tag| {
-        tag.get_strings(ItemKey::Lyrics)
-            .chain(tag.get_strings(ItemKey::UnsyncLyrics))
-            .any(lyrics_have_body)
-            || sync_lyrics(tag)
-                .is_some_and(|lines| lines.iter().any(|(_, line)| lyrics_have_body(line)))
-    })
-}
-
 pub(super) fn has_sidecar(directory: &PinnedDirectory, name: &str) -> Result<bool> {
-    // Keep lookup descriptor-relative and bounded, including files being imported.
-    const LIMIT: u64 = 1024 * 1024;
-    for extension in crate::infrastructure::filesystem::LRC_EXTENSIONS {
-        let sidecar = Path::new(name).with_extension(extension);
-        let sidecar = sidecar
-            .to_str()
-            .ok_or_else(|| anyhow!("invalid sidecar name"))?;
-        let file = match open_regular_file(directory, sidecar) {
-            Ok(file) => file,
-            Err(error)
-                if error.downcast_ref::<Errno>().is_some_and(|code| {
-                    matches!(*code, Errno::NOENT | Errno::LOOP | Errno::NAMETOOLONG)
-                }) =>
-            {
-                continue;
-            }
-            Err(error) => {
-                // Symlinks and nonregular names cannot supply local lyrics.
-                if rustix::fs::statat(directory, sidecar, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                    .is_ok_and(|stat| {
-                        rustix::fs::FileType::from_raw_mode(stat.st_mode)
-                            != rustix::fs::FileType::RegularFile
-                    })
-                {
-                    continue;
-                }
-                return Err(error.context(format!("open lyrics sidecar {sidecar:?}")));
-            }
-        };
-        let mut bytes = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("read lyrics sidecar {sidecar:?}"))?;
-        let truncated = bytes.len() as u64 > LIMIT;
-        bytes.truncate(LIMIT as usize);
-        let lyrics = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-            let little_endian = bytes[0] == 0xff;
-            let (units, _) = bytes[2..].as_chunks::<2>();
-            let units: Vec<_> = units
-                .iter()
-                .map(|&pair| {
-                    if little_endian {
-                        u16::from_le_bytes(pair)
-                    } else {
-                        u16::from_be_bytes(pair)
-                    }
-                })
-                .collect();
-            String::from_utf16_lossy(&units).into()
-        } else {
-            String::from_utf8_lossy(&bytes)
-        };
-        let body = if truncated {
-            lyrics
-                .rsplit_once('\n')
-                .map_or("", |(complete, _)| complete)
-        } else {
-            &lyrics
-        };
-        if lyrics_have_body(body) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(super::super::preferred_lyrics(directory, name)
+        .map_err(tag_read_error)?
+        .is_some())
 }

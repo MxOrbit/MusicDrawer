@@ -472,30 +472,53 @@ impl Application {
     }
 
     async fn clear_unpublished_move(&self, job: &Job, path: &str) -> Result<()> {
-        if job.kind == JobKind::GroupAlbums {
-            let payload = self
-                .store
-                .file_intent(&job.id, path)
-                .await?
-                .context("missing group move checkpoint")?;
-            let group: GroupPlan = serde_json::from_str(&payload)?;
-            if let GroupFile::Merge(intent) = group.physical {
+        let payload = self
+            .store
+            .file_intent(&job.id, path)
+            .await?
+            .context("missing move checkpoint")?;
+        match Operation::restore(job.kind, &payload)? {
+            Operation::Group(group) => {
+                if let GroupFile::Merge(intent) = group.physical {
+                    let root = self.root.clone();
+                    spawn_blocking(move || {
+                        ensure!(
+                            intent.unpublished(&root)?,
+                            "Cannot confirm an unpublished album move for {:?}",
+                            intent.source_path()
+                        );
+                        intent.retire_stage(&root)
+                    })
+                    .await?
+                    .map_err(|error| {
+                        if error.is::<MoveBusy>() {
+                            return move_busy(&error);
+                        }
+                        Deferred::reconciliation(FileErrorStage::Verify, error_message(&error))
+                            .into()
+                    })?;
+                }
+            }
+            operation => {
                 let root = self.root.clone();
-                spawn_blocking(move || {
-                    ensure!(
-                        intent.unpublished(&root)?,
-                        "Cannot confirm an unpublished album move for {:?}",
-                        intent.source_path()
-                    );
-                    intent.retire_stage(&root)
+                let retired = spawn_blocking(move || match operation {
+                    Operation::Rename(intent) => intent.retire_unpublished(&root),
+                    Operation::Archive(intent) => intent.retire_unpublished(&root),
+                    _ => anyhow::bail!("unexpected move checkpoint"),
                 })
-                .await?
-                .map_err(|error| {
-                    if error.is::<MoveBusy>() {
-                        return move_busy(&error);
+                .await?;
+                match retired {
+                    Ok(true) => (),
+                    Ok(false) => return Err(Deferred::busy_path(path)),
+                    Err(error) if error.is::<MoveBusy>() => return Err(move_busy(&error)),
+                    Err(error) => {
+                        return Err(Deferred::reconciliation(
+                            FileErrorStage::Verify,
+                            error_message(&error),
+                        )
+                        .into());
                     }
-                    Deferred::reconciliation(FileErrorStage::Verify, error_message(&error)).into()
-                })?;
+                }
             }
         }
         self.store.clear_intent(&job.id, path).await
@@ -631,25 +654,47 @@ impl Application {
         let store = self.store.clone();
         let job_id = job.id.clone();
         let input = path.clone();
-        let observed = spawn_blocking(move || {
+        let observed = super::queue::spawn_publication(move || {
             let mut primary = None;
             let moved = match operation {
                 Operation::Rename(intent) => MovedFile {
                     item: if published_only {
                         filesystem::reconcile(&root, &intent)?
                     } else {
-                        filesystem::apply(&root, &intent)?
+                        filesystem::apply_checkpointed(
+                            &root,
+                            &intent,
+                            evidence.as_mut().map(|(evidence, _)| evidence),
+                            &mut |next| {
+                                let payload = serde_json::to_string(next)?;
+                                tokio::runtime::Handle::current()
+                                    .block_on(store.save_intent(&job_id, &input, &payload))
+                            },
+                        )?
                     },
                     identity: intent.output_identity().clone(),
                     others: vec![],
                 },
                 Operation::Archive(intent) => MovedFile {
-                    item: archive::apply_observed(
-                        &root,
-                        &intent,
-                        published_only,
-                        evidence.as_mut().map(|(evidence, _)| evidence),
-                    )?,
+                    item: if published_only {
+                        archive::apply_observed(
+                            &root,
+                            &intent,
+                            true,
+                            evidence.as_mut().map(|(evidence, _)| evidence),
+                        )?
+                    } else {
+                        archive::apply_checkpointed(
+                            &root,
+                            &intent,
+                            evidence.as_mut().map(|(evidence, _)| evidence),
+                            &mut |next| {
+                                let payload = serde_json::to_string(next)?;
+                                tokio::runtime::Handle::current()
+                                    .block_on(store.save_intent(&job_id, &input, &payload))
+                            },
+                        )?
+                    },
                     identity: intent.output_identity().clone(),
                     others: vec![],
                 },
@@ -732,14 +777,17 @@ impl Application {
         .await
         .context("joining file move")
         .and_then(|r| r);
+        if !published_only && observed.is_err() {
+            super::queue::check_cancelled()?;
+        }
         let (mut moved, version, primary) = match observed {
             Ok(result) => result,
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
                 return self.store.clear_file_inventory_scope(&job.id, &path).await;
             }
             Err(error)
-                if error.is::<discovery::ReadChanged>()
-                    && job.kind == JobKind::GroupAlbums
+                if (error.is::<discovery::ReadChanged>()
+                    || error.is::<discovery::ScanReadBusy>())
                     && confirmed_unpublished
                     && !published_only =>
             {
@@ -834,15 +882,42 @@ impl Application {
                     .chain(copies.iter().filter_map(AlbumDestination::folder_plan))
                     .cloned()
                     .collect();
-                self.copy_releases(
-                    job,
-                    &mut moved.item,
-                    &moved.identity,
-                    &source_path,
-                    copies,
-                    &folders,
-                )
-                .await?;
+                let progress = self
+                    .copy_releases(
+                        job,
+                        &mut moved.item,
+                        &moved.identity,
+                        &source_path,
+                        copies,
+                        &folders,
+                    )
+                    .await?;
+                if matches!(progress, copies::CopyProgress::AwaitingResume) {
+                    // Publish the verified primary location, retaining the copy
+                    // receipt. Only an explicit resume can fill missing lyrics.
+                    if in_place_copy
+                        && moved
+                            .item
+                            .details
+                            .as_ref()
+                            .is_none_or(|d| d.copies.is_empty())
+                    {
+                        return self
+                            .store
+                            .clear_file_inventory_scope(&job.id, &moved.item.path)
+                            .await;
+                    }
+                    return self
+                        .complete_moved_input(
+                            &job.id,
+                            &moved.item,
+                            &source_path,
+                            &moved.identity,
+                            version.as_deref(),
+                            true,
+                        )
+                        .await;
+                }
             }
             if published_only
                 && in_place_copy

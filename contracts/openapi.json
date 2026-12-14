@@ -3047,6 +3047,19 @@
           }
         }
       },
+      "AudioQualityReason": {
+        "type": "string",
+        "enum": [
+          "decodable",
+          "lossless",
+          "bit_depth",
+          "sample_rate",
+          "bitrate",
+          "modified_time",
+          "valid_lyrics",
+          "stable_order"
+        ]
+      },
       "BrowseQuery": {
         "type": "object",
         "properties": {
@@ -3441,6 +3454,15 @@
             "format": "int32",
             "minimum": 0
           },
+          "scan_lyrics_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of lyrics that matched this track at comparison time, zero if\nnone qualified. Missing on scans predating per-track lyric evidence.",
+            "minimum": 0
+          },
           "size": {
             "type": "integer",
             "format": "int64",
@@ -3496,6 +3518,16 @@
               "$ref": "#/components/schemas/DuplicatePair"
             },
             "description": "Only pairs with direct audio evidence are listed."
+          },
+          "recommendation_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AudioQualityReason"
+              }
+            ]
           },
           "recommended": {
             "type": "string"
@@ -4554,8 +4586,11 @@
               "null"
             ],
             "format": "int64",
-            "description": "UTF-8 bytes of embedded lyrics plus the size of a paired LRC, when present.",
+            "description": "UTF-8 bytes of valid embedded lyrics plus the sizes of valid paired lyrics.",
             "minimum": 0
+          },
+          "lyrics_unknown": {
+            "type": "boolean"
           },
           "title": {
             "type": [

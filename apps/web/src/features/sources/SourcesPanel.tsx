@@ -1,5 +1,5 @@
 import { Alert, Anchor, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
@@ -10,6 +10,7 @@ import { useQueue } from '../queue/QueueProvider';
 import { QueueJobLink, QueueWaits } from '../queue/QueueWaits';
 import { TriggerChip } from '../queue/TriggerChip';
 import { errorLabel } from '../jobs/labels';
+import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { FolderScope } from './FolderScope';
 import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, SOURCE_ACTION_KINDS } from './form';
 import { RuleStatus } from './RuleStatus';
@@ -30,6 +31,19 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
   const selected = sources.data?.find((source) => source.id === selectedId);
   const [editor, setEditor] = useState<{ source: Source | null } | null>(null);
   const [deleting, setDeleting] = useState<Source | null>(null);
+  const editorTrigger = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (editor !== null) return;
+    const trigger = editorTrigger.current;
+    editorTrigger.current = null;
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  }, [editor]);
+
+  function openEditor(source: Source | null, trigger: HTMLButtonElement) {
+    editorTrigger.current = trigger;
+    setEditor({ source });
+  }
 
   function folderQuery(source: Source | null) {
     const next = new URLSearchParams(params);
@@ -57,7 +71,7 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
       <Group justify="space-between" align="center" mb="md">
         <Title order={2} size="h4" id="sources-heading">{t('nav.sources')}</Title>
         {selected === undefined ? (
-          <Button onClick={() => setEditor({ source: null })} aria-haspopup="dialog" disabled={!sources.isSuccess}>
+          <Button onClick={(event) => openEditor(null, event.currentTarget)} aria-haspopup="dialog" disabled={!sources.isSuccess}>
             {t('folderAutomation.addTitle')}
           </Button>
         ) : null}
@@ -90,7 +104,7 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
           source={selected}
           sources={sources.data}
           folderHref={folderHref}
-          onEdit={() => setEditor({ source: selected })}
+          onEdit={(event) => openEditor(selected, event.currentTarget)}
           onDelete={() => setDeleting(selected)}
           onJobStarted={onJobStarted}
         />
@@ -109,7 +123,7 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
 }
 
 function FolderTriggers({ config }: { config: SourceConfig }) {
-  const enabledRules = config.actions?.filter((rule) => rule.enabled ?? true) ?? [];
+  const enabledRules = config.actions?.filter((rule) => rule.action.kind !== 'find_duplicates' && (rule.enabled ?? true)) ?? [];
   return (
     <Group gap="xs">
       <RuleStatus
@@ -126,7 +140,7 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
   source: Source;
   sources: readonly Source[];
   folderHref: (source: Source | null) => string;
-  onEdit: () => void;
+  onEdit: MouseEventHandler<HTMLButtonElement>;
   onDelete: () => void;
   onJobStarted: (job: Job) => void;
 }) {
@@ -157,6 +171,16 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
       <FolderScope directory={directory} sources={sources} folderHref={folderHref} />
       {watch ? <Text size="sm" c="dimmed">{t('folderAutomation.watchQuietSummary', { seconds: watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS })}</Text> : null}
       <Text size="sm" c="dimmed">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
+      {actions?.some(({ action }) => action.kind === 'find_duplicates') ? (
+        <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
+      ) : null}
+      <AutomaticDecisionNotice
+        attachments={actions?.some(({ action, enabled }) => (enabled ?? true) && (
+          (action.kind === 'archive_albums' && action.archive_albums.attachment_policy !== 'keep_all')
+          || (action.kind === 'group_albums' && action.group_albums.attachment_policy !== 'keep_all')
+        ))}
+        tags={actions?.some(({ action, enabled }) => (enabled ?? true) && action.kind === 'tag' && action.tagging.overwrite)}
+      />
       <ul className={classes.list} aria-label={t('sources.fact.action')}>
         {SOURCE_ACTION_KINDS.map((kind) => {
           const rule = actions?.find(({ action }) => action.kind === kind);

@@ -172,7 +172,7 @@ fn replays_interruption_between_publications_and_preserves_opaque_stage() -> Res
                 Ok(())
             }),
             |from, slot, target, name| {
-                if slot == "lyrics" {
+                if slot == "lyrics-0" {
                     assert!(f.root.join(TARGET).is_file());
                     assert!(!f.root.join(LYRIC_TARGET).exists());
                     return Err(Errno::IO);
@@ -225,7 +225,7 @@ fn terminal_recovery_acknowledges_only_visible_copies() -> Result<()> {
             Ok(())
         }),
         |from, slot, target, name| {
-            if slot == "lyrics" {
+            if slot == "lyrics-0" {
                 return Err(Errno::IO);
             }
             rename(from, slot, target, name)
@@ -424,7 +424,7 @@ fn rejects_a_replaced_root_before_creating_directories() -> Result<()> {
 }
 
 #[test]
-fn rejects_same_stem_audio_and_leaves_shared_source_lyrics() -> Result<()> {
+fn rejects_same_stem_destination_audio_and_copies_shared_source_lyrics() -> Result<()> {
     let f = Fixture::new()?;
     fs::create_dir_all(f.root.join(TARGET_DIR))?;
     let sibling = f.root.join(TARGET).with_extension("mP3");
@@ -435,8 +435,14 @@ fn rejects_same_stem_audio_and_leaves_shared_source_lyrics() -> Result<()> {
     fs::remove_file(sibling)?;
     fs::write(f.root.join(SOURCE).with_extension("flac"), b"other audio")?;
     verified(f.copy()?, true);
-    assert!(!f.root.join(LYRIC_TARGET).exists());
-    assert!(f.root.join(LYRIC_SOURCE).is_file());
+    assert_eq!(
+        fs::read(f.root.join(LYRIC_TARGET))?,
+        fs::read(f.root.join(LYRIC_SOURCE))?
+    );
+    assert_ne!(
+        fs::metadata(f.root.join(LYRIC_TARGET))?.ino(),
+        fs::metadata(f.root.join(LYRIC_SOURCE))?.ino()
+    );
     fs::write(f.root.join(LYRIC_TARGET), b"unrelated lyrics")?;
     conflict(f.copy()?);
     assert_eq!(fs::read(f.root.join(LYRIC_TARGET))?, b"unrelated lyrics");
@@ -567,5 +573,345 @@ fn respects_file_locks_and_refuses_replaced_source() -> Result<()> {
     fs::copy(f.root.join("Primary/original.wav"), f.root.join(SOURCE))?;
     conflict(f.copy()?);
     assert!(!f.root.join(TARGET).exists());
+    Ok(())
+}
+
+const TRANSLATIONS: [(&str, &[u8]); 3] = [
+    ("en.SRT", b"1\n00:00:00,100 --> 00:00:02,000\nHello\n"),
+    (
+        "zh.ass",
+        b"[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default\n",
+    ),
+    ("繁体.vtt", b"WEBVTT\n\n00:01.000 --> 00:03.000\nLyrics\n"),
+];
+
+fn translated() -> Result<Fixture> {
+    let fixture = Fixture::new()?;
+    for (suffix, bytes) in TRANSLATIONS {
+        fs::write(fixture.root.join(SOURCE).with_extension(suffix), bytes)?;
+    }
+    Ok(fixture)
+}
+
+#[test]
+fn shared_multilingual_copies_have_independent_proofs_and_watcher_receipts() -> Result<()> {
+    let fixture = translated()?;
+    let input = fixture.root.join(SOURCE);
+    let output = fixture.root.join(TARGET);
+    fs::write(input.with_extension("flac"), b"another recording")?;
+    fs::write(input.with_file_name("01 - Song (Live).lrc"), b"live")?;
+    let mut evidence = WriteEvidence::copy(&fixture.root, TARGET)?;
+    let mut proof = None;
+    let identity = verified(
+        ensure_recorded(
+            &fixture.root,
+            SOURCE,
+            &fixture.expected,
+            "Library",
+            TARGET,
+            Some(&mut evidence),
+            context(None, &mut |saved| {
+                assert!(!output.exists());
+                let json = serde_json::to_value(saved)?;
+                assert_eq!(json["lyrics"].as_array().unwrap().len(), 4);
+                proof = Some(serde_json::from_value(json)?);
+                Ok(())
+            }),
+        )?,
+        true,
+    );
+    let proof = proof.unwrap();
+    let receipts = evidence.confirmed(&fixture.root, None)?;
+    for (suffix, bytes) in TRANSLATIONS {
+        let source = input.with_extension(suffix);
+        let target = output.with_extension(suffix);
+        assert_eq!(fs::read(&source)?, bytes);
+        assert_eq!(fs::read(&target)?, bytes);
+        assert_ne!(fs::metadata(source)?.ino(), fs::metadata(&target)?.ino());
+        assert!(
+            receipts
+                .iter()
+                .any(|change| fixture.root.join(&change.path) == target)
+        );
+    }
+    assert_eq!(fs::read_dir(fixture.root.join(TARGET_DIR))?.count(), 5);
+    assert_eq!(verified(fixture.reconcile(&proof)?, false), identity);
+    assert_eq!(
+        verified(
+            fixture.recorded(context(Some(&proof), &mut |_| panic!()))?,
+            false
+        ),
+        identity
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_receipts_only_authenticate_one_bare_lrc_or_no_lyrics() -> Result<()> {
+    for with_lyrics in [false, true] {
+        let fixture = Fixture::new()?;
+        if !with_lyrics {
+            fs::remove_file(fixture.root.join(LYRIC_SOURCE))?;
+        }
+        let mut legacy = None;
+        let identity = verified(
+            fixture.recorded(context(None, &mut |proof| {
+                let mut json = serde_json::to_value(proof)?;
+                json["lyrics"] = json["lyrics"][0]["output"].clone();
+                legacy = Some(serde_json::from_value(json)?);
+                Ok(())
+            }))?,
+            true,
+        );
+        let legacy = legacy.unwrap();
+        assert_eq!(verified(fixture.reconcile(&legacy)?, false), identity);
+        assert_eq!(
+            verified(
+                fixture.recorded(context(Some(&legacy), &mut |_| panic!()))?,
+                false
+            ),
+            identity
+        );
+        let translated = fixture.root.join(TARGET).with_extension("en.lrc");
+        if with_lyrics {
+            fs::rename(fixture.root.join(LYRIC_TARGET), &translated)?;
+        } else {
+            fs::write(&translated, b"foreign")?;
+        }
+        assert!(matches!(
+            fixture.reconcile(&legacy)?,
+            Outcome::Incomplete { .. }
+        ));
+        assert!(translated.exists());
+    }
+    Ok(())
+}
+
+fn interrupt_translation(fixture: &Fixture) -> Result<CopyProof> {
+    let mut proof = None;
+    let error = fixture
+        .copy_with(
+            context(None, &mut |saved| {
+                proof = Some(saved.clone());
+                Ok(())
+            }),
+            |from, slot, target, name| {
+                if slot == "lyrics-2" {
+                    return Err(Errno::IO);
+                }
+                rename(from, slot, target, name)
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.downcast_ref::<Errno>(), Some(&Errno::IO));
+    assert_eq!(fs::read_dir(fixture.root.join(TARGET_DIR))?.count(), 3);
+    proof.context("missing copy checkpoint")
+}
+
+#[test]
+fn interrupted_multilingual_copy_reuses_published_inodes_and_restages_only_missing_outputs()
+-> Result<()> {
+    let fixture = translated()?;
+    let proof = interrupt_translation(&fixture)?;
+    let target = fixture.root.join(TARGET);
+    let existing = target.with_extension("en.SRT");
+    let inode = fs::metadata(&existing)?.ino();
+    assert!(matches!(
+        fixture.reconcile(&proof)?,
+        Outcome::Incomplete { .. }
+    ));
+    assert!(!target.with_extension("zh.ass").exists());
+    let mut receipt = None;
+    let identity = verified(
+        fixture.recorded(context(Some(&proof), &mut |saved| {
+            assert_eq!(proof.audio, saved.audio);
+            assert_eq!(proof.lyric(0)?, saved.lyric(0)?);
+            assert_eq!(proof.lyric(1)?, saved.lyric(1)?);
+            receipt = Some(saved.clone());
+            Ok(())
+        }))?,
+        true,
+    );
+    assert_eq!(
+        verified(fixture.reconcile(&receipt.unwrap())?, false),
+        identity
+    );
+    assert_eq!(fs::metadata(existing)?.ino(), inode);
+    for (suffix, bytes) in TRANSLATIONS {
+        assert_eq!(fs::read(target.with_extension(suffix))?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn resume_never_recreates_a_removed_member_of_the_confirmed_prefix() -> Result<()> {
+    for (suffix, acknowledged) in [("en.SRT", None), ("lrc", Some(2))] {
+        let fixture = translated()?;
+        let mut proof = interrupt_translation(&fixture)?;
+        let audio = fixture.root.join(TARGET);
+        assert!(matches!(
+            fixture.reconcile(&proof)?,
+            Outcome::Incomplete {
+                verified_prefix: Some(2),
+                ..
+            }
+        ));
+        proof.acknowledged_lyrics = acknowledged;
+        let removed = audio.with_extension(suffix);
+        let elsewhere = fixture.root.join("preserved");
+        fs::rename(&removed, &elsewhere)?;
+        let inode = fs::metadata(&elsewhere)?.ino();
+        conflict(fixture.recorded(context(Some(&proof), &mut |_| {
+            panic!("replaced a paused receipt")
+        }))?);
+        assert!(!removed.exists());
+        assert!(!audio.with_extension("zh.ass").exists());
+        assert_eq!(fs::metadata(&elsewhere)?.ino(), inode);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_copy_refuses_changed_inputs_and_tampered_published_lyrics() -> Result<()> {
+    for source in [false, true] {
+        let fixture = translated()?;
+        let proof = interrupt_translation(&fixture)?;
+        let target = fixture.root.join(TARGET);
+        let path = if source {
+            fixture.root.join(SOURCE).with_extension("zh.ass")
+        } else {
+            target.with_extension("en.SRT")
+        };
+        let modified = fs::metadata(&path)?.modified()?;
+        let mut data = fs::read(&path)?;
+        data[0] ^= 1;
+        fs::write(&path, &data)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)?;
+        conflict(fixture.recorded(context(Some(&proof), &mut |_| panic!()))?);
+        assert_eq!(fs::read(path)?, data);
+        assert!(!target.with_extension("zh.ass").exists());
+        assert!(!target.with_extension("繁体.vtt").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_translation_replay_requires_original_bytes_and_name_even_after_source_removal()
+-> Result<()> {
+    let fixture = translated()?;
+    let mut proof = None;
+    verified(
+        fixture.recorded(context(None, &mut |saved| {
+            proof = Some(saved.clone());
+            Ok(())
+        }))?,
+        true,
+    );
+    let proof = proof.unwrap();
+    fs::rename(fixture.root.join("Primary"), fixture.root.join("Detached"))?;
+    verified(fixture.reconcile(&proof)?, false);
+    let lyric = fixture.root.join(TARGET).with_extension("zh.ass");
+    let modified = fs::metadata(&lyric)?.modified()?;
+    let mut data = fs::read(&lyric)?;
+    data[0] ^= 1;
+    fs::write(&lyric, &data)?;
+    File::options()
+        .write(true)
+        .open(&lyric)?
+        .set_modified(modified)?;
+    assert!(matches!(
+        fixture.reconcile(&proof)?,
+        Outcome::Incomplete { .. }
+    ));
+    assert_eq!(fs::read(lyric)?, data);
+    Ok(())
+}
+
+#[test]
+fn source_target_and_staging_changes_before_publication_block_the_whole_unit() -> Result<()> {
+    for change in ["source", "addition", "occupied", "stage", "owner"] {
+        let fixture = translated()?;
+        let target = fixture.root.join(TARGET);
+        let source = fixture.root.join(SOURCE);
+        let directory = fixture.root.join(TARGET_DIR);
+        let mut changed_path = PathBuf::new();
+        conflict(fixture.recorded(context(None, &mut |_| {
+            changed_path = match change {
+                "source" => source.with_extension("繁体.vtt"),
+                "addition" => source.with_extension("ja.lrc"),
+                "occupied" => target.with_extension("zh.ass"),
+                "stage" => fs::read_dir(&directory)?
+                    .next()
+                    .unwrap()?
+                    .path()
+                    .join("lyrics-2"),
+                "owner" => target.with_extension("zh.wav"),
+                _ => unreachable!(),
+            };
+            fs::write(&changed_path, b"external")?;
+            Ok(())
+        }))?);
+        assert!(!target.exists(), "{change}");
+        assert!(!fixture.root.join(LYRIC_TARGET).exists(), "{change}");
+        assert_eq!(fs::read(changed_path)?, b"external", "{change}");
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_lyric_arrival_between_promotions_preserves_both_visible_files() -> Result<()> {
+    let fixture = translated()?;
+    let target = fixture.root.join(TARGET);
+    let competitor = target.with_extension("zh.ass");
+    let mut proof = None;
+    let outcome = fixture.copy_with(
+        context(None, &mut |saved| {
+            proof = Some(saved.clone());
+            Ok(())
+        }),
+        |from, slot, directory, name| {
+            rename(from, slot, directory, name)?;
+            if slot == "lyrics-0" {
+                fs::write(&competitor, b"external").unwrap();
+            }
+            Ok(())
+        },
+    )?;
+    conflict(outcome);
+    let proof = proof.context("saved multilingual proof")?;
+    assert!(matches!(
+        fixture.reconcile(&proof)?,
+        Outcome::Incomplete { .. }
+    ));
+    conflict(fixture.recorded(context(Some(&proof), &mut |_| panic!()))?);
+    assert_eq!(fs::read(&target)?, fs::read(fixture.root.join(SOURCE))?);
+    assert_eq!(
+        fs::read(target.with_extension("en.SRT"))?,
+        TRANSLATIONS[0].1
+    );
+    assert_eq!(fs::read(competitor)?, b"external");
+    assert!(!fixture.root.join(LYRIC_TARGET).exists());
+    assert!(!target.with_extension("繁体.vtt").exists());
+    Ok(())
+}
+
+#[test]
+fn locks_on_any_translation_yield_before_creating_the_target() -> Result<()> {
+    let fixture = translated()?;
+    let path = Path::new(SOURCE).with_extension("繁体.vtt");
+    let locked = File::open(fixture.root.join(&path))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let error = fixture.copy().unwrap_err();
+    assert!(error.is::<MoveBusy>());
+    assert_eq!(super::super::activity::busy_path(&error), path.to_str());
+    assert!(!fixture.root.join("Library/Alternate").exists());
+    rustix::fs::flock(&locked, rustix::fs::FlockOperation::Unlock)?;
+    verified(fixture.copy()?, true);
     Ok(())
 }

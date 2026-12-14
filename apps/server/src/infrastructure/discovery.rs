@@ -937,7 +937,7 @@ mod tests {
 
         fs::write(&upper, "new text")?;
         let (media, before) = read_cached(&root, path, &identity, None)?;
-        assert_eq!(media.lyrics_bytes, Some(3));
+        assert_eq!(media.lyrics_bytes, Some(11));
         let cache = CachedMedia {
             identity: before.identity.clone(),
             version: before.version.clone(),
@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(after.identity, before.identity);
         assert_eq!(after.version, before.version);
         assert_ne!(after.lyrics, before.lyrics);
-        assert_eq!(actual.lyrics_bytes, Some(8));
+        assert_eq!(actual.lyrics_bytes, Some(11));
         Ok(())
     }
 

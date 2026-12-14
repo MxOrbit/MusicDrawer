@@ -77,7 +77,8 @@
     "rename_failed": "重命名失败",
     "rename_conflict": "重命名冲突",
     "rename_incomplete": "重命名未完成",
-    "lyrics_conflict": "歌词文件冲突",
+    "lyrics_conflict": "歌词或字幕文件冲突",
+    "lyrics_unverified": "歌词或字幕无法确认，已保留原内容。",
     "source_changed": "文件校验未通过",
     "source_file_changed": "无法确认原文件",
     "file_busy_timeout": "等待文件解除占用超时，已跳过",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
-      "rename": "根据现有标签重命名所选文件夹及其子文件夹中的音频文件，并同步重命名配套的 .lrc 歌词文件。文件仍留在原文件夹中。",
+      "rename": "根据现有标签原地重命名目录及其子目录中的音频，以及关联的歌词和字幕文件。",
       "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。",
-      "archive_tracks": "默认只归档「专辑」标签为空的曲目。曲目按标签移入对应文件夹，同名 .lrc 歌词文件一起移动。",
-      "group_albums": "根据文件已有的专辑标签将曲目移入相应的专辑文件夹，配套的 .lrc 文件也会一并移动。此操作不会联网查询。",
+      "archive_tracks": "默认仅归档专辑标签为空的曲目。每首曲目与关联的歌词和字幕文件一并移到按标签命名的目录。",
+      "group_albums": "仅使用现有专辑标签将曲目分入专辑目录。关联的歌词和字幕文件随曲目移动。",
       "archive_albums": "归档只包含一个完整发行版的文件夹。目标目录根据专辑标签命名。"
     },
     "directory": "文件夹",
@@ -346,6 +347,7 @@
     "disc": "第 {{disc}} 碟",
     "cover": "封面",
     "lyrics": "歌词 {{size}}",
+    "lyricsUnknown": "歌词或字幕无法确认",
     "noTags": "未找到标签或封面",
     "updatedFields": "已更新字段",
     "remainingFields": "仍缺少的字段",
@@ -469,8 +471,8 @@
       "copy": "原文件移入第一张专辑，其他专辑各放一份独立副本。"
     },
     "releaseModeNotes": {
-      "link": "播放器需要支持符号链接。删除原文件或用其他程序移动它，可能导致链接失效。外置歌词只保存在原文件旁。",
-      "copy": "每份副本都会额外占用磁盘空间，保留原标签和配套的 .lrc 歌词。之后修改任意一份，其他文件不会同步更新。"
+      "link": "播放器需要支持符号链接。删除原音频，或用其他应用移动它，都可能让链接失效。关联的歌词和字幕文件留在原音频旁。",
+      "copy": "复制音频及其关联的歌词和字幕文件会占用额外空间。音频副本保留原标签，后续编辑只影响被编辑的副本。"
     },
     "additionalEnable": "同时在另一个文件夹中为每首曲目创建链接",
     "additionalEnableHint": "只有一个专辑标签的曲目也会创建链接。",
@@ -546,10 +548,30 @@
       "tooLong": "文件夹名称最多可占 255 字节。"
     }
   },
+  "automaticDecision": {
+    "warning": "自动选择可能出错。",
+    "recommendations": "转码可能让副本看起来音质更高。确认删除后，列表中的文件将永久删除。",
+    "attachments": "择优保留附件可能永久删除其他同名副本。",
+    "tags": "自动补全可能用错误的值覆盖已有标签。"
+  },
   "duplicates": {
     "heading": "查重结果",
     "includeWeak": "包含弱匹配",
-    "includeWeakDescription": "严格匹配包括内容完全相同的文件，以及解码后音频完全相同的文件。弱匹配还会找出编码不同的同一录音，需要计算音频指纹，耗时更长。",
+    "weakScanHelp": "弱匹配使用音频指纹，可以找出编码不同的同一录音。无法取得指纹的文件只做严格匹配。",
+    "directStrictMatches": "仅显示有直接证据的匹配。严格匹配要求文件内容或解码后的音频完全相同。",
+    "directMatches": "仅显示有直接证据的匹配。严格匹配要求文件内容或解码后的音频完全相同。弱匹配依据相似指纹，默认不勾选。",
+    "fingerprintFallback": "因无法取得指纹而仅做严格匹配的文件数 · {{count, number}}",
+    "scanIncomplete": "扫描提前结束，没有可用的重复组。",
+    "recommendationReason": {
+      "decodable": "音频可解码",
+      "lossless": "无损音频",
+      "bit_depth": "位深更高",
+      "sample_rate": "采样率更高",
+      "bitrate": "码率更高",
+      "modified_time": "修改时间较晚",
+      "valid_lyrics": "有有效歌词",
+      "stable_order": "质量相同，按固定文件顺序选取"
+    },
     "scanRunning": "扫描完成后将显示结果。",
     "scanFailed": "扫描失败，没有可显示的结果。",
     "loadFailed": "无法加载重复文件分组。",
@@ -571,7 +593,7 @@
     "evidence": {
       "identical_file": "文件内容完全相同",
       "identical_pcm": "解码后的音频完全相同",
-      "similar_audio": "音频相似，编码不同"
+      "similar_audio": "音频指纹相似"
     },
     "matchLine": "副本 {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -594,6 +616,8 @@
       "compare_other": "对比 {{count, number}} 个副本",
       "copy": "副本 {{number}}",
       "recommended": "建议保留",
+      "historicalRecommendation": "历史推荐 · 副本 {{number}}",
+      "recommendation": "保留副本 {{number}} · {{reason}}",
       "deleted": "已删除",
       "deleteThis": "删除",
       "deleteCopy": "删除副本 {{number}}",
@@ -621,12 +645,14 @@
       "size": "音频文件大小",
       "modified": "修改时间",
       "metadata": "标签",
-      "lyrics": "歌词"
+      "lyrics": "有效歌词"
     },
     "unknown": "未知",
     "noTags": "无标签",
-    "noLyrics": "无歌词",
-    "lyrics": "有歌词（{{size}}）",
+    "noLyrics": "无匹配歌词",
+    "lyricsBytes": "{{size, number}} 字节",
+    "scanLyrics": "扫描时 · {{summary}}",
+    "libraryLyrics": "库中记录 · {{summary}}",
     "lossless": "无损",
     "lossy": "有损",
     "kbps": "{{value}} kbps",
@@ -635,12 +661,12 @@
     "delete": {
       "title": "永久删除副本",
       "loading": "正在准备删除…",
-      "summary": "将删除 {{audio, number}} 个音频文件和 {{lyrics, number}} 个歌词文件。",
+      "summary": "将删除的文件 · 音频 {{audio, number}} 个 · 歌词和字幕 {{lyrics, number}} 个",
       "audioFiles": "音频文件",
-      "lyricsFiles": "歌词文件",
-      "linksTitle": "指向这些文件的链接",
-      "linksDescription": "这些链接仍会留在磁盘上，文件删除后可能失效。",
-      "permanent": "删除的文件无法恢复。仍有保留副本使用的歌词文件会一并保留。",
+      "lyricsFiles": "歌词和字幕文件",
+      "linksTitle": "指向这些音频文件的链接",
+      "linksDescription": "这些链接会留在磁盘上，所指向的音频删除后，链接可能失效。",
+      "permanent": "删除后无法恢复。仍与保留音频关联的歌词和字幕文件会留在磁盘上。",
       "conflict": "文件在生成预览后发生了变动，请重新核对待删除的文件。",
       "reviewAgain": "重新核对",
       "failed": "无法删除文件。",
@@ -722,7 +748,7 @@
     "organizeOnDiscovery": "扫描发现新文件时执行",
     "includeExisting": "同时补全已导入的音乐",
     "includeExistingDescription": "保存时会按此设置提交一个独立的一次性刮削任务。",
-    "duplicatesDescription": "定时查重会列出候选项。删除需由你确认。",
+    "duplicatesManualOnly": "自动查重已停用，原设置已保留。请手动发起查重。",
     "scope": {
       "parentPreview": "保存后，{{folder}} 将使用本页规则。{{parent}} 的自动化将跳过此目录。",
       "parent": "独立于上级目录",
@@ -1080,10 +1106,10 @@
       "keep_all": "全部保留"
     },
     "policyHint": {
-      "best": "永久删除未选中的同名附件。图片先比较能否打开，再比较像素数和文件大小。其他附件优先保留较大的文件。并列时保留目标文件。",
+      "best": "图片先比较能否打开，再比较像素数和文件大小。其他附件优先保留较大的文件。并列时保留目标文件。",
       "keep_all": "内容不同时追加序号。经核验内容完全相同的附件只保留一份。"
     },
-    "audioPolicy": "同名曲目会加序号保留，即使内容完全相同。配套歌词使用同一个序号。",
+    "audioPolicy": "同名曲目会加序号分别保留，即使内容完全相同。关联的歌词和字幕文件使用相同的序号。",
     "reasonCount": "{{reason}}（{{value}}）",
     "collisionHint": "两首曲目都已保留。可以查找重复音乐，确认是否为同一份录音。",
     "findDuplicatesHere": "在此目标文件夹查找重复音乐…",

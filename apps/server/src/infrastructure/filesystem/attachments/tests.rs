@@ -114,7 +114,18 @@ fn changing_to_keep_all_reconsiders_an_unstarted_best_decision() -> Result<()> {
 fn ordinary_excludes_music_lyrics_cue_unknown_and_unrecognized_directories() -> Result<()> {
     let (_temporary, root) = fixture()?;
     for extension in [
-        "WaV", "mp3", "FLAC", "m4a", "aac", "Opus", "LRC", "CuE", "bin",
+        "WaV",
+        "mp3",
+        "FLAC",
+        "m4a",
+        "aac",
+        "Opus",
+        "LRC",
+        "zh-Hant.sRt",
+        "en.ASS",
+        "ja.vtt",
+        "CuE",
+        "bin",
     ] {
         let path = format!("in/track.{extension}");
         assert!(!ordinary(&path));
@@ -157,12 +168,42 @@ fn full_digest_deduplicates_under_both_policies_and_equal_size_is_not_identity()
 
 #[test]
 fn best_prefers_nonempty_larger_then_existing_and_survives_lost_checkpoints() -> Result<()> {
-    for (source, target, winner, action) in [
-        ("new", "", "new", AttachmentAction::ReplacedTarget),
-        ("", "old", "old", AttachmentAction::KeptTarget),
-        ("new", "old", "old", AttachmentAction::KeptTarget),
-        ("larger", "old", "larger", AttachmentAction::ReplacedTarget),
-        ("new", "larger", "larger", AttachmentAction::KeptTarget),
+    for (source, target, winner, action, reason) in [
+        (
+            "new",
+            "",
+            "new",
+            AttachmentAction::ReplacedTarget,
+            "non-empty file",
+        ),
+        (
+            "",
+            "old",
+            "old",
+            AttachmentAction::KeptTarget,
+            "non-empty file",
+        ),
+        (
+            "new",
+            "old",
+            "old",
+            AttachmentAction::KeptTarget,
+            "equal quality",
+        ),
+        (
+            "larger",
+            "old",
+            "larger",
+            AttachmentAction::ReplacedTarget,
+            "larger file",
+        ),
+        (
+            "new",
+            "larger",
+            "larger",
+            AttachmentAction::KeptTarget,
+            "larger file",
+        ),
     ] {
         let (_temporary, root) = fixture()?;
         let intent = collision(
@@ -199,7 +240,7 @@ fn best_prefers_nonempty_larger_then_existing_and_survives_lost_checkpoints() ->
         let outcome = finish(&root, retired.clone())?;
         assert_eq!(outcome, finish(&root, retired)?);
         assert_eq!(outcome.action, action);
-        assert!(outcome.message.is_some());
+        assert!(outcome.message.as_deref().unwrap().ends_with(reason));
         assert_eq!(fs::read_to_string(root.join(&outcome.target))?, winner);
         assert_eq!(fs::read(root.join("in/Info.txt"))?, b"new import");
         assert_eq!(fs::read_dir(root.join("out"))?.count(), 1);
@@ -866,6 +907,13 @@ fn valid_image_beats_larger_damaged_image() -> Result<()> {
     fs::write(root.join("out/cover.png"), &broken)?;
     let result = finish(&root, plan(&root, "in/cover.png", AttachmentPolicy::Best)?)?;
     assert_eq!(result.action, AttachmentAction::ReplacedTarget);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .unwrap()
+            .ends_with("decodable image")
+    );
     assert_eq!(result.target, "out/cover.png");
     assert_eq!(fs::read(root.join(result.target))?, image);
     assert!(!root.join("in/cover.png").exists());

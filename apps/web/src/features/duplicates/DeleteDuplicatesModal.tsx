@@ -21,7 +21,7 @@ function PathList({ label, paths }: { label: string; paths: string[] }) {
       <Text size="sm" fw={600}>
         {label}
       </Text>
-      <ul className={classes.pathList} aria-label={label}>
+      <ul className={classes.pathList} aria-label={label} tabIndex={0}>
         {paths.map((path) => (
           <li key={path} dir="auto">
             {path}
@@ -45,6 +45,7 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
   const failureDetail = failure instanceof ApiError
     ? failure.code === 'file_busy_timeout' ? reasonLabel(t, failure.code) : errorLabel(t, failure)
     : null;
+  const fileCount = preview.data === undefined ? 0 : preview.data.audio.length + preview.data.lyrics.length;
 
   function close() {
     deletion.reset();
@@ -58,7 +59,7 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
   }
 
   function confirm() {
-    if (paths === null || preview.data === undefined) {
+    if (paths === null || preview.data === undefined || fileCount === 0 || preview.isFetching) {
       return;
     }
     deletion.mutate(
@@ -147,15 +148,15 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
             </Group>
           ) : (
             <Group justify="flex-end" gap="xs">
-              <Button variant="default" onClick={close}>
+              <Button variant="default" onClick={close} data-autofocus>
                 {t('duplicates.delete.cancel')}
               </Button>
               <Button
-                color="red"
-                disabled={preview.data === undefined || conflict || cancelled || timedOut}
+                color="red.9"
+                disabled={fileCount === 0 || preview.isFetching || preview.isError || conflict || cancelled || timedOut}
                 onClick={confirm}
               >
-                {t('duplicates.delete.confirm', { count: paths.length })}
+                {fileCount === 0 ? t('duplicates.delete.title') : t('duplicates.delete.confirm', { count: fileCount })}
               </Button>
             </Group>
           )}

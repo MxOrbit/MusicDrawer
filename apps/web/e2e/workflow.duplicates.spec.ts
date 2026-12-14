@@ -4,7 +4,7 @@ import { DUPLICATE_FIXTURE } from './support/fixture.ts';
 import { pathExists } from './support/jobs.ts';
 import { text } from './support/text.ts';
 
-const { directory, first, second, secondLyrics, third, thirdTitle, unrelated } = DUPLICATE_FIXTURE;
+const { directory, first, second, secondLyrics, translatedLyrics, third, thirdTitle, unrelated } = DUPLICATE_FIXTURE;
 const relative = (name: string) => `${directory}/${name}`;
 
 test('finds duplicates, previews the permanent deletion and deletes the chosen copies with their lyrics', async ({ page, request }) => {
@@ -13,29 +13,53 @@ test('finds duplicates, previews the permanent deletion and deletes the chosen c
   await openJob(page, jobId);
 
   const group = page.getByRole('article', { name: thirdTitle });
-  await expect(group.getByText('3 copies')).toBeVisible();
+  await expect(group.getByText(text('duplicates.group.count', { count: 3 }))).toBeVisible();
   await expect(group.getByText(relative(third), { exact: true }).first()).toBeVisible();
-  await expect(group.getByText('Recommended to keep')).toBeVisible();
+  await expect(group.getByText(text('duplicates.group.recommendation', {
+    number: 3,
+    reason: text('duplicates.recommendationReason.modified_time'),
+  }))).toBeVisible();
+  await expect(group.getByRole('columnheader').first().getByText(text('duplicates.group.copy', { number: 3 }))).toBeVisible();
   await expect(group.getByRole('checkbox', { checked: true })).toHaveCount(2);
-  await expect(group.getByText('Identical file content').first()).toBeVisible();
-  await expect(group.getByText('Identical decoded audio').first()).toBeVisible();
+  await expect(group.getByText(text('duplicates.evidence.identical_file')).first()).toBeVisible();
+  await expect(group.getByText(text('duplicates.evidence.identical_pcm')).first()).toBeVisible();
+  await expect(page.getByText(text('automaticDecision.recommendations'))).toBeVisible();
 
-  await group.getByRole('button', { name: 'Delete 2 selected copies…' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Delete copies permanently' });
-  const audio = dialog.getByRole('list', { name: 'Audio files' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
+
+  const review = group.getByRole('button', { name: text('duplicates.group.deleteSelected', { count: 2 }) });
+  await review.click();
+  const dialog = page.getByRole('dialog', { name: text('duplicates.delete.title') });
+  const audio = dialog.getByRole('list', { name: text('duplicates.delete.audioFiles') });
   await expect(audio.getByRole('listitem')).toHaveText([relative(first), relative(second)]);
-  await expect(dialog.getByRole('list', { name: 'Lyrics files' }).getByRole('listitem')).toHaveText([relative(secondLyrics)]);
-  expect(pathExists(relative(first))).toBe(true);
-  expect(pathExists(relative(secondLyrics))).toBe(true);
+  const lyrics = dialog.getByRole('list', { name: text('duplicates.delete.lyricsFiles') });
+  const expectedLyrics = [secondLyrics, ...translatedLyrics].map(relative);
+  await expect(lyrics.getByRole('listitem')).toHaveCount(expectedLyrics.length);
+  for (const path of expectedLyrics) await expect(lyrics.getByText(path, { exact: true })).toBeAttached();
+  await lyrics.focus();
+  await expect(lyrics).toBeFocused();
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => lyrics.evaluate((list) => list.scrollTop)).toBeGreaterThan(0);
 
-  await dialog.getByRole('button', { name: 'Delete 2 files permanently' }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(group.getByText('Resolved')).toBeVisible();
-  await expect(group.getByText('2 copies deleted')).toBeVisible();
+  await expect(review).toBeFocused();
+  expect(pathExists(relative(first))).toBe(true);
+  for (const path of expectedLyrics) expect(pathExists(path)).toBe(true);
+
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('button', { name: text('duplicates.delete.cancel') })).toBeFocused();
+  await dialog.getByRole('button', { name: text('duplicates.delete.confirm', { count: 2 + expectedLyrics.length }) }).click();
+  await expect(dialog).toBeHidden();
+  await expect(group.getByText(text('duplicates.state.resolved'))).toBeVisible();
+  await expect(group.getByText(text('duplicates.group.deletedCount', { count: 2 }))).toBeVisible();
 
   expect(pathExists(relative(first))).toBe(false);
   expect(pathExists(relative(second))).toBe(false);
-  expect(pathExists(relative(secondLyrics))).toBe(false);
+  for (const path of expectedLyrics) expect(pathExists(path)).toBe(false);
   expect(pathExists(relative(third))).toBe(true);
   expect(pathExists(relative(unrelated))).toBe(true);
 
@@ -54,7 +78,7 @@ test('finds duplicates, previews the permanent deletion and deletes the chosen c
 
   await page.reload();
   const reloaded = page.getByRole('article', { name: thirdTitle });
-  await expect(reloaded.getByText('Resolved')).toBeVisible();
-  await expect(reloaded.getByText('2 copies deleted')).toBeVisible();
+  await expect(reloaded.getByText(text('duplicates.state.resolved'))).toBeVisible();
+  await expect(reloaded.getByText(text('duplicates.group.deletedCount', { count: 2 }))).toBeVisible();
   await expect(reloaded.getByRole('button', { name: /Delete \d+ selected/ })).toHaveCount(0);
 });

@@ -4,6 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use rustix::fs::{OFlags, Stat};
 
 use super::*;
+use crate::domain::quality::{AttachmentQuality, AttachmentQualityReason};
 use crate::infrastructure::discovery::physical_identity;
 use crate::infrastructure::filesystem::activity::{FileReader, guard_for_removal};
 use crate::infrastructure::filesystem::image_quality;
@@ -199,10 +200,10 @@ impl Checked {
         Ok(backup)
     }
 
-    fn quality(&self, extension: &str) -> Result<(bool, u64, u64)> {
+    fn quality(&self, extension: &str) -> Result<AttachmentQuality> {
         let size = self.proof.stamp.file.size;
         if matches!(extension, "pdf" | "nfo" | "log" | "txt") {
-            return Ok((size != 0, 0, size));
+            return Ok(AttachmentQuality::Document { bytes: size });
         }
         ensure!(
             size <= image_quality::MAX_INPUT as u64,
@@ -217,7 +218,10 @@ impl Checked {
             "Image changed during comparison"
         );
         let pixels = image_quality::pixels(&bytes, extension)?;
-        Ok((pixels.is_some(), pixels.unwrap_or(0), size))
+        Ok(AttachmentQuality::Image {
+            pixels,
+            bytes: size,
+        })
     }
 }
 
@@ -250,27 +254,20 @@ pub(super) fn compare(
             );
         }
     };
-    let document = matches!(extension, "pdf" | "nfo" | "log" | "txt");
-    if !document && !source.0 && !target.0 {
+    let Some((order, reason)) = source.compare(target) else {
         return (
             AttachmentAction::Renamed,
             "Kept both attachments because neither image could be decoded".into(),
         );
-    }
-    let reason = if source.0 != target.0 {
-        if document {
-            "non-empty file"
-        } else {
-            "decodable image"
-        }
-    } else if source.1 != target.1 {
-        "higher pixel count"
-    } else if source.2 != target.2 {
-        "larger file"
-    } else {
-        "equal quality"
     };
-    if source > target {
+    let reason = match reason {
+        AttachmentQualityReason::NonEmpty => "non-empty file",
+        AttachmentQualityReason::Decodable => "decodable image",
+        AttachmentQualityReason::Pixels => "higher pixel count",
+        AttachmentQualityReason::Size => "larger file",
+        AttachmentQualityReason::Equal => "equal quality",
+    };
+    if order.is_gt() {
         (
             AttachmentAction::ReplacedTarget,
             format!("Replaced target and permanently removed its prior contents: {reason}"),

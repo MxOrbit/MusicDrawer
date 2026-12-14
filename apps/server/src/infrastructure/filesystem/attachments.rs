@@ -88,7 +88,7 @@ pub(crate) fn audio_remains(root: &Path, album: &str) -> Result<bool> {
 }
 
 pub(crate) fn ordinary(path: &str) -> bool {
-    companion(path) && !matches!(extension(path).as_str(), "lrc" | "cue")
+    companion(path) && !crate::domain::music_unit::is_lyric(path) && extension(path) != "cue"
 }
 
 type Record<'a> = dyn FnMut(&str, Option<EntryStamp>, Option<EntryStamp>) + 'a;

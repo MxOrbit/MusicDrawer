@@ -138,6 +138,7 @@ const GROUP_ALBUMS_REASONS = [
 ];
 
 const TAG_REASONS = [
+  'lyrics_unverified',
   'insufficient_evidence',
   'no_match',
   'ambiguous_match',

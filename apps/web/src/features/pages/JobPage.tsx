@@ -184,7 +184,9 @@ function JobResults({ job }: { job: Job }) {
           data={[{ value: 'groups', label: t('inspector.groups') }, { value: 'files', label: t('inspector.files') }]}
         />
       ) : null}
-      {job.kind === 'find_duplicates' && duplicatesView === 'groups' ? <DuplicatesPanel job={job} /> : (
+      {job.kind === 'find_duplicates' && duplicatesView === 'groups' ? (
+        <DuplicatesPanel job={job} unavailableFingerprints={reasonCounts?.fingerprint_unavailable_for_file ?? 0} />
+      ) : (
         <FileBrowser
           view={view}
           source={{ kind: 'job', jobId: job.id }}

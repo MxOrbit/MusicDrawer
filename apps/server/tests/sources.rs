@@ -1156,6 +1156,12 @@ async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Re
     fs::create_dir_all(root.join("Inbox/Child"))?;
     write_wav(&root.join("Inbox/one.wav"), None)?;
     let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let scheduled = json!({
+        "directory":"Inbox",
+        "actions":[{"action":{"kind":"find_duplicates","duplicates":{}}, "schedules":[{"time":"13:30"}]}]
+    });
+    let (status, _) = request(&app, "POST", "/api/sources", scheduled.clone()).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let source = create_source(
         &app,
         json!({
@@ -1164,6 +1170,9 @@ async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Re
         }),
     )
     .await?;
+    let endpoint = format!("/api/sources/{}", source["id"].as_str().unwrap());
+    let (status, _) = request(&app, "PUT", &endpoint, scheduled).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     create_source(&app, json!({"directory":"Inbox/Child"})).await?;
     let path = format!(
         "/api/sources/{}/run/find_duplicates",

@@ -273,9 +273,87 @@ fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
     }
     fs::write(root.join("in/track.mp3"), b"other")?;
     let shared = plan(&root, &options())?;
-    assert_eq!(apply(&root, &shared)?.actual_path, TARGET);
+    let mut saved = None;
+    assert_eq!(
+        apply_checkpointed(&root, &shared, None, &mut |next| {
+            saved = Some(serde_json::to_vec(next)?);
+            Ok(())
+        })?
+        .actual_path,
+        TARGET
+    );
+    let checkpoint = serde_json::from_slice(&saved.unwrap())?;
+    assert_eq!(
+        apply_observed(&root, &checkpoint, true, None)?.status,
+        ItemStatus::Updated
+    );
     assert_eq!(fs::read(root.join("in/track.LrC"))?, b"lyrics");
-    assert!(!root.join("out/artist/loose/track.lrc").exists());
+    assert_eq!(fs::read(root.join(TARGET_LYRICS))?, b"lyrics");
+    assert!(!identity(&root, TARGET_LYRICS)?.same_file(&identity(&root, SOURCE_LYRICS)?));
+    Ok(())
+}
+
+#[test]
+fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_stages() -> Result<()>
+{
+    let (_temp, root) = fixture()?;
+    fs::write(root.join("in/track.mp3"), b"other")?;
+    fs::write(root.join("in/track.fr.srt"), b"bonjour")?;
+    fs::write(root.join("in/track.zh.vtt"), b"hello")?;
+    let original = plan(&root, &options())?;
+    assert_eq!(original.affected_paths().len(), 8);
+    let mut payload = None;
+    let error = apply_checkpointed(&root, &original, None, &mut |saved| {
+        payload = Some(serde_json::to_vec(saved)?);
+        anyhow::bail!("interrupted after checkpoint")
+    })
+    .unwrap_err();
+    assert!(error.is::<merge_audio::CheckpointError>());
+    let staged: Intent = serde_json::from_slice(&payload.unwrap())?;
+    assert_eq!(staged.movement.lyrics.len(), 3);
+    let cancelled = apply_observed(&root, &staged, true, None).unwrap_err();
+    assert!(cancelled.is::<super::super::UnpublishedMove>());
+    assert!(!root.join("out/artist").exists());
+    assert!(root.join(SOURCE).exists());
+    for entry in &staged.movement.lyrics {
+        assert_eq!(
+            identity(&root, &format!("in/{}", entry.source))?,
+            entry.identity
+        );
+    }
+    let target = root.join("out/artist/loose");
+    fs::create_dir_all(&target)?;
+    fs::rename(root.join(SOURCE), root.join(TARGET))?;
+    let first = &staged.movement.lyrics[0];
+    fs::rename(
+        root.join("in").join(&first.source),
+        target.join(&first.destination),
+    )?;
+    assert!(!staged.retire_unpublished(&root)?);
+    let partial = apply_observed(&root, &staged, true, None).unwrap_err();
+    assert!(partial.is::<merge_audio::Incomplete>());
+    assert_eq!(fs::read_dir(&target)?.count(), 2);
+    let item = apply_checkpointed(&root, &staged, None, &mut |_| {
+        panic!("already checkpointed")
+    })?;
+    assert_eq!(item.status, ItemStatus::Updated);
+    assert_eq!(
+        apply_observed(&root, &staged, true, None)?.status,
+        ItemStatus::Updated
+    );
+    for (source, name) in [
+        (SOURCE_LYRICS, "track.lrc"),
+        ("in/track.fr.srt", "track.fr.srt"),
+        ("in/track.zh.vtt", "track.zh.vtt"),
+    ] {
+        let destination = format!("out/artist/loose/{name}");
+        assert_eq!(
+            fs::read(root.join(source))?,
+            fs::read(root.join(&destination))?
+        );
+        assert!(!identity(&root, source)?.same_file(&identity(&root, &destination)?));
+    }
+    assert_eq!(fs::read_dir(root.join("in"))?.count(), 4);
     Ok(())
 }
 

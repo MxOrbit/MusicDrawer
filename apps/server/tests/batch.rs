@@ -252,8 +252,7 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     assert_eq!(album_ids.len(), 1);
     let outside_ids = library_ids(&app, json!({"q":"outside.wav"})).await?;
     assert_eq!(outside_ids.len(), 1);
-    // This lyric is shared with an unselected sibling. Its bytes must not
-    // appear on the moved track's result when the LRC stays in the inbox.
+    // A shared lyric stays with its unselected owner and travels as an independent copy.
     fs::write(inbox.join("album.mp3"), b"unselected sibling")?;
     fs::write(inbox.join("album.lrc"), b"shared lyrics")?;
     let explicit = json!({"kind":"archive_tracks", "directory":"Inbox",
@@ -276,10 +275,9 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
             .is_file()
     );
     assert_eq!(fs::read(inbox.join("album.lrc"))?, b"shared lyrics");
-    assert!(
-        !destination
-            .join("Album Artist/An Album/Track One.lrc")
-            .exists()
+    assert_eq!(
+        fs::read(destination.join("Album Artist/An Album/Track One.lrc"))?,
+        b"shared lyrics"
     );
     let (_, rows) = request(
         &app,
@@ -289,7 +287,10 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     )
     .await?;
     assert_eq!(rows[0]["current"]["media"]["title"], "Track One");
-    assert!(rows[0]["current"]["media"]["lyrics_bytes"].is_null());
+    assert_eq!(
+        rows[0]["current"]["media"]["lyrics_bytes"],
+        b"shared lyrics".len()
+    );
     for body in [
         json!({"kind":"archive_tracks"}),
         json!({"kind":"archive_tracks","archive":{"destination":"not-present"}}),

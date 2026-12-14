@@ -212,13 +212,35 @@ tokio::task_local! {
     pub(super) static DISPATCH_ABORT: watch::Receiver<bool>;
 }
 
-pub(super) fn check_cancelled() -> Result<()> {
+pub(crate) fn check_cancelled() -> Result<()> {
     if CANCEL.try_with(|c| *c.borrow()).unwrap_or(false)
         || DISPATCH_ABORT.try_with(|c| *c.borrow()).unwrap_or(false)
     {
         return Err(Cancelled.into());
     }
     Ok(())
+}
+
+/// Blocking filesystem workers run outside the async task's local scope. Pass
+/// on the live signals so a staged group can stop between public renames.
+/// Never drop the worker future while it still holds publication evidence.
+pub(super) fn spawn_publication<F, T>(operation: F) -> tokio::task::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let cancel = CANCEL.try_with(Clone::clone).ok();
+    let abort = DISPATCH_ABORT.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || {
+        let run = || match abort {
+            Some(signal) => DISPATCH_ABORT.sync_scope(signal, operation),
+            None => operation(),
+        };
+        match cancel {
+            Some(signal) => CANCEL.sync_scope(signal, run),
+            None => run(),
+        }
+    })
 }
 
 // Only use with reads, delays or network requests. Already-started mutation
@@ -575,12 +597,14 @@ impl Application {
             .scope(async {
                 check_cancelled()?;
                 let _lease = self.queue.reserve(&job.id, &path, &[&path])?;
-                if self.store.has_input_item(&job.id, &path).await? {
-                    return Ok(());
-                }
+                // A verified primary can already have a result while some
+                // secondary lyric copies still need their saved checkpoint.
                 if let Some(payload) = self.store.file_intent(&job.id, &path).await? {
                     let op = Operation::restore(job.kind, &payload)?;
                     return self.apply(job, path.clone(), op).await;
+                }
+                if self.store.has_input_item(&job.id, &path).await? {
+                    return Ok(());
                 }
                 if job.origin.is_some() && !self.source_path_owned(job, &path).await? {
                     let issue = FileError {
@@ -816,6 +840,27 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_blocking_publisher_sees_cancellation_after_staging() -> Result<()> {
+        let (cancel, signal) = watch::channel(false);
+        let (staged, ready) = oneshot::channel();
+        let (continue_tx, continue_rx) = oneshot::channel();
+        let worker = CANCEL.sync_scope(signal, || {
+            spawn_publication(move || {
+                check_cancelled()?;
+                staged.send(()).unwrap();
+                continue_rx.blocking_recv()?;
+                check_cancelled()
+            })
+        });
+        ready.await?;
+        cancel.send_replace(true);
+        continue_tx.send(()).unwrap();
+        assert!(worker.await?.unwrap_err().is::<Cancelled>());
+        assert!(spawn_publication(check_cancelled).await?.is_ok());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn ordinary_rate_waits_bound_new_file_work_but_release_every_shared_slot() {

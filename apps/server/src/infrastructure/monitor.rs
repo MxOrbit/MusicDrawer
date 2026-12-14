@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,18 +8,22 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use notify::event::{AccessKind, AccessMode, CreateKind, MetadataKind, ModifyKind, RemoveKind};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use rustix::fs::{AtFlags, Dir, FileType, Stat, statat};
+use rustix::fs::{AtFlags, FileType, Stat, statat};
 use rustix::io::Errno;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
 use super::audio::{is_music, open_regular_file};
-use super::discovery::ReadChanged;
+use super::discovery::{ReadChanged, ScanReadBusy};
 use super::filesystem::{
-    DirectoryId, FileIdentity, LRC_EXTENSIONS, PinnedDirectory, open_directory, open_parent,
+    DirectoryId, FileIdentity, PinnedDirectory, activity, lyrics, open_directory, open_parent,
 };
-use crate::domain::media::PreferredLyrics;
+use crate::domain::{
+    lyrics::{LyricAnalysis, LyricIssue, LyricState, analyze_bytes, analyze_prefix},
+    media::PreferredLyrics,
+    music_unit::{is_lyric, lyric_suffix},
+};
 
 const MAX_PATHS: usize = 256;
 const COALESCE: Duration = Duration::from_millis(300);
@@ -481,15 +485,23 @@ impl WatchQueue {
         {
             return Ok(false);
         }
+        let prefix = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+        if is_music(Path::new(name)) {
+            collect_siblings(
+                &parent,
+                lyrics::displaced_owners(&parent, name)?,
+                prefix,
+                paths,
+            )?;
+        }
         if kind == Some(FileType::Directory) {
             if may_be_directory && open_directory(&self.root, path).is_ok() {
                 paths.insert(path.into(), true);
             }
         } else if kind == Some(FileType::RegularFile) && is_music(Path::new(name)) {
             paths.insert(path.into(), false);
-        } else if is_lyrics(Path::new(name)) {
-            let prefix = path.rsplit_once('/').map_or("", |(directory, _)| directory);
-            collect_siblings(&parent, name, prefix, paths)?;
+        } else if is_lyric(name) {
+            collect_siblings(&parent, lyrics::owners(&parent, name)?, prefix, paths)?;
         } else if kind.is_none() && (may_be_directory || is_music(Path::new(name))) {
             paths.insert(path.into(), !is_music(Path::new(name)));
         }
@@ -545,11 +557,6 @@ pub(crate) fn is_staging_path(path: &str) -> bool {
     })
 }
 
-fn is_lyrics(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
-}
-
 fn missing(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<Errno>(),
@@ -567,52 +574,19 @@ fn stat_entry(parent: &PinnedDirectory, name: &str) -> Result<Option<Stat>> {
 
 fn collect_siblings(
     parent: &PinnedDirectory,
-    lyrics: &str,
+    candidates: Vec<String>,
     prefix: &str,
     output: &mut BTreeMap<String, bool>,
 ) -> Result<()> {
-    let stem = Path::new(lyrics)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .context("invalid lyrics name")?;
-    let mut by_extension = HashMap::new();
-    for entry in Dir::read_from(parent)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let file = Path::new(name);
-        if !valid_relative(name) || !is_music(file) {
-            continue;
-        }
-        let ext = file.extension().and_then(|ext| ext.to_str()).unwrap();
-        // Stat a spelling with the LRC stem. On a case-insensitive volume
-        // it can resolve to a sibling whose on-disk spelling differs.
-        let (probe, matching) = if let Some(cached) = by_extension.get(ext) {
-            cached
-        } else {
-            let probe = format!("{stem}.{ext}");
-            let matching = stat_entry(parent, &probe)?;
-            by_extension
-                .entry(ext.to_owned())
-                .or_insert((probe, matching))
-        };
-        let Some(matching) = *matching else {
-            continue;
-        };
-        if FileType::from_raw_mode(matching.st_mode) != FileType::RegularFile {
-            continue;
-        }
-        if name != probe
-            && !stat_entry(parent, name)?.is_some_and(|actual| {
-                matching.st_nlink == 1
-                    && (actual.st_dev, actual.st_ino) == (matching.st_dev, matching.st_ino)
-            })
+    for name in candidates {
+        if !valid_relative(&name)
+            || !stat_entry(parent, &name)?
+                .is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
         {
             continue;
         }
         let path = if prefix.is_empty() {
-            name.into()
+            name
         } else {
             format!("{prefix}/{name}")
         };
@@ -638,49 +612,143 @@ pub(super) fn fingerprint_with_lyrics(
     ensure!(is_music(Path::new(path)), "unsupported music extension");
     let (parent, name) = open_parent(root, path)?;
     let audio = audio_identity(&parent, name)?;
-    let lyrics = lyric_identities(&parent, name)?;
-    let mut sidecars = Vec::with_capacity(lyrics.len());
-    for (name, identity) in &lyrics {
-        let file = open_regular_file(&parent, name)?;
-        ensure!(FileIdentity::from_file(&file)? == *identity, ReadChanged);
-        let mut hash = blake3::Hasher::new();
-        io::copy(&mut &file, &mut hash)?;
-        ensure!(FileIdentity::from_file(&file)? == *identity, ReadChanged);
-        sidecars.push((serde_json::to_vec(identity)?, hash.finalize()));
-    }
+    let observation = observe_lyrics(&parent, name, |_, _| {})?;
     let (current_parent, _) = open_parent(root, path)?;
     ensure!(
-        current_parent.ancestors == parent.ancestors
-            && audio_identity(&parent, name)? == audio
-            && lyric_identities(&parent, name)? == lyrics,
+        current_parent.ancestors == parent.ancestors && audio_identity(&parent, name)? == audio,
         ReadChanged
     );
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"musicdrawer-file-version-v1\0");
+    hash.update(&serde_json::to_vec(&audio)?);
+    for (identity, contents) in observation.versions {
+        hash.update(&identity);
+        hash.update(contents.as_bytes());
+    }
+    Ok((
+        hash.finalize().to_hex().to_string(),
+        audio,
+        observation.paired,
+    ))
+}
 
-    // Keep multiplicity for distinct hard links; case aliases count as one entry.
-    // Sorting by identity preserves the version on a same-filesystem move.
-    sidecars.sort_unstable_by(|left, right| {
+pub(super) fn paired_lyrics(
+    parent: &PinnedDirectory,
+    audio: &str,
+) -> Result<Option<PreferredLyrics>> {
+    Ok(observe_lyrics(parent, audio, |_, _| {})?.paired)
+}
+
+pub(super) fn comparison_lyrics(
+    parent: &PinnedDirectory,
+    audio: &str,
+    valid: &mut Vec<(u64, LyricAnalysis)>,
+) -> Result<Option<PreferredLyrics>> {
+    Ok(observe_lyrics(parent, audio, |size, analysis| valid.push((size, analysis)))?.paired)
+}
+
+struct LyricObservation {
+    versions: Vec<(Vec<u8>, blake3::Hash)>,
+    paired: Option<PreferredLyrics>,
+}
+
+fn observe_lyrics(
+    parent: &PinnedDirectory,
+    audio: &str,
+    mut on_valid: impl FnMut(u64, LyricAnalysis),
+) -> Result<LyricObservation> {
+    // Hash the complete files for input validation, but cap the amount of text
+    // retained for parsing. An incomplete read cannot establish an empty lyric.
+    const TEXT_LIMIT: u64 = 1024 * 1024;
+    let entries = lyric_identities(parent, audio)?;
+    let mut versions = Vec::with_capacity(entries.len());
+    let mut display = blake3::Hasher::new();
+    let mut size = 0;
+    let mut issue = None;
+    for (name, identity, change) in &entries {
+        let file = open_regular_file(parent, name)
+            .with_context(|| format!("open paired lyrics {name:?}"))?;
+        let reader = activity::guard_for_removal(file).map_err(|error| {
+            if error.is::<activity::MoveBusy>() {
+                error.context(ScanReadBusy)
+            } else {
+                error
+            }
+        })?;
+        let file = reader.file();
+        ensure!(
+            FileIdentity::from_file(file)? == *identity
+                && changed(&rustix::fs::fstat(file)?) == *change,
+            ReadChanged
+        );
+        let mut bytes = Vec::with_capacity(identity.size.min(TEXT_LIMIT) as usize);
+        file.take(TEXT_LIMIT)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("read paired lyrics {name:?}"))?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(&bytes);
+        let remaining = io::copy(&mut file.take(identity.size.saturating_add(1)), &mut hash)?;
+        ensure!(
+            remaining + bytes.len() as u64 == identity.size
+                && FileIdentity::from_file(file)? == *identity
+                && changed(&rustix::fs::fstat(file)?) == *change,
+            ReadChanged
+        );
+        let suffix = lyric_suffix(audio, name).context("invalid lyric suffix")?;
+        let extension = suffix
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let analysis = if remaining == 0 {
+            analyze_bytes(&bytes, &extension)
+        } else {
+            analyze_prefix(&bytes, &extension)
+        };
+        if issue.is_none() && (remaining > 0 || analysis.state == LyricState::Unknown) {
+            let cause = if remaining > 0 {
+                "only the first MiB could be checked"
+            } else {
+                match analysis.issue {
+                    Some(LyricIssue::AmbiguousEncoding) => "ambiguous text encoding",
+                    Some(LyricIssue::Undecodable) => "invalid or unsupported text encoding",
+                    Some(LyricIssue::CorruptText) => "damaged lyric text",
+                    Some(LyricIssue::Truncated) => "incomplete lyric text",
+                    Some(LyricIssue::UnsupportedFormat) => "unsupported lyric format",
+                    Some(LyricIssue::MalformedFormat) | None => "invalid lyric or subtitle syntax",
+                }
+            };
+            issue = Some(format!("{name:?}: {cause}"));
+        }
+        if analysis.state == LyricState::Valid {
+            size += identity.size;
+            on_valid(identity.size, analysis);
+        }
+        let mut key = serde_json::to_vec(identity)?;
+        // Preserve the existing version for bare LRCs and ordinary moves. A
+        // language or format change, even at the same inode, changes the unit.
+        if !suffix.eq_ignore_ascii_case(".lrc") {
+            key.extend_from_slice(suffix.to_ascii_lowercase().as_bytes());
+        }
+        let digest = hash.finalize();
+        display.update(suffix.as_bytes());
+        display.update(&key);
+        display.update(digest.as_bytes());
+        versions.push((key, digest));
+    }
+    ensure!(lyric_identities(parent, audio)? == entries, ReadChanged);
+    versions.sort_unstable_by(|left, right| {
         left.0
             .cmp(&right.0)
             .then_with(|| left.1.as_bytes().cmp(right.1.as_bytes()))
     });
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"musicdrawer-file-version-v1\0");
-    hash.update(&serde_json::to_vec(&audio)?);
-    for (identity, contents) in sidecars {
-        hash.update(&identity);
-        hash.update(contents.as_bytes());
-    }
-    // The case variant preferred for display can change even if the sorted
-    // set of sidecars (and hence the version used by automation) is identical.
-    let preferred = lyrics.first().map(|(_, file)| {
-        let (device, inode) = file.inode_key();
-        PreferredLyrics {
-            device,
-            inode,
-            size: file.size,
-        }
+    let paired = (issue.is_some() || size > 0).then(|| PreferredLyrics {
+        lyrics_unknown: issue.is_some(),
+        issue,
+        digest: display.finalize().to_hex().to_string(),
+        size,
     });
-    Ok((hash.finalize().to_hex().to_string(), audio, preferred))
+    Ok(LyricObservation { versions, paired })
 }
 
 pub fn version(root: &Path, path: &str) -> Result<String> {
@@ -694,21 +762,19 @@ fn audio_identity(parent: &PinnedDirectory, name: &str) -> Result<FileIdentity> 
         .context(ReadChanged)
 }
 
-fn lyric_identities(parent: &PinnedDirectory, audio: &str) -> Result<Vec<(String, FileIdentity)>> {
-    let stem = Path::new(audio)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .context("invalid audio name")?;
+#[allow(clippy::unnecessary_cast)] // Stat field widths differ on 32-bit targets.
+fn changed(stat: &Stat) -> (i64, i64) {
+    (stat.st_ctime as i64, stat.st_ctime_nsec as i64)
+}
+
+type LyricEntry = (String, FileIdentity, (i64, i64));
+
+fn lyric_identities(parent: &PinnedDirectory, audio: &str) -> Result<Vec<LyricEntry>> {
     let mut identities = Vec::new();
-    for extension in LRC_EXTENSIONS {
-        let name = format!("{stem}.{extension}");
-        let Some(entry) = stat_entry(parent, &name)? else {
-            continue;
-        };
-        if let Some(identity) = FileIdentity::of(&entry)
-            && (entry.st_nlink != 1 || !identities.iter().any(|(_, found)| found == &identity))
-        {
-            identities.push((name, identity));
+    for name in lyrics::observed_names(parent, audio)? {
+        let entry = stat_entry(parent, &name)?.context(ReadChanged)?;
+        if let Some(identity) = FileIdentity::of(&entry) {
+            identities.push((name, identity, changed(&entry)));
         }
     }
     Ok(identities)
@@ -723,6 +789,45 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+
+    #[test]
+    fn language_sidecars_follow_actual_owners_and_respect_external_locks() -> Result<()> {
+        use rustix::fs::{FlockOperation, flock};
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::write(root.join("song.wav"), b"one")?;
+        fs::write(root.join("song.mp3"), b"two")?;
+        let before = version(&root, "song.wav")?;
+        let dir = open_directory(&root, "")?;
+        let routing = || -> Result<_> {
+            let mut output = BTreeMap::new();
+            collect_siblings(&dir, lyrics::owners(&dir, "song.en.lrc")?, "", &mut output)?;
+            Ok(output.into_keys().collect::<Vec<_>>())
+        };
+        fs::write(root.join("song.en.lrc"), b"words")?;
+        assert_eq!(routing()?, ["song.mp3", "song.wav"]);
+        let with_lyrics = version(&root, "song.wav")?;
+        assert_ne!(before, with_lyrics);
+        let file = fs::File::open(root.join("song.en.lrc"))?;
+        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+        assert!(version(&root, "song.wav").unwrap_err().is::<ScanReadBusy>());
+        flock(&file, FlockOperation::Unlock)?;
+        fs::create_dir(root.join("song.en.wav"))?;
+        assert_eq!(with_lyrics, version(&root, "song.wav")?);
+        fs::write(root.join("song.en.flac"), b"three")?;
+        let mut displaced = lyrics::displaced_owners(&dir, "song.en.flac")?;
+        displaced.sort();
+        assert_eq!(displaced, ["song.mp3", "song.wav"]);
+        assert_eq!(routing()?, ["song.en.flac"]);
+        assert_eq!(before, version(&root, "song.wav")?);
+        assert_eq!(paired_lyrics(&dir, "song.en.flac")?.unwrap().size, 5);
+        fs::remove_file(root.join("song.en.flac"))?;
+        assert_eq!(lyrics::displaced_owners(&dir, "song.en.flac")?.len(), 2);
+        assert_eq!(with_lyrics, version(&root, "song.wav")?);
+        fs::rename(root.join("song.en.lrc"), root.join("song.zh.lrc"))?;
+        assert_ne!(with_lyrics, version(&root, "song.wav")?);
+        Ok(())
+    }
 
     #[test]
     fn fingerprints_audio_and_paired_lyrics_without_following_symlinks() -> Result<()> {
@@ -948,6 +1053,15 @@ mod tests {
         receive(&mut events, Some("incoming/track.mp3"))
             .await
             .context("remove lyrics")?;
+
+        fs::write(selected.join("track.zh-Hant.VtT"), "WEBVTT\n")?;
+        receive(&mut events, Some("incoming/track.mp3"))
+            .await
+            .context("create language subtitle")?;
+        fs::remove_file(selected.join("track.zh-Hant.VtT"))?;
+        receive(&mut events, Some("incoming/track.mp3"))
+            .await
+            .context("remove language subtitle")?;
 
         let staged = root.join("staged");
         fs::create_dir(&staged)?;

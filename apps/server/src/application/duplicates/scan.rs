@@ -10,7 +10,7 @@ use crate::{
     application::{
         Application,
         diagnostics::error_message,
-        library_scan::{ReadWaits, ReadWork},
+        library_scan::{ReadWaits, ReadWork, add_lyrics_diagnostics, lyrics_file_errors},
         queue,
         relocation::verified_read,
         root_key,
@@ -140,17 +140,17 @@ fn read_candidate(
 
 impl Application {
     pub(in crate::application) async fn find_duplicates(&self, job: &Job) -> Result<()> {
-        let weak = job.duplicates.as_ref().is_some_and(|o| o.include_weak);
-        if weak && let Err(error) = spawn_blocking(audio::check_weak_availability).await? {
-            return self
-                .fail_duplicate_scan(
-                    job,
-                    "fingerprint_unavailable",
-                    FileErrorStage::Fingerprint,
-                    error,
-                )
-                .await;
-        }
+        let requested = job.duplicates.as_ref().is_some_and(|o| o.include_weak);
+        let unavailable = if requested {
+            spawn_blocking(audio::check_weak_availability).await?.err().map(|error| {
+                let detail = error_message(&error);
+                tracing::warn!(job=%job.id, %detail, "fingerprinting unavailable, comparing exact audio only");
+                detail
+            })
+        } else {
+            None
+        };
+        let weak = requested && unavailable.is_none();
         // Comparison groups become visible together on commit. The queue does
         // not resume an interrupted comparison pass.
         self.store.reset_duplicate_scan(&job.id).await?;
@@ -410,7 +410,7 @@ impl Application {
                     item
                 }
                 Ok((mut scanned, _)) => {
-                    let weak_diagnostic = if weak {
+                    let weak_diagnostic = if requested {
                         scanned.candidate.weak_diagnostic()
                     } else {
                         None
@@ -425,6 +425,7 @@ impl Application {
                     let reason =
                         weak_diagnostic.map(|_| "fingerprint_unavailable_for_file".to_owned());
                     let media = scanned.candidate.file.media.clone();
+                    let lyrics_errors = lyrics_file_errors(&path, &media);
                     evidence.insert(path.clone(), scanned.evidence);
                     candidates.push(scanned.candidate);
                     let mut item = JobItem {
@@ -438,6 +439,9 @@ impl Application {
                         media: Some(media),
                         details: None,
                     };
+                    if let Some(detail) = &unavailable {
+                        item = item.with_file_error(FileErrorStage::Fingerprint, detail.clone());
+                    }
                     for (stage, error) in scanned.diagnostics {
                         let error =
                             error.context(format!("inspect duplicate candidate {:?}", item.path));
@@ -445,6 +449,7 @@ impl Application {
                         tracing::warn!(job = %job.id, path = %item.path, ?stage, %detail, "duplicate scan evidence unavailable");
                         item = item.with_file_error(stage, detail);
                     }
+                    add_lyrics_diagnostics(&mut item, lyrics_errors);
                     item
                 }
                 Err((reason, detail)) => {

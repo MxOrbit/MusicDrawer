@@ -6,6 +6,7 @@ use utoipa::ToSchema;
 
 use super::{
     jobs::{Job, JobKind, JobStatus},
+    music_unit::{language_base, stem},
     organization::album_root_for,
     stats::{ProviderWaiting, WorkWaiting},
 };
@@ -139,12 +140,21 @@ impl Scope {
 
     fn add(&mut self, path: &str) {
         self.paths.push((normalized_path(path), path.to_owned()));
+        // `Song.en.wav` owns `Song.en.lrc` while present. Removing it can
+        // change what `Song.flac` sees. Reserve the base unit as well.
+        if let Some(base) = language_base(stem(path)) {
+            let companion = Path::new(path).with_file_name(format!("{base}.lrc"));
+            self.paths.push((
+                normalized_path(&companion.to_string_lossy()),
+                path.to_owned(),
+            ));
+        }
     }
 
     fn add_file(&mut self, path: &str) {
         self.add(path);
-        // A same-stem track can share this sidecar. Show the selected song,
-        // since the sidecar is only a possible operand until disk inspection.
+        // One canonical key covers every extension and language of a stem.
+        // Show the selected song until inspection has resolved actual owners.
         let sidecar = Path::new(path).with_extension("lrc");
         self.paths
             .push((normalized_path(&sidecar.to_string_lossy()), path.to_owned()));
@@ -222,6 +232,19 @@ mod tests {
         assert!(
             Scope::for_job(&rename, false, Some(&selection))
                 .conflict(&earlier)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn language_suffixed_audio_can_change_a_siblings_lyric_ownership() -> Result<()> {
+        let job = queued(JobKind::Tag, String::new())?;
+        let base = Scope::for_job(&job, false, Some(&["a/song.wav".into()]));
+        let literal = Scope::deletion(&["a/Song.zh-Hant.flac".into()]);
+        assert!(base.conflict(&literal).is_some());
+        assert!(
+            base.conflict(&Scope::deletion(&["a/song.Live.wav".into()]))
                 .is_none()
         );
         Ok(())

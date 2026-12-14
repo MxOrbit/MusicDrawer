@@ -1,5 +1,5 @@
 import { ActionIcon, Badge, Checkbox, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
-import { IconArrowBackUp, IconCopy, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
+import { IconAlertCircle, IconArrowBackUp, IconCopy, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
 import { memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
@@ -128,7 +128,8 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
       ? String(media.track)
       : `${media.disc}-${String(media.track).padStart(2, '0')}`;
   const unreadable = row.current?.availability === 'unreadable';
-  const lyrics = media?.lyrics_bytes ?? null;
+  const lyrics = media?.lyrics_bytes ?? 0;
+  const unverifiedLyrics = media?.lyrics_unknown === true;
 
   return (
     <>
@@ -167,12 +168,18 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
             <VisuallyHidden>{t('files.cover')}</VisuallyHidden>
           </span>
         ) : null}
-        {lyrics === null ? null : (
+        {lyrics > 0 ? (
           <span className={classes.flagIcon} title={t('files.lyrics', { size: format.bytes(lyrics) })}>
             <IconFileText size={14} aria-hidden />
             <VisuallyHidden>{t('files.lyrics', { size: format.bytes(lyrics) })}</VisuallyHidden>
           </span>
-        )}
+        ) : null}
+        {unverifiedLyrics ? (
+          <span className={classes.flagIcon} title={t('files.lyricsUnknown')}>
+            <IconAlertCircle size={14} aria-hidden />
+            <VisuallyHidden>{t('files.lyricsUnknown')}</VisuallyHidden>
+          </span>
+        ) : null}
       </div>
     </>
   );

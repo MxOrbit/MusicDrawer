@@ -133,15 +133,12 @@ describe('source form', () => {
     form.rules.tag = { ...form.rules.tag, onDiscovery: true };
     form.rules.archive_tracks = { ...form.rules.archive_tracks, onDiscovery: true };
     form.archive = { ...form.archive, layout: 'custom', customFolders: '' };
-    form.rules.find_duplicates = {
-      ...form.rules.find_duplicates,
-      schedules: [{ id: 0, ...schedules[0]! }, { id: 1, ...schedules[0]! }],
-    };
+    form.rules.group_albums = { ...form.rules.group_albums, schedules: schedules.map((_, id) => ({ id, ...schedules[0]! })) };
 
     expect(getSourceFormErrors(form, tagging, ['musicbrainz'])).toEqual({
       grace: true,
       quiet: false,
-      actions: ['scan', 'tag', 'archive_tracks', 'find_duplicates'],
+      actions: ['scan', 'tag', 'archive_tracks', 'group_albums'],
     });
   });
 });

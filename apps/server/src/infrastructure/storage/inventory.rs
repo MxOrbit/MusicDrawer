@@ -144,11 +144,14 @@ where
         .map(serde_json::from_str::<JobFileDetails>)
         .transpose()?
         .unwrap_or_default();
-    let other_reasons = album
+    let mut other_reasons: Vec<_> = album
         .album_reasons()
         .filter(|extra| Some(*extra) != reason.as_deref())
         .map(str::to_owned)
         .collect();
+    if let Some(scan_reason) = row.try_get::<Option<&str>, _>("duplicate_scan_reason")? {
+        other_reasons.push(scan_reason.to_owned());
+    }
     Ok(JobFile {
         id: row.try_get("row_id")?,
         file_id: file_id.map(str::to_owned),
@@ -491,7 +494,11 @@ const RESULT_COLUMNS: &str =
      i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
      CASE WHEN i.kind IN ('archive_albums', 'archive_tracks', 'group_albums', 'rename') THEN
          (SELECT details FROM job_file_details WHERE result_id = i.id)
-     END AS album_details";
+     END AS album_details,
+     CASE WHEN i.reason = 'duplicate_deleted' THEN
+         (SELECT reason FROM job_album_actions WHERE result_id = i.id
+          AND reason IN ('fingerprint_unavailable_for_file', 'lyrics_unverified') LIMIT 1)
+     END AS duplicate_scan_reason";
 
 // Project the same outcome for result rows, selections and counts without rewriting job history.
 macro_rules! job_outcome_scope {
@@ -530,7 +537,8 @@ macro_rules! list_scope {
             );
             if let Some(
                 reason @ ("album_joined" | "album_disambiguated" | "album_merged"
-                | "album_collision_kept" | "album_partial"),
+                | "album_collision_kept" | "album_partial" | "fingerprint_unavailable_for_file"
+                | "lyrics_unverified"),
             ) = filter.reason.as_deref() {
                 $query.push(" AND (i.reason = ").push_bind(reason)
                     .push(" OR EXISTS (SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = ")

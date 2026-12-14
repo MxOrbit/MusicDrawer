@@ -29,7 +29,7 @@ impl Drop for ActiveSource {
 }
 
 fn next_run(rule: &SourceRule, now: i64) -> Result<Option<i64>> {
-    if !rule.enabled {
+    if !rule.enabled || rule.action.kind() == JobKind::FindDuplicates {
         return Ok(None);
     }
     rule.schedules
@@ -264,6 +264,16 @@ mod tests {
                         action: SourceAction::Rename {
                             options: options.clone(),
                         },
+                        ..Default::default()
+                    },
+                    SourceRule {
+                        action: SourceAction::FindDuplicates {
+                            duplicates: Default::default(),
+                        },
+                        schedules: vec![DailySchedule {
+                            time: time.clone(),
+                            timezone: "UTC".into(),
+                        }],
                         ..Default::default()
                     },
                     SourceRule {

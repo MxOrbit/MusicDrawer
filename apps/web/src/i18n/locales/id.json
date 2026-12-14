@@ -77,7 +77,8 @@
     "rename_failed": "Gagal mengubah nama",
     "rename_conflict": "Konflik saat mengubah nama",
     "rename_incomplete": "Perubahan nama tidak selesai",
-    "lyrics_conflict": "Konflik file lirik",
+    "lyrics_conflict": "Konflik berkas lirik atau takarir",
+    "lyrics_unverified": "Lirik atau takarir tidak dapat diverifikasi. Konten yang ada tetap disimpan.",
     "source_changed": "Pemeriksaan berkas gagal",
     "source_file_changed": "Berkas asli tidak dapat dikonfirmasi",
     "file_busy_timeout": "Dilewati karena batas waktu menunggu berkas tersedia habis",
@@ -196,10 +197,10 @@
     "kindDescription": {
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
-      "rename": "Mengubah nama file audio di folder ini dan subfoldernya berdasarkan tag yang ada, beserta file lirik .lrc pasangannya. File tetap berada di folder masing-masing.",
+      "rename": "Menggunakan tag yang ada untuk mengganti nama audio dan berkas lirik serta takarir terkait di tempatnya, termasuk di subfolder.",
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi.",
-      "archive_tracks": "Secara bawaan, hanya trek dengan tag album kosong yang diarsipkan. Trek dipindahkan ke folder berdasarkan tagnya, dan file lirik .lrc pasangannya ikut dipindahkan.",
-      "group_albums": "Memindahkan trek ke folder album berdasarkan tag album yang sudah ada di file. Tidak ada pencarian online. File .lrc ikut dipindahkan bersama trek pasangannya.",
+      "archive_tracks": "Secara default, hanya trek tanpa tag album yang diarsipkan. Setiap trek dipindahkan bersama berkas lirik dan takarir terkait ke folder sesuai tag-nya.",
+      "group_albums": "Mengelompokkan trek ke folder hanya dengan tag album yang sudah ada. Berkas lirik dan takarir terkait ikut dipindahkan bersama trek.",
       "archive_albums": "Mengarsipkan folder yang berisi satu rilisan lengkap. Tag album menentukan nama folder tujuan."
     },
     "directory": "Folder",
@@ -346,6 +347,7 @@
     "disc": "Cakram {{disc}}",
     "cover": "Sampul",
     "lyrics": "Lirik {{size}}",
+    "lyricsUnknown": "Lirik atau takarir tidak dapat diverifikasi",
     "noTags": "Tidak ditemukan tag atau sampul",
     "updatedFields": "Kolom yang diperbarui",
     "remainingFields": "Kolom yang belum terisi",
@@ -469,8 +471,8 @@
       "copy": "File asli masuk ke album pertama. Setiap album lainnya mendapat salinannya sendiri."
     },
     "releaseModeNotes": {
-      "link": "Pemutar media Anda harus mendukung file tertaut. Tautan tidak berfungsi lagi jika file asli dihapus atau dipindahkan di luar MusicDrawer. File .lrc hanya ikut file asli.",
-      "copy": "Salinan memakai ruang disk tambahan dan mempertahankan tag aslinya. File .lrc pasangannya ikut disalin. Perubahan berikutnya pada satu salinan tidak diterapkan ke salinan lain."
+      "link": "Pemutar media harus mendukung tautan simbolis. Tautan bisa rusak jika audio asli dihapus atau dipindahkan dengan aplikasi lain. Berkas lirik dan takarir terkait tetap bersama audio asli.",
+      "copy": "Menyalin audio dan berkas lirik serta takarir terkait membutuhkan ruang disk tambahan. Setiap salinan audio mempertahankan tag asli. Perubahan berikutnya hanya berlaku pada salinan yang diedit."
     },
     "additionalEnable": "Tautkan juga setiap trek ke satu folder lagi",
     "additionalEnableHint": "Selain tautan di album lain, setiap trek mendapat satu tautan di folder ini.",
@@ -546,10 +548,30 @@
       "tooLong": "Panjang nama folder paling banyak 255 byte."
     }
   },
+  "automaticDecision": {
+    "warning": "Pilihan otomatis bisa keliru.",
+    "recommendations": "Transcoding dapat membuat salinan terlihat lebih berkualitas. Mengonfirmasi penghapusan akan menghapus berkas dalam daftar secara permanen.",
+    "attachments": "Menyimpan lampiran terbaik dapat menghapus salinan lain yang bernama sama secara permanen.",
+    "tags": "Pengisian tag otomatis dapat menimpa tag yang ada dengan nilai yang keliru."
+  },
   "duplicates": {
     "heading": "Hasil pencarian duplikat",
     "includeWeak": "Sertakan kecocokan lemah",
-    "includeWeakDescription": "Kecocokan ketat mencakup file yang identik dan file yang menghasilkan audio identik setelah didekode. Kecocokan lemah juga mencakup salinan rekaman yang sama dengan pengodean berbeda. Pencocokan ini memerlukan sidik jari audio dan memakan waktu lebih lama.",
+    "weakScanHelp": "Pencocokan lemah memakai sidik jari audio dan dapat menemukan rekaman yang sama dengan pengodean berbeda. Berkas tanpa sidik jari hanya diperiksa untuk kecocokan ketat.",
+    "directStrictMatches": "Hanya kecocokan langsung yang ditampilkan. Pada kecocokan ketat, isi berkas atau audio hasil dekodenya identik.",
+    "directMatches": "Hanya kecocokan langsung yang ditampilkan. Kecocokan ketat memiliki isi berkas atau audio hasil dekode yang identik. Kecocokan lemah memakai sidik jari yang serupa dan tidak dipilih di awal.",
+    "fingerprintFallback": "Berkas yang hanya diperiksa untuk kecocokan ketat karena sidik jari tidak tersedia · {{count, number}}",
+    "scanIncomplete": "Pemindaian berhenti sebelum selesai. Tidak ada grup duplikat yang tersedia.",
+    "recommendationReason": {
+      "decodable": "audio dapat didekode",
+      "lossless": "audio tanpa kehilangan kualitas",
+      "bit_depth": "kedalaman bit lebih tinggi",
+      "sample_rate": "laju sampel lebih tinggi",
+      "bitrate": "laju bit lebih tinggi",
+      "modified_time": "lebih baru diubah",
+      "valid_lyrics": "memiliki lirik yang valid",
+      "stable_order": "kualitas setara, urutan berkas tetap"
+    },
     "scanRunning": "Hasil akan muncul setelah pemindaian selesai.",
     "scanFailed": "Pemindaian gagal sehingga tidak ada hasil.",
     "loadFailed": "Grup duplikat tidak dapat dimuat.",
@@ -571,7 +593,7 @@
     "evidence": {
       "identical_file": "Isi file identik",
       "identical_pcm": "Audio identik setelah didekode",
-      "similar_audio": "Audio serupa, pengodean berbeda"
+      "similar_audio": "Sidik jari audio serupa"
     },
     "matchLine": "Salinan {{number}} · {{level}} · {{reason}}",
     "state": {
@@ -594,6 +616,8 @@
       "compare_other": "Perbandingan {{count, number}} salinan",
       "copy": "Salinan {{number}}",
       "recommended": "Disarankan untuk dipertahankan",
+      "historicalRecommendation": "Rekomendasi terdahulu · Salinan {{number}}",
+      "recommendation": "Simpan salinan {{number}} · {{reason}}",
       "deleted": "Dihapus",
       "deleteThis": "Hapus",
       "deleteCopy": "Hapus salinan {{number}}",
@@ -621,12 +645,14 @@
       "size": "Ukuran file audio",
       "modified": "Terakhir diubah",
       "metadata": "Tag",
-      "lyrics": "Lirik"
+      "lyrics": "Lirik valid"
     },
     "unknown": "Tidak diketahui",
     "noTags": "Tidak ada tag",
-    "noLyrics": "Tidak ada lirik",
-    "lyrics": "Ada lirik ({{size}})",
+    "noLyrics": "Tidak ada lirik yang cocok",
+    "lyricsBytes": "{{size, number}} B",
+    "scanLyrics": "Saat dipindai · {{summary}}",
+    "libraryLyrics": "Data pustaka · {{summary}}",
     "lossless": "tanpa kehilangan data",
     "lossy": "dengan kehilangan data",
     "kbps": "{{value}} kbps",
@@ -635,12 +661,12 @@
     "delete": {
       "title": "Hapus salinan secara permanen",
       "loading": "Menyiapkan penghapusan…",
-      "summary": "File audio yang akan dihapus: {{audio, number}}. File lirik yang akan dihapus: {{lyrics, number}}.",
+      "summary": "Berkas yang akan dihapus · Audio {{audio, number}} · Lirik dan takarir {{lyrics, number}}",
       "audioFiles": "File audio",
-      "lyricsFiles": "File lirik",
-      "linksTitle": "Tautan yang mengarah ke file ini",
-      "linksDescription": "Tautan ini tetap tersimpan di disk dan mungkin berhenti berfungsi setelah file dihapus.",
-      "permanent": "File yang dihapus tidak dapat dipulihkan. File lirik yang juga digunakan oleh salinan yang dipertahankan tidak akan dihapus.",
+      "lyricsFiles": "Berkas lirik dan takarir",
+      "linksTitle": "Tautan ke berkas audio",
+      "linksDescription": "Tautan ini tetap tersimpan di disk dan mungkin berhenti berfungsi setelah berkas audio tujuannya dihapus.",
+      "permanent": "Penghapusan bersifat permanen. Berkas lirik dan takarir yang masih dipakai oleh audio yang dipertahankan tetap ada di disk.",
       "conflict": "File berubah setelah pratinjau ini dibuat. Tinjau kembali penghapusan.",
       "reviewAgain": "Tinjau kembali",
       "failed": "File tidak dapat dihapus.",
@@ -722,7 +748,7 @@
     "organizeOnDiscovery": "Jalankan saat pemindaian menemukan file baru",
     "includeExisting": "Tandai juga musik yang sudah diimpor",
     "includeExistingDescription": "Menyimpan akan mengantrekan tugas penandaan satu kali yang terpisah dengan pengaturan ini.",
-    "duplicatesDescription": "Pemindaian terjadwal menampilkan kandidat duplikat. Penghapusan memerlukan konfirmasi Anda.",
+    "duplicatesManualOnly": "Pemindaian duplikat otomatis telah dihentikan. Pengaturan lama tetap disimpan. Mulai pemindaian secara manual.",
     "scope": {
       "parentPreview": "Setelah disimpan, {{folder}} menggunakan aturan ini. Otomatisasi {{parent}} akan melewati folder ini.",
       "parent": "Terpisah dari folder induk",
@@ -1080,10 +1106,10 @@
       "keep_all": "Pertahankan semua"
     },
     "policyHint": {
-      "best": "Menghapus salinan lain dari lampiran bernama sama secara permanen. Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
+      "best": "Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
       "keep_all": "Menambahkan nomor ketika isinya berbeda. Lampiran yang isinya terbukti identik disimpan satu salinan saja."
     },
-    "audioPolicy": "Trek bernama sama tetap disimpan dengan nama bernomor, meskipun isinya identik. Berkas lirik pasangannya mendapat nomor yang sama.",
+    "audioPolicy": "Trek bernama sama tetap disimpan dengan nama bernomor meski isinya identik. Berkas lirik dan takarir terkait diberi nomor yang sama.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Kedua trek dipertahankan. Pencarian duplikat dapat memeriksa apakah keduanya merupakan rekaman yang sama.",
     "findDuplicatesHere": "Cari duplikat di folder tujuan ini…",

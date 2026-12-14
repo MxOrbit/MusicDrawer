@@ -142,6 +142,136 @@ async fn tag_result(app: &Router, job_id: &str) -> Result<(FileResult, JobFileDe
     Ok((row.result, details))
 }
 
+const DAMAGED_LYRIC: &[u8] = b"\xff\xfe\x61";
+
+fn assert_damaged_lyrics(details: &JobFileDetails) {
+    assert!(
+        details.file_errors.iter().any(|error| {
+            error.stage == FileErrorStage::Read
+                && error.message.contains("b.zh.lrc")
+                && error.message.contains("encoding")
+        }),
+        "{details:?}"
+    );
+}
+
+#[tokio::test]
+async fn damaged_lyrics_are_reported_by_scan_duplicates_and_fill_only_tag() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let audio = root.join("b.wav");
+    write_wav(&audio, Some("Song"))?;
+    let original = fs::read(&audio)?;
+    fs::write(root.join("b.zh.lrc"), DAMAGED_LYRIC)?;
+    let origin = "http://127.0.0.1:0";
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::with_endpoints(origin, origin, origin)?,
+        ),
+        root.join("web"),
+    );
+    for body in [
+        json!({"kind":"scan"}),
+        json!({"kind":"find_duplicates", "duplicates":{"include_weak":false}}),
+        json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"],"fields":["lyrics"]}}),
+    ] {
+        let job = submit_job(&app, body).await?;
+        assert_eq!(job.status, JobStatus::Completed);
+        assert_eq!((job.skipped, job.failed), (0, 0));
+        let (result, details) = tag_result(&app, &job.id).await?;
+        assert_eq!(result.reason.as_deref(), Some("lyrics_unverified"));
+        assert_damaged_lyrics(&details);
+        if job.kind == JobKind::Tag {
+            assert_eq!(result.status, ItemStatus::Unchanged);
+            assert_eq!(details.sources[0].outcome, LookupOutcome::NotQueried);
+            assert_eq!(
+                details.sources[0].reason.as_deref(),
+                Some("lyrics_unverified")
+            );
+        }
+        assert!(result.updated_fields.is_empty());
+        assert_eq!(fs::read(&audio)?, original);
+        assert_eq!(fs::read(root.join("b.zh.lrc"))?, DAMAGED_LYRIC);
+    }
+
+    // A usable lyric can coexist with one that could not be decoded.
+    const VALID: &[u8] = b"[00:01]Verified words\n";
+    fs::write(root.join("b.en.lrc"), VALID)?;
+    fs::write(root.join("b.ja.lrc"), b"[00:01]\n")?;
+    let body = json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"],"fields":["lyrics"]}});
+    let job = submit_job(&app, body.clone()).await?;
+    let (result, details) = tag_result(&app, &job.id).await?;
+    assert_eq!(result.reason.as_deref(), Some("lyrics_unverified"));
+    assert_damaged_lyrics(&details);
+    let media = audio::read(&root, "b.wav")?;
+    assert!(media.lyrics_unknown);
+    assert_eq!(media.lyrics_bytes, Some(VALID.len() as u64));
+
+    fs::remove_file(root.join("b.zh.lrc"))?;
+    let job = submit_job(&app, body).await?;
+    let (result, details) = tag_result(&app, &job.id).await?;
+    assert_eq!(result.status, ItemStatus::Unchanged);
+    assert_eq!(result.reason, None);
+    assert!(details.file_errors.is_empty());
+    assert_eq!(
+        details.sources[0].reason.as_deref(),
+        Some("tags_already_complete")
+    );
+    assert_eq!(fs::read(&audio)?, original);
+    assert_eq!(fs::read(root.join("b.en.lrc"))?, VALID);
+    Ok(())
+}
+
+#[tokio::test]
+async fn damaged_lyrics_leave_other_tag_updates_missing_fields_and_failures_visible() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let audio = root.join("b.wav");
+    write_wav(&audio, Some("Song"))?;
+    fs::write(root.join("b.zh.lrc"), DAMAGED_LYRIC)?;
+    let (providers, server) = asset_fixture(StatusCode::OK, StatusCode::OK, StatusCode::OK).await?;
+    let (result, details) = run_tag(
+        &root,
+        providers,
+        &["musicbrainz"],
+        &[TagField::Lyrics, TagField::Album, TagField::AlbumArtist],
+    )
+    .await?;
+    server.abort();
+    assert_eq!(result.status, ItemStatus::Updated, "{result:?} {details:?}");
+    assert_eq!(result.reason.as_deref(), Some("lyrics_unverified"));
+    assert_eq!(result.updated_fields, [TagField::Album]);
+    assert_eq!(result.missing, ["album_artist"]);
+    assert_damaged_lyrics(&details);
+    assert_eq!(details.sources[0].fields, [TagField::Album]);
+    assert!(
+        audio::tagging::inspect_edit(&root, "b.wav")?
+            .tags
+            .lyrics
+            .is_none()
+    );
+
+    let (providers, server) =
+        asset_fixture(StatusCode::OK, StatusCode::OK, StatusCode::BAD_GATEWAY).await?;
+    let (result, details) = run_tag(
+        &root,
+        providers,
+        &["musicbrainz"],
+        &[TagField::Lyrics, TagField::AlbumArtist],
+    )
+    .await?;
+    server.abort();
+    assert_eq!(result.status, ItemStatus::Failed);
+    assert_eq!(result.reason.as_deref(), Some("provider_failed"));
+    assert_eq!(result.missing, ["album_artist"]);
+    assert_damaged_lyrics(&details);
+    assert_eq!(fs::read(root.join("b.zh.lrc"))?, DAMAGED_LYRIC);
+    Ok(())
+}
+
 #[tokio::test]
 async fn exact_match_distinguishes_absent_failed_and_found_lyrics() -> Result<()> {
     for (http, status, outcome, lookup, reason) in [

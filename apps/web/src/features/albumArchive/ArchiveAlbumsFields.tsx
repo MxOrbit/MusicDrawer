@@ -28,12 +28,13 @@ interface ArchiveAlbumsFieldsProps {
   value: ArchiveAlbumsForm;
   onChange: (value: ArchiveAlbumsForm) => void;
   showErrors: boolean;
+  showDecisionNotice?: boolean;
   remember?: RememberControl;
   /** Offers to keep the sources for the next job. Without it the sources belong to this form alone. */
   rememberSources?: RememberControl;
 }
 
-export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rememberSources }: ArchiveAlbumsFieldsProps) {
+export function ArchiveAlbumsFields({ value, onChange, showErrors, showDecisionNotice, remember, rememberSources }: ArchiveAlbumsFieldsProps) {
   const { t } = useTranslation();
   const catalogs = useCatalogs();
   const [pickerOpened, picker] = useDisclosure(false);
@@ -125,7 +126,11 @@ export function ArchiveAlbumsFields({ value, onChange, showErrors, remember, rem
         <Text size="sm" c="dimmed">{t('fileOrganization.audioPolicy')}</Text>
       </Stack>
 
-      <AttachmentPolicyField value={value.attachmentPolicy} onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })} />
+      <AttachmentPolicyField
+        value={value.attachmentPolicy}
+        onChange={(attachmentPolicy) => onChange({ ...value, attachmentPolicy })}
+        showDecisionNotice={showDecisionNotice}
+      />
       <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
 
       <DirectoryPicker

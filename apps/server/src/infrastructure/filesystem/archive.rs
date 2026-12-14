@@ -36,6 +36,16 @@ pub struct Intent {
 }
 
 impl Intent {
+    pub(super) fn from_rename(movement: &super::Intent) -> Result<Self> {
+        let (parent, _) = split_path(&movement.path).context("invalid rename source")?;
+        Ok(Self {
+            movement: movement.clone(),
+            anchor: parent.into(),
+            ancestors: movement.ancestors.clone(),
+            parent: parent.into(),
+        })
+    }
+
     pub fn source_path(&self) -> &str {
         self.movement.source_path()
     }
@@ -56,11 +66,19 @@ impl Intent {
         self.movement.activity_at(root, &self.parent)
     }
 
+    pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
+        if self.movement.merge.is_none() {
+            return Ok(self.activity(root).is_ok());
+        }
+        merge_audio::Intent(self.clone()).retire_unpublished(root)
+    }
+
     /// Verify that the entire pair remains unpublished, even when a foreign
     /// entry has arrived at its planned destination.
     pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
         let plan = &self.movement;
         let (parent, _) = split_path(&plan.path).context("invalid archive source")?;
+        validate_move(plan, parent == self.parent)?;
         let Some(source) = reopen(root, parent, &plan.ancestors)? else {
             return Ok(false);
         };
@@ -129,9 +147,15 @@ pub(super) fn suffix<'a>(anchor: &str, parent: &'a str) -> Result<impl Iterator<
 
 fn paths_fit(root: &Path, parent: &str, movement: &super::Intent) -> bool {
     let dir = root.join(parent);
+    let fits = |name: &str| dir.join(name).as_os_str().len() <= MAX_PATH_BYTES;
     std::iter::once(&movement.audio)
         .chain(&movement.lyrics)
-        .all(|file| dir.join(&file.destination).as_os_str().len() <= MAX_PATH_BYTES)
+        .all(|file| fits(&file.destination))
+        && movement.merge.as_ref().is_none_or(|merge| {
+            merge
+                .shared_paths()
+                .all(|(_, destination)| fits(destination))
+        })
 }
 
 /// Computes the move and pins existing directory identities. Only apply creates directories.
@@ -153,7 +177,7 @@ pub fn prepare(
     )
 }
 
-/// Plans a physical audio/LRC move to a pre-rendered root-relative path.
+/// Plans a physical audio and lyric move to a pre-rendered root-relative path.
 pub fn prepare_target(
     root: &Path,
     path: &str,
@@ -234,10 +258,9 @@ fn prepare_move(
             };
         }
     };
-    let current = stat(&directory, source)
-        .with_context(|| format!("Verify archive source {path:?}"))?
-        .as_ref()
-        .and_then(FileIdentity::of);
+    let source_stat =
+        stat(&directory, source).with_context(|| format!("Verify archive source {path:?}"))?;
+    let current = source_stat.as_ref().and_then(FileIdentity::of);
     if current.as_ref() != Some(expected) {
         if current
             .as_ref()
@@ -344,6 +367,11 @@ fn prepare_move(
         source: source.into(),
         destination: name.into(),
         identity: expected.clone(),
+        changed: if merge {
+            None
+        } else {
+            source_stat.as_ref().map(merge_audio::ctime)
+        },
     };
     let decision = if merge {
         let max_name = MAX_PATH_BYTES.saturating_sub(root.join(parent).as_os_str().len() + 1);
@@ -362,8 +390,8 @@ fn prepare_move(
     if let super::Decision::Move(plan) = &decision
         && plan
             .lyrics
-            .as_ref()
-            .is_some_and(|lyric| lyric.identity.device != expected.device)
+            .iter()
+            .any(|lyric| lyric.identity.device != expected.device)
     {
         return done(path, ItemStatus::Skipped, Some("cross_device"));
     }
@@ -380,12 +408,47 @@ fn prepare_move(
     }))
 }
 
-/// Reconciles both entries before each rename, including after either half of a pair has moved.
+/// Reconciles the whole set before each rename, including after a partial move.
 pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
+    ensure!(
+        intent.movement.merge.is_none(),
+        "Shared lyrics require a durable checkpoint"
+    );
     apply_observed(root, intent, false, None)
 }
 
+pub(crate) fn apply_checkpointed(
+    root: &Path,
+    intent: &Intent,
+    evidence: Option<&mut activity::WriteEvidence>,
+    save: &mut dyn FnMut(&Intent) -> Result<()>,
+) -> Result<JobItem> {
+    if intent.movement.merge.is_none() {
+        return super::pending_move(apply_observed(root, intent, false, evidence)?);
+    }
+    merge_audio::apply(
+        root,
+        &merge_audio::Intent(intent.clone()),
+        evidence,
+        &mut |next| save(&next.0),
+    )
+}
+
 pub(crate) fn apply_observed(
+    root: &Path,
+    intent: &Intent,
+    published_only: bool,
+    evidence: Option<&mut activity::WriteEvidence>,
+) -> Result<JobItem> {
+    let outcome = apply_entries(root, intent, published_only, evidence)?;
+    if published_only {
+        super::pending_move(outcome)
+    } else {
+        Ok(outcome)
+    }
+}
+
+fn apply_entries(
     root: &Path,
     intent: &Intent,
     published_only: bool,
@@ -395,6 +458,16 @@ pub(crate) fn apply_observed(
     let (source_parent, _) = split_path(&plan.path).context("invalid archive source")?;
     validate_move(plan, source_parent == intent.parent)?;
     let source = reopen_observed(root, source_parent, &plan.ancestors)?;
+    if !published_only
+        && plan.audio.changed.is_some()
+        && let Ok(directory) = &source
+        && stat(directory, &plan.audio.source)?
+            .as_ref()
+            .is_some_and(|entry| plan.audio.changed_in_place(entry))
+        && intent.activity(root).is_ok()
+    {
+        return Err(crate::infrastructure::discovery::ReadChanged.into());
+    }
     let at_source = match &source {
         Ok(dir) => plan
             .audio
@@ -473,7 +546,7 @@ pub(crate) fn apply_observed(
         } else {
             None
         };
-        if !published_only || plan.merge.is_none() {
+        if !published_only {
             sync_move_directory(&target, &anchor)?;
         }
         match target.descend(OsStr::new(part)) {

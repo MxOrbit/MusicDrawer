@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::albums::AlbumTags;
 use super::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES, relative_component, sanitize, trim_component};
+use crate::domain::quality::date_precision;
 
 /// Embedded release evidence and its original display spelling.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ impl ReleaseIdentity {
                 .date()
                 .and_then(normalized_date)
                 .is_none_or(|existing| {
-                    normalized.len() > existing.len() && normalized.starts_with(&existing)
+                    date_precision(&normalized, &existing).is_some_and(|order| order.is_gt())
                 })
         {
             result.naming_date = Some(value.into());
@@ -124,7 +125,7 @@ impl ReleaseIdentity {
                 weak_artists.observe(track_artist, |a, b| a == b);
             }
             artists.observe(artist, |a, b| a == b);
-            dates.observe(date, |a, b| a.starts_with(b) || b.starts_with(a));
+            dates.observe(date, |a, b| date_precision(a, b).is_some());
         }
         if id.is_some() && !unidentified {
             return Ok(());
@@ -302,13 +303,10 @@ fn date_value(values: &[String]) -> Result<Option<&str>, ()> {
         let Some(date) = normalized_date(raw) else {
             continue;
         };
-        if let Some((_, previous)) = &best {
-            if !previous.starts_with(&date) && !date.starts_with(previous) {
-                return Err(());
-            }
-            if previous.len() >= date.len() {
-                continue;
-            }
+        if let Some((_, previous)) = &best
+            && !date_precision(&date, previous).ok_or(())?.is_gt()
+        {
+            continue;
         }
         best = Some((raw, date));
     }

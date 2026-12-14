@@ -185,7 +185,7 @@ pub(crate) fn compatible_dates(left: Option<&str>, right: Option<&str>) -> bool 
     let normalize = super::organization::normalized_date;
     left.and_then(normalize)
         .zip(right.and_then(normalize))
-        .is_none_or(|(a, b)| a.starts_with(&b) || b.starts_with(&a))
+        .is_none_or(|(a, b)| super::quality::date_precision(&a, &b).is_some())
 }
 
 pub(crate) fn album_key(media: &Media) -> String {

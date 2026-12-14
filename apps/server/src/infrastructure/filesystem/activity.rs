@@ -32,7 +32,7 @@ pub struct EntryStamp {
 
 impl EntryStamp {
     #[allow(clippy::unnecessary_cast)] // Stat field widths differ by architecture.
-    fn of(stat: &Stat) -> Self {
+    pub(super) fn of(stat: &Stat) -> Self {
         Self {
             inode: DirectoryId {
                 device: stat.st_dev as u64,
@@ -243,13 +243,13 @@ enum ReaderLock {
     ObservePosix,
 }
 
-pub(super) struct FileReader {
+pub(crate) struct FileReader {
     file: File,
     lock: ReaderLock,
 }
 
 impl FileReader {
-    pub(super) fn file(&self) -> &File {
+    pub(crate) fn file(&self) -> &File {
         &self.file
     }
 
@@ -258,7 +258,7 @@ impl FileReader {
     }
 }
 
-pub(super) fn guard_for_removal(file: File) -> Result<FileReader> {
+pub(crate) fn guard_for_removal(file: File) -> Result<FileReader> {
     let reader = lock_reader(file)?;
     if reader.busy() {
         return Err(MoveBusy.into());
@@ -426,11 +426,11 @@ impl Snapshot {
             return path.starts_with(&self.path);
         }
         path == self.path
-            || (path.parent() == self.path.parent()
-                && path.file_stem() == self.path.file_stem()
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc")))
+            || self
+                .path
+                .to_str()
+                .zip(path.to_str())
+                .is_some_and(|(audio, lyric)| lyrics::matches(audio, lyric))
     }
 }
 

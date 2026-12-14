@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-use super::{lrc_bytes, media_snapshot, open_regular_file, supported_types, tagging};
+use super::{media_with_sidecars, open_regular_file, supported_types, tagging};
 
 pub(crate) struct OpenedAudio {
     parent: PinnedDirectory,
@@ -75,7 +75,7 @@ impl OpenedAudio {
 
         let tags = tagging::parse(&self.file, path)?;
         let name = path.rsplit('/').next().unwrap_or(path);
-        let mut media = media_snapshot(&tags, lrc_bytes(&self.parent, name)?);
+        let mut media = media_with_sidecars(&tags, &self.parent, name)?;
         media.has_cover = tagging::supported_cover(&tags).is_some();
         self.check_path(root, path)?;
         Ok((media, tags.file_type(), tags.properties().to_owned()))

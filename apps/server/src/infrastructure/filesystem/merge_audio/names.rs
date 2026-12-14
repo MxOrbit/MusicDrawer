@@ -1,13 +1,15 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Result, anyhow};
 use rustix::fs::{self, Dir, Stat};
 use unicode_normalization::UnicodeNormalization;
 
+use super::super::lyrics;
 use super::super::{PinnedDirectory, stat, valid_name};
+use crate::domain::music_unit::{stem, stem_key};
 use crate::infrastructure::audio::is_music;
 
-fn normalized(name: &str) -> String {
+pub(in crate::infrastructure::filesystem) fn normalized(name: &str) -> String {
     if name.is_ascii() {
         name.to_ascii_lowercase()
     } else {
@@ -15,31 +17,23 @@ fn normalized(name: &str) -> String {
     }
 }
 
-pub(super) fn stem(name: &str) -> &str {
-    Path::new(name)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
+pub(super) struct Names {
+    names: Vec<String>,
+    literal_owners: HashSet<String>,
 }
-
-pub(super) fn lrc_name(name: &str) -> String {
-    format!("{}.lrc", stem(name))
-}
-
-pub(super) fn same_stem(first: &str, second: &str) -> bool {
-    normalized(stem(first)) == normalized(stem(second))
-}
-
-pub(super) struct Names(Vec<String>);
 
 impl Names {
     pub(super) fn read(directory: &PinnedDirectory) -> Result<Self> {
         let before = fs::fstat(directory)?;
         let mut names = Vec::new();
+        let mut literal_owners = HashSet::new();
         for entry in Dir::read_from(directory)? {
             if let Ok(name) = entry?.file_name().to_str()
                 && !matches!(name, "." | "..")
             {
+                if lyrics::literal_owner(directory, name)? {
+                    literal_owners.insert(stem_key(stem(name)));
+                }
                 names.push(name.to_owned());
             }
         }
@@ -48,55 +42,41 @@ impl Names {
             return Err(crate::infrastructure::discovery::ReadChanged.into());
         }
         names.sort_unstable();
-        Ok(Self(names))
+        Ok(Self {
+            names,
+            literal_owners,
+        })
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.names.len()
     }
 
     pub(super) fn normalized_entry(&self, proposed: &str) -> bool {
         let key = normalized(proposed);
-        self.0.iter().any(|name| normalized(name) == key)
+        self.names.iter().any(|name| normalized(name) == key)
     }
 
-    pub(super) fn lyrics(&self, audio: &str) -> Vec<&str> {
-        let key = normalized(stem(audio));
-        self.0
+    pub(super) fn lyrics(&self, audio: &str) -> Vec<String> {
+        self.names
             .iter()
-            .filter_map(|name| {
-                (Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
-                    && normalized(stem(name)) == key)
-                    .then_some(name.as_str())
-            })
+            .filter(|name| lyrics::matches(audio, name) && !self.shadows(audio, name))
+            .cloned()
             .collect()
+    }
+
+    pub(super) fn shadows(&self, audio: &str, lyric: &str) -> bool {
+        let key = stem_key(stem(lyric));
+        stem_key(stem(audio)) != key && self.literal_owners.contains(&key)
     }
 
     pub(super) fn other_audio(&self, audio: &str, allowed: &str) -> Option<&str> {
         self.audio_with_stem(audio).find(|name| *name != allowed)
     }
 
-    pub(super) fn source_peer(&self, dir: &PinnedDirectory, audio: &str) -> Result<Option<&str>> {
-        let original = stat(dir, audio)?;
-        for name in self.audio_with_stem(audio).filter(|name| *name != audio) {
-            if let Some(entry) = stat(dir, name)?
-                && !original.as_ref().is_some_and(|original| {
-                    original.st_nlink == 1
-                        && original.st_dev == entry.st_dev
-                        && original.st_ino == entry.st_ino
-                })
-            {
-                return Ok(Some(name));
-            }
-        }
-        Ok(None)
-    }
-
     fn audio_with_stem<'a>(&'a self, audio: &str) -> impl Iterator<Item = &'a str> + use<'a> {
         let key = normalized(stem(audio));
-        self.0
+        self.names
             .iter()
             .filter(move |name| is_music(Path::new(name)) && normalized(stem(name)) == key)
             .map(String::as_str)
@@ -120,7 +100,7 @@ pub(in crate::infrastructure::filesystem) fn component(
 ) -> Result<Result<String>> {
     let names = Names::read(directory)?;
     let key = normalized(proposed);
-    let mut matches = names.0.iter().filter(|name| normalized(name) == key);
+    let mut matches = names.names.iter().filter(|name| normalized(name) == key);
     let Some(first) = matches.next() else {
         if stat(directory, proposed)?.is_some() {
             return Ok(Err(anyhow!(

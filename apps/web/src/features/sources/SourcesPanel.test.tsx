@@ -16,7 +16,6 @@ const actionNames = [
   'Archive loose tracks',
   'Group into albums',
   'Archive albums',
-  'Find duplicates',
 ];
 
 function renderSources(state: Partial<Parameters<typeof createFakeApi>[0]> = {}) {
@@ -72,6 +71,22 @@ describe('folder automation', () => {
     window.localStorage.clear();
   });
 
+  it.each(['Add folder', 'Edit'] as const)('returns focus to %s when Escape closes the form', async (name) => {
+    const user = userEvent.setup();
+    renderSources({ sources: [makeSource()] });
+    if (name === 'Edit') await user.click(await screen.findByRole('link', { name: '/Inbox' }));
+    const trigger = await screen.findByRole('button', { name });
+    await user.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    const close = within(dialog).getByRole('button', { name: 'Close dialog' });
+    close.focus();
+    expect(close).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
   it('saves CUE and attachment policies independently per organizing rule and restores them on edit', async () => {
     const user = userEvent.setup();
     const { sourceRequests } = renderSources({ sources: [makeSource()] });
@@ -118,7 +133,7 @@ describe('folder automation', () => {
       const panel = await openRule(user, dialog, name);
       expect(panel.getByLabelText(`Enable ${name}`, { exact: true })).toBeChecked();
       expect(panel.queryByLabelText('Time', { exact: true })).not.toBeInTheDocument();
-      if (name !== 'Library scan' && name !== 'Find duplicates') {
+      if (name !== 'Library scan') {
         const trigger = name === 'Tag files' ? 'Tag new files when a scan discovers them' : 'Run when a scan discovers new files';
         expect(panel.getByLabelText(trigger, { exact: true })).not.toBeChecked();
       }
@@ -131,6 +146,8 @@ describe('folder automation', () => {
         expect(panel.getByText(appI18n.t('albumPlanning.groupPolicy'))).toBeInTheDocument();
       }
     }
+    expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(appI18n.t('folderAutomation.duplicatesManualOnly'))).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
     expect(within(dialog).getByText(/These rules will apply here/)).toBeVisible();
@@ -189,11 +206,7 @@ describe('folder automation', () => {
     const dialog = await clickAdd(user);
     await chooseFolder(user, 'Inbox');
     const rename = await openRule(user, dialog, 'Filename rename');
-    const duplicates = await openRule(user, dialog, 'Find duplicates');
     await user.click(rename.getByLabelText('Enable Filename rename', { exact: true }));
-    const duplicatesMaster = duplicates.getByLabelText('Enable Find duplicates', { exact: true });
-    await user.click(duplicatesMaster);
-    await user.click(duplicatesMaster);
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
 
     await waitFor(() => expect(sourceRequests).toEqual([{
@@ -209,12 +222,27 @@ describe('folder automation', () => {
     }]));
   });
 
-  it('keeps schedules per task and allows duplicates on a schedule only', async () => {
+  it('keeps schedules per task and preserves existing duplicate settings as read-only', async () => {
     const user = userEvent.setup();
-    const { sourceRequests } = renderSources({ sources: [makeSource()] });
+    const legacyRule = {
+      action: { kind: 'find_duplicates', duplicates: { include_weak: true } },
+      enabled: true,
+      on_discovery: false,
+      scope: 'whole_directory',
+      schedules: [{ time: '18:00', timezone: 'Asia/Shanghai' }, { time: '09:45' }],
+    } as const;
+    const rule = { ...legacyRule, schedules: [...legacyRule.schedules] };
+    const source = makeSource();
+    const { sourceRequests } = renderSources({ sources: [{ ...source, config: { ...source.config, actions: [rule] } }] });
     await user.click(await screen.findByRole('link', { name: '/Inbox' }));
+    const notice = appI18n.t('folderAutomation.duplicatesManualOnly');
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.queryByText(/Daily at 18:00/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    expect(within(dialog).getByText(notice)).toBeVisible();
+    expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('checkbox', { name: 'Include weak matches' })).not.toBeInTheDocument();
     const scan = await openRule(user, dialog, 'Library scan');
     const add = scan.getByRole('button', { name: 'Add time' });
     await user.click(add);
@@ -226,21 +254,16 @@ describe('folder automation', () => {
     fireEvent.change(second!, { target: { value: '14:00' } });
     await user.click(scan.getAllByRole('button', { name: 'Remove time' })[2]!);
     expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName('Library scan Active schedules: 2');
-    const duplicate = await openRule(user, dialog, 'Find duplicates');
-    expect(duplicate.getByText(/Deletion requires your confirmation/)).toBeVisible();
-    expect(duplicate.queryByLabelText('Run when a scan discovers new files')).not.toBeInTheDocument();
-    expect(ruleHeader(dialog, 'Find duplicates')).toHaveAccessibleName('Find duplicates No schedule');
-    await user.click(duplicate.getByRole('button', { name: 'Add time' }));
-    fireEvent.change(duplicate.getByLabelText('Time', { exact: true }), { target: { value: '18:00' } });
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
 
     await waitFor(() => expect(sourceRequests[0]).toMatchObject({
       method: 'update',
       config: { actions: [
         { action: { kind: 'scan' }, enabled: true, on_discovery: false, schedules: [{ time: '04:30' }, { time: '14:00' }] },
-        { action: { kind: 'find_duplicates', duplicates: { include_weak: false } }, enabled: true, on_discovery: false, schedules: [{ time: '18:00' }] },
+        rule,
       ] },
     }));
+    expect(sourceRequests[0]?.config?.actions?.find(({ action }) => action.kind === 'find_duplicates')).toEqual(rule);
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     const scanResult = detailRule('Library scan');
     expect(scanResult.getByText('Active schedules: 2', { exact: true })).toBeVisible();
@@ -267,6 +290,41 @@ describe('folder automation', () => {
     expect(pausedScan.getByText(/Daily at 04:30.*paused/)).toBeVisible();
     expect(pausedScan.getByText(/Daily at 14:00.*paused/)).toBeVisible();
   }, 15_000);
+
+  it('keeps one combined attachment and tag warning when the rules are collapsed', async () => {
+    const user = userEvent.setup();
+    renderSources({ sources: [makeSource({ actions: [
+      { action: { kind: 'group_albums', group_albums: { destination: '', release_mode: 'first', attachment_policy: 'best' } }, enabled: true },
+      { action: { kind: 'archive_albums', archive_albums: { destination: '', directory_template: '{album}', attachment_policy: 'best' } }, enabled: true },
+      { action: { kind: 'tag', tagging: { ...defaultTaggingOptions(), overwrite: true } }, enabled: true },
+    ] })] });
+    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
+    const fields = within(dialog);
+    const heading = appI18n.t('automaticDecision.warning');
+    const actions = within(fields.getByRole('group', { name: 'Save settings' }));
+    const notice = () => actions.getByRole('note', { name: heading });
+    expect(actions.getByRole('button', { name: 'Save settings' })).toBeVisible();
+    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
+    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.tags'));
+    const tag = await openRule(user, dialog, 'Tag files');
+    await user.click(tag.getByRole('checkbox', { name: /Also tag already imported music/ }));
+    expect(notice()).toBeVisible();
+    expect(fields.getAllByRole('note', { name: heading })).toHaveLength(1);
+    await user.click(ruleHeader(dialog, 'Tag files'));
+    expect(notice()).toBeVisible();
+    const group = await openRule(user, dialog, 'Group into albums');
+    await user.click(group.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
+    await user.click(ruleHeader(dialog, 'Group into albums'));
+    expect(fields.getAllByText(heading)).toHaveLength(1);
+    const archive = await openRule(user, dialog, 'Archive albums');
+    await user.click(archive.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
+    await user.click(ruleHeader(dialog, 'Archive albums'));
+    expect(notice()).toBeVisible();
+    expect(notice()).not.toHaveTextContent(appI18n.t('automaticDecision.attachments'));
+    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.tags'));
+  });
 
   it('queues existing music only when requested explicitly, using folder defaults instead of remembered manual order', async () => {
     const user = userEvent.setup();
