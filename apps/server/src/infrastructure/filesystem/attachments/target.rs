@@ -52,15 +52,26 @@ impl TargetGuard {
         discs: Vec<String>,
         templates: Vec<String>,
     ) -> Result<Self> {
+        let guard = Self::capture_links(root, directory, discs, templates)?;
+        ensure!(
+            !guard.audio().is_empty(),
+            "No verified audio at {:?}",
+            guard.target.directory
+        );
+        Ok(guard)
+    }
+
+    pub(crate) fn capture_links(
+        root: &Path,
+        directory: String,
+        discs: Vec<String>,
+        templates: Vec<String>,
+    ) -> Result<Self> {
         let layout = DiscLayout {
             discs,
             disc_templates: templates,
         };
         let members = read_members(root, &directory, &layout)?;
-        ensure!(
-            !members.audio.is_empty(),
-            "No verified audio at {directory:?}"
-        );
         let target = AlbumGuard {
             directory,
             layout,

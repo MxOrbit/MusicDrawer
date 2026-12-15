@@ -4,6 +4,8 @@ mod fixture;
 #[allow(dead_code)]
 #[path = "music_archive/media.rs"]
 mod media;
+#[path = "music_archive_sidecars/outputs.rs"]
+mod outputs;
 
 use std::{
     fs,

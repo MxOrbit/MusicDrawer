@@ -229,4 +229,182 @@ mod tests {
         assert_eq!(queue[1].blockers[0].id, first.id);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn active_tag_and_bulk_refinement_reserve_audio_aliases_but_single_edit_does_not()
+    -> Result<()> {
+        for (kind, single_edit) in [
+            (JobKind::Tag, false),
+            (JobKind::Refine, false),
+            (JobKind::Refine, true),
+        ] {
+            let store = Store::connect("sqlite::memory:").await?;
+            let root = "music";
+            let path = "Albums/Box/song.wav";
+            let version = store
+                .observe_file(
+                    root,
+                    &InventoryObservation {
+                        path: path.into(),
+                        expected: None,
+                        change: ObservationChange::Read {
+                            identity: "physical".into(),
+                            version: "v1".into(),
+                            media: Media::default(),
+                        },
+                    },
+                )
+                .await?;
+            assert!(matches!(
+                version,
+                crate::domain::inventory::Publish::Applied { .. }
+            ));
+            let current = store.inventory_path(root, path).await?.unwrap();
+            let input = store.inventory_input(root, &current.id).await?.unwrap();
+            for (target, link) in [
+                (path, "AudioAliases/song.wav"),
+                ("Albums/Box/song.zh.lrc", "LyricAliases/song.zh.lrc"),
+                ("Albums/Box/peer.wav", "UnselectedAliases/peer.wav"),
+            ] {
+                assert!(
+                    store
+                        .save_managed_link(
+                            root,
+                            &ManagedLink {
+                                target_path: target.into(),
+                                link_path: link.into(),
+                                receipt: "receipt".into(),
+                            },
+                            None
+                        )
+                        .await?
+                );
+            }
+            let writer = queued(kind, String::new())?;
+            if kind == JobKind::Refine {
+                store
+                    .save_refinement_confirmation("preview", root, "{}", 500, 100)
+                    .await?;
+                assert_eq!(
+                    store
+                        .accept_refinement(
+                            "preview",
+                            root,
+                            &writer,
+                            &[(input, "{}".into())],
+                            "{}",
+                            100,
+                            single_edit
+                        )
+                        .await?,
+                    Some(writer.id.clone())
+                );
+            } else {
+                store
+                    .create_inventory_job(&writer, root, std::slice::from_ref(&current.id))
+                    .await?;
+            }
+            store
+                .set_status(&writer.id, JobStatus::Running, None)
+                .await?;
+            for directory in ["AudioAliases", "LyricAliases", "UnselectedAliases"] {
+                store
+                    .create_scoped(&queued(JobKind::Scan, directory.into())?, root)
+                    .await?;
+            }
+            let queue = plan(store.admission_queue().await?);
+            if single_edit {
+                assert!(queue[1].blockers.is_empty());
+            } else {
+                assert_eq!(queue[1].blockers.len(), 1);
+                assert_eq!(queue[1].blockers[0].id, writer.id);
+                assert_eq!(queue[1].blockers[0].blocking_path, "AudioAliases/song.wav");
+            }
+            assert!(queue[2].blockers.is_empty());
+            assert!(queue[3].blockers.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_album_move_reserves_lyric_variants_and_shared_companions_only() -> Result<()>
+    {
+        for output in ["move", "copy", "link"] {
+            let store = Store::connect("sqlite::memory:").await?;
+            let root = "music";
+            let mut archive = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+            archive.archive_music = Some(serde_json::from_value(serde_json::json!({
+                "albums":{"destination":"Library", "output":output},
+            }))?);
+            archive.selection = Some(TagSelection::Paths {
+                paths: vec!["Inbox/Box/CD1/song.wav".into()],
+            });
+            for (target, link) in [
+                ("Inbox/Box/CD1/song.zh-Hant.lrc", "Lyrics/song.zh-Hant.lrc"),
+                ("Inbox/Box/CD1/song.en.SRT", "Lyrics/song.en.SRT"),
+                (
+                    "Inbox/Box/CD1/song.Live.lrc",
+                    "DifferentLyrics/song.Live.lrc",
+                ),
+                ("Inbox/Box/Disc 2/box.cue", "Sheets/box.cue"),
+                ("Inbox/Box/Artwork/cover.jpg", "Covers/cover.jpg"),
+                ("Inbox/Box/CD1/other.wav", "OtherAudio/other.wav"),
+                ("Inbox/Boxed/cover.jpg", "OtherAlbum/cover.jpg"),
+            ] {
+                assert!(
+                    store
+                        .save_managed_link(
+                            root,
+                            &ManagedLink {
+                                target_path: target.into(),
+                                link_path: link.into(),
+                                receipt: "receipt".into(),
+                            },
+                            None
+                        )
+                        .await?
+                );
+            }
+            store.create_scoped(&archive, root).await?;
+            store
+                .set_status(&archive.id, JobStatus::Running, None)
+                .await?;
+            for directory in [
+                "Lyrics",
+                "Sheets",
+                "Covers",
+                "DifferentLyrics",
+                "OtherAudio",
+                "OtherAlbum",
+            ] {
+                store
+                    .create_scoped(&queued(JobKind::Scan, directory.into())?, root)
+                    .await?;
+            }
+            let entries = store.admission_queue().await?;
+            if output == "move" {
+                assert_eq!(
+                    entries[0].extra_paths,
+                    [
+                        "Covers/cover.jpg",
+                        "Lyrics/song.en.SRT",
+                        "Lyrics/song.zh-Hant.lrc",
+                        "Sheets/box.cue"
+                    ]
+                );
+            } else {
+                assert!(entries[0].extra_paths.is_empty());
+            }
+            let queue = plan(entries);
+            for (index, node) in queue.iter().enumerate().skip(1) {
+                if output == "move" && index <= 3 {
+                    assert_eq!(node.blockers.len(), 1);
+                    assert_eq!(node.blockers[0].id, archive.id);
+                } else {
+                    assert!(node.blockers.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
 }

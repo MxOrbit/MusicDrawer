@@ -10,6 +10,7 @@ import { RunZone } from '../files/FileRow';
 import { ActionPanel } from '../shell/ActionPanel';
 import type { ActionTarget } from '../shell/inspectorRequest';
 import { musicArchive as copy } from './en';
+import { defaultMusicArchiveForm, toMusicArchiveOptions } from './options';
 
 function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }) {
   const fake = createFakeApi({
@@ -64,6 +65,8 @@ it('opens the normal form for a frozen selection and submits only effective reme
   expect(albums.getByRole('textbox', { name: appI18n.t('archive.folderTemplate') })).toHaveValue('Music/{album}');
   expect(albums.queryByRole('button', { name: copy.online })).toBeNull();
   await user.selectOptions(layout, 'keep');
+  expect(albums.queryByRole('radio', { name: copy.outputMove })).not.toBeInTheDocument();
+  expect(albums.getByText(copy.inPlaceOutput)).toBeVisible();
   expect(albums.queryByRole('button', { name: copy.advanced })).toBeNull();
   expect(albums.queryByRole('combobox', { name: copy.disc })).toBeNull();
   await user.selectOptions(albums.getByRole('combobox', { name: copy.name }), '{track} - {title}');
@@ -75,6 +78,51 @@ it('opens the normal form for a frozen selection and submits only effective reme
   });
   expect(created[0]).not.toHaveProperty('remember_album_directory_template');
   expect(created[0]).not.toHaveProperty('remember_sources');
+});
+
+it('uses independent output and conflict settings above the fold and activates submission explicitly', async () => {
+  const { user, created } = setup();
+  const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  const tracks = within(screen.getByRole('group', { name: copy.tracks }));
+  expect(albums.getByRole('button', { name: copy.edit })).toHaveAttribute('aria-expanded', 'false');
+  expect(albums.getByRole('radio', { name: copy.outputMove })).toBeChecked();
+  await user.click(albums.getByText(copy.outputCopy, { exact: true }));
+  expect(albums.getByRole('radio', { name: copy.outputCopy })).toBeChecked();
+  expect(albums.getByText(copy.copyRisk)).toBeVisible();
+  expect(albums.queryByText(copy.linkRisk)).not.toBeInTheDocument();
+  expect(albums.queryByText(copy.targetPeers)).not.toBeInTheDocument();
+  expect(albums.queryByRole('note')).not.toBeInTheDocument();
+  expect(tracks.getByRole('radio', { name: copy.outputMove })).toBeChecked();
+  expect(tracks.getByText(`${copy.outputConflict} · ${copy.conflictKeepBoth}`)).toBeVisible();
+  await user.click(albums.getByRole('button', { name: copy.advanced }));
+  const releases = albums.getByRole('combobox', { name: appI18n.t('groupAlbums.releaseMode') });
+  expect(releases).toHaveValue('copy');
+  expect(within(releases).queryByRole('option', { name: copy.releaseLink })).not.toBeInTheDocument();
+  expect(albums.getByRole('checkbox', { name: copy.merge })).toBeChecked();
+  expect(albums.queryByText(appI18n.t('fileOrganization.attachmentPolicy'))).not.toBeInTheDocument();
+  await user.selectOptions(releases, 'first');
+  await user.click(albums.getByText(copy.outputLink, { exact: true }));
+  expect(releases).toHaveValue('first');
+  expect(albums.queryByRole('checkbox', { name: appI18n.t('groupAlbums.additionalEnable') })).not.toBeInTheDocument();
+  await user.selectOptions(releases, 'link');
+  expect(albums.getByRole('checkbox', { name: appI18n.t('groupAlbums.additionalEnable') })).toBeVisible();
+  expect(albums.getByText(copy.linkRisk)).toBeVisible();
+  await user.click(albums.getByText(copy.outputCopy, { exact: true }));
+  expect(releases).toHaveValue('copy');
+  const conflict = albums.getByRole('combobox', { name: copy.outputConflict });
+  expect(conflict).toHaveValue('skip');
+  await user.selectOptions(conflict, 'keep_both');
+  conflict.focus();
+  await user.keyboard('{Enter}');
+  expect(created).toHaveLength(0);
+  screen.getByRole('button', { name: copy.submit }).focus();
+  await user.keyboard('{Enter}');
+  await waitFor(() => expect(created).toMatchObject([{
+    archive_music: {
+      albums: { output: 'copy', conflict: 'keep_both', release_mode: 'copy', attachment_policy: 'keep_all' },
+      tracks: { destination: '' },
+    },
+  }]));
 });
 
 it('limits destination peer changes to merging in a destination and requires explicit activation to submit', async () => {
@@ -110,6 +158,25 @@ it('shows the album match mode and source order from the submitted run in histor
   expect(screen.getByText(/Discogs → MusicBrainz/)).toBeVisible();
   expect(screen.getByText(appI18n.t('tagging.matchModes.relaxed'))).toBeVisible();
   expect(screen.getByText(appI18n.t('sourceCache.bypassed'))).toBeVisible();
+});
+
+it('shows the recorded output settings and their consequences for each rule in history', () => {
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const form = defaultMusicArchiveForm();
+  Object.assign(form.albums, { destination: 'Album shelf', output: 'copy', conflict: 'keep_both' });
+  Object.assign(form.tracks, { destination: 'Loose shelf', output: 'link' });
+  const job = makeJob({ kind: 'archive_music', archive_music: toMusicArchiveOptions(form) });
+  render(<Providers api={api}><JobSettings job={job} /></Providers>);
+  const album = within(screen.getByText(copy.albums, { selector: 'dt' }).parentElement!);
+  const tracks = within(screen.getByText(copy.tracks, { selector: 'dt' }).parentElement!);
+  expect(album.getByText(copy.outputCopy, { exact: true })).toBeVisible();
+  expect(album.getByText('/Album shelf', { exact: true })).toBeVisible();
+  expect(album.getByText(`${copy.outputConflict} · ${copy.conflictKeepBoth}`)).toBeVisible();
+  expect(album.getByText(copy.copyRisk)).toBeVisible();
+  expect(tracks.getByText(copy.outputLink, { exact: true })).toBeVisible();
+  expect(tracks.getByText('/Loose shelf', { exact: true })).toBeVisible();
+  expect(tracks.getByText(`${copy.outputConflict} · ${copy.conflictSkip}`)).toBeVisible();
+  expect(tracks.getByText(copy.linkRisk)).toBeVisible();
 });
 
 it('shows the preserved name reason and the exact missing tags even on an unchanged result', () => {

@@ -66,6 +66,19 @@
   text-overflow: ellipsis;
 }
 
+.outputSegment {
+  min-width: 0;
+}
+
+.outputLabel {
+  display: grid;
+  align-items: center;
+  height: 100%;
+  padding-inline: var(--mantine-spacing-xs);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .example {
   display: grid;
   gap: 2px;

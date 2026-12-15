@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     os::{fd::AsFd, unix::fs::MetadataExt},
     path::Path,
@@ -30,7 +30,7 @@ use crate::{
             FileIdentity, links, open_directory,
             release_archive::{self as fs, Destination},
         },
-        storage::AlbumDirectory,
+        storage::{AlbumDirectory, ArchiveOutputRecord},
     },
 };
 
@@ -92,6 +92,41 @@ pub(super) struct MusicFolder {
     pub templates: Vec<String>,
     #[serde(default)]
     pub verified_multi_disc: bool,
+    #[serde(default)]
+    pub link_template: Option<LinkFolderTemplate>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct LinkFolderTemplate {
+    directory: String,
+    custom: bool,
+    fallback: Option<String>,
+}
+
+impl LinkFolderTemplate {
+    pub fn from_rule(rule: &AlbumRule) -> Option<Self> {
+        (rule.output == crate::domain::organization::ArchiveOutput::Link).then(|| Self {
+            directory: rule.directory_template.clone(),
+            custom: rule.custom_directory,
+            fallback: rule.fallback_directory.clone(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct LinkFolderProof {
+    link_folder: LinkFolderEvidence,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LinkFolderEvidence {
+    directory: String,
+    source_identity: String,
+    #[serde(default)]
+    container_identity: Option<String>,
+    template: LinkFolderTemplate,
+    release: ReleaseIdentity,
+    attempt: usize,
 }
 
 fn evidence(row: &AlbumDirectory) -> Result<Option<NamingEvidence>> {
@@ -139,6 +174,14 @@ pub(super) struct FolderPlan {
 }
 
 impl FolderPlan {
+    /// A link-only directory has no physical album registration. Its live
+    /// members still have to match the planned edition.
+    pub(in crate::application) fn for_link_validation(&self) -> Self {
+        let mut plan = self.clone();
+        plan.container_identity = None;
+        plan
+    }
+
     pub fn disc_templates(&self) -> &[String] {
         &self.disc_templates
     }
@@ -246,6 +289,13 @@ impl FolderRequest<'_> {
         self.music.map_or(&[], |music| music.templates.as_slice())
     }
 
+    fn reserves(&self, path: &str) -> bool {
+        let key = normalized(path);
+        self.reserved
+            .iter()
+            .any(|plan| plan.output.normalized_path == key)
+    }
+
     fn primary_container(&self) -> Result<Option<String>> {
         let Some(primary) = self.reserved.first().filter(|_| self.container().is_some()) else {
             return Ok(None);
@@ -273,20 +323,54 @@ impl FolderRequest<'_> {
             == Some(&primary))
     }
 
-    fn accepts(&self, folder: &ObservedFolder) -> Result<bool> {
-        if self.container().is_none() {
+    async fn accepts(&self, app: &Application, folder: &ObservedFolder) -> Result<bool> {
+        let Some(container) = self.container() else {
             return Ok(true);
-        }
+        };
         if self.source() == Some(folder.path.as_str())
             || folder.existing != Some(AlbumCause::SameRelease)
         {
             return Ok(true);
         }
-        if !folder.physical
-            && let Some(primary) = self.reserved.first()
-        {
-            for target in &folder.aliases {
-                if !includes_member(&primary.output, target)? {
+        if !folder.physical {
+            // A link-only output has no album row. Its verified audio links
+            // attest to the physical source set or to the planned primary.
+            let mut checked = BTreeSet::new();
+            for (alias, target) in &folder.aliases {
+                if let Some(primary) = self.reserved.first()
+                    && includes_member(&primary.output, target)?
+                {
+                    continue;
+                }
+                let album = album_root_for(target);
+                if checked.contains(&album) {
+                    continue;
+                }
+                if app.directory_identity(&album).await? == container {
+                    checked.insert(album);
+                    continue;
+                }
+                // Tracks in mixed subfolders are grouped under the input
+                // root. The physical parent alone cannot recover that group.
+                if let Some(record) = app
+                    .store
+                    .archive_output(app.inventory_root_key()?, alias)
+                    .await?
+                    && Path::new(target).starts_with(&record.source)
+                    && let Ok(LinkFolderProof { link_folder: proof }) =
+                        serde_json::from_str(&record.proof)
+                    && proof.directory == folder.path
+                    && proof.container_identity.as_deref() == Some(container)
+                    && proof.release.same_release(self.release)
+                    && app.directory_identity(&record.source).await? == proof.source_identity
+                {
+                    continue;
+                }
+                // A registered source can have a custom disc layout.
+                let Some(source) = app.music_registration(target).await? else {
+                    return Ok(false);
+                };
+                if app.directory_identity(&source.directory).await? != container {
                     return Ok(false);
                 }
             }
@@ -339,7 +423,7 @@ struct ObservedFolder {
     registration: Option<AlbumDirectory>,
     physical: bool,
     disc: Option<String>,
-    aliases: Vec<String>,
+    aliases: Vec<(String, String)>,
     multi_disc: bool,
     observed_discs: BTreeSet<String>,
 }
@@ -602,6 +686,9 @@ impl Application {
         request: &FolderRequest<'_>,
         suffix: &str,
     ) -> Result<Option<(ObservedFolder, usize)>> {
+        if let Some(found) = self.linked_folder(request, suffix).await? {
+            return Ok(Some(found));
+        }
         let destination = request.destination;
         let release = request.release;
         let candidates = self
@@ -661,6 +748,144 @@ impl Application {
             }
         }
         Ok(None)
+    }
+
+    async fn linked_folder(
+        &self,
+        request: &FolderRequest<'_>,
+        suffix: &str,
+    ) -> Result<Option<(ObservedFolder, usize)>> {
+        let Some(music) = request.music else {
+            return Ok(None);
+        };
+        let Some(template) = &music.link_template else {
+            return Ok(None);
+        };
+        let root = self.inventory_root_key()?;
+        let records = self
+            .store
+            .archive_outputs(root, &music.source, request.proposed)
+            .await?;
+        if records.is_empty() {
+            return Ok(None);
+        }
+        let source_identity = self.directory_identity(&music.source).await?;
+        let mut candidates = BTreeMap::<_, BTreeSet<_>>::new();
+        for record in records {
+            let Ok(LinkFolderProof { link_folder: proof }) = serde_json::from_str(&record.proof)
+            else {
+                continue;
+            };
+            if proof.template != *template
+                || proof.source_identity != source_identity
+                || !proof.release.same_release(request.release)
+                || request.reserves(&proof.directory)
+                || !album_candidate(suffix, &proof.release, proof.attempt).is_some_and(|name| {
+                    normalized(&Path::new(request.destination).join(name).to_string_lossy())
+                        == normalized(&proof.directory)
+                })
+            {
+                continue;
+            }
+            candidates
+                .entry((proof.attempt, proof.directory))
+                .or_default()
+                .insert(record.target);
+        }
+        for ((attempt, path), links) in candidates {
+            let Candidate::Usable(folder) = self
+                .observe_folder(
+                    request.destination,
+                    &path,
+                    request.release,
+                    request.disc(),
+                    request.templates(),
+                )
+                .await?
+            else {
+                continue;
+            };
+            if folder.aliases.iter().any(|(alias, target)| {
+                links.contains(alias) && Path::new(target).starts_with(&music.source)
+            }) && request.accepts(self, &folder).await?
+            {
+                return Ok(Some((*folder, attempt)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn record_link_folder(
+        &self,
+        plan: &FolderPlan,
+        music: &MusicFolder,
+        receipt: &links::Receipt,
+    ) -> Result<()> {
+        let Some(template) = &music.link_template else {
+            return Ok(());
+        };
+        ensure!(
+            Path::new(receipt.link_path()).starts_with(&plan.target)
+                && Path::new(receipt.target_path()).starts_with(&music.source),
+            "Verified album link lies outside its planned source or destination"
+        );
+        let naming = evidence(&plan.output)?.context("Missing album link naming evidence")?;
+        let record = ArchiveOutputRecord {
+            source: music.source.clone(),
+            proposed: plan.proposed.clone(),
+            target: receipt.link_path().to_owned(),
+            proof: serde_json::to_string(&LinkFolderProof {
+                link_folder: LinkFolderEvidence {
+                    directory: plan.target.clone(),
+                    source_identity: self.directory_identity(&music.source).await?,
+                    container_identity: plan.container_identity.clone(),
+                    template: template.clone(),
+                    release: naming.release,
+                    attempt: naming.attempt,
+                },
+            })?,
+        };
+        let root = self.inventory_root_key()?;
+        let previous = self.store.archive_output(root, &record.target).await?;
+        ensure!(
+            previous.as_ref() == Some(&record)
+                || self
+                    .store
+                    .save_archive_output(root, &record, previous.as_ref())
+                    .await?,
+            "Album link naming evidence changed before confirmation"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn verify_link_folder_output(
+        &self,
+        record: &ArchiveOutputRecord,
+    ) -> Result<bool> {
+        let LinkFolderProof { link_folder: proof } = serde_json::from_str(&record.proof)?;
+        let key = self.inventory_root_key()?;
+        let Some(receipt) = self
+            .store
+            .managed_link(key, &record.target)
+            .await?
+            .and_then(|link| link.proven_receipt())
+        else {
+            return Ok(false);
+        };
+        if !Path::new(receipt.link_path()).starts_with(&proof.directory)
+            || !Path::new(receipt.target_path()).starts_with(&record.source)
+        {
+            return Ok(false);
+        }
+        let root = self.root.clone();
+        if !spawn_blocking(move || {
+            anyhow::Ok(links::owns_alias(&root, &receipt)? && links::owns_target(&root, &receipt)?)
+        })
+        .await??
+        {
+            return Ok(false);
+        }
+        Ok(self.directory_identity(&record.source).await? == proof.source_identity)
     }
 
     async fn resolve_candidate(
@@ -732,11 +957,7 @@ impl Application {
             {
                 return Err(wait.into());
             }
-            let occupied = if request
-                .reserved
-                .iter()
-                .any(|p| p.output.normalized_path == normalized(&candidate))
-            {
+            let occupied = if request.reserves(&candidate) {
                 AlbumCause::DifferentRelease
             } else {
                 match self
@@ -749,7 +970,9 @@ impl Application {
                     )
                     .await?
                 {
-                    Candidate::Usable(folder) if request.accepts(&folder)? => break *folder,
+                    Candidate::Usable(folder) if request.accepts(self, &folder).await? => {
+                        break *folder;
+                    }
                     Candidate::Usable(_) => AlbumCause::Occupied,
                     Candidate::Taken(cause) => cause,
                 }
@@ -1013,6 +1236,7 @@ impl Application {
         let mut actual_disc = disc.map(str::to_owned);
         let mut observed_discs = BTreeSet::new();
         let mut files = vec![];
+        let mut aliases = Vec::new();
         let (path, existing, physical) = match self.probe_album(destination, proposed).await? {
             Destination::Missing(path) => (path, None, 0),
             Destination::Occupied(path) => {
@@ -1099,13 +1323,16 @@ impl Application {
                 let physical = dir.audio.len();
                 files = dir.audio;
                 for path in dir.symlinks {
+                    if !crate::infrastructure::audio::is_music(Path::new(&path)) {
+                        continue;
+                    }
                     let Some(link) = self.store.managed_link(root, &path).await? else {
                         continue;
                     };
                     let receipt: links::Receipt = serde_json::from_str(&link.receipt)?;
                     let root = self.root.clone();
                     let verified = spawn_blocking(move || {
-                        if receipt.link_path() == path
+                        if receipt.link_path() == link.link_path
                             && links::verify(
                                 &root,
                                 &receipt,
@@ -1119,6 +1346,7 @@ impl Application {
                     })
                     .await??;
                     if let Some((target, identity)) = verified {
+                        aliases.push((path, target.clone()));
                         files.push((target, identity));
                     }
                 }
@@ -1178,11 +1406,7 @@ impl Application {
             disc: actual_disc,
             multi_disc,
             observed_discs,
-            aliases: files
-                .into_iter()
-                .skip(physical)
-                .map(|(path, _)| path)
-                .collect(),
+            aliases,
         })))
     }
 

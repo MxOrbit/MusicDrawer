@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Result, ensure};
 use sqlx::QueryBuilder;
 
-use super::{ManagedLink, Pool, Store};
+use super::{Pool, Store};
 use crate::domain::{
     duplicates::{DuplicateEvidence, DuplicateGroup, DuplicateState},
     inventory::{InventoryInput, InventoryObservation, ObservationChange, Publish},
@@ -58,7 +58,7 @@ fn stored_group(group: &DuplicateGroup) -> Result<String> {
 }
 
 macro_rules! publish_removals {
-    ($tx:expr, $root:expr, $job:expr, $paths:expr, $files:expr, $links:expr) => {{
+    ($tx:expr, $root:expr, $job:expr, $paths:expr, $files:expr) => {{
         for file in $files.iter().filter(|file| $paths.contains(&file.path)) {
             let observation = InventoryObservation {
                 path: file.path.clone(),
@@ -79,18 +79,6 @@ macro_rules! publish_removals {
                 .execute(&mut **$tx)
                 .await?;
             }
-        }
-        for link in $links.iter().filter(|link| $paths.contains(&link.target_path)) {
-            sqlx::query(
-                "DELETE FROM managed_links WHERE root_key = $1 AND link_path = $2
-                 AND target_path = $3 AND receipt = $4",
-            )
-            .bind($root)
-            .bind(&link.link_path)
-            .bind(&link.target_path)
-            .bind(&link.receipt)
-            .execute(&mut **$tx)
-            .await?;
         }
     }};
 }
@@ -360,7 +348,7 @@ impl Store {
             id,
             payload,
             progress.map(|group| (group, group.deleted.as_slice())),
-            (&[], &[]),
+            &[],
         )
         .await
     }
@@ -371,7 +359,7 @@ impl Store {
         id: &str,
         payload: &str,
         progress: Option<(&DuplicateGroup, &[String])>,
-        (files, links): (&[InventoryInput], &[ManagedLink]),
+        files: &[InventoryInput],
     ) -> Result<()> {
         let group_json = progress.map(|(group, _)| stored_group(group)).transpose()?;
         let root = self.root_key(job_id).await?.unwrap_or_default();
@@ -391,7 +379,7 @@ impl Store {
                 "duplicate action is not pending"
             );
             if let Some((_, deleted)) = progress {
-                publish_removals!(&mut tx, &root, job_id, deleted, files, links);
+                publish_removals!(&mut tx, &root, job_id, deleted, files);
                 mark_deleted_items!(&mut *tx, job_id, deleted);
             }
             tx.commit().await?;
@@ -404,7 +392,7 @@ impl Store {
         job_id: &str,
         group: &DuplicateGroup,
     ) -> Result<()> {
-        self.finish_duplicate_action_inner(job_id, group, None)
+        self.finish_duplicate_action_observed(job_id, group, &[])
             .await
     }
 
@@ -413,17 +401,6 @@ impl Store {
         job_id: &str,
         group: &DuplicateGroup,
         files: &[InventoryInput],
-        links: &[ManagedLink],
-    ) -> Result<()> {
-        self.finish_duplicate_action_inner(job_id, group, Some((files, links)))
-            .await
-    }
-
-    async fn finish_duplicate_action_inner(
-        &self,
-        job_id: &str,
-        group: &DuplicateGroup,
-        observed: Option<(&[InventoryInput], &[ManagedLink])>,
     ) -> Result<()> {
         let state = match group.state {
             DuplicateState::Resolved => "resolved",
@@ -459,22 +436,7 @@ impl Store {
                 );
             } else {
                 mark_deleted_items!(&mut *tx, job_id, group.deleted);
-                if let Some((files, links)) = observed {
-                    publish_removals!(&mut tx, &root, job_id, group.deleted, files, links);
-                } else {
-                    for removed in group.deleted.chunks(BATCH_SIZE) {
-                        let mut query = QueryBuilder::new(
-                            "DELETE FROM managed_links WHERE root_key = (SELECT root_key FROM jobs WHERE id = ",
-                        );
-                        query.push_bind(job_id).push(") AND target_path IN (");
-                        let mut paths = query.separated(", ");
-                        for path in removed {
-                            paths.push_bind(path);
-                        }
-                        paths.push_unseparated(")");
-                        query.build().execute(&mut *tx).await?;
-                    }
-                }
+                publish_removals!(&mut tx, &root, job_id, group.deleted, files);
             }
             tx.commit().await?;
             Ok(())

@@ -55,7 +55,7 @@ impl Application {
             let activity = self.activity.clone();
             let input = identity.clone();
             let target = path.clone();
-            let proof = self
+            let mut proof = self
                 .store
                 .copy_proof(&job.id, &item.path, &target)
                 .await?
@@ -63,11 +63,27 @@ impl Application {
                 .map(serde_json::from_str::<CopyProof>)
                 .transpose()?;
             if published_only && proof.is_none() {
+                if job.kind == crate::domain::jobs::JobKind::ArchiveMusic {
+                    // Keep the remaining release slots available to an explicit
+                    // resume, even if another slot was already acknowledged.
+                    progress = CopyProgress::AwaitingResume;
+                }
                 continue;
             }
             if proof.is_none() && self.store.inventory_path_pending(key, &path).await? {
                 return Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into());
             }
+            let independent = destination.proposed_output.is_some();
+            if proof.is_none()
+                && let Some(proposed) = &destination.proposed_output
+                && let Some(record) = self.store.archive_output(key, &path).await?
+                && record.source == source
+                && record.proposed == *proposed
+            {
+                let receipt: super::outputs::CopyReceipt = serde_json::from_str(&record.proof)?;
+                proof = Some(receipt.copy);
+            }
+            let known_copy = proof.clone();
             let planned = async {
                 if !published_only && destination.folder_plan().is_some() {
                     let root = root.clone();
@@ -81,7 +97,8 @@ impl Application {
             }
             .await;
             let (expected, cache) = self.store.inventory_read(key, &path).await?;
-            let preexisting = if proof.is_none()
+            let preexisting = if !independent
+                && proof.is_none()
                 && let Some(file) = &expected
                 && self
                     .registered_group_album(key, &path)
@@ -270,6 +287,59 @@ impl Application {
                         })?;
                         self.telemetry.grouped_album(&job.id, &folder.target).await;
                         annotate_secondary(folder, item, original_source);
+                    }
+                    if independent && incomplete.is_none() {
+                        let registration = async {
+                            let mut proof =
+                                match self.store.copy_proof(&job.id, &item.path, &path).await? {
+                                    Some(payload) => serde_json::from_str(&payload)?,
+                                    None => known_copy.context("Missing independent copy proof")?,
+                                };
+                            if published_only {
+                                proof.seal_verified();
+                                self.store
+                                    .save_copy_proof(
+                                        &job.id,
+                                        &item.path,
+                                        &path,
+                                        &serde_json::to_string(&proof)?,
+                                    )
+                                    .await?;
+                            }
+                            self.record_independent_copy(
+                                &item.actual_path,
+                                identity,
+                                &destination,
+                                proof,
+                            )
+                            .await?;
+                            // Confirmation is read-only on disk. A cancelled
+                            // job may later resume its shared attachments.
+                            if job.archive_music.as_ref().is_some_and(|rules| {
+                                rules.albums.as_ref().is_some_and(|rule| {
+                                    destination.album_rule
+                                        && rule.output == super::ArchiveOutput::Copy
+                                }) || rules.tracks.as_ref().is_some_and(|rule| {
+                                    !destination.album_rule
+                                        && rule.output == super::ArchiveOutput::Copy
+                                })
+                            }) {
+                                self.confirm_output_sidecars(
+                                    job,
+                                    &item.path,
+                                    original_source,
+                                    &path,
+                                    destination.folder_plan(),
+                                    destination.album_rule,
+                                )
+                                .await?;
+                            }
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        registration.map_err(|error| {
+                            Deferred::reconciliation(FileErrorStage::Copy, error_message(&error))
+                        })?;
                     }
                     item.details
                         .get_or_insert_with(Box::default)

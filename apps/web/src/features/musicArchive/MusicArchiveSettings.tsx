@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import type { MusicArchiveOptions } from '../../api/types';
 import { catalogName } from '../tagging/catalogs';
-import { chosenCatalogs, folderTemplate, supportsLookup, toMusicArchiveForm, type AlbumPaths, type Paths } from './options';
+import { affectsDestinationPeers, chosenCatalogs, folderTemplate, supportsLookup, toMusicArchiveForm, type AlbumPaths, type Paths } from './options';
+import { OutputSummary } from './OutputSummary';
 import classes from './MusicArchiveFields.module.css';
 
 function AlbumSettings({ rule }: { rule: AlbumPaths }) {
@@ -13,11 +14,7 @@ function AlbumSettings({ rule }: { rule: AlbumPaths }) {
       <div>{t('musicArchive.disc')} · {disc}</div>
       {rule.discMode === 'custom' ? <div>{t('musicArchive.discMissing')} · {rule.fallbackDisc ?? t('musicArchive.skip')}</div> : null}
       <div>{t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')}</div>
-      {rule.merge ? <div>{t('fileOrganization.attachmentPolicy')} · {t(`fileOrganization.policy.${rule.attachments}`)}</div> : null}
-      <div>{t(`groupAlbums.releaseModeDescriptions.${rule.releaseMode}`)}</div>
-      {rule.releaseMode === 'link' && rule.additional !== null ? (
-        <div>{t('detail.additionalFolder')} · {rule.additional === '' ? t('directoryPicker.root') : `/${rule.additional}`}</div>
-      ) : null}
+      {affectsDestinationPeers(rule) ? <div>{t('fileOrganization.attachmentPolicy')} · {t(`fileOrganization.policy.${rule.attachments}`)}</div> : null}
       {supportsLookup(rule) ? (
         <>
           <div>
@@ -47,9 +44,9 @@ function RuleSettings({ rule, scope }: { rule: Paths | AlbumPaths; scope: string
       {!rule.enabled ? <dd>{t('folderAutomation.disabled')}</dd> : (
         <dd>
           <strong>{scope}</strong>
-          {keep ? <div>{t('musicArchive.keepFolder')}</div> : (
+          <OutputSummary rule={rule} />
+          {keep ? null : (
             <>
-              <div>{t('detail.destination')} · {rule.destination === '' ? t('directoryPicker.root') : `/${rule.destination}`}</div>
               <div>{t('musicArchive.folder')} · {folderTemplate(rule) || t('detail.archiveFoldersNone')}</div>
               {rule.layout === 'custom' ? <div>{t('musicArchive.folderMissing')} · {rule.fallbackFolder ?? t('musicArchive.skip')}</div> : null}
             </>

@@ -59,7 +59,7 @@ function CopyPath({ path }: { path: string }) {
 function RunBlock({ jobId, row, result, jobKind, scanPath }: { jobId?: string; row: ListRow; result: FileResult; jobKind: JobKind | null; scanPath: string }) {
   return (
     <Stack gap="sm">
-      <RunZone result={result} kind={jobKind ?? 'scan'} block />
+      <RunZone result={result} kind={jobKind ?? 'scan'} block showOutputs={jobId === undefined || jobKind !== 'archive_music'} />
       {jobId === undefined ? null : <FileDiagnostics jobId={jobId} rowKey={row.key} result={result} jobKind={jobKind} />}
       {jobId !== undefined && canRescanResult(result) && scanPath !== '' ? (
         <ScanFileControl key={row.key} path={scanPath} openKnown={row.fileId === null && result.reason === 'file_busy_timeout'} />

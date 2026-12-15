@@ -50,6 +50,14 @@ pub(super) struct Proof {
 }
 
 impl Proof {
+    pub(super) fn identity(&self) -> &FileIdentity {
+        &self.stamp.file
+    }
+
+    pub(super) fn matches_bytes(&self, bytes: &[u8]) -> bool {
+        self.digest == *blake3::hash(bytes).as_bytes()
+    }
+
     pub(super) fn has_birth(&self) -> bool {
         !self.identity.ends_with(":-")
     }

@@ -31,7 +31,7 @@ async function configureAlbumRules(panel: Locator, page: Page) {
 
 test('keeps both archive rules and destination labels readable in every language on desktop and mobile', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.setViewportSize({ width: 1536, height: 940 });
+  await page.setViewportSize({ width: 1440, height: 940 });
   await openLibrary(page, source);
   const picker = () => page.getByRole('combobox', { name: text('language.label'), exact: true });
   const languages = await picker().evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
@@ -45,28 +45,37 @@ test('keeps both archive rules and destination labels readable in every language
   await openArchiveSection(firstTracks, 'edit');
   try {
     for (const language of languages) {
-      await page.setViewportSize({ width: 1536, height: 940 });
+      await page.setViewportSize({ width: 1440, height: 940 });
       await picker().selectOption(language);
       useLocale(language);
       await expect(page.locator('html')).toHaveAttribute('lang', language);
       const localizedPanel = inspector(page);
       const albumRule = archiveRule(localizedPanel, 'albums');
       const trackRule = archiveRule(localizedPanel, 'tracks');
-      for (const width of [1536, 1280, 390, 320]) {
+      for (const width of [1440, 1024, 390, 320]) {
         await test.step(`${language} at ${width}px`, async () => {
           await page.setViewportSize({ width, height: 940 });
+          const colorScheme = width <= 390 ? 'dark' : 'light';
+          await page.emulateMedia({ colorScheme });
+          await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', colorScheme);
           for (const rule of [albumRule, trackRule]) {
             await expect(rule).toBeVisible();
             const path = rule.getByRole('textbox', { name: text('archive.destination'), exact: true });
             await expect(path).toHaveValue(folderText(''));
             expect(await labelIsWhole(rule.getByRole('button', { name: text('archive.chooseDestination'), exact: true }))).toBe(true);
+            for (const key of ['outputMove', 'outputCopy', 'outputLink']) {
+              const radio = rule.getByRole('radio', { name: text(`musicArchive.${key}`), exact: true });
+              const id = await radio.getAttribute('id');
+              expect(await labelIsWhole(rule.locator(`label[for=${JSON.stringify(id)}]`))).toBe(true);
+            }
             expect(await rule.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
           }
           const linkFolder = albumRule.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
           await expect(linkFolder).toHaveValue(folderText(''));
           expect(await labelIsWhole(albumRule.getByRole('button', { name: text('groupAlbums.chooseAdditional'), exact: true }))).toBe(true);
           for (const mode of ['first', 'link', 'copy']) {
-            await expect(albumRule.locator(`option[value="${mode}"]`)).toHaveText(text(`groupAlbums.releaseModes.${mode}`));
+            const key = mode === 'first' ? 'releaseFirst' : mode === 'link' ? 'releaseLink' : 'releaseCopy';
+            await expect(albumRule.locator(`option[value="${mode}"]`)).toHaveText(text(`musicArchive.${key}`));
           }
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         });
@@ -84,7 +93,13 @@ test('switches release modes, preserves the extra folder draft and discards it o
   const extra = albums.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
   for (const value of ['copy', 'first', 'link']) {
     await mode.selectOption(value);
-    await expect(albums.getByText(new RegExp(text(`musicArchive.${value}`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeVisible();
+    await expect(mode).toHaveValue(value);
+    if (value === 'first') {
+      await expect(albums.getByText(text('musicArchive.copyRisk'), { exact: true })).toBeHidden();
+      await expect(albums.getByText(text('musicArchive.linkRisk'), { exact: true })).toBeHidden();
+    } else {
+      await expect(albums.getByText(text(`musicArchive.${value}Risk`), { exact: true })).toBeVisible();
+    }
     if (value !== 'link') await expect(extra).toBeHidden();
   }
   await expect(extra).toHaveValue(`/${extraFolder}`);

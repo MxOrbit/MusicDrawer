@@ -6,14 +6,19 @@ use tokio::task::spawn_blocking;
 
 use super::{Application, Deferred, FileIdentity, GroupPlan, error_message};
 use crate::{
-    application::album_planning::{FolderPlan, MusicFolder, UnreadableAudio, disc_templates},
+    application::album_planning::{
+        FolderPlan, LinkFolderTemplate, MusicFolder, UnreadableAudio, disc_templates,
+    },
     domain::{
         diagnostics::FileErrorStage,
         jobs::{Job, JobItem},
         organization::{AlbumPlacement, AlbumRule, ReleaseIdentity},
     },
     infrastructure::{
-        filesystem::activity::{FileGuard, GuardResult, try_guard},
+        filesystem::{
+            activity::{FileGuard, GuardResult, try_guard},
+            links,
+        },
         storage::AlbumDirectory,
     },
 };
@@ -25,6 +30,10 @@ mod registry_tests;
 pub(super) struct AlbumDestination {
     pub(super) path: String,
     pub(super) anchor: String,
+    #[serde(default)]
+    pub(super) album_rule: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) proposed_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<AlbumFolder>,
 }
@@ -60,6 +69,8 @@ impl AlbumDestination {
         Self {
             anchor,
             path,
+            album_rule: false,
+            proposed_output: None,
             folder: None,
         }
     }
@@ -72,6 +83,19 @@ impl AlbumDestination {
 
     pub(super) fn folder_plan(&self) -> Option<&FolderPlan> {
         self.folder.as_ref().map(|folder| &folder.plan)
+    }
+
+    pub(super) async fn confirm_link_folder(
+        &self,
+        app: &Application,
+        receipt: &links::Receipt,
+    ) -> Result<()> {
+        if let Some(folder) = &self.folder
+            && let Some(music) = &folder.music
+        {
+            app.record_link_folder(&folder.plan, music, receipt).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn has_matching_copy(
@@ -182,7 +206,9 @@ impl Application {
             } else {
                 format!("{anchor}/{relative}")
             };
-            return Ok(AlbumDestination::plain(anchor.to_owned(), path));
+            let mut destination = AlbumDestination::plain(anchor.to_owned(), path);
+            destination.album_rule = true;
+            return Ok(destination);
         }
         let music = MusicFolder {
             source: source_album.to_owned(),
@@ -190,6 +216,7 @@ impl Application {
             disc: relative.rsplit_once('/').map(|(disc, _)| disc.to_owned()),
             templates: disc_templates(rule),
             verified_multi_disc,
+            link_template: LinkFolderTemplate::from_rule(rule),
         };
         let plan = self
             .music_folder(anchor, proposed, release, &music, reserved)
@@ -205,6 +232,8 @@ impl Application {
         Ok(AlbumDestination {
             path: format!("{parent}/{filename}"),
             anchor: anchor.to_owned(),
+            album_rule: true,
+            proposed_output: None,
             folder: Some(AlbumFolder {
                 proposed: proposed.to_owned(),
                 release: release.clone(),
@@ -243,6 +272,8 @@ impl Application {
         Ok(AlbumDestination {
             path,
             anchor: anchor.to_owned(),
+            album_rule: false,
+            proposed_output: None,
             folder,
         })
     }

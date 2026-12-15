@@ -10,6 +10,17 @@ pub(super) fn sheet_scope(job: &Job) -> Result<Option<String>> {
     let Some(options) = &job.archive_music else {
         return Ok(None);
     };
+    if options
+        .albums
+        .as_ref()
+        .is_some_and(|rule| rule.output != ArchiveOutput::Move)
+        || options
+            .tracks
+            .as_ref()
+            .is_some_and(|rule| rule.output != ArchiveOutput::Move)
+    {
+        return Ok(Some(serde_json::to_string(options)?));
+    }
     let scope = (
         options.albums.is_some(),
         options
@@ -32,12 +43,12 @@ pub(super) fn sheet_scope(job: &Job) -> Result<Option<String>> {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Inputs {
     pub(super) selected: Option<BTreeSet<String>>,
-    captured: ChangeTimes,
+    pub(super) captured: ChangeTimes,
     #[serde(flatten)]
     layout: DiscLayout,
-    album: bool,
+    pub(super) album: bool,
     #[serde(default)]
-    folder: Option<Box<FolderPlan>>,
+    pub(super) folder: Option<Box<FolderPlan>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,11 +188,20 @@ impl Application {
             .archive_music
             .as_ref()
             .is_some_and(|options| options.albums.is_none());
+        let protected = work.output.is_some();
+        let link = work.output.as_ref().is_some_and(outputs::Output::linked);
+        let require_album = !protected || work.music.as_ref().is_some_and(|music| music.album);
         let guard = spawn_blocking(move || {
-            let mut guard =
-                attachments::TargetGuard::capture(&root, directory.clone(), discs, templates)?;
+            let mut guard = if link {
+                attachments::TargetGuard::capture_links(&root, directory.clone(), discs, templates)?
+            } else {
+                attachments::TargetGuard::capture(&root, directory.clone(), discs, templates)?
+            };
             if let Some((source, layout, allowed)) = source {
                 guard.guard_source(&root, source, layout, &allowed)?;
+            }
+            if !require_album {
+                return Ok(guard);
             }
             let mut members = Vec::with_capacity(guard.audio().len() + 1);
             let key = expected.as_ref().map(ReleaseIdentity::key);
@@ -205,17 +225,23 @@ impl Application {
                 members.push(track.release().clone());
             }
             ensure!(
-                !members.is_empty() && ReleaseIdentity::compatible_set(&members),
+                (link && members.is_empty())
+                    || ReleaseIdentity::compatible_set(&members) && !members.is_empty(),
                 "Conflicting music at {directory:?}"
             );
             anyhow::Ok(guard)
         })
         .await??;
         if let Some(plan) = plan {
+            let validated = if link {
+                plan.for_link_validation()
+            } else {
+                plan.clone()
+            };
             ensure!(
                 plan.target == work.target
                     && plan.output.destination == work.anchor
-                    && self.merge_target_valid(plan).await?,
+                    && self.merge_target_valid(&validated).await?,
                 "The release in destination {:?} changed before publishing attachments",
                 work.target
             );
@@ -281,7 +307,7 @@ fn change_times(root: &Path, files: &[(String, FileIdentity)]) -> Result<ChangeT
         .collect()
 }
 
-fn same_album(root: &Path, files: &[(String, FileIdentity)]) -> Result<bool> {
+pub(super) fn same_album(root: &Path, files: &[(String, FileIdentity)]) -> Result<bool> {
     let mut releases = Vec::with_capacity(files.len());
     for (path, expected) in files {
         let (media, _) = discovery::read_cached(root, path, expected, None).map_err(|error| {
@@ -423,7 +449,8 @@ impl Work {
     }
 
     pub(super) fn independent(&self, job: &Job) -> bool {
-        self.sheet_scope.is_some()
+        self.output.is_some()
+            || self.sheet_scope.is_some()
             || self.source != self.target
                 && matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic)
     }
@@ -524,7 +551,7 @@ impl Work {
     }
 }
 
-fn disc_route<'a>(
+pub(super) fn disc_route<'a>(
     file: &str,
     source: &str,
     paths: &'a BTreeMap<String, String>,

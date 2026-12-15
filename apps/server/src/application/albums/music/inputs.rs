@@ -332,7 +332,9 @@ impl Application {
         evidence: &mut BTreeMap<String, Evidence>,
         hints: &BTreeMap<String, Vec<ReleaseIdentity>>,
     ) -> Result<()> {
-        let Some(rule) = options.albums.as_ref().filter(|rule| rule.merge_albums) else {
+        let Some(rule) = options.albums.as_ref().filter(|rule| {
+            rule.merge_albums && rule.output == crate::domain::organization::ArchiveOutput::Move
+        }) else {
             return Ok(());
         };
         let Some(target) = &rule.destination else {

@@ -98,6 +98,94 @@ fn stage_path(root: &Path) -> Result<PathBuf> {
 }
 
 #[test]
+fn protected_publication_replays_only_the_saved_attachment_after_lost_ack() -> Result<()> {
+    for (name, rewritten) in [
+        ("book.pdf", None),
+        ("disc.cue", Some(&b"FILE new.wav WAVE\n"[..])),
+    ] {
+        let (_temporary, root) = fixture()?;
+        let source = format!("in/{name}");
+        let target = format!("out/{name}");
+        fs::write(root.join(&source), b"original")?;
+        let guard = TargetGuard::capture_links(&root, "out".into(), vec![], vec![])?;
+        let expected = identity(&root, &source)?;
+        let stage = output::stage(
+            &root,
+            &source,
+            &expected,
+            &target,
+            rewritten,
+            &mut |_, _, _| {},
+        )?;
+        let durable: output::Staged = serde_json::from_slice(&serde_json::to_vec(&stage)?)?;
+        let staged = fs::metadata(stage_path(&root)?)?.ino();
+        assert!(!root.join(&target).exists());
+        let receipt = stage.publish(&root, &source, &guard, &mut |_, _, _| {})?;
+        assert!(receipt.verify(&root, &source, &target)?);
+        assert!(receipt.matches(rewritten));
+        let replay = durable.publish(&root, &source, &guard, &mut |_, _, _| {});
+        if replay.is_err()
+            && crate::infrastructure::filesystem::observe_identity(&root, &target)?
+                .birth
+                .is_none()
+        {
+            assert_eq!(fs::metadata(root.join(&target))?.ino(), staged);
+            continue;
+        }
+        assert!(replay?.verify(&root, &source, &target)?);
+        assert_eq!(fs::metadata(root.join(&target))?.ino(), staged);
+        fs::rename(root.join(&target), root.join("prior"))?;
+        fs::copy(root.join("prior"), root.join(&target))?;
+        assert!(!receipt.verify(&root, &source, &target)?);
+        assert!(
+            durable
+                .publish(&root, &source, &guard, &mut |_, _, _| {})
+                .is_err()
+        );
+        assert_eq!(identity(&root, &source)?, expected);
+        assert_eq!(fs::read(root.join(&source))?, b"original");
+    }
+    Ok(())
+}
+
+#[test]
+fn protected_copy_refuses_an_arriving_symlink_or_an_exchanged_private_stage() -> Result<()> {
+    for replace_stage in [true, false] {
+        let (_temporary, root) = fixture()?;
+        fs::write(root.join("in/book.pdf"), b"source")?;
+        fs::write(root.join("foreign"), b"foreign")?;
+        let guard = TargetGuard::capture_links(&root, "out".into(), vec![], vec![])?;
+        let source = "in/book.pdf";
+        let target = "out/book.pdf";
+        let stage = output::stage(
+            &root,
+            source,
+            &identity(&root, source)?,
+            target,
+            None,
+            &mut |_, _, _| {},
+        )?;
+        let protected = if replace_stage {
+            let path = stage_path(&root)?;
+            fs::rename(&path, root.join("prior"))?;
+            path
+        } else {
+            root.join(target)
+        };
+        symlink("../foreign", &protected)?;
+        assert!(
+            stage
+                .publish(&root, source, &guard, &mut |_, _, _| {})
+                .is_err()
+        );
+        assert_eq!(fs::read_link(&protected)?, Path::new("../foreign"));
+        assert_eq!(fs::read(root.join("foreign"))?, b"foreign");
+        assert_eq!(fs::read(root.join(source))?, b"source");
+    }
+    Ok(())
+}
+
+#[test]
 fn changing_to_keep_all_reconsiders_an_unstarted_best_decision() -> Result<()> {
     let (_temporary, root) = fixture()?;
     let plan = collision(&root, b"more complete", b"prior", AttachmentPolicy::Best)?;

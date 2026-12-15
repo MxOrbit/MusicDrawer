@@ -1126,7 +1126,8 @@ describe('jobs started from the inspector', () => {
       archivePreferences: { track_filename_template: 'Current - {title}' },
     });
     await user.click(await screen.findByRole('button', { name: 'Details' }));
-    expect(within(inspector()).getByText('Destination · /Historical Shelf')).toBeInTheDocument();
+    const historicalTracks = within(inspector()).getByText('By track', { selector: 'dt' }).nextElementSibling;
+    expect(historicalTracks).toHaveTextContent('Destination · /Historical Shelf');
     expect(within(inspector()).getByText('Filename · Old - {title}')).toBeInTheDocument();
     await user.click(within(inspector()).getByRole('button', { name: 'Close panel' }));
     await user.click(await screen.findByRole('checkbox', { name: 'Select c.flac' }));

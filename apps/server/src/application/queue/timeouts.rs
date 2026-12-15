@@ -147,7 +147,10 @@ impl Application {
             {
                 item.details = intent.details.take();
             }
-            if let Operation::Group(plan) = operation {
+            if self.retire_unstarted_output(job, input, &operation).await? {
+                // No output was published. The job input still carries the
+                // original stable file binding for the timeout result.
+            } else if let Operation::Group(plan) = operation {
                 item.actual_path = plan.source_path().to_owned();
                 group = Some(plan);
             } else {

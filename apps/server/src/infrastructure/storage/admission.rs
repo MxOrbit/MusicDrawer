@@ -7,11 +7,15 @@ use anyhow::Result;
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use super::{Pool, Store, decode_job};
-use crate::domain::{
-    admission::{Scope, normalized_path},
-    jobs::{Job, JobKind, JobStatus, TagSelection},
-    organization::album_root_for,
-    sources::contains_path,
+use crate::{
+    domain::{
+        admission::{Scope, normalized_path},
+        jobs::{Job, JobKind, JobStatus, TagSelection},
+        music_unit::{is_lyric, language_base, stem},
+        organization::{ArchiveOutput, album_root_for},
+        sources::contains_path,
+    },
+    infrastructure::{audio::is_music, filesystem::attachments},
 };
 
 #[derive(Debug)]
@@ -27,7 +31,36 @@ pub struct AdmissionEntry {
     pub deletion: Option<String>,
 }
 
-type Aliases = BTreeMap<PathBuf, Vec<String>>;
+#[derive(Default)]
+struct Aliases {
+    targets: BTreeMap<PathBuf, Vec<String>>,
+    lyrics: HashMap<PathBuf, Vec<String>>,
+}
+
+impl Aliases {
+    fn insert(&mut self, target: &str, link: String) {
+        let path = normalized_path(target);
+        if is_lyric(target) {
+            let stem = stem(target);
+            for stem in std::iter::once(stem).chain(language_base(stem)) {
+                self.lyrics
+                    .entry(normalized_path(
+                        &Path::new(target).with_file_name(stem).to_string_lossy(),
+                    ))
+                    .or_default()
+                    .push(link.clone());
+            }
+        }
+        self.targets.entry(path).or_default().push(link);
+    }
+
+    fn within(&self, directory: &Path) -> impl Iterator<Item = (&Path, &[String])> {
+        self.targets
+            .range(directory.to_path_buf()..)
+            .take_while(move |(path, _)| path.starts_with(directory))
+            .map(|(path, links)| (path.as_path(), links.as_slice()))
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct DiscEvidence {
@@ -116,12 +149,19 @@ impl DiscFolders {
 fn moves_files(job: &Job) -> bool {
     matches!(
         job.kind,
-        JobKind::Rename
-            | JobKind::ArchiveTracks
-            | JobKind::GroupAlbums
-            | JobKind::ArchiveAlbums
-            | JobKind::ArchiveMusic
-    )
+        JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums
+    ) || (job.kind == JobKind::ArchiveMusic
+        && job.archive_music.as_ref().is_some_and(|options| {
+            options.albums.as_ref().is_some_and(|rule| {
+                rule.destination.is_none() || rule.output == ArchiveOutput::Move
+            }) || options.tracks.as_ref().is_some_and(|rule| {
+                rule.destination.is_none() || rule.output == ArchiveOutput::Move
+            })
+        }))
+}
+
+fn updates_aliases(job: &Job) -> bool {
+    matches!(job.kind, JobKind::Tag | JobKind::Refine) || moves_files(job)
 }
 
 fn extra_paths(
@@ -129,6 +169,7 @@ fn extra_paths(
     selected: Option<&[String]>,
     relocated: Vec<String>,
     aliases: Option<&Aliases>,
+    companion_folders: &[String],
 ) -> Vec<String> {
     let mut extra = Vec::new();
     for path in &relocated {
@@ -144,15 +185,25 @@ fn extra_paths(
             );
         }
     }
-    if let Some(aliases) = aliases.filter(|_| moves_files(job)) {
+    if let Some(aliases) = aliases.filter(|_| updates_aliases(job)) {
+        let moves = moves_files(job);
+        let sheets = moves && job.uses_shared_sheets();
+        let album_move = job
+            .archive_music
+            .as_ref()
+            .and_then(|options| options.albums.as_ref())
+            .filter(|rule| rule.output == ArchiveOutput::Move && rule.destination.is_some());
+        let ordinary = matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveAlbums)
+            || album_move.is_some();
+        let shared = |path: &Path| {
+            let cue = path.extension().is_some_and(|ext| ext == "cue");
+            (sheets && cue) || (ordinary && attachments::ordinary(&path.to_string_lossy()))
+        };
         let mut directories = Vec::new();
         if selected.is_none() {
             directories.push(normalized_path(&job.directory));
-            if let Some(rule) = job
-                .archive_music
-                .as_ref()
-                .and_then(|options| options.albums.as_ref())
-                && let Some(destination) = &rule.destination
+            if let Some(rule) = album_move
+                && let Some(destination) = rule.destination.as_deref()
             {
                 directories.push(normalized_path(destination));
             }
@@ -160,18 +211,42 @@ fn extra_paths(
         for path in selected.unwrap_or_default().iter().chain(&relocated) {
             if job.kind == JobKind::ArchiveAlbums {
                 directories.push(normalized_path(&album_root_for(path)));
-            } else if let Some(links) = aliases.get(&normalized_path(path)) {
+                continue;
+            }
+            if let Some(links) = aliases.targets.get(&normalized_path(path)) {
                 extra.extend_from_slice(links);
+            }
+            if moves {
+                let key = Path::new(path).with_file_name(stem(path));
+                if let Some(links) = aliases.lyrics.get(&normalized_path(&key.to_string_lossy())) {
+                    extra.extend_from_slice(links);
+                }
             }
         }
         directories.sort_unstable();
         directories.dedup();
         for directory in directories {
-            for (target, links) in aliases.range(directory.clone()..) {
-                if !target.starts_with(&directory) {
-                    break;
+            for (target, links) in aliases.within(&directory) {
+                if job.kind == JobKind::ArchiveAlbums
+                    || is_music(target)
+                    || (moves && (is_lyric(&target.to_string_lossy()) || shared(target)))
+                {
+                    extra.extend_from_slice(links);
                 }
-                extra.extend_from_slice(links);
+            }
+        }
+        if sheets || ordinary {
+            let sources = selected.unwrap_or_default().iter().chain(&relocated);
+            let folders: BTreeSet<_> = sources
+                .map(|path| normalized_path(&album_root_for(path)))
+                .chain(companion_folders.iter().map(|path| normalized_path(path)))
+                .collect();
+            for folder in folders {
+                for (target, links) in aliases.within(&folder) {
+                    if shared(target) {
+                        extra.extend_from_slice(links);
+                    }
+                }
             }
         }
     }
@@ -220,8 +295,9 @@ where
         .iter()
         .map(decode_job)
         .collect::<Result<Vec<_>>>()?;
-    let mut aliases = Aliases::new();
-    if matches!(&barrier, Barrier::Job(job, ..) if moves_files(job)) || jobs.iter().any(moves_files)
+    let mut aliases = Aliases::default();
+    if matches!(&barrier, Barrier::Job(job, ..) if updates_aliases(job))
+        || jobs.iter().any(updates_aliases)
     {
         let links =
             sqlx::query("SELECT target_path, link_path FROM managed_links WHERE root_key = $1")
@@ -229,10 +305,7 @@ where
                 .fetch_all(&mut *conn)
                 .await?;
         for row in links {
-            aliases
-                .entry(normalized_path(row.try_get("target_path")?))
-                .or_default()
-                .push(row.try_get("link_path")?);
+            aliases.insert(row.try_get("target_path")?, row.try_get("link_path")?);
         }
     }
     let expanded;
@@ -255,7 +328,7 @@ where
                 }
                 discs.extend(&mut companions, selected, &relocated);
             }
-            let extra = extra_paths(job, paths, relocated, Some(&aliases));
+            let extra = extra_paths(job, paths, relocated, Some(&aliases), &companions);
             expanded = Scope::for_job(job, false, paths)
                 .with_extra_paths(&extra)
                 .with_companion_folders(&companions);
@@ -263,7 +336,7 @@ where
         }
     };
     for earlier in jobs {
-        let extra = extra_paths(&earlier, None, Vec::new(), Some(&aliases));
+        let extra = extra_paths(&earlier, None, Vec::new(), Some(&aliases), &[]);
         let earlier_scope = Scope::for_job(&earlier, false, None).with_extra_paths(&extra);
         if scope.conflict(&earlier_scope).is_some() {
             sqlx::query("UPDATE queue_entries SET merge_closed = TRUE WHERE job_id = $1")
@@ -452,22 +525,20 @@ impl Store {
                 }
             }
             let mut aliases = HashMap::<String, Aliases>::new();
-            if queue.iter().any(|entry| moves_files(&entry.job)) {
+            if queue
+                .iter()
+                .any(|entry| !entry.single_edit && updates_aliases(&entry.job))
+            {
                 let links: Vec<(String, String, String)> = sqlx::query_as(
                     "SELECT root_key, target_path, link_path FROM managed_links
                      WHERE root_key IN (SELECT root_key FROM jobs
                          WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums', 'archive_music'))",
+                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums', 'archive_music', 'tag', 'refine'))",
                 )
                 .fetch_all(&mut *tx)
                 .await?;
                 for (root, target, link) in links {
-                    aliases
-                        .entry(root)
-                        .or_default()
-                        .entry(normalized_path(&target))
-                        .or_default()
-                        .push(link);
+                    aliases.entry(root).or_default().insert(&target, link);
                 }
             }
             tx.commit().await?;
@@ -481,12 +552,17 @@ impl Store {
                         &entry.extra_paths,
                     );
                 }
-                let links = entry.root_key.as_ref().and_then(|key| aliases.get(key));
+                let links = entry
+                    .root_key
+                    .as_ref()
+                    .filter(|_| !entry.single_edit)
+                    .and_then(|key| aliases.get(key));
                 entry.extra_paths = extra_paths(
                     &entry.job,
                     entry.paths.as_deref(),
                     std::mem::take(&mut entry.extra_paths),
                     links,
+                    &entry.companion_folders,
                 );
             }
             Ok(queue)

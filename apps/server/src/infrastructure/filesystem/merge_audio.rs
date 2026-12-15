@@ -11,12 +11,190 @@ use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
-use crate::domain::organization::MAX_COMPONENT_BYTES;
+use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
 
 mod names;
 mod shared;
 
 use names::{Names, numbered};
+
+pub(crate) fn same_output_name(path: &str, proposed: &str) -> bool {
+    let Some((parent, name)) = split_path(path) else {
+        return false;
+    };
+    let Some((folder, base)) = split_path(proposed) else {
+        return false;
+    };
+    normalized(parent) == normalized(folder)
+        && names::is_candidate(
+            name,
+            base,
+            name.len().max(base.len()).min(MAX_COMPONENT_BYTES),
+        )
+}
+
+/// An existing audio alias can only be reused when its whole lyric stem
+/// is free or already points to the corresponding files at the source.
+pub(crate) fn compatible_link_lyrics(root: &Path, source: &str, alias: &str) -> Result<bool> {
+    let (source_dir, audio) = open_parent(root, source)?;
+    let (target_dir, name) = open_parent(root, alias)?;
+    let from = split_path(source).context("invalid link source")?.0;
+    let to = split_path(alias).context("invalid link path")?.0;
+    let names = Names::read(&target_dir)?;
+    if names.other_audio(name, name).is_some() {
+        return Ok(false);
+    }
+    let mut existing = names.lyrics(name);
+    for lyric in super::lyrics::lyric_names(&source_dir, audio)? {
+        let Some(target) = super::lyrics::for_target(&lyric, audio, name) else {
+            return Ok(false);
+        };
+        if names.shadows(name, &target) {
+            return Ok(false);
+        }
+        if let Some(index) = existing.iter().position(|entry| *entry == target) {
+            if !super::links::points_to(
+                root,
+                &relative_path(to, &target),
+                &relative_path(from, &lyric),
+            )? {
+                return Ok(false);
+            }
+            existing.swap_remove(index);
+        } else if names.normalized_entry(&target) || stat(&target_dir, &target)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(existing.is_empty())
+}
+
+/// Recover the audio name encoded by a lyric registered for this proposal.
+pub(crate) fn link_gap_candidate(
+    source: &str,
+    proposed: &str,
+    available: &str,
+    receipt: &super::links::Receipt,
+) -> Option<(usize, String)> {
+    use crate::domain::music_unit::stem;
+
+    let (from, audio) = split_path(source)?;
+    let (lyric_from, lyric) = split_path(receipt.target_path())?;
+    let (folder, name) = split_path(proposed)?;
+    let (resolved, _) = split_path(available)?;
+    let (to, alias) = split_path(receipt.link_path())?;
+    if from != lyric_from || to != resolved {
+        return None;
+    }
+    let mapped = super::lyrics::for_target(lyric, audio, name)?;
+    let suffix = mapped.strip_prefix(stem(name))?;
+    let base = alias.strip_suffix(suffix)?;
+    let (_, extension) = name.rsplit_once('.')?;
+    let candidate = format!("{base}.{extension}");
+    if !same_output_name(&relative_path(folder, &candidate), proposed) {
+        return None;
+    }
+    let ordinal = if normalized(&candidate) == normalized(name) {
+        1
+    } else {
+        base.rsplit_once(" (")?.1.strip_suffix(')')?.parse().ok()?
+    };
+    Some((ordinal, relative_path(to, &candidate)))
+}
+
+/// A missing audio alias can reuse a stem only when every present lyric
+/// belongs to this track and the exact audio name and stem are vacant.
+pub(crate) fn owned_link_gap(
+    root: &Path,
+    source: &str,
+    expected: &FileIdentity,
+    alias: &str,
+    receipts: &[super::links::Receipt],
+) -> Result<bool> {
+    let (from, audio) = split_path(source).context("invalid link source")?;
+    let (to, name) = split_path(alias).context("invalid link path")?;
+    if name.len() > MAX_COMPONENT_BYTES || root.join(alias).as_os_str().len() > MAX_PATH_BYTES {
+        return Ok(false);
+    }
+    let source_dir = open_directory(root, from)?;
+    let target = match open_directory(root, to) {
+        Ok(dir) => dir,
+        Err(error)
+            if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let same_source = || -> Result<bool> {
+        Ok(stat(&source_dir, audio)?
+            .as_ref()
+            .and_then(FileIdentity::of)
+            .as_ref()
+            == Some(expected))
+    };
+    if !same_source()? {
+        return Err(crate::infrastructure::discovery::ReadChanged.into());
+    }
+    // A lyric shared by multiple source tracks cannot identify the missing alias.
+    if super::lyrics::has_other_audio(&source_dir, audio)? {
+        return Ok(false);
+    }
+    let stamp = || -> Result<activity::EntryStamp> {
+        Ok(activity::EntryStamp::of(&rustix::fs::fstat(&target)?))
+    };
+    let before = stamp()?;
+    let names = Names::read(&target)?;
+    let present = names.lyrics(name);
+    if present.is_empty()
+        || names.other_audio(name, "").is_some()
+        || names.normalized_entry(name)
+        || stat(&target, name)?.is_some()
+    {
+        return Ok(false);
+    }
+    let movement = FileMove {
+        source: audio.into(),
+        destination: name.into(),
+        identity: expected.clone(),
+        changed: None,
+    };
+    let lyrics = Names::read(&source_dir)?.lyrics(audio);
+    let Ok(lyrics) = super::capture_lyrics(source, &source_dir, &movement, &lyrics)? else {
+        return Ok(false);
+    };
+    let mut owned = 0;
+    for lyric in lyrics {
+        if names.shadows(name, &lyric.destination) {
+            return Ok(false);
+        }
+        if !present.contains(&lyric.destination) {
+            if names.normalized_entry(&lyric.destination)
+                || stat(&target, &lyric.destination)?.is_some()
+            {
+                return Ok(false);
+            }
+            continue;
+        }
+        let destination = relative_path(to, &lyric.destination);
+        let source = relative_path(from, &lyric.source);
+        let Some(receipt) = receipts.iter().find(|receipt| {
+            receipt.link_path() == destination
+                && receipt.target_path() == source
+                && receipt.target_identity().same_file(&lyric.identity)
+        }) else {
+            return Ok(false);
+        };
+        if !super::links::owns_alias(root, receipt)? || !super::links::owns_target(root, receipt)? {
+            return Ok(false);
+        }
+        owned += 1;
+    }
+    Ok(owned == present.len()
+        && stamp()? == before
+        && same_source()?
+        && reopen(root, from, &source_dir.ancestors)?.is_some()
+        && reopen(root, to, &target.ancestors)?.is_some())
+}
 
 /// Intervening numbered names rejected by an actual collision plan. A name
 /// occupied by a queued move can become available before we publish.
@@ -120,6 +298,10 @@ impl Intent {
 
     pub(crate) fn target_path(&self) -> String {
         self.0.target_path()
+    }
+
+    pub(crate) fn lyric_moves(&self) -> Vec<(String, String, FileIdentity)> {
+        self.0.lyric_moves()
     }
 
     pub(crate) fn output_identity(&self) -> &FileIdentity {

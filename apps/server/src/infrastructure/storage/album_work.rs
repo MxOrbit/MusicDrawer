@@ -4,7 +4,7 @@ use super::{Pool, Store};
 
 // Full paths can exceed PostgreSQL's B-tree entry size. The digest locates the
 // row, and every exact-path read or mutation still checks both original paths.
-fn work_key(source: &str, target: &str) -> String {
+pub(super) fn work_key(source: &str, target: &str) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(&(source.len() as u64).to_be_bytes());
     hash.update(source.as_bytes());

@@ -430,10 +430,42 @@ describe('folder automation', () => {
     const { rerender } = render(summary());
     expect(screen.getByText(notice, { exact: true })).toBeVisible();
 
-    for (const override of [{ enabled: false }, { layout: 'keep' }, { merge: false }]) {
+    for (const override of [{ enabled: false }, { layout: 'keep' }, { merge: false }, { output: 'copy' }, { output: 'link' }] as const) {
       rerender(summary({ ...form.albums, ...override }));
       expect(screen.queryByText(notice, { exact: true })).not.toBeInTheDocument();
     }
+  });
+
+  it('persists independent archive outputs and shows their risks in the collapsed editor and saved rule', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources();
+    const dialog = await clickAdd(user);
+    const archive = await openRule(user, dialog, 'Archive music');
+    const albums = within(archive.getByRole('group', { name: appI18n.t('musicArchive.albums') }));
+    const tracks = within(archive.getByRole('group', { name: appI18n.t('musicArchive.tracks') }));
+    await user.click(albums.getByText(appI18n.t('musicArchive.outputCopy'), { exact: true }));
+    await user.click(tracks.getByText(appI18n.t('musicArchive.outputLink'), { exact: true }));
+    await user.selectOptions(tracks.getByRole('combobox', { name: appI18n.t('musicArchive.outputConflict') }), 'keep_both');
+    await user.click(ruleHeader(dialog, 'Archive music'));
+
+    function expectOutputs(summary: ReturnType<typeof within>) {
+      expect(summary.getByText(appI18n.t('musicArchive.outputCopy'), { exact: true })).toBeVisible();
+      expect(summary.getByText(appI18n.t('musicArchive.outputLink'), { exact: true })).toBeVisible();
+      expect(summary.getByText(appI18n.t('musicArchive.copyRisk'))).toBeVisible();
+      expect(summary.getByText(appI18n.t('musicArchive.linkRisk'))).toBeVisible();
+      expect(summary.queryByText(appI18n.t('musicArchive.targetPeers'))).not.toBeInTheDocument();
+    }
+
+    expectOutputs(within(within(dialog).getByRole('region', { name: 'Archive music' })));
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(sourceRequests).toMatchObject([{ method: 'create', config: { actions: [{ action: {
+      kind: 'archive_music', archive_music: {
+        albums: { output: 'copy', conflict: 'skip', release_mode: 'copy', merge_albums: true, attachment_policy: 'keep_all' },
+        tracks: { output: 'link', conflict: 'keep_both' },
+      },
+    } }] } }]));
+    await screen.findByRole('heading', { name: 'Music root' });
+    expectOutputs(detailRule('Archive music'));
   });
 
   it('runs the saved unified action on demand while its schedule stays paused', async () => {

@@ -95,25 +95,25 @@ export function DeleteDuplicatesModal({ jobId, groupId, paths, onClose }: Delete
 
           {preview.data === undefined ? null : (
             <>
-              <Text size="sm">
-                {t('duplicates.delete.summary', { audio: preview.data.audio.length, lyrics: preview.data.lyrics.length })}
-              </Text>
+              <div>
+                <Text size="sm">
+                  {t('duplicates.delete.summary', { audio: preview.data.audio.length, lyrics: preview.data.lyrics.length })}
+                </Text>
+                <Text size="sm">{t('musicArchive.affectedLinkCount', { count: preview.data.affected_links.length })}</Text>
+              </div>
               <PathList label={t('duplicates.delete.audioFiles')} paths={preview.data.audio} />
               {preview.data.lyrics.length === 0 ? null : (
                 <PathList label={t('duplicates.delete.lyricsFiles')} paths={preview.data.lyrics} />
               )}
               {preview.data.affected_links.length === 0 ? null : (
                 <Alert color="yellow" title={t('duplicates.delete.linksTitle')}>
-                  <Stack gap={4}>
-                    <Text size="sm">{t('duplicates.delete.linksDescription')}</Text>
-                    <ul className={classes.pathList} aria-label={t('duplicates.delete.linksTitle')}>
-                      {preview.data.affected_links.map((link) => (
-                        <li key={link} dir="auto">
-                          {link}
-                        </li>
-                      ))}
-                    </ul>
-                  </Stack>
+                  <ul className={classes.pathList} aria-label={t('duplicates.delete.linksTitle')} tabIndex={0}>
+                    {preview.data.affected_links.map((link) => (
+                      <li key={link} dir="auto">
+                        {link}
+                      </li>
+                    ))}
+                  </ul>
                 </Alert>
               )}
               <Text size="sm" c="dimmed">

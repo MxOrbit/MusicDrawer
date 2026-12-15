@@ -744,6 +744,9 @@ impl Application {
         }
         let published_only = job.status.is_terminal();
         let confirmed_unpublished = evidence.is_some();
+        if confirmed_unpublished && !published_only {
+            self.check_pending_retargets(&[album]).await?;
+        }
         // A whole-folder rename must not carry off another operation's
         // pending attachments. A published rename still needs its receipt.
         let outcome = if confirmed_unpublished
@@ -880,6 +883,18 @@ impl Application {
         for detail in &details {
             log_failure(job, album, None, detail);
         }
+        let mut companions = Vec::new();
+        if moved {
+            for (old, identity) in saved.companions.unwrap_or_default() {
+                let relative = Path::new(&old).strip_prefix(album)?;
+                let new = Path::new(&target)
+                    .join(relative)
+                    .to_str()
+                    .context("invalid companion path")?
+                    .to_owned();
+                companions.push((old, new, identity));
+            }
+        }
         for member in saved.members {
             let source_path = member.path.clone();
             let original = original_paths.get(&source_path).unwrap_or(&source_path);
@@ -893,7 +908,7 @@ impl Application {
                 else {
                     anyhow::bail!("invalid link checkpoint for archived track");
                 };
-                self.apply_links(&job.id, *album_links).await?;
+                self.apply_links(job, *album_links).await?;
                 continue;
             }
             let root = self.root.clone();
@@ -927,11 +942,16 @@ impl Application {
             }
             let original = item.path.clone();
             let actual = item.actual_path.clone();
-            self.follow_archived_track(job, item, source_path, id, version)
-                .await
-                .with_context(|| {
-                    format!("Acknowledge archive member {original:?} at {actual:?}")
-                })?;
+            self.follow_archived_track(
+                job,
+                item,
+                source_path,
+                id,
+                version,
+                std::mem::take(&mut companions),
+            )
+            .await
+            .with_context(|| format!("Acknowledge archive member {original:?} at {actual:?}"))?;
         }
         self.store.finish_archive_group(&job.id, album).await
     }

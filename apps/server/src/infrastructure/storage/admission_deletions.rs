@@ -101,13 +101,32 @@ impl Store {
     }
 
     pub(crate) async fn timeout_deletion(&self, id: &str, expected: Option<&str>) -> Result<bool> {
+        self.reset_deletion(id, expected, true).await
+    }
+
+    /// The caller has checked the exact checkpoint against disk and found
+    /// no staged file. Keep the FIFO position but allow cancellation again.
+    pub(crate) async fn requeue_deletion(&self, id: &str, expected: Option<&str>) -> Result<bool> {
+        self.reset_deletion(id, expected, false).await
+    }
+
+    async fn reset_deletion(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        timeout: bool,
+    ) -> Result<bool> {
         begin_write!(&self.pool, pool, tx, {
-            let request: Option<(String, String)> = sqlx::query_as(
-                "DELETE FROM duplicate_queue WHERE id = $1 RETURNING job_id, group_id",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let query = if timeout {
+                "DELETE FROM duplicate_queue WHERE id = $1 RETURNING job_id, group_id"
+            } else {
+                "UPDATE duplicate_queue SET started = FALSE WHERE id = $1 AND started
+                 RETURNING job_id, group_id"
+            };
+            let request: Option<(String, String)> = sqlx::query_as(query)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
             let Some((job, group)) = request else {
                 return Ok(false);
             };
@@ -125,7 +144,7 @@ impl Store {
             };
             let mut json: serde_json::Value = serde_json::from_str(&row)?;
             json["state"] = "open".into();
-            json["deletion_timed_out"] = true.into();
+            json["deletion_timed_out"] = timeout.into();
             let changed = sqlx::query(
                 "UPDATE duplicate_groups SET state = 'open', action = NULL, group_json = $4
                  WHERE job_id = $1 AND group_id = $2 AND state IN ('open','deleting')

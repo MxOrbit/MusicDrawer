@@ -1,6 +1,7 @@
 import { Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { examplePath, pathErrors, type MusicArchiveForm, type Paths } from '../musicArchive/options';
+import { affectsDestinationPeers, examplePath, pathErrors, type MusicArchiveForm, type Paths } from '../musicArchive/options';
+import { OutputSummary } from '../musicArchive/OutputSummary';
 import classes from './SourcesPanel.module.css';
 
 export function SourceArchiveSummary({ form }: { form: MusicArchiveForm }) {
@@ -14,32 +15,32 @@ export function SourceArchiveSummary({ form }: { form: MusicArchiveForm }) {
         <div>
           <Text size="sm">
             <strong>{t('musicArchive.albums')}</strong> · {t('musicArchive.albumScope')}
-            {' · '}{albums.layout === 'keep' ? t('musicArchive.keepFolder') : t('musicArchive.move')}
           </Text>
-          <ArchiveOutput rule={albums} extra={albums.layout === 'keep' ? undefined : t(`musicArchive.${albums.releaseMode}`)} />
-          {albums.layout !== 'keep' && albums.merge ? <Text size="xs">{t('musicArchive.targetPeers')}</Text> : null}
+          <OutputSummary rule={albums} />
+          <ExamplePath rule={albums} />
+          {affectsDestinationPeers(albums) ? <Text size="xs">{t('musicArchive.targetPeers')}</Text> : null}
         </div>
       ) : null}
       {tracks.enabled ? (
         <div>
           <Text size="sm">
             <strong>{t('musicArchive.tracks')}</strong> · {t(!albums.enabled && tracks.includeAlbumTracks ? 'musicArchive.allScope' : 'musicArchive.trackScope')}
-            {' · '}{tracks.layout === 'keep' ? t('musicArchive.keepFolder') : t('musicArchive.move')}
           </Text>
-          <ArchiveOutput rule={tracks} />
+          <OutputSummary rule={tracks} />
+          <ExamplePath rule={tracks} />
         </div>
       ) : null}
     </Stack>
   );
 }
 
-function ArchiveOutput({ rule, extra }: { rule: Paths; extra?: string }) {
+function ExamplePath({ rule }: { rule: Paths }) {
   const { t } = useTranslation();
   const keep = rule.layout === 'keep';
   const example = keep ? examplePath(rule).split('/').at(-1) : examplePath(rule);
   const invalid = Object.values(pathErrors(rule)).some(Boolean);
   return (
-    <Text size="xs" c="dimmed">
+    <Text size="xs" c="var(--md-ink-muted)">
       {keep && rule.filename === 'keep' ? t('musicArchive.keepName') : (
         <>
           {t('musicArchive.example')} · {invalid ? t('archive.exampleUnavailable') : (
@@ -47,7 +48,6 @@ function ArchiveOutput({ rule, extra }: { rule: Paths; extra?: string }) {
           )}
         </>
       )}
-      {extra ? <> · {extra}</> : null}
     </Text>
   );
 }

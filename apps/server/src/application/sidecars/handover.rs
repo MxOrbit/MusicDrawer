@@ -28,7 +28,8 @@ fn covers(directory: &Path, path: &Path) -> bool {
 
 fn claims(kind: &str, payload: &str) -> Result<BTreeSet<PathBuf>> {
     let files = match kind {
-        SHEETS | GROUP => serde_json::from_str::<Work>(payload)?.files,
+        SHEETS | GROUP | OUTPUTS => serde_json::from_str::<Work>(payload)?.files,
+        "managed_link_retarget" => return Ok(BTreeSet::new()),
         INPUTS => serde_json::from_str::<GroupInputs>(payload)?.snapshot.files,
         "archive_albums" => {
             let work: ArchivedAlbum = serde_json::from_str(payload)?;
@@ -121,6 +122,9 @@ impl Application {
         let mut protected = BTreeSet::new();
         let mut pending = Vec::new();
         for (kind, source, target, saved) in rows {
+            if kind == "managed_link_retarget" {
+                continue;
+            }
             if directory != incoming && source == directory && !directory.is_empty() {
                 pending.push((kind, target, saved));
                 continue;

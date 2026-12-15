@@ -159,6 +159,12 @@ impl Application {
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;
         }
+        if job.kind != JobKind::FindDuplicates {
+            // A previous writer may have moved the file but lost access to
+            // the directory containing its aliases. Repair before taking any
+            // new leases on those files, including for a single-file edit.
+            self.repair_album_links().boxed().await?;
+        }
         self.recover_file_intents(job).boxed().await?;
         if self
             .store
@@ -488,6 +494,9 @@ impl Application {
         let _guard = self.mutation.lock().await;
         if !job.status.is_terminal() {
             queue::check_cancelled()?;
+            if !matches!(&operation, Operation::Links { .. }) {
+                self.check_pending_retargets(&scope).await?;
+            }
         }
         let track = self.telemetry.track(&job.id, &path);
         match operation {
@@ -524,7 +533,7 @@ impl Application {
                 track
                     .stage(
                         telemetry::Stage::Write,
-                        self.apply_links(&job.id, *album_links).boxed(),
+                        self.apply_links(job, *album_links).boxed(),
                     )
                     .await
             }

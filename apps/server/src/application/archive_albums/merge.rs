@@ -173,6 +173,7 @@ impl Application {
             let _guard = self.mutation.lock().await;
             queue::check_cancelled()?;
             if journal.work.wholly_unpublished(&self.root)? {
+                self.check_pending_retargets(&[album]).await?;
                 self.check_commit_grace(job, album, true).await?;
                 let root = self.root.clone();
                 let source = album.to_owned();
@@ -239,7 +240,7 @@ impl Application {
                 else {
                     anyhow::bail!("Invalid link checkpoint for merged member {original:?}");
                 };
-                self.apply_links(&job.id, *album_links).await?;
+                self.apply_links(job, *album_links).await?;
                 continue;
             }
             if repair && journal.work.audio[&member.path].intent.is_none() {
@@ -376,6 +377,11 @@ impl Application {
             .as_ref()
             .is_some_and(|intent| item.actual_path == intent.target_path());
         let collision = track.intent.as_ref().is_some_and(|intent| intent.renamed());
+        let lyric_moves = track
+            .intent
+            .as_ref()
+            .map(|intent| intent.lyric_moves())
+            .unwrap_or_default();
         let incomplete = item.reason.as_deref() == Some("archive_incomplete");
         track.incomplete_in = incomplete.then(|| job.id.clone());
         let mut version = None;
@@ -401,6 +407,7 @@ impl Application {
                 member.path.clone(),
                 member.identity.clone(),
                 version,
+                lyric_moves,
             )
             .await?;
         } else {

@@ -33,7 +33,9 @@ use musicdrawer::{
     },
     infrastructure::{
         filesystem::observe_identity,
-        storage::{AlbumDirectory, InventorySelectionChanged, ManagedLink, Store},
+        storage::{
+            AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, ManagedLink, Store,
+        },
     },
 };
 use sqlx::{Connection, PgConnection, SqliteConnection, postgres::PgConnectOptions};
@@ -2351,16 +2353,8 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let mut final_group = progress.clone();
     final_group.deleted.push(last_removed.path.clone());
     final_group.state = DuplicateState::Conflict;
-    // A late registry failure rolls back both the group and newly updated items.
-    fixture
-        .execute(
-            "CREATE TABLE duplicate_link_obstruction (
-            root_key TEXT NOT NULL, link_path TEXT NOT NULL,
-            FOREIGN KEY (root_key, link_path) REFERENCES managed_links (root_key, link_path)
-         );
-         INSERT INTO duplicate_link_obstruction VALUES ('duplicate-root', 'alias.flac');",
-        )
-        .await?;
+    // A late result write failure rolls back the final state and keeps its checkpoint.
+    fixture.execute(block_items).await?;
     assert!(
         store
             .finish_duplicate_action(id, &final_group)
@@ -2380,9 +2374,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         restarted.items(id, 2, 1, None).await?,
         std::slice::from_ref(&last_removed)
     );
-    fixture
-        .execute("DROP TABLE duplicate_link_obstruction")
-        .await?;
+    fixture.execute(unblock_items).await?;
     restarted.finish_duplicate_action(id, &final_group).await?;
     restarted.finish_duplicate_action(id, &final_group).await?;
     assert_eq!(
@@ -2414,7 +2406,8 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         ),
         (2, 0, 1, 0, 1)
     );
-    assert!(store.managed_link(root, "alias.flac").await?.is_none());
+    // Historical path-only completion cannot release an unverified alias receipt.
+    assert!(store.managed_link(root, "alias.flac").await?.is_some());
     assert!(store.managed_link(root, "retained.flac").await?.is_some());
     assert!(
         store
@@ -3720,6 +3713,7 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     );
     let events = [(alias.link_path.clone(), true)];
     let before = source_job("before-retarget", &linked, Trigger::Watch);
+    let tagged = source_job("after-tag-exchange", &linked, Trigger::Watch);
     let after = source_job("after-retarget", &linked, Trigger::Watch);
     assert_eq!(
         store
@@ -3733,11 +3727,13 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
         ..job("alias-tag", 2)
     };
     store.create_scoped(&worker, &linked.root_key).await?;
+    // A tag exchange refreshes the alias receipt, so it is a barrier for
+    // the watched alias just like a rename, even when its text is unchanged.
     assert_eq!(
         store
-            .collect_watch_batch(&linked, &after, &events, 3, 3)
+            .collect_watch_batch(&linked, &tagged, &events, 3, 3)
             .await?,
-        Some(before.id)
+        Some(tagged.id)
     );
     worker.id = "alias-rename".into();
     worker.kind = JobKind::Rename;
@@ -4075,6 +4071,159 @@ async fn link_repair_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
+async fn archive_output_contract(url: &str, store: &Store) -> Result<()> {
+    let root = "archive-output-root";
+    let first = ArchiveOutputRecord {
+        source: "Inbox/same.wav".into(),
+        proposed: "Collection/same.wav".into(),
+        target: "Collection/same (2).wav".into(),
+        proof: r#"{"inode":12}"#.into(),
+    };
+    let second = ArchiveOutputRecord {
+        target: "Collection/same (3).wav".into(),
+        proof: r#"{"inode":13}"#.into(),
+        ..first.clone()
+    };
+    assert!(store.archive_output(root, &first.target).await?.is_none());
+    assert!(store.save_archive_output(root, &second, None).await?);
+    assert!(store.save_archive_output(root, &first, None).await?);
+    assert!(store.save_archive_output(root, &first, None).await?);
+    assert!(
+        !store
+            .save_archive_output(root, &first, Some(&second))
+            .await?
+    );
+    assert_eq!(
+        store.archive_output(root, &first.target).await?,
+        Some(first.clone())
+    );
+    assert_eq!(
+        store
+            .archive_outputs(root, &first.source, &first.proposed)
+            .await?,
+        [first.clone(), second.clone()]
+    );
+    let page = store.archive_output_page(root, None, 1).await?;
+    assert_eq!(page.len(), 1);
+    let next = store
+        .archive_output_page(root, Some(&page[0].target), 1)
+        .await?;
+    assert_eq!(next.len(), 1);
+    assert!(
+        matches!((&page[0], &next[0]), (a, b) if (a == &first && b == &second) || (a == &second && b == &first))
+    );
+    assert!(
+        store
+            .archive_output_page(root, Some(&next[0].target), 1)
+            .await?
+            .is_empty()
+    );
+    assert!(store.archive_output_page(root, None, 0).await?.is_empty());
+    let deep = |prefix: &str| {
+        (0..55)
+            .map(|index| blake3::hash(format!("{prefix}{index}").as_bytes()).to_string())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let long = ArchiveOutputRecord {
+        source: deep("source"),
+        target: deep("target"),
+        proposed: deep("proposed"),
+        proof: first.proof.clone(),
+    };
+    assert!(store.save_archive_output(root, &long, None).await?);
+    assert_eq!(
+        store
+            .archive_outputs(root, &long.source, &long.proposed)
+            .await?,
+        std::slice::from_ref(&long)
+    );
+    assert!(store.forget_archive_output(root, &long).await?);
+
+    let reopened = Store::connect(url).await?;
+    assert!(
+        reopened
+            .archive_output("foreign-root", &first.target)
+            .await?
+            .is_none()
+    );
+    assert!(
+        reopened
+            .save_archive_output("foreign-root", &first, None)
+            .await?
+    );
+    assert!(
+        reopened
+            .archive_output_page("missing-root", None, 10)
+            .await?
+            .is_empty()
+    );
+
+    let proposed = ArchiveOutputRecord {
+        proposed: "Collection/new.wav".into(),
+        ..first.clone()
+    };
+    let source = ArchiveOutputRecord {
+        source: "Inbox/new.wav".into(),
+        ..first.clone()
+    };
+    let replaced = ArchiveOutputRecord {
+        proof: r#"{"inode":22}"#.into(),
+        ..first.clone()
+    };
+    for stale in [&proposed, &source, &replaced] {
+        assert!(!store.save_archive_output(root, stale, None).await?);
+        assert!(
+            !store
+                .save_archive_output(root, &replaced, Some(stale))
+                .await?
+        );
+        assert!(!store.forget_archive_output(root, stale).await?);
+    }
+
+    let (updated_proposed, updated_source) = tokio::join!(
+        store.save_archive_output(root, &proposed, Some(&first)),
+        reopened.save_archive_output(root, &source, Some(&first)),
+    );
+    let (updated_proposed, updated_source) = (updated_proposed?, updated_source?);
+    assert_ne!(updated_proposed, updated_source);
+    let winner = if updated_proposed { proposed } else { source };
+    assert_eq!(
+        reopened.archive_output(root, &first.target).await?,
+        Some(winner.clone())
+    );
+    assert!(
+        store
+            .save_archive_output(root, &winner, Some(&first))
+            .await?
+    );
+    assert_eq!(
+        reopened
+            .archive_outputs(root, &first.source, &first.proposed)
+            .await?,
+        std::slice::from_ref(&second)
+    );
+    assert!(!store.forget_archive_output(root, &first).await?);
+    assert!(store.forget_archive_output(root, &winner).await?);
+    assert!(!store.forget_archive_output(root, &winner).await?);
+    assert!(
+        !store
+            .save_archive_output(root, &winner, Some(&first))
+            .await?
+    );
+    assert_eq!(
+        reopened
+            .archive_output("foreign-root", &first.target)
+            .await?,
+        Some(first)
+    );
+    assert_eq!(
+        reopened.archive_output_page(root, None, 10).await?,
+        [second]
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -4090,6 +4239,7 @@ async fn storage_contract() -> Result<()> {
         None => Fixture::Sqlite(SqliteConnection::connect(url).await?),
     };
     let store = initialization_contract(url, &mut fixture).await?;
+    archive_output_contract(url, &store).await?;
     source_cache::contract(url, &store, &mut fixture).await?;
     // The two retired files from the cache contract have no history. Their
     // former provider associations must not keep either tombstone alive.
@@ -4860,6 +5010,18 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(cancelled.status, JobStatus::Cancelled);
     assert!(cancelled.failure.is_none());
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_archive_output_registry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join("outputs.db").display()
+    );
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    archive_output_contract(&url, &store).await
 }
 
 #[tokio::test]

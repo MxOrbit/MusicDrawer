@@ -211,6 +211,11 @@ impl Application {
                 failure = Some(failed_attachment(&journal, error_message(&error)));
                 break;
             }
+            if journal.work.companions.pending_retarget().is_some() {
+                journal.work.companions.retarget(self, false).await?;
+                journal.save().await?;
+                continue;
+            }
             if journal.work.cleanup_ready {
                 self.protect_directories(job, &mut journal.work.cleanup)
                     .await?;

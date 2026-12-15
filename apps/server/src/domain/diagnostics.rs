@@ -59,6 +59,8 @@ pub struct AttachmentResult {
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentAction {
     Moved,
+    Linked,
+    Skipped,
     Renamed,
     KeptTarget,
     ReplacedTarget,

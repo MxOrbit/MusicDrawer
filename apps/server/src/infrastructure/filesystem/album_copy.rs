@@ -59,6 +59,16 @@ impl CopyFileProof {
     }
 }
 
+impl CopyProof {
+    pub(crate) fn seal_verified(&mut self) {
+        self.acknowledged_lyrics = Some(match &self.lyrics {
+            None => 0,
+            Some(LyricsProof::Legacy(_)) => 1,
+            Some(LyricsProof::Named(entries)) => entries.len(),
+        });
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CopyProof {
     pub audio: CopyFileProof,
@@ -67,6 +77,52 @@ pub(crate) struct CopyProof {
     // An explicit resume may only extend that prefix, never recreate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acknowledged_lyrics: Option<usize>,
+}
+
+/// An earlier job's receipt can prove that a complete output is still present.
+/// It must never authorize filling in a removed sidecar on a later run.
+pub(crate) fn matches_output(
+    root: &Path,
+    source: &str,
+    expected: &FileIdentity,
+    target: &str,
+    proof: &CopyProof,
+) -> Result<bool> {
+    let verify = || -> Result<bool> {
+        let (from, source_name) = split_path(source).context("invalid source path")?;
+        let (to, target_name) = split_path(target).context("invalid copy path")?;
+        let source_dir = open_directory(root, from)?;
+        let target_dir = open_directory(root, to)?;
+        let audio = CheckedFile::open(root, source, Some(expected))?;
+        let copy = CopyEntry::inspect(root, &target_dir, to, target_name, audio)?;
+        let Some(output) = &copy.output else {
+            return Ok(false);
+        };
+        if !proof.audio.matches(output)? {
+            return Ok(false);
+        }
+        let sidecars = SourceLyrics::inspect(&source_dir, source_name)?;
+        let inputs = sidecars.open(root, from, source_name, to, target_name)?;
+        let entries = sidecars::inspect_targets(
+            root,
+            &target_dir,
+            to,
+            target_name,
+            inputs,
+            Some(proof),
+            true,
+        )?;
+        if entries.iter().any(|entry| entry.output.is_none()) {
+            return Ok(false);
+        }
+        sidecars::recheck(&target_dir, target_name, &entries)?;
+        copy.recheck()?;
+        Ok(SourceLyrics::inspect(&source_dir, source_name)? == sidecars)
+    };
+    match verify() {
+        Err(error) if error.is::<CopyConflict>() || denied_path(&error) => Ok(false),
+        other => other,
+    }
 }
 
 pub(crate) struct ProofContext<'a> {

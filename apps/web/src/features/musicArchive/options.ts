@@ -12,10 +12,15 @@ export const albumLayouts = [
 ] as const;
 export const trackLayouts = ['{artist}', ''] as const;
 export const filenames = ['{track} - {title}', '{disc}-{track} - {title}', '{artist} - {title}', '{title}'] as const;
+export type OutputMode = NonNullable<AlbumRule['output']>;
+export type OutputConflict = NonNullable<AlbumRule['conflict']>;
+export const outputModes = ['move', 'copy', 'link'] as const satisfies readonly OutputMode[];
 
 export interface Paths {
   enabled: boolean;
   destination: string;
+  output: OutputMode;
+  conflict: OutputConflict;
   layout: string;
   customFolder: string;
   fallbackFolder: string | null;
@@ -29,7 +34,7 @@ export interface AlbumPaths extends Paths {
   discTemplate: string;
   fallbackDisc: string | null;
   merge: boolean;
-  releaseMode: NonNullable<AlbumRule['release_mode']>;
+  releaseMode: 'follow' | 'copy' | 'first';
   additional: string | null;
   attachments: AttachmentPolicy;
   lookup: boolean;
@@ -48,11 +53,14 @@ function paths(rule: AlbumRule | TrackRule | null | undefined, album: boolean): 
   const layouts: readonly string[] = album ? albumLayouts : trackLayouts;
   const template = rule?.directory_template ?? layouts[0]!;
   const name = rule?.filename_template;
+  const output = rule?.output ?? 'move';
   const customFolder = rule?.custom_directory || !layouts.includes(template);
   const customName = rule?.custom_filename || !filenames.some((preset) => preset === name);
   return {
     enabled: rule != null,
     destination: rule?.destination ?? '',
+    output,
+    conflict: output === 'move' ? 'skip' : rule?.conflict ?? 'skip',
     layout: rule && rule.destination == null ? 'keep' : customFolder ? 'custom' : template,
     customFolder: customFolder ? template : album ? '{album_artist}/{date} - {album}' : '{artist}/Singles',
     fallbackFolder: rule?.fallback_directory ?? null,
@@ -64,14 +72,16 @@ function paths(rule: AlbumRule | TrackRule | null | undefined, album: boolean): 
 
 export function toMusicArchiveForm(options: MusicArchiveOptions): MusicArchiveForm {
   const { albums, tracks } = options;
+  const albumPaths = paths(albums, true);
   return {
     albums: {
-      ...paths(albums, true),
+      ...albumPaths,
       discMode: albums?.disc_mode ?? 'auto',
       discTemplate: albums?.disc_template ?? 'CD{disc}',
       fallbackDisc: albums?.fallback_disc ?? null,
       merge: albums?.merge_albums ?? true,
-      releaseMode: albums?.release_mode ?? 'link',
+      releaseMode: albums?.release_mode === 'first' ? 'first'
+        : albumPaths.output === 'move' && albums?.release_mode === 'copy' ? 'copy' : 'follow',
       additional: albums?.additional_directory ?? null,
       attachments: albums?.attachment_policy ?? 'best',
       lookup: albums?.lookup_release_date ?? true,
@@ -103,7 +113,24 @@ export function needsCatalogs({ albums }: MusicArchiveForm) {
 }
 
 export function usesBestAttachment({ albums }: MusicArchiveForm) {
-  return albums.enabled && albums.layout !== 'keep' && albums.merge && albums.attachments === 'best';
+  return affectsDestinationPeers(albums) && albums.attachments === 'best';
+}
+
+export function affectsDestinationPeers(rule: AlbumPaths) {
+  return rule.enabled && rule.layout !== 'keep' && rule.output === 'move' && rule.merge;
+}
+
+export function effectiveConflict(rule: Paths): OutputConflict {
+  return rule.output === 'move' ? 'keep_both' : rule.conflict;
+}
+
+export function effectiveReleaseMode(rule: AlbumPaths): NonNullable<AlbumRule['release_mode']> {
+  if (rule.releaseMode === 'first') return 'first';
+  return rule.output === 'copy' || (rule.output === 'move' && rule.releaseMode === 'copy') ? 'copy' : 'link';
+}
+
+export function hasAdditionalDirectory(rule: AlbumPaths) {
+  return rule.layout !== 'keep' && rule.output !== 'copy' && effectiveReleaseMode(rule) === 'link';
 }
 
 export function chosenCatalogs(rule: AlbumPaths, available?: readonly Catalog[]) {
@@ -114,6 +141,7 @@ function pathOptions(rule: Paths) {
   return {
     destination: rule.layout === 'keep' ? null : rule.destination,
     ...(rule.layout === 'keep' ? {} : { directory_template: folderTemplate(rule) }),
+    ...(rule.layout !== 'keep' && rule.output !== 'move' ? { output: rule.output, conflict: effectiveConflict(rule) } : {}),
     ...(rule.layout === 'custom' ? { custom_directory: true, fallback_directory: rule.fallbackFolder } : {}),
     filename_template: rule.filename === 'keep' ? null : rule.filename === 'custom' ? rule.customName : rule.filename,
     ...(rule.filename === 'custom' ? { custom_filename: true, skip_missing_filename: rule.layout === 'keep' || rule.skipMissingName } : {}),
@@ -130,9 +158,9 @@ export function toMusicArchiveOptions(form: MusicArchiveForm, available?: readon
         disc_mode: albums.discMode,
         ...(albums.discMode === 'custom' ? { disc_template: albums.discTemplate, fallback_disc: albums.fallbackDisc } : {}),
         merge_albums: albums.merge,
-        release_mode: albums.releaseMode,
-        ...(albums.releaseMode === 'link' ? { additional_directory: albums.additional } : {}),
-        attachment_policy: albums.merge ? albums.attachments : 'keep_all',
+        release_mode: effectiveReleaseMode(albums),
+        ...(hasAdditionalDirectory(albums) ? { additional_directory: albums.additional } : {}),
+        attachment_policy: affectsDestinationPeers(albums) ? albums.attachments : 'keep_all',
         lookup_release_date: online,
         ...(online ? {
           catalogs: chosenCatalogs(albums, available), match_mode: albums.matchMode, prefer_cache: albums.preferCache,

@@ -36,12 +36,21 @@ use crate::{
             Absence, AudioStamp, DirectoryStamp, FileObservation, ReadChanged, ScanEvent, ScanPath,
             ScanReadBusy, ScanRoot, in_scope, valid_segment,
         },
+        filesystem::links,
+        storage::ManagedLink,
     },
 };
 
 const PAGE_SIZE: u32 = 128;
 const RECHECK_ATTEMPTS: usize = 3;
 const READ_POLL: Duration = Duration::from_millis(250);
+
+fn stale_managed_link(root: &Path, row: &ManagedLink) -> Result<bool> {
+    let Some(receipt) = row.proven_receipt() else {
+        return Ok(true);
+    };
+    Ok(!links::owns_alias(root, &receipt)? || !links::owns_target(root, &receipt)?)
+}
 
 pub(super) const LYRICS_UNVERIFIED: &str = "lyrics_unverified";
 
@@ -312,6 +321,7 @@ impl Application {
         })
         .await??;
 
+        self.revalidate_managed_links(key, &path, &[], true).await?;
         for _ in 0..RECHECK_ATTEMPTS {
             let expected = self.store.inventory_path(key, &path).await?;
             let reader = root.clone();
@@ -372,6 +382,85 @@ impl Application {
             );
         }
         Err(FileScanError::Changed.into())
+    }
+
+    async fn revalidate_managed_links(
+        &self,
+        key: &str,
+        scope: &str,
+        exclusions: &[String],
+        quick: bool,
+    ) -> Result<()> {
+        let mut after = String::new();
+        loop {
+            check_cancelled()?;
+            let rows = self
+                .store
+                .managed_links_in_scope(key, scope, &after, PAGE_SIZE)
+                .await?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            after.clone_from(&last.link_path);
+            let _guard = if quick {
+                let Ok(guard) = self.mutation.try_lock() else {
+                    return Ok(());
+                };
+                guard
+            } else {
+                interruptible(self.mutation.lock()).await?
+            };
+            let root = self.root.clone();
+            if root_key(&root)? != key {
+                return Ok(());
+            }
+            let rows: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    [&row.link_path, &row.target_path].iter().any(|path| {
+                        in_scope(scope, path) && !exclusions.iter().any(|dir| in_scope(dir, path))
+                    })
+                })
+                .collect();
+            let stale = interruptible(spawn_blocking(move || {
+                rows.into_iter().filter(|row| match stale_managed_link(&root, row) {
+                    Ok(stale) => stale,
+                    Err(error) => {
+                        tracing::debug!(path=%row.link_path, detail=%error_message(&error), "could not verify managed link during scan");
+                        false
+                    }
+                }).collect::<Vec<_>>()
+            })).await??;
+            if stale.is_empty() {
+                continue;
+            }
+            let pending = self.pending_retargets(key).await?;
+            for row in stale {
+                check_cancelled()?;
+                if pending
+                    .get(&row.link_path)
+                    .is_some_and(|(prior, _)| prior == &row)
+                {
+                    continue;
+                }
+                if !self
+                    .store
+                    .inventory_path_pending(key, &row.target_path)
+                    .await?
+                    && !self
+                        .store
+                        .deletion_in_progress(key, &row.target_path)
+                        .await?
+                    && (is_music(Path::new(&row.target_path))
+                        || !self
+                            .store
+                            .companion_link_pending(key, &row.target_path)
+                            .await?)
+                {
+                    self.store.forget_managed_link(key, &row).await?;
+                }
+            }
+        }
     }
 
     /// A sealed watch batch uses exact path hints. A directory scan recursively
@@ -490,14 +579,14 @@ impl Scan<'_> {
     async fn run(&self, candidates: Option<&[String]>) -> Result<()> {
         let (tx, mut rx) = mpsc::channel(32);
         let directory = self.job.directory.clone();
-        let candidates = candidates.map(<[String]>::to_vec);
         let targeted = candidates.is_some();
+        let walk_candidates = candidates.map(<[String]>::to_vec);
         let exclusions = self.exclusions.clone();
         let root = self.root.clone();
         let walker = spawn_blocking(move || {
             root.walk(
                 &directory,
-                candidates.as_deref(),
+                walk_candidates.as_deref(),
                 &exclusions,
                 |event| tx.blocking_send(event).is_ok(),
                 || !tx.is_closed(),
@@ -569,7 +658,19 @@ impl Scan<'_> {
                 .await?;
         }
         check_cancelled()?;
-        self.sweep(&coverage, targeted).boxed().await
+        self.sweep(&coverage, targeted).boxed().await?;
+        let scopes = candidates.unwrap_or(std::slice::from_ref(&self.job.directory));
+        for scope in scopes {
+            if in_scope(&self.job.directory, scope)
+                && !self.exclusions.iter().any(|dir| in_scope(dir, scope))
+            {
+                self.app
+                    .revalidate_managed_links(self.key, scope, &self.exclusions, false)
+                    .boxed()
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn reconcile_file(

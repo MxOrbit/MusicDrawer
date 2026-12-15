@@ -14,7 +14,7 @@ async function listSources(request: APIRequestContext): Promise<Source[]> {
 
 async function tabBackToAlbumSwitch(page: Page, dialog: Locator): Promise<Locator> {
   const albums = dialog.getByRole('group', { name: text('musicArchive.albums'), exact: true });
-  await albums.getByRole('button', { name: text('musicArchive.edit'), exact: true }).focus();
+  await albums.getByRole('radio', { name: text('musicArchive.outputMove'), exact: true }).focus();
   await page.keyboard.press('Shift+Tab');
   const toggle = albums.getByRole('switch', { name: text('musicArchive.albums'), exact: true });
   await expect(toggle).toBeFocused();

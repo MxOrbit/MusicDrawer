@@ -918,7 +918,7 @@ fn moving_primary_preserves_and_reports_a_user_file_at_the_managed_alias() -> Re
 
     library.run(async {
         let store = Store::connect(&library.url).await?;
-        let previous = track.managed_link(&store).await?;
+        track.managed_link(&store).await?;
         let id = submit(&library.start(&store)?, GroupedTrack::rename_request()).await?;
         let (job, item) = completed(&store, &id).await?;
         assert_eq!((job.updated, job.failed), (0, 1), "{item:?}");
@@ -933,7 +933,12 @@ fn moving_primary_preserves_and_reports_a_user_file_at_the_managed_alias() -> Re
         let metadata = fs::symlink_metadata(&alias)?;
         assert!(metadata.is_file());
         assert_eq!(metadata.ino(), foreign_inode);
-        assert_eq!(track.managed_link(&store).await?, previous);
+        assert!(
+            store
+                .managed_link(&track.scope, &track.alias)
+                .await?
+                .is_none()
+        );
         Ok(())
     })
 }

@@ -16,6 +16,10 @@ use super::{
 use crate::domain::organization::MAX_PATH_BYTES;
 use crate::infrastructure::audio::is_music;
 
+mod removal;
+pub(crate) use removal::preflight_remove;
+pub use removal::{Removal, RemovalStep, advance_remove, prepare_remove};
+
 const SLOT: &str = "link";
 
 #[derive(Debug)]
@@ -48,6 +52,15 @@ pub struct Intent {
 }
 
 impl Intent {
+    pub(crate) fn refresh_target(&mut self, current: &FileIdentity) -> Result<()> {
+        anyhow::ensure!(
+            self.target.identity.same_file(current),
+            "Managed link target was replaced"
+        );
+        self.target.identity.clone_from(current);
+        Ok(())
+    }
+
     pub fn may_have_published(&self) -> bool {
         matches!(self.phase, Phase::Ready { .. })
     }
@@ -94,6 +107,8 @@ struct Target {
     path: String,
     ancestors: Vec<DirectoryId>,
     identity: FileIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    born: Option<(i64, i64)>,
 }
 
 impl Target {
@@ -104,7 +119,19 @@ impl Target {
 
     fn matches(&self, dir: &PinnedDirectory) -> Result<bool> {
         let (_, name) = split_path(&self.path).context("invalid link target")?;
-        self.identity.matches(dir, name)
+        let Some(actual) = target_evidence(dir, name)? else {
+            return Ok(false);
+        };
+        Ok(actual.identity == self.identity && self.birth_matches(actual.born)?)
+    }
+
+    fn birth_matches(&self, actual: Option<(i64, i64)>) -> Result<bool> {
+        match self.born {
+            Some(expected) => {
+                Ok(actual.context("Cannot read recorded target birth time")? == expected)
+            }
+            None => Ok(true),
+        }
     }
 }
 
@@ -122,6 +149,12 @@ struct LinkEvidence {
     inode: LinkInode,
     changed: (i64, i64),
     relative: String,
+}
+
+impl LinkEvidence {
+    fn same_link(&self, other: &Self) -> bool {
+        self.inode == other.inode && self.relative == other.relative
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +181,7 @@ impl Entry {
     fn moved(&self, evidence: &LinkEvidence) -> bool {
         // The rename can change ctime on both inodes. The other symlink
         // metadata and the link contents survive a rename.
-        matches!(self, Self::Link(link) if link.inode == evidence.inode && link.relative == evidence.relative)
+        matches!(self, Self::Link(link) if link.same_link(evidence))
     }
 
     fn may_be_displaced(&self, replacement: &LinkEvidence) -> bool {
@@ -165,9 +198,17 @@ impl Entry {
 
 fn valid_path(root: &Path, path: &str) -> bool {
     split_path(path).is_some()
-        && is_music(Path::new(path))
+        && (is_music(Path::new(path)) || super::release_archive::companion(path))
         && path.split('/').all(|part| part.len() <= 255)
         && root.join(path).as_os_str().len() <= MAX_PATH_BYTES
+}
+
+fn valid_pair(root: &Path, path: &str, target: &str) -> bool {
+    path != target
+        && valid_path(root, path)
+        && valid_path(root, target)
+        && ((is_music(Path::new(path)) && is_music(Path::new(target)))
+            || super::release_archive::extension(path) == super::release_archive::extension(target))
 }
 
 fn relative_target(parent: &str, target: &str) -> String {
@@ -185,9 +226,6 @@ fn relative_target(parent: &str, target: &str) -> String {
 }
 
 fn open_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Result<Target>> {
-    if !valid_path(root, path) {
-        return Ok(Err(anyhow::anyhow!("Invalid link target {path:?}")));
-    }
     let (dir, name) = match open_parent(root, path)
         .with_context(|| format!("Open parent of link target {path:?}"))
     {
@@ -195,43 +233,71 @@ fn open_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Resul
         Err(error) if denied_path(&error) => return Ok(Err(error)),
         Err(error) => return Err(error),
     };
-    if !expected
-        .matches(&dir, name)
-        .with_context(|| format!("Verify link target {path:?}"))?
-    {
+    let evidence =
+        target_evidence(&dir, name).with_context(|| format!("Verify link target {path:?}"))?;
+    let Some(evidence) = evidence.filter(|evidence| &evidence.identity == expected) else {
         return Ok(Err(anyhow::anyhow!(
             "Link target {path:?} is missing or changed"
         )));
-    }
+    };
     Ok(Ok(Target {
         path: path.to_owned(),
         ancestors: dir.ancestors,
-        identity: expected.clone(),
+        identity: evidence.identity,
+        born: evidence.born,
     }))
+}
+
+struct TargetEvidence {
+    identity: FileIdentity,
+    born: Option<(i64, i64)>,
+}
+
+fn target_evidence(dir: &PinnedDirectory, name: &str) -> Result<Option<TargetEvidence>> {
+    let Some(before) = stat(dir, name)? else {
+        return Ok(None);
+    };
+    let Some(identity) = FileIdentity::of(&before) else {
+        return Ok(None);
+    };
+    let born = birth(dir, name, &before);
+    anyhow::ensure!(
+        stat(dir, name)?.is_some_and(|after| {
+            FileIdentity::of(&after).as_ref() == Some(&identity)
+                && change_time(&after) == change_time(&before)
+        }),
+        "Link target {name:?} changed during verification"
+    );
+    Ok(Some(TargetEvidence { identity, born }))
+}
+
+fn birth(dir: &PinnedDirectory, name: &str, stat: &Stat) -> Option<(i64, i64)> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let _ = (dir, name);
+        Some((stat.st_birthtime, stat.st_birthtime_nsec))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mask = fs::StatxFlags::BTIME | fs::StatxFlags::INO;
+        let extra = fs::statx(dir, name, AtFlags::SYMLINK_NOFOLLOW, mask).ok()?;
+        (extra.stx_mask & mask.bits() == mask.bits() && extra.stx_ino == stat.st_ino)
+            .then(|| (extra.stx_btime.tv_sec, i64::from(extra.stx_btime.tv_nsec)))
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    {
+        let _ = (dir, name);
+        None
+    }
 }
 
 #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
 fn link_inode(dir: &PinnedDirectory, name: &str, stat: &Stat) -> LinkInode {
-    #[cfg(target_vendor = "apple")]
-    let born = {
-        let _ = (dir, name);
-        Some((stat.st_birthtime, stat.st_birthtime_nsec))
-    };
-    #[cfg(target_os = "linux")]
-    let born = fs::statx(dir, name, AtFlags::SYMLINK_NOFOLLOW, fs::StatxFlags::BTIME)
-        .ok()
-        .filter(|extra| extra.stx_mask & fs::StatxFlags::BTIME.bits() != 0)
-        .map(|extra| (extra.stx_btime.tv_sec, i64::from(extra.stx_btime.tv_nsec)));
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-    let born = {
-        let _ = (dir, name);
-        None
-    };
     LinkInode {
         device: stat.st_dev as u64,
         inode: stat.st_ino as u64,
         modified: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
-        born,
+        born: birth(dir, name, stat),
     }
 }
 
@@ -269,7 +335,7 @@ fn observe(dir: &PinnedDirectory, name: &str) -> Result<Entry> {
             && after.st_mtime_nsec == before.st_mtime_nsec
             && change_time(&after) == evidence.changed
     }) {
-        return Ok(Entry::Other);
+        return Ok(Entry::Unverified(Errno::AGAIN));
     }
     Ok(Entry::Link(evidence))
 }
@@ -349,7 +415,7 @@ pub fn prepare_create(
     target_path: &str,
     expected: &FileIdentity,
 ) -> Result<Preparation> {
-    if !valid_path(root, link_path) || link_path == target_path {
+    if !valid_pair(root, link_path, target_path) {
         return Ok(Preparation::Conflict(anyhow::anyhow!(
             "Invalid link path {link_path:?} for target {target_path:?}"
         )));
@@ -388,31 +454,137 @@ pub fn prepare_create(
     }))
 }
 
+fn receipt_parts<'a>(root: &Path, receipt: &'a Receipt) -> Result<(&'a str, &'a str)> {
+    let path = &receipt.link_path;
+    anyhow::ensure!(
+        valid_pair(root, path, receipt.target_path()),
+        "Invalid stored paths for link {path:?}"
+    );
+    let (parent, name) = split_path(path).expect("validated receipt path");
+    anyhow::ensure!(
+        relative_target(parent, receipt.target_path()) == receipt.link.relative,
+        "Stored target of link {path:?} does not match its receipt"
+    );
+    Ok((parent, name))
+}
+
 fn owned_link(root: &Path, receipt: &Receipt) -> Result<Result<PinnedDirectory>> {
     let path = &receipt.link_path;
-    if !valid_path(root, path) || !valid_path(root, receipt.target_path()) {
-        return Ok(Err(anyhow::anyhow!(
-            "Invalid stored paths for link {path:?}"
-        )));
-    }
-    let (parent, name) = split_path(path).expect("validated receipt path");
-    if relative_target(parent, receipt.target_path()) != receipt.link.relative {
-        return Ok(Err(anyhow::anyhow!(
-            "Stored target of link {path:?} does not match its receipt"
-        )));
-    }
+    let (parent, name) = match receipt_parts(root, receipt) {
+        Ok(parts) => parts,
+        Err(error) => return Ok(Err(error)),
+    };
     let dir = match reopen_observed(root, parent, &receipt.ancestors)? {
         Ok(dir) => dir,
         Err(error) => return Ok(Err(error)),
     };
     let entry =
         observe(&dir, name).with_context(|| format!("Verify existing managed link {path:?}"))?;
+    if let Entry::Unverified(errno) = entry {
+        return Err(anyhow::Error::from(errno)
+            .context(format!("Managed link {path:?} changed during verification")));
+    }
     if !entry.exact(&receipt.link) {
         return Ok(Err(entry.conflict(format!(
             "Managed link {path:?} is missing or no longer matches its receipt"
         ))));
     }
     Ok(Ok(dir))
+}
+
+/// Check the symlink itself, independently of the current target.
+pub fn owns_alias(root: &Path, receipt: &Receipt) -> Result<bool> {
+    Ok(owned_link(root, receipt)?.is_ok())
+}
+
+/// Check the target's ancestry and physical identity, allowing in-place edits.
+pub fn owns_target(root: &Path, receipt: &Receipt) -> Result<bool> {
+    let target = &receipt.target;
+    if !valid_path(root, &target.path) {
+        return Ok(false);
+    }
+    let Some(dir) = target.open(root)? else {
+        return Ok(false);
+    };
+    let (_, name) = split_path(&target.path).expect("validated target path");
+    let Some(actual) = target_evidence(&dir, name)? else {
+        return Ok(false);
+    };
+    if !target.identity.same_file(&actual.identity) || !target.birth_matches(actual.born)? {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        cfg!(target_vendor = "apple")
+            || target.born.is_some()
+            || target.identity == actual.identity,
+        "Cannot verify an edited link target without a recorded birth time"
+    );
+    Ok(true)
+}
+
+/// Check that the verified file now at a different path is the original target.
+pub fn owns_relocated_target(
+    root: &Path,
+    receipt: &Receipt,
+    new_path: &str,
+    expected: &FileIdentity,
+) -> Result<bool> {
+    let original = &receipt.target;
+    if !valid_path(root, new_path) || !original.identity.same_file(expected) {
+        return Ok(false);
+    }
+    let Ok(moved) = open_target(root, new_path, expected)? else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        cfg!(target_vendor = "apple") || original.born.is_some(),
+        "Cannot verify a relocated link target without a recorded birth time"
+    );
+    original.birth_matches(moved.born)
+}
+
+pub(crate) fn lyric_target(lyric: &str, audio: &str, target: &str) -> Option<String> {
+    super::lyrics::for_target(lyric, audio, target)
+}
+
+pub(crate) fn points_to(root: &Path, path: &str, target: &str) -> Result<bool> {
+    if !valid_pair(root, path, target) {
+        return Ok(false);
+    }
+    let (parent, name) = split_path(path).expect("validated link path");
+    let (target_parent, target_name) = split_path(target).expect("validated target path");
+    let open = |parent| match open_directory(root, parent) {
+        Ok(directory) => Ok(Some(directory)),
+        Err(error) if denied_path(&error) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let Some(dir) = open(parent)? else {
+        return Ok(false);
+    };
+    let Entry::Link(link) = observe(&dir, name)? else {
+        return Ok(false);
+    };
+    if link.relative.starts_with('/')
+        || link.relative.ends_with('/')
+        || link.relative.ends_with("/.")
+        || !link
+            .relative
+            .split('/')
+            .filter(|part| !matches!(*part, "" | "."))
+            .eq(relative_target(parent, target).split('/'))
+    {
+        return Ok(false);
+    }
+    let Some(target_dir) = open(target_parent)? else {
+        return Ok(false);
+    };
+    Ok(stat(&target_dir, target_name)?
+        .as_ref()
+        .and_then(FileIdentity::of)
+        .is_some()
+        && reopen(root, target_parent, &target_dir.ancestors)?.is_some()
+        && reopen(root, parent, &dir.ancestors)?.is_some()
+        && observe(&dir, name)?.exact(&link))
 }
 
 pub fn prepare_retarget(
@@ -422,9 +594,9 @@ pub fn prepare_retarget(
     expected: &FileIdentity,
 ) -> Result<Preparation> {
     let path = &receipt.link_path;
-    if path == target_path {
+    if !valid_pair(root, path, target_path) {
         return Ok(Preparation::Conflict(anyhow::anyhow!(
-            "Link {path:?} would point to itself"
+            "Invalid link path {path:?} for target {target_path:?}"
         )));
     }
     let dir = match owned_link(root, receipt)? {
@@ -442,6 +614,11 @@ pub fn prepare_retarget(
         )));
     }
     if receipt.target_path() == target_path {
+        if receipt.target.ancestors != target.ancestors || !owns_alias(root, receipt)? {
+            return Ok(Preparation::Conflict(anyhow::anyhow!(
+                "Managed link or target directory changed for {path:?}"
+            )));
+        }
         return Ok(Preparation::Unchanged(Receipt {
             target,
             ..receipt.clone()
@@ -465,14 +642,16 @@ pub fn verify(
     target_path: &str,
     expected: &FileIdentity,
 ) -> Result<bool> {
-    if receipt.target_path() != target_path || owned_link(root, receipt)?.is_err() {
+    if receipt.target_path() != target_path
+        || receipt.target_identity() != expected
+        || !owns_alias(root, receipt)?
+    {
         return Ok(false);
     }
     let Some(target) = receipt.target.open(root)? else {
         return Ok(false);
     };
-    let (_, name) = split_path(target_path).context("invalid link target")?;
-    expected.matches(&target, name)
+    receipt.target.matches(&target)
 }
 
 /// The directory (and its contents) is only adopted from a persisted identity.
@@ -482,10 +661,15 @@ enum Workspace {
     Owned(PinnedDirectory),
 }
 
+fn private_stage(stage: &PinnedDirectory) -> Result<bool> {
+    let entry = fs::fstat(stage)?;
+    Ok(entry.st_uid == rustix::process::geteuid().as_raw() && entry.st_mode & 0o777 == 0o700)
+}
+
 fn workspace(dir: &PinnedDirectory, name: &str, expected: DirectoryId) -> Result<Workspace> {
     let mut stage = dir.duplicate()?;
     match stage.descend(OsStr::new(name)) {
-        Ok(()) if stage.id() == expected => Ok(Workspace::Owned(stage)),
+        Ok(()) if stage.id() == expected && private_stage(&stage)? => Ok(Workspace::Owned(stage)),
         Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {
             Ok(Workspace::Missing)
         }
@@ -521,6 +705,10 @@ fn stage_link(dir: &PinnedDirectory, intent: &Intent, relative: &str, temp: &str
     stage
         .descend(OsStr::new(temp))
         .with_context(|| format!("Open staging directory for link {path:?} at {staged:?}"))?;
+    anyhow::ensure!(
+        private_stage(&stage)?,
+        "Link stage {staged:?} is not private"
+    );
     fs::symlinkat(relative, &stage, SLOT)
         .with_context(|| format!("Create staged symlink {staged:?} for {path:?}"))?;
     let observed =
@@ -563,18 +751,60 @@ fn sync_staging(
 
 /// Advance one durable step. Replay the last stored checkpoint after a crash.
 pub fn advance(root: &Path, intent: &Intent) -> Result<Step> {
-    advance_with(root, intent, |from, source, to, dest, flags| {
+    advance_with(root, intent, false, |from, source, to, dest, flags| {
         fs::renameat_with(from, source, to, dest, flags)
     })
+}
+
+/// Finish a witnessed publication without starting an unpublished one.
+pub fn reconcile(root: &Path, intent: &Intent) -> Result<Option<Step>> {
+    if !intent.may_have_published() {
+        return Ok(None);
+    }
+    match advance_with(root, intent, true, |from, source, to, dest, flags| {
+        fs::renameat_with(from, source, to, dest, flags)
+    }) {
+        Err(error) if error.is::<super::UnpublishedMove>() => Ok(None),
+        result => result.map(Some),
+    }
 }
 
 fn unsupported(error: Errno) -> bool {
     [Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error)
 }
 
+fn lock_parents(
+    dir: &PinnedDirectory,
+    parent: &str,
+    target: Option<&PinnedDirectory>,
+    target_parent: &str,
+    path: &str,
+) -> Result<()> {
+    let lock = |dir: &PinnedDirectory, parent: &str| {
+        super::activity::lock_move_directory_at(dir, parent).with_context(|| {
+            format!(
+                "Lock directory {:?} for link {path:?}",
+                directory_path(parent)
+            )
+        })
+    };
+    if let Some(target) = target.filter(|target| dir.id() != target.id()) {
+        let (first, second) = if dir.id() < target.id() {
+            ((dir, parent), (target, target_parent))
+        } else {
+            ((target, target_parent), (dir, parent))
+        };
+        lock(first.0, first.1)?;
+        lock(second.0, second.1)
+    } else {
+        lock(dir, parent)
+    }
+}
+
 fn advance_with(
     root: &Path,
     intent: &Intent,
+    published_only: bool,
     rename: impl Fn(
         &PinnedDirectory,
         &str,
@@ -588,11 +818,7 @@ fn advance_with(
     let (parent, name) =
         split_path(path).with_context(|| format!("Invalid link intent path {path:?}"))?;
     let relative = relative_target(parent, target_path);
-    if !valid_path(root, path)
-        || !valid_path(root, target_path)
-        || path == target_path
-        || relative.len() > MAX_PATH_BYTES
-    {
+    if !valid_pair(root, path, target_path) || relative.len() > MAX_PATH_BYTES {
         return Ok(Step::Conflict(anyhow::anyhow!(
             "Invalid link intent from {path:?} to {target_path:?}"
         )));
@@ -614,26 +840,7 @@ fn advance_with(
             Ok(target) => (Some(target), None),
             Err(error) => (None, Some(error)),
         };
-    // Repository file moves and tag writes also lock the affected directories.
-    let lock = |dir: &PinnedDirectory, parent: &str| {
-        super::activity::lock_move_directory(dir).with_context(|| {
-            format!(
-                "Lock directory {:?} for link {path:?}",
-                directory_path(parent)
-            )
-        })
-    };
-    if let Some(target) = target.as_ref().filter(|target| dir.id() != target.id()) {
-        let (first, second) = if dir.id() <= target.id() {
-            ((&dir, &*intent.prefix), (target, target_parent))
-        } else {
-            ((target, target_parent), (&dir, &*intent.prefix))
-        };
-        lock(first.0, first.1)?;
-        lock(second.0, second.1)?;
-    } else {
-        lock(&dir, &intent.prefix)?;
-    }
+    lock_parents(&dir, &intent.prefix, target.as_ref(), target_parent, path)?;
     if let Err(error) = current_parent(root, &intent.prefix, &dir)? {
         return Ok(unresolved_parent(error));
     }
@@ -793,10 +1000,23 @@ fn advance_with(
     // removes one of the names, its inode cannot be reused during exchange.
     let _pins = if !visible.moved(replacement) {
         let staged_link = staged()?;
+        if published_only {
+            if staged_link.may_be_displaced(replacement) {
+                return Ok(Step::Pending(anyhow::anyhow!(
+                    "Retain displaced entry at {staging_path:?} while link {path:?} is unverified"
+                )));
+            }
+            return Err(super::UnpublishedMove.into());
+        }
         if let Err(error) = check_original(&visible) {
             return discard_replacement(error, false);
         }
         if !staged_link.exact(replacement) {
+            if staged_link != Entry::Absent {
+                return Ok(Step::Pending(staged_link.conflict(format!(
+                    "Preserve changed entry at {staging_path:?} before publishing link {path:?}"
+                ))));
+            }
             return discard_replacement(
                 staged_link.conflict(format!(
                     "Replacement symlink {staging_path:?} is missing or changed"
@@ -950,7 +1170,7 @@ fn advance_with(
             "Published entry {path:?} is missing or is not a verified symlink"
         ))));
     };
-    if !Entry::Link(link.clone()).moved(replacement) {
+    if !link.same_link(replacement) {
         return Ok(Step::Conflict(anyhow::anyhow!(
             "Published link {path:?} differs from the staged replacement"
         )));
@@ -993,7 +1213,11 @@ fn cleanup(
             .with_context(|| format!("Verify staged entry {staging_path:?} before removing it"))?
         {
             Entry::Absent => {}
-            entry if entry.moved(expected) => {
+            Entry::Link(evidence) if evidence.same_link(expected) => {
+                let _pin = match pin_link(stage, SLOT, &evidence)? {
+                    Ok(pin) => pin,
+                    Err(error) => return Ok(Err(error)),
+                };
                 fs::unlinkat(stage, SLOT, AtFlags::empty())
                     .with_context(|| format!("Remove owned staged entry {staging_path:?}"))?;
                 fs::fsync(stage).with_context(|| {

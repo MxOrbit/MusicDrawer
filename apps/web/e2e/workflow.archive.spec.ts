@@ -1,12 +1,131 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { showAllResults, expectJobCounts, expectReasonCounts, fileBrowser, fileRow, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, startSelectionAction, submitAction, inspector } from './support/console.ts';
 import { ARCHIVE_FIXTURE, wavFile } from './support/fixture.ts';
-import { allItems, expectIdSelection, fileText, jobStatus, musicPath, readFolder, scanFolder } from './support/jobs.ts';
+import { allItems, expectIdSelection, fileText, jobStatus, musicPath, pathExists, readFolder, scanFolder } from './support/jobs.ts';
 import { text } from './support/text.ts';
 import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 const { source, picks, destination, artists, picksArtists } = ARCHIVE_FIXTURE;
+
+test('copies album tracks while moving loose tracks in the same keyboard-submitted run', async ({ page, request }) => {
+  const input = 'Output mixed input';
+  const albumsTo = 'Output album copies';
+  const tracksTo = 'Output loose moves';
+  for (const dir of [input, albumsTo, tracksTo]) mkdirSync(musicPath(dir));
+  const albumName = 'edition.wav';
+  const looseName = 'loose.wav';
+  const albumSource = `${input}/${albumName}`;
+  const albumCopy = `${albumsTo}/Artist/Release/${albumName}`;
+  const looseSource = `${input}/${looseName}`;
+  const looseMove = `${tracksTo}/Artist/${looseName}`;
+  const bytes = wavFile({ artist: 'Artist', albumArtist: 'Artist', album: 'Release', title: 'Edition' });
+  writeFileSync(musicPath(albumSource), bytes);
+  writeFileSync(musicPath(looseSource), wavFile({ artist: 'Artist', title: 'Loose' }));
+  const albumInode = statSync(musicPath(albumSource)).ino;
+  const looseInode = statSync(musicPath(looseSource)).ino;
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await openLibrary(page, input);
+  const panel = await openRunPanel(page, 'archive_music');
+  const albums = archiveRule(panel, 'albums');
+  const tracks = archiveRule(panel, 'tracks');
+  await expect(albums.getByRole('button', { name: text('musicArchive.edit'), exact: true })).toHaveAttribute('aria-expanded', 'false');
+  const move = albums.getByRole('radio', { name: text('musicArchive.outputMove'), exact: true });
+  await move.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(albums.getByRole('radio', { name: text('musicArchive.outputCopy'), exact: true })).toBeChecked();
+  await expect(albums.getByText(text('musicArchive.copyRisk'), { exact: true })).toBeVisible();
+  await expect(tracks.getByRole('radio', { name: text('musicArchive.outputMove'), exact: true })).toBeChecked();
+  await chooseArchiveDestination(albums, page, albumsTo);
+  await chooseArchiveDestination(tracks, page, tracksTo);
+  await useOfflineAlbumRule(albums);
+  await expect(albums.getByRole('combobox', { name: text('musicArchive.outputConflict'), exact: true })).toHaveValue('skip');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  const before = await knownJobIds(request);
+  await albums.getByRole('radio', { name: text('musicArchive.outputCopy'), exact: true }).focus();
+  await page.keyboard.press('Enter');
+  expect(await knownJobIds(request)).toEqual(before);
+  const [submission] = await Promise.all([
+    page.waitForRequest(entry => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    panel.getByRole('button', { name: text('musicArchive.submit'), exact: true }).press('Enter'),
+  ]);
+  expect(submission.postDataJSON()).toMatchObject({ archive_music: {
+    albums: { destination: albumsTo, output: 'copy', conflict: 'skip', release_mode: 'copy' },
+    tracks: { destination: tracksTo, include_album_tracks: false },
+  } });
+  const jobId = await newJobSince(request, before, 'archive_music');
+  await expectJobCounts(request, jobId, { updated: 2, skipped: 0, failed: 0 });
+  expect(statSync(musicPath(albumSource)).ino).toBe(albumInode);
+  expect(statSync(musicPath(albumCopy)).ino).not.toBe(albumInode);
+  expect(readFileSync(musicPath(albumCopy))).toEqual(bytes);
+  expect(pathExists(looseSource)).toBe(false);
+  expect(statSync(musicPath(looseMove)).ino).toBe(looseInode);
+
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await openJob(page, jobId);
+  await expect(fileRow(page, albumName).getByText(`/${albumCopy}`, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();
+  await expect(inspector(page).getByText(text('musicArchive.outputCopy'), { exact: true })).toBeVisible();
+  await expect(inspector(page).getByText(text('musicArchive.outputMove'), { exact: true })).toBeVisible();
+});
+
+test('reports a skipped link collision then records the numbered link and lyrics when keeping both', async ({ page, request }) => {
+  const input = 'Output link input';
+  const shelf = 'Output link shelf';
+  const file = 'song.wav';
+  const occupied = `${shelf}/Artist/${file}`;
+  const original = `${input}/${file}`;
+  const numbered = `${shelf}/Artist/song (2).wav`;
+  const lyrics = `${input}/song.lrc`;
+  const linkedLyrics = `${shelf}/Artist/song (2).lrc`;
+  mkdirSync(musicPath(input));
+  mkdirSync(musicPath(`${shelf}/Artist`), { recursive: true });
+  writeFileSync(musicPath(original), wavFile({ artist: 'Artist', title: 'Song' }));
+  writeFileSync(musicPath(lyrics), '[00:00.00]Song\n');
+  const occupiedBytes = wavFile({ artist: 'Artist', title: 'Already here' });
+  writeFileSync(musicPath(occupied), occupiedBytes);
+
+  for (const conflict of ['skip', 'keep_both']) {
+    await openLibrary(page, input);
+    const panel = await openRunPanel(page, 'archive_music');
+    await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
+    const tracks = archiveRule(panel, 'tracks');
+    await tracks.getByText(text('musicArchive.outputLink'), { exact: true }).click();
+    await expect(tracks.getByText(text('musicArchive.linkRisk'), { exact: true })).toBeVisible();
+    const policy = tracks.getByRole('combobox', { name: text('musicArchive.outputConflict'), exact: true });
+    await expect(policy).toHaveValue('skip');
+    await policy.selectOption(conflict);
+    await chooseArchiveDestination(tracks, page, shelf);
+    const before = await knownJobIds(request);
+    await submitAction(panel, 'archive_music');
+    const jobId = await newJobSince(request, before, 'archive_music');
+    await openJob(page, jobId);
+    if (conflict === 'skip') {
+      await expectJobCounts(request, jobId, { updated: 0, skipped: 1, failed: 0 });
+      await expectReasonCounts(request, jobId, { destination_exists: 1 });
+      await page.getByRole('combobox', { name: text('outcome.byReason') }).selectOption('destination_exists');
+      await expect(fileRow(page, file).getByText(text('reasons.destination_exists'), { exact: true })).toBeVisible();
+      expect(pathExists(numbered)).toBe(false);
+    } else {
+      await expectJobCounts(request, jobId, { updated: 1, skipped: 0, failed: 0 });
+      expect(lstatSync(musicPath(numbered)).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(musicPath(numbered))).toBe(`../../${original}`);
+      expect(lstatSync(musicPath(linkedLyrics)).isSymbolicLink()).toBe(true);
+      expect(fileText(linkedLyrics)).toBe(fileText(lyrics));
+      const row = fileRow(page, file);
+      await expect(row.getByText(`/${numbered}`, { exact: true })).toBeVisible();
+      await row.getByRole('button', { name: text('viewer.open', { name: file }), exact: true }).click();
+      const diagnostics = inspector(page).getByRole('region', { name: text('diagnostics.title'), exact: true });
+      await expect(diagnostics.getByText(`/${numbered}`, { exact: true })).toBeVisible();
+      await expect(diagnostics.getByText(text('musicArchive.attachmentLinked'), { exact: true })).toBeVisible();
+    }
+    expect(readFileSync(musicPath(occupied))).toEqual(occupiedBytes);
+    expect(pathExists(original)).toBe(true);
+  }
+});
 
 test('archives album and loose tracks together and preserves lyrics and occupied files', async ({ page, request }) => {
   await openLibrary(page, source);

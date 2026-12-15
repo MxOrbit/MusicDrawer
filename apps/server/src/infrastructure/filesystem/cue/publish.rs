@@ -594,6 +594,13 @@ pub(crate) struct ActivityEvidence {
 }
 
 impl Intent {
+    pub(crate) fn published_identity(&self) -> Option<&FileIdentity> {
+        match &self.phase {
+            Phase::Retired(proof) => Some(proof.output.identity()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn activity(&self, root: &Path) -> Result<ActivityEvidence> {
         let dirs = Parents::open(root, self)??;
         let source = entry_stamp(root, self.source_path())?;

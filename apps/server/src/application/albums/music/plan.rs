@@ -6,9 +6,10 @@ use super::{
     Application, Assignment, Edition, Input, Job, MusicNaming, MusicRun, Report, directory, wait,
 };
 use crate::{
-    application::albums::AlbumDestination,
+    application::albums::{AlbumDestination, outputs::OutputPath},
     domain::organization::{
-        AlbumRule, ArchiveReleaseTrackError, MusicBranch, MusicTarget, ReleaseMode, music_releases,
+        AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget, ReleaseMode,
+        music_releases,
     },
 };
 
@@ -121,6 +122,8 @@ impl MusicRun {
             }
             Some(MusicBranch::Track) => {
                 let rule = options.tracks.as_ref().context("No track rule")?;
+                report.output = rule.output;
+                report.conflict = rule.output.effective_conflict(rule.conflict);
                 let target = rule.target(path, &member.media, tags)?;
                 report.filename(&target);
                 self.wait_for(app, job, original, &target.path, false)
@@ -138,6 +141,9 @@ impl MusicRun {
             Some(MusicBranch::Album) => {}
         }
         let rule = options.albums.as_ref().context("No album rule")?;
+        report.output = rule.output;
+        report.conflict = rule.output.effective_conflict(rule.conflict);
+        report.album_rule = true;
         let tracks = music_releases(tags)?;
         let track = tracks
             .iter()
@@ -210,7 +216,25 @@ impl MusicRun {
         let mut others: Vec<AlbumDestination> = Vec::new();
         // Registered independent copies keep their true release slot. They
         // must not fan out the original's alternate releases a second time.
-        if member.slot == 0 && rule.release_mode != ReleaseMode::First {
+        let already_grouped = if rule.output == ArchiveOutput::Copy
+            && member.slot == 0
+            && let Some(record) = app
+                .store
+                .archive_output(app.inventory_root_key()?, path)
+                .await?
+            && (record.proposed == primary.path || record.target == primary.path)
+            && self
+                .state
+                .lock()
+                .unwrap()
+                .inputs
+                .contains_key(&record.source)
+        {
+            app.existing_copy(&record).await?
+        } else {
+            false
+        };
+        if member.slot == 0 && !already_grouped && rule.release_mode != ReleaseMode::First {
             for alternate in tracks.iter().skip(1) {
                 let mut secondary = member.clone();
                 secondary.slot = alternate.slot();
@@ -252,12 +276,17 @@ impl MusicRun {
                 {
                     continue;
                 }
-                if rule.release_mode == ReleaseMode::Link
+                if rule.output == ArchiveOutput::Move
+                    && rule.release_mode == ReleaseMode::Link
                     && output
                         .has_matching_copy(app, app.inventory_root_key()?, path, &member.identity)
                         .await?
                 {
                     continue;
+                }
+                if rule.output != ArchiveOutput::Move {
+                    self.wait_for(app, job, original, &output.path, false)
+                        .await?;
                 }
                 reserved.extend(output.folder_plan().cloned());
                 others.push(output);
@@ -277,9 +306,47 @@ impl MusicRun {
                     && !others.iter().any(|other| other.path == link)
                     && !app.same_album_folder(&primary.path, &link).await?
                 {
+                    if rule.output != ArchiveOutput::Move {
+                        self.wait_for(app, job, original, &link, false).await?;
+                    }
                     others.push(AlbumDestination::plain(extra.clone(), link));
                 }
             }
+        }
+        if rule.output == ArchiveOutput::Move && !others.is_empty() {
+            let mode = if rule.release_mode == ReleaseMode::Copy {
+                ArchiveOutput::Copy
+            } else {
+                ArchiveOutput::Link
+            };
+            let mut allocated = Vec::with_capacity(others.len());
+            for mut target in others {
+                // A move reserves audio and all lyric names as a unit for
+                // every release, including the optional extra alias.
+                let chosen = match app.output_path(member, mode, &target).await? {
+                    OutputPath::Verified(path) => path,
+                    OutputPath::InPlace => continue,
+                    OutputPath::Rejected(item) => {
+                        return Err(anyhow::anyhow!(
+                            "Unable to plan {:?}: {:?}",
+                            target.path,
+                            item.reason
+                        )
+                        .into());
+                    }
+                    OutputPath::Planned(path, numbered) => {
+                        if numbered {
+                            self.wait_for(app, job, original, &target.path, false)
+                                .await?;
+                            report.secondary_numbered = true;
+                        }
+                        path
+                    }
+                };
+                target.proposed_output = Some(std::mem::replace(&mut target.path, chosen));
+                allocated.push(target);
+            }
+            others = allocated;
         }
         self.check_members(app, job, &edition).await?;
         Ok((primary, others, Some(edition)))

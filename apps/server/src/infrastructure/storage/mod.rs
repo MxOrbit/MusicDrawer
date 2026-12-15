@@ -16,6 +16,7 @@ use crate::domain::{
 
 pub use admission::AdmissionEntry;
 pub use album_directories::AlbumDirectory;
+pub use archive_outputs::ArchiveOutputRecord;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
 pub use source_cache::{SourceCacheEntry, SourceCacheKind};
@@ -327,6 +328,7 @@ mod admission_deletions;
 mod album_directories;
 mod album_work;
 mod archive_albums;
+mod archive_outputs;
 mod duplicates;
 pub(crate) mod inventory;
 mod managed_links;

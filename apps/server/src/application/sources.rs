@@ -189,7 +189,9 @@ impl Application {
             .archive_music
             .as_ref()
             .and_then(|options| options.albums.as_ref())
-            .filter(|rule| rule.merge_albums)
+            .filter(|rule| {
+                rule.merge_albums && rule.output == crate::domain::organization::ArchiveOutput::Move
+            })
             .and_then(|rule| rule.destination.as_deref());
         if !target.is_some_and(|directory| contains_path(directory, path)) {
             return Ok(false);

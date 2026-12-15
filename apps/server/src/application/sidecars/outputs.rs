@@ -1,0 +1,507 @@
+use super::*;
+use crate::infrastructure::{
+    filesystem::{attachments::output, links},
+    storage::{ArchiveOutputRecord, ManagedLink},
+};
+
+mod publication;
+
+const CONFIRMED: &str = "/confirmed/";
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+struct Rule {
+    album: bool,
+    mode: ArchiveOutput,
+    conflict: OutputConflict,
+}
+
+impl Rule {
+    fn for_job(job: &Job, album: bool) -> Option<(Self, &str)> {
+        let options = job.archive_music.as_ref()?;
+        let (mode, conflict, anchor) = if album {
+            let rule = options.albums.as_ref()?;
+            (rule.output, rule.conflict, rule.destination.as_deref()?)
+        } else {
+            let rule = options.tracks.as_ref()?;
+            (rule.output, rule.conflict, rule.destination.as_deref()?)
+        };
+        (mode != ArchiveOutput::Move).then_some((
+            Self {
+                album,
+                mode,
+                conflict,
+            },
+            anchor,
+        ))
+    }
+
+    fn key(&self, directory: &str) -> String {
+        format!("/outputs/{}/{directory}", self.album)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Output {
+    rule: Rule,
+    members: Vec<Member>,
+    pending: Option<Pending>,
+}
+
+impl Output {
+    pub(super) async fn mark_finished(&self, app: &Application, job: &str) -> Result<()> {
+        for member in &self.members {
+            app.store
+                .save_job_sidecar_checkpoint(
+                    job,
+                    &format!("{CONFIRMED}{}", member.target),
+                    None,
+                    FINISHED,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn linked(&self) -> bool {
+        self.rule.mode == ArchiveOutput::Link
+    }
+
+    fn verify(&self, root: &Path) -> Result<()> {
+        for member in &self.members {
+            member.verify(root)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Member {
+    original: String,
+    source: String,
+    target: String,
+    identity: FileIdentity,
+    changed: (i64, i64),
+    link: Option<links::Receipt>,
+}
+
+impl Member {
+    fn verify(&self, root: &Path) -> Result<()> {
+        let path = if let Some(receipt) = &self.link {
+            ensure!(
+                receipt.link_path() == self.target
+                    && links::verify(root, receipt, &self.source, &self.identity)?,
+                "Published music link changed at {:?}",
+                self.target
+            );
+            &self.source
+        } else {
+            &self.target
+        };
+        ensure!(
+            attachments::file_change_time(root, path, &self.identity)? == self.changed,
+            "Published music changed at {path:?}"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Confirmation {
+    directory: String,
+    album: bool,
+    member: Member,
+    folder: Option<FolderPlan>,
+    destination: attachments::Directory,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Pending {
+    Planned(String),
+    Copy {
+        proposed: String,
+        stage: Box<output::Staged>,
+    },
+    Link {
+        proposed: String,
+        target: String,
+        intent: Box<links::Intent>,
+    },
+}
+
+impl Application {
+    pub(in crate::application) async fn capture_output_sidecars(
+        &self,
+        job: &Job,
+        source: &str,
+        target: &str,
+        identity: &FileIdentity,
+        folder_plan: Option<&FolderPlan>,
+        album_rule: bool,
+    ) -> Result<()> {
+        let Some((rule, anchor)) = Rule::for_job(job, album_rule) else {
+            return Ok(());
+        };
+        let directory = self.sidecar_directory(job, source).await?;
+        let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
+        ensure!(
+            contains_path(anchor, folder) && contains_path(folder, target),
+            "Output outside selected rule"
+        );
+        let protected =
+            Box::pin(self.finish_before_reuse(job, &directory, folder, parent(target))).await?;
+        let key = rule.key(&directory);
+        if self.store.has_job_sidecars(&job.id, &key).await?
+            || !self.source_path_owned(job, &directory).await?
+        {
+            return Ok(());
+        }
+        let mut layout = self.capture_source_layout(job, &directory).await?;
+        let root = self.root.clone();
+        let track = source.to_owned();
+        let expected = identity.clone();
+        let scope = job.directory.clone();
+        let captured_directory = directory.clone();
+        let mut snapshot = spawn_blocking(move || {
+            let directory = captured_directory;
+            layout.discs = layout.discover(&root, &directory)?;
+            let mut snapshot = capture(
+                &root,
+                &directory,
+                &layout.discs,
+                &track,
+                Some((&directory, AttachmentPolicy::KeepAll)),
+                &scope,
+                &protected,
+            )?;
+            if !snapshot.files.is_empty() {
+                ensure!(
+                    snapshot
+                        .audio
+                        .iter()
+                        .any(|(path, file)| path == &track && file == &expected),
+                    "Source changed while capturing shared files at {track:?}"
+                );
+                snapshot.capture_music(&root, &directory, layout, None)?;
+            }
+            snapshot.cleanup = None;
+            anyhow::Ok(snapshot)
+        })
+        .await??;
+        if job.selection.is_some()
+            && job.origin.is_none()
+            && let Some(music) = &mut snapshot.music
+        {
+            let selected = self
+                .store
+                .selected_archive_paths(&job.id, self.inventory_root_key()?)
+                .await?;
+            music.selected = Some(
+                selected
+                    .into_values()
+                    .filter(|path| contains_path(&directory, path))
+                    .collect(),
+            );
+        }
+        self.store
+            .save_job_sidecars(&job.id, &key, &serde_json::to_string(&snapshot)?)
+            .await?;
+        Ok(())
+    }
+
+    pub(in crate::application) async fn confirm_output_sidecars(
+        &self,
+        job: &Job,
+        original: &str,
+        source: &str,
+        target: &str,
+        folder_plan: Option<&FolderPlan>,
+        album_rule: bool,
+    ) -> Result<()> {
+        let Some((rule, anchor)) = Rule::for_job(job, album_rule) else {
+            return Ok(());
+        };
+        let directory = self.sidecar_directory(job, source).await?;
+        let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
+        if folder == directory
+            || !self
+                .store
+                .has_job_sidecars(&job.id, &rule.key(&directory))
+                .await?
+        {
+            return Ok(());
+        }
+        ensure!(
+            contains_path(anchor, folder) && contains_path(folder, target),
+            "Unapproved output directory"
+        );
+        let link = if rule.mode == ArchiveOutput::Link {
+            let Some(receipt) = self
+                .store
+                .managed_link(self.inventory_root_key()?, target)
+                .await?
+                .and_then(|row| row.proven_receipt())
+            else {
+                return Ok(());
+            };
+            Some(receipt)
+        } else {
+            None
+        };
+        let key = format!("{CONFIRMED}{target}");
+        let root = self.root.clone();
+        let folder = folder.to_owned();
+        let original = original.to_owned();
+        let source = source.to_owned();
+        let target = target.to_owned();
+        let plan = folder_plan.cloned();
+        let receipt = spawn_blocking(move || {
+            let physical = if link.is_some() { &source } else { &target };
+            let identity = filesystem::identity(&root, physical)?;
+            let changed = attachments::file_change_time(&root, physical, &identity)?;
+            let member = Member {
+                original,
+                source,
+                target,
+                identity,
+                changed,
+                link,
+            };
+            member.verify(&root)?;
+            anyhow::Ok(Confirmation {
+                directory,
+                album: album_rule,
+                member,
+                folder: plan,
+                destination: attachments::Directory::capture_at(&root, &folder)?,
+            })
+        })
+        .await??;
+        self.store
+            .save_job_sidecars(&job.id, &key, &serde_json::to_string(&receipt)?)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn finish_output_sidecars(
+        &self,
+        job: &Job,
+        moves: &BTreeMap<String, BTreeMap<String, Movement>>,
+    ) -> Result<()> {
+        if Rule::for_job(job, true).is_none() && Rule::for_job(job, false).is_none() {
+            return Ok(());
+        }
+        let mut groups = BTreeMap::<_, Vec<Confirmation>>::new();
+        let mut after = CONFIRMED.to_owned();
+        while let Some((key, payload, state)) =
+            self.store.next_job_sidecars(&job.id, Some(&after)).await?
+        {
+            check_cancelled()?;
+            if !key.starts_with(CONFIRMED) {
+                break;
+            }
+            after = key;
+            if state.as_deref() == Some(FINISHED) {
+                continue;
+            }
+            let receipt: Confirmation = serde_json::from_str(&payload)?;
+            let group = (
+                receipt.directory.clone(),
+                receipt.destination.path().to_owned(),
+            );
+            groups.entry(group).or_default().push(receipt);
+        }
+        let root_key = self.inventory_root_key()?;
+        let mut cursor = None;
+        let mut active = FuturesUnordered::new();
+        while let Some((source, target, payload)) = self
+            .store
+            .next_album_work(
+                root_key,
+                OUTPUTS,
+                cursor
+                    .as_ref()
+                    .map(|(source, target): &(String, String)| (source.as_str(), target.as_str())),
+            )
+            .await?
+        {
+            check_cancelled()?;
+            let key = (source, target);
+            groups.remove(&key);
+            let mut work: Work = serde_json::from_str(&payload)?;
+            ensure!(
+                (&work.source, &work.target) == (&key.0, &key.1),
+                "Output work changed"
+            );
+            cursor = Some(key);
+            if work.job != job.id {
+                let rule = work.output.as_ref().context("Missing output policy")?.rule;
+                if job.selection.is_some()
+                    || !contains_path(&job.directory, &work.source)
+                    || !self.source_path_owned(job, &work.source).await?
+                    || Rule::for_job(job, rule.album) != Some((rule, &work.anchor))
+                    || update_cue(job) != work.update_cue
+                {
+                    continue;
+                }
+                for file in &mut work.files {
+                    file.work.retry();
+                }
+            }
+            active.push(self.process_track_sidecars(job, work, Some(payload)));
+        }
+        for ((directory, target), members) in groups {
+            check_cancelled()?;
+            let (rule, anchor) =
+                Rule::for_job(job, members[0].album).context("Missing output rule")?;
+            let Some((payload, _)) = self
+                .store
+                .job_sidecars(&job.id, &rule.key(&directory))
+                .await?
+            else {
+                continue;
+            };
+            let snapshot: Snapshot = serde_json::from_str(&payload)?;
+            if snapshot.files.is_empty() && snapshot.notices.is_empty() {
+                continue;
+            }
+            let departures = moves.get(&directory);
+            let mut work = Work {
+                job: job.id.clone(),
+                owners: members
+                    .iter()
+                    .map(|receipt| receipt.member.original.clone())
+                    .collect(),
+                source: directory,
+                target,
+                anchor: anchor.to_owned(),
+                policy: AttachmentPolicy::KeepAll,
+                update_cue: update_cue(job),
+                paths: members
+                    .iter()
+                    .map(|receipt| (receipt.member.source.clone(), receipt.member.target.clone()))
+                    .collect(),
+                proofs: snapshot.audio,
+                files: snapshot.files,
+                notices: snapshot.notices,
+                cleanup: None,
+                source_directory: snapshot.source_directory,
+                target_directory: Some(members[0].destination.clone()),
+                music: None,
+                sheet_scope: None,
+                output: None,
+            };
+            // A physical move in this source folder belongs to the other rule.
+            // It still makes shared attachments ambiguous if it preceded capture.
+            if let Some(departures) = departures {
+                work.proofs.retain(|(path, identity)| {
+                    work.paths.contains_key(path)
+                        || departures
+                            .get(path)
+                            .is_none_or(|movement| movement.identity != *identity)
+                });
+            }
+            if let Some(mut inputs) = snapshot.music {
+                inputs.folder = members[0].folder.clone().map(Box::new);
+                let root = self.root.clone();
+                let mixed = departures.is_some();
+                work = spawn_blocking(move || {
+                    work.plan_protected(&root, inputs, rule, members, mixed);
+                    work
+                })
+                .await?;
+            }
+            if work.files.is_empty() {
+                self.report_output_notices(job, &work).await?;
+                continue;
+            }
+            let saved = self.save_track_sidecars(job, &work, None).await?;
+            active.push(self.process_track_sidecars(job, work, Some(saved)));
+        }
+        while let Some(result) = active.next().await {
+            result?;
+        }
+        Ok(())
+    }
+
+    async fn report_output_notices(&self, job: &Job, work: &Work) -> Result<()> {
+        for owner in &work.owners {
+            self.store
+                .add_job_attachments(&job.id, owner, &work.notices, false)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+impl Work {
+    fn plan_protected(
+        &mut self,
+        root: &Path,
+        mut inputs: music::Inputs,
+        rule: Rule,
+        members: Vec<Confirmation>,
+        mixed: bool,
+    ) {
+        let album = !mixed && music::same_album(root, &self.proofs).unwrap_or(false);
+        let complete = self.proofs.iter().all(|(path, _)| {
+            self.paths.contains_key(path)
+                || inputs
+                    .selected
+                    .as_ref()
+                    .is_some_and(|paths| !paths.contains(path))
+        });
+        let captured = self.proofs.iter().all(|(path, expected)| {
+            attachments::file_change_time(root, path, expected)
+                .is_ok_and(|time| inputs.captured.get(path) == Some(&time))
+        }) && members.iter().all(|receipt| {
+            receipt.destination.verify(root).is_ok()
+                && receipt.member.verify(root).is_ok()
+                && inputs.captured.contains_key(&receipt.member.source)
+                && receipt.album == rule.album
+        });
+        self.files.retain(|file| {
+            let reason = if !captured {
+                Some("The original album or its published audio changed before attachment processing")
+            } else if album && !complete {
+                Some("Some requested album members have no verified output in this folder")
+            } else if attachments::ordinary(&file.path) && !album {
+                Some("Shared attachment has no unambiguous source album")
+            } else if !attachments::ordinary(&file.path)
+                && file.work.cue_references().is_some_and(|paths| !paths.iter().any(|path| self.paths.contains_key(path))) {
+                Some("The CUE has no confirmed audio in this output folder")
+            } else {
+                None
+            };
+            if let Some(message) = reason {
+                self.notices.push(retained(&file.path, message));
+            }
+            reason.is_none()
+        });
+        inputs.album = album;
+        let subset = self.proofs.len() != self.paths.len();
+        for (path, _) in &self.proofs {
+            if inputs
+                .selected
+                .as_ref()
+                .is_some_and(|paths| !paths.contains(path))
+            {
+                self.paths
+                    .entry(path.clone())
+                    .or_insert_with(|| path.clone());
+            }
+        }
+        self.plan_music(root, inputs, subset);
+        for file in &mut self.files {
+            if !attachments::ordinary(&file.path) {
+                let destination = music::disc_route(&file.path, &self.source, &self.paths)
+                    .map_or(&self.target[..], |(_, target)| target);
+                file.destination = Some(destination.to_owned());
+            }
+        }
+        self.output = Some(Output {
+            rule,
+            members: members.into_iter().map(|receipt| receipt.member).collect(),
+            pending: None,
+        });
+    }
+}

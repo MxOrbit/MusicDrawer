@@ -1169,6 +1169,13 @@ mod tests {
             store.snapshot(&scan.id).await?.unwrap().status,
             JobStatus::Completed
         );
+        assert!(!store.requeue_deletion("delete", Some("stale")).await?);
+        assert!(!store.cancel_deletion("delete").await?);
+        assert!(store.requeue_deletion("delete", None).await?);
+        let waiting = store.admission_queue().await?;
+        assert_eq!(waiting[1].position, queue[1].position);
+        assert_eq!(waiting[1].job.status, JobStatus::Queued);
+        assert!(store.claim_deletion("delete").await?.is_some());
         assert!(store.release_deletion("delete").await?);
         assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 1);
         Ok(())

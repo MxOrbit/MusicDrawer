@@ -81,6 +81,23 @@ impl Intent {
         relative_path(parent, &self.audio.destination)
     }
 
+    pub(crate) fn lyric_moves(&self, parent: &str) -> Vec<(String, String, FileIdentity)> {
+        if self.leaves_shared_lyrics || self.merge.as_ref().is_some_and(|m| m.has_shared_lyrics()) {
+            return Vec::new();
+        }
+        let source = self.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        self.lyrics
+            .iter()
+            .map(|lyric| {
+                (
+                    relative_path(source, &lyric.source),
+                    relative_path(parent, &lyric.destination),
+                    lyric.identity.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Paths actually moved by this operation, including all paired lyrics.
     pub(crate) fn affected_paths(&self, destination_parent: &str) -> Vec<String> {
         let source_parent = self.path.rsplit_once('/').map_or("", |(p, _)| p);

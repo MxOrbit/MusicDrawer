@@ -34,7 +34,7 @@ impl Store {
             let mut query = sqlx::QueryBuilder::new(
                 "SELECT f.job_id, f.path, f.payload FROM file_intents f
                  WHERE (SELECT j.root_key FROM jobs j
-                        WHERE j.id = f.job_id AND j.status IN ('completed', 'failed', 'cancelled')) = ",
+                        WHERE j.id = f.job_id AND j.status IN ('completed', 'failed', 'cancelled', 'interrupted')) = ",
             );
             query.push_bind(root_key).push(
                 " AND EXISTS (SELECT 1 FROM job_items i
@@ -93,6 +93,89 @@ impl Store {
             .await?;
             tx.commit().await?;
             Ok(row.map(ManagedLink::from))
+        })
+    }
+
+    /// Delete only the exact receipt observed by the caller.
+    pub async fn forget_managed_link(&self, root_key: &str, link: &ManagedLink) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let result = sqlx::query(
+                "DELETE FROM managed_links WHERE root_key = $1 AND link_path = $2
+                 AND target_path = $3 AND receipt = $4",
+            )
+            .bind(root_key)
+            .bind(&link.link_path)
+            .bind(&link.target_path)
+            .bind(&link.receipt)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(result.rows_affected() == 1)
+        })
+    }
+
+    pub(crate) async fn managed_links_in_scope(
+        &self,
+        root_key: &str,
+        scope: &str,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<ManagedLink>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT link_path, target_path, receipt FROM managed_links
+                 WHERE root_key = $1 AND link_path > $3
+                   AND ($2 = '' OR link_path = $2 OR target_path = $2 OR
+                        substr(link_path, 1, length($2) + 1) = $2 || '/' OR
+                        substr(target_path, 1, length($2) + 1) = $2 || '/')
+                 ORDER BY link_path LIMIT $4",
+            )
+            .bind(root_key)
+            .bind(scope)
+            .bind(after)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows.into_iter().map(ManagedLink::from).collect())
+        })
+    }
+
+    /// A companion can have moved before its audio or album journal commits.
+    /// An observation in that interval cannot retire the old alias receipt.
+    pub(crate) async fn companion_link_pending(
+        &self,
+        root_key: &str,
+        target: &str,
+    ) -> Result<bool> {
+        let prefix = target
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| &target[..directory.len() + 1]);
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let pending = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM file_intents i JOIN jobs j ON j.id = i.job_id
+                     WHERE j.root_key = $1
+                       AND (substr(i.inventory_source, 1, length($2)) = $2
+                            OR substr(i.inventory_target, 1, length($2)) = $2)
+                    UNION ALL
+                    SELECT 1 FROM album_work w
+                     WHERE w.root_key = $1 AND w.kind <> 'group_inputs'
+                       AND (w.source_path = '' OR w.target_path = ''
+                            OR substr($3, 1, length(w.source_path) + 1) = w.source_path || '/'
+                            OR substr($3, 1, length(w.target_path) + 1) = w.target_path || '/')
+                )",
+            )
+            .bind(root_key)
+            .bind(prefix)
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(pending)
         })
     }
 

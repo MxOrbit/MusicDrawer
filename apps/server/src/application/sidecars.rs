@@ -1,5 +1,6 @@
 mod handover;
 mod music;
+mod outputs;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,7 +26,7 @@ use crate::{
         admission::normalized_path,
         diagnostics::{AttachmentAction, AttachmentResult, JobFileDetails},
         jobs::{ItemStatus, Job, JobItem, JobKind, TagSelection},
-        organization::{AttachmentPolicy, album_root_for},
+        organization::{ArchiveOutput, AttachmentPolicy, OutputConflict, album_root_for},
         sources::{SourceAction, contains_path},
     },
     infrastructure::{
@@ -37,6 +38,7 @@ use crate::{
 const GROUP: &str = "group_albums";
 const INPUTS: &str = "group_inputs";
 const SHEETS: &str = "music_cue";
+const OUTPUTS: &str = "music_outputs";
 const FINISHED: &str = "null";
 
 #[derive(Debug)]
@@ -93,6 +95,8 @@ struct Work {
     music: Option<music::Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sheet_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<outputs::Output>,
 }
 
 struct Movement {
@@ -110,6 +114,9 @@ struct GroupOptions<'a> {
 fn group_options(job: &Job) -> Option<GroupOptions<'_>> {
     if let Some(options) = &job.archive_music {
         if let Some(albums) = &options.albums {
+            if albums.output != ArchiveOutput::Move {
+                return None;
+            }
             return Some(GroupOptions {
                 destination: albums.destination.as_deref()?,
                 attachment_policy: albums.attachment_policy,
@@ -118,7 +125,7 @@ fn group_options(job: &Job) -> Option<GroupOptions<'_>> {
         let tracks = options
             .tracks
             .as_ref()
-            .filter(|rule| rule.include_album_tracks)?;
+            .filter(|rule| rule.include_album_tracks && rule.output == ArchiveOutput::Move)?;
         return Some(GroupOptions {
             destination: tracks.destination.as_deref()?,
             attachment_policy: AttachmentPolicy::KeepAll,
@@ -439,6 +446,9 @@ impl Work {
     }
 
     fn journal(&self) -> (&'static str, &str) {
+        if self.output.is_some() {
+            return (OUTPUTS, &self.target);
+        }
         match self.sheet_scope.as_deref() {
             Some(scope) => (SHEETS, scope),
             None => (GROUP, &self.target),
@@ -1048,6 +1058,9 @@ impl Application {
                 },
             );
         }
+        if job.archive_music.is_some() {
+            Box::pin(self.finish_output_sidecars(job, &folders)).await?;
+        }
         let mut active = FuturesUnordered::new();
         let mut recovering = BTreeSet::new();
         if let Some(scope) = music::sheet_scope(job)? {
@@ -1297,6 +1310,7 @@ impl Application {
             target_directory,
             music: None,
             sheet_scope,
+            output: None,
         };
         if let Some(inputs) = snapshot.music {
             let root = self.root.clone();
@@ -1384,6 +1398,14 @@ impl Application {
     }
 
     async fn advance_sidecars(&self, job: &Job, mut work: Work) -> Result<(Work, Result<bool>)> {
+        if let Some(file) = work
+            .files
+            .iter_mut()
+            .find(|file| file.work.pending_retarget().is_some())
+        {
+            let result = file.work.retarget(self, false).await.map(|()| true);
+            return Ok((work, result));
+        }
         if work.music.is_none()
             && work.source != work.target
             && work.independent(job)
@@ -1405,6 +1427,11 @@ impl Application {
             Err(error) => return Ok((work, Err(error))),
         };
         check_cancelled()?;
+        if work.output.is_some() {
+            return self
+                .advance_output(work, guard.context("Missing album output guard")?)
+                .await;
+        }
         let activity = self.activity.clone();
         let root = self.root.clone();
         Ok(spawn_publication(move || {
@@ -1477,6 +1504,7 @@ impl Application {
             if waiting.take().is_some() {
                 self.telemetry.track(&job.id, &path).end_file_wait().await?;
             }
+            check_cancelled()?;
             if failure.is_some()
                 || work.next_path().is_none() && !work.files.iter().all(|file| file.work.complete())
             {
@@ -1499,12 +1527,11 @@ impl Application {
             let mut entries = file.work.results();
             if work.music.is_some() && !work.update_cue && !attachments::ordinary(&file.path) {
                 for entry in &mut entries {
-                    if entry.message.is_none() {
-                        entry.message = Some(
-                            "CUE reference updates are disabled. Original FILE paths may no longer resolve."
-                                .into(),
-                        );
-                    }
+                    let warning = "CUE reference updates are disabled. Original FILE paths may no longer resolve.";
+                    entry.message = Some(match entry.message.take() {
+                        Some(message) => format!("{message} {warning}"),
+                        None => warning.to_owned(),
+                    });
                 }
             }
             results.extend(entries);
@@ -1535,7 +1562,8 @@ impl Application {
             }));
             self.store.put_album_recovery(&job.id, &item).await?;
         }
-        if (work.job == job.id || work.complete())
+        if work.output.is_none()
+            && (work.job == job.id || work.complete())
             && self
                 .store
                 .job_sidecars(&work.job, &work.source)
@@ -1551,6 +1579,9 @@ impl Application {
             );
         }
         if independent && work.complete() {
+            if let Some(output) = &work.output {
+                output.mark_finished(self, &work.job).await?;
+            }
             let (kind, key) = work.journal();
             self.store
                 .finish_album_work(

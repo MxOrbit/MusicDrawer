@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{activity::Activity, diagnostics::error_message};
+use super::{Application, activity::Activity, diagnostics::error_message, tagging::RetargetState};
 use crate::{
     domain::{
         diagnostics::{AttachmentAction, AttachmentResult},
@@ -17,6 +17,15 @@ use crate::{
 pub(super) struct CompanionWork(Vec<Entry>);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct CompanionMove {
+    pub source: String,
+    pub target: String,
+    pub original: FileIdentity,
+    pub current: FileIdentity,
+    pub checkpoint: Option<RetargetState>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
     path: String,
     expected: FileIdentity,
@@ -27,6 +36,8 @@ struct Entry {
     preserve_source: bool,
     step: Step,
     result: Option<AttachmentResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retarget: Option<Box<CompanionMove>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +72,7 @@ impl CompanionWork {
                         preserve_source: false,
                         step: Step::Input,
                         result: None,
+                        retarget: None,
                     };
                     if is_cue(path) {
                         if let Err(error) = entry.capture_cue(root)
@@ -85,7 +97,7 @@ impl CompanionWork {
     pub fn current_path(&self) -> Option<&str> {
         self.0
             .iter()
-            .find(|entry| entry.result.is_none())
+            .find(|entry| entry.result.is_none() || entry.retarget.is_some())
             .map(|entry| entry.path.as_str())
     }
 
@@ -96,10 +108,74 @@ impl CompanionWork {
         }
     }
 
+    pub fn expected(&self) -> &FileIdentity {
+        &self.0[0].expected
+    }
+
+    pub fn protected_content(
+        &mut self,
+        root: &Path,
+        target: &str,
+        paths: &BTreeMap<String, String>,
+        update: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let entry = self.0.first_mut().context("Missing companion input")?;
+        if is_cue(&entry.path) {
+            if matches!(entry.step, Step::Input) {
+                entry.capture_cue(root)?;
+            }
+            let Step::Cue(sheet) = &entry.step else {
+                anyhow::bail!("Missing original CUE evidence");
+            };
+            sheet.protected_content(root, target, paths, update)
+        } else {
+            entry
+                .input
+                .as_ref()
+                .context("Missing original attachment proof")?
+                .verify_readable(root, &entry.path)?;
+            Ok(None)
+        }
+    }
+
+    pub fn finish_output(&mut self, result: AttachmentResult) {
+        let entry = &mut self.0[0];
+        entry.step = Step::Done;
+        entry.result = Some(result);
+    }
+
+    pub fn pending_retarget(&self) -> Option<&CompanionMove> {
+        self.0.iter().find_map(|entry| entry.retarget.as_deref())
+    }
+
+    pub async fn retarget(&mut self, app: &Application, published_only: bool) -> Result<()> {
+        let Some(entry) = self.0.iter_mut().find(|entry| entry.retarget.is_some()) else {
+            return Ok(());
+        };
+        let moved = entry.retarget.as_mut().context("Missing attachment move")?;
+        let next = app
+            .retarget_managed_links(
+                &moved.source,
+                &moved.target,
+                &moved.original,
+                &moved.current,
+                published_only,
+                moved.checkpoint.as_ref(),
+            )
+            .await?;
+        if next.is_some() {
+            moved.checkpoint = next;
+        } else {
+            entry.retarget = None;
+        }
+        Ok(())
+    }
+
     pub fn pending_paths(&self) -> impl Iterator<Item = &str> {
-        self.0
-            .iter()
-            .filter_map(|entry| (!matches!(entry.step, Step::Done)).then_some(entry.path.as_str()))
+        self.0.iter().filter_map(|entry| {
+            (!matches!(entry.step, Step::Done) || entry.retarget.is_some())
+                .then_some(entry.path.as_str())
+        })
     }
 
     pub fn preserve_sources(&mut self) {
@@ -172,7 +248,9 @@ impl CompanionWork {
     }
 
     pub fn complete(&self) -> bool {
-        self.0.iter().all(|entry| matches!(entry.step, Step::Done))
+        self.0
+            .iter()
+            .all(|entry| matches!(entry.step, Step::Done) && entry.retarget.is_none())
     }
 
     pub fn retry(&mut self) {
@@ -331,6 +409,22 @@ impl Entry {
             }
             Step::Done => return Ok(()),
         };
+        let current = match &self.step {
+            Step::PublishCue(intent) => intent.published_identity(),
+            Step::Ordinary(intent) if !self.preserve_source => intent.published_identity(),
+            _ => None,
+        };
+        if let Some(current) = current
+            && result.action != AttachmentAction::Retained
+        {
+            self.retarget = Some(Box::new(CompanionMove {
+                source: self.path.clone(),
+                target: result.target.clone(),
+                original: self.expected.clone(),
+                current: current.clone(),
+                checkpoint: None,
+            }));
+        }
         self.step = Step::Done;
         self.result = Some(result);
         Ok(())

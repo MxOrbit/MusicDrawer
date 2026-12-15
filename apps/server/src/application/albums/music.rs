@@ -24,7 +24,8 @@ use crate::{
         diagnostics::{FileErrorStage, SourceLookup},
         jobs::{ItemStatus, Job, JobItem},
         organization::{
-            ArchiveReleaseTrackError, MusicArchiveOptions, MusicBranch, ReleaseIdentity,
+            ArchiveOutput, ArchiveReleaseTrackError, MusicArchiveOptions, MusicBranch,
+            OutputConflict, ReleaseIdentity,
         },
     },
     infrastructure::{discovery, filesystem::FileIdentity},
@@ -171,6 +172,14 @@ impl Validation {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Report {
+    #[serde(default)]
+    pub(super) output: ArchiveOutput,
+    #[serde(default)]
+    pub(super) conflict: OutputConflict,
+    #[serde(default)]
+    pub(super) album_rule: bool,
+    #[serde(default)]
+    secondary_numbered: bool,
     sources: Vec<SourceLookup>,
     missing: Vec<String>,
     kept_filename: bool,
@@ -178,6 +187,9 @@ pub(super) struct Report {
 
 impl Report {
     pub(super) fn annotate(self, item: &mut JobItem) {
+        if self.secondary_numbered {
+            item.details.get_or_insert_with(Box::default).collision_kept = true;
+        }
         if !self.sources.is_empty() {
             item.details.get_or_insert_with(Box::default).sources = self.sources;
         }
@@ -470,7 +482,9 @@ impl MusicRun {
             .peer_allowed(app, job, &original, &input, assignment.as_ref())
             .await?
         {
-            self.state.lock().unwrap().withdraw(job, &original, &input);
+            // A peer without an authorized source still occupies its edition.
+            // Dropping it here would turn an ambiguous source into a unique
+            // match for whichever conflicting edition happens to run last.
             Err(plan::Error::Template(ArchiveReleaseTrackError::Skipped(
                 "archive_peer_changed",
             )))

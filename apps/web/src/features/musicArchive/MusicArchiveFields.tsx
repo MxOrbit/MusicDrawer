@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Group, NativeSelect, Stack, Switch, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, NativeSelect, SegmentedControl, Stack, Switch, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconChevronDown, IconDisc, IconMusic } from '@tabler/icons-react';
 import { useEffect, useId, type ReactNode } from 'react';
@@ -17,9 +17,11 @@ import { MatchModeField } from '../tagging/MatchModeField';
 import { isCatalogChoiceValid } from '../tagging/options';
 import { PreferSourceCache } from '../tagging/PreferSourceCache';
 import {
-  albumLayouts, chosenCatalogs, filenames, pathErrors, preview, supportsLookup,
-  type AlbumPaths, type MusicArchiveForm, type Paths,
+  affectsDestinationPeers, albumLayouts, chosenCatalogs, effectiveConflict, effectiveReleaseMode, filenames,
+  hasAdditionalDirectory, outputModes, pathErrors, preview, supportsLookup,
+  type AlbumPaths, type MusicArchiveForm, type OutputMode, type Paths,
 } from './options';
+import { conflictLabels, outputLabels, OutputEffects, releaseLabels } from './OutputSummary';
 import type { ArchiveMemory } from './useMusicArchiveForm';
 import classes from './MusicArchiveFields.module.css';
 
@@ -217,6 +219,9 @@ function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
   const { t } = useTranslation();
   const catalogs = useCatalogs();
   const online = supportsLookup(rule) && rule.lookup;
+  const moving = rule.output === 'move';
+  const release = effectiveReleaseMode(rule);
+  const releases = moving ? ['link', 'copy', 'first'] as const : [rule.output === 'copy' ? 'copy' : 'link', 'first'] as const;
   const chosen = chosenCatalogs(rule, catalogs.data);
   const onlineSummary = online
     ? [t(`tagging.matchModes.${rule.matchMode}`), rule.preferCache ? t('sourceCache.prefer') : t('sourceCache.bypassed')].join(' · ')
@@ -241,15 +246,18 @@ function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
       ) : null}
       <Disclosure label={t('musicArchive.advanced')}>
         <Checkbox label={t('musicArchive.merge')} checked={rule.merge} onChange={(event) => update({ merge: event.currentTarget.checked })} />
-        {rule.merge ? (
+        {affectsDestinationPeers(rule) ? (
           <AttachmentPolicyField value={rule.attachments} onChange={(attachments) => update({ attachments })} showDecisionNotice={false} />
-        ) : <Text size="xs" c="dimmed">{t('musicArchive.separateHint')}</Text>}
-        <Text size="xs" c="dimmed">{t('musicArchive.attachments')}</Text>
-        <NativeSelect label={t('groupAlbums.releaseMode')} value={rule.releaseMode}
-          data={['link', 'copy', 'first'].map((value) => ({ value, label: t(`groupAlbums.releaseModes.${value}`) }))}
-          onChange={(event) => update({ releaseMode: event.currentTarget.value as AlbumPaths['releaseMode'] })} />
-        <Text size="xs" c="dimmed">{t(`groupAlbums.releaseModeDescriptions.${rule.releaseMode}`)}</Text>
-        {rule.releaseMode === 'link' ? (
+        ) : null}
+        {rule.merge ? null : <Text size="xs" c="dimmed">{t('musicArchive.separateHint')}</Text>}
+        {moving ? <Text size="xs" c="dimmed">{t('musicArchive.attachments')}</Text> : null}
+        <NativeSelect label={t('groupAlbums.releaseMode')} value={release}
+          data={releases.map((value) => ({ value, label: t(releaseLabels[value]) }))}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            update({ releaseMode: value === 'first' ? 'first' : moving && value === 'copy' ? 'copy' : 'follow' });
+          }} />
+        {hasAdditionalDirectory(rule) ? (
           <>
             <Checkbox label={t('groupAlbums.additionalEnable')} description={t('groupAlbums.additionalEnableHint')}
               checked={rule.additional !== null} onChange={(event) => update({ additional: event.currentTarget.checked ? '' : null })} />
@@ -258,20 +266,42 @@ function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
           </>
         ) : null}
       </Disclosure>
-      <Text size="xs" c="dimmed">
-        {t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')} · {t(`musicArchive.${rule.releaseMode}`)}
-        {rule.releaseMode === 'link' && rule.additional !== null ? ` ${t('detail.additionalFolder')} · /${rule.additional}` : null}
-      </Text>
-      {showDecisionNotice ? <AutomaticDecisionNotice attachments={rule.merge && rule.attachments === 'best'} /> : null}
+      <Text size="xs" c="dimmed">{t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')}</Text>
+      {showDecisionNotice ? <AutomaticDecisionNotice attachments={affectsDestinationPeers(rule) && rule.attachments === 'best'} /> : null}
     </>
   );
 }
 
-function Rule({ label, rule, scope, onToggle, children }: {
+function OutputFields({ rule, update }: { rule: Paths | AlbumPaths; update: (patch: Partial<Paths>) => void }) {
+  const { t } = useTranslation();
+  const folder = useFolderLabel();
+  const id = useId();
+  if (rule.layout === 'keep') return <Text size="xs">{t('musicArchive.inPlaceOutput')}</Text>;
+  return (
+    <Stack gap={4}>
+      <Text id={id} fw={500} size="sm">{t('musicArchive.outputMode')}</Text>
+      <SegmentedControl<OutputMode> fullWidth aria-labelledby={id} value={rule.output}
+        classNames={{ control: classes.outputSegment, label: classes.outputLabel }}
+        onChange={(output) => update({ output })}
+        data={outputModes.map((mode) => ({ value: mode, label: t(outputLabels[mode]) }))} />
+      <Text size="xs" c="dimmed">{t('detail.destination')} · <bdi>{folder(rule.destination)}</bdi></Text>
+      {rule.output === 'move' ? (
+        <Text size="xs" c="dimmed">{t('musicArchive.outputConflict')} · {t(conflictLabels[effectiveConflict(rule)])}</Text>
+      ) : (
+        <NativeSelect size="xs" label={t('musicArchive.outputConflict')} value={rule.conflict}
+          data={(['skip', 'keep_both'] as const).map((value) => ({ value, label: t(conflictLabels[value]) }))}
+          onChange={(event) => update({ conflict: event.currentTarget.value === 'keep_both' ? 'keep_both' : 'skip' })} />
+      )}
+      <OutputEffects rule={rule} />
+    </Stack>
+  );
+}
+
+function Rule({ label, rule, scope, update, children }: {
   label: string;
   rule: Paths | AlbumPaths;
   scope: string;
-  onToggle: (enabled: boolean) => void;
+  update: (patch: Partial<Paths>) => void;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -283,16 +313,17 @@ function Rule({ label, rule, scope, onToggle, children }: {
       <Group gap="xs" wrap="nowrap">
         <Icon size={20} aria-hidden />
         <Switch label={label} labelPosition="left" checked={rule.enabled} role="switch" classNames={{ root: classes.toggle }}
-          onChange={(event) => onToggle(event.currentTarget.checked)} />
+          onChange={(event) => update({ enabled: event.currentTarget.checked })} />
       </Group>
       {rule.enabled ? (
         <Stack gap={6} mt={6}>
-          <Text size="sm">{scope} · {t(rule.layout === 'keep' ? 'musicArchive.keepFolder' : 'musicArchive.move')}</Text>
+          <Text size="sm">{scope}</Text>
           <div className={classes.example} aria-live="polite">
             <Text size="xs" c="dimmed">{t(album && rule.layout !== 'keep' && rule.discMode !== 'flat' ? 'musicArchive.discExample' : 'musicArchive.example')}</Text>
             {sample === null ? t('archive.exampleUnavailable') : <code dir="ltr" translate="no">{sample.path}</code>}
             {sample?.skipped ? <Text size="xs">{t('itemStatus.skipped')} · {t('reasons.missing_tags')}</Text> : null}
           </div>
+          <OutputFields rule={rule} update={update} />
           {children}
         </Stack>
       ) : null}
@@ -309,8 +340,8 @@ export function MusicArchiveFields({ value, onChange, showErrors, showDecisionNo
   const all = !albums.enabled && tracks.includeAlbumTracks;
   return (
     <Stack gap="sm" className={classes.form}>
-      <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} onToggle={(enabled) => updateAlbums({ enabled })}>
-        {!explicitSelection && albums.layout !== 'keep' && albums.merge ? (
+      <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
+        {!explicitSelection && affectsDestinationPeers(albums) ? (
           <Text size="xs">{t('musicArchive.targetPeers')}</Text>
         ) : null}
         <PathFields rule={albums} update={updateAlbums} remember={remember} showErrors={showErrors}>
@@ -321,8 +352,7 @@ export function MusicArchiveFields({ value, onChange, showErrors, showDecisionNo
             showDecisionNotice={showDecisionNotice} />
         ) : null}
       </Rule>
-      <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')}
-        onToggle={(enabled) => updateTracks({ enabled })}>
+      <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
         {!albums.enabled ? (
           <NativeSelect label={t('musicArchive.trackRange')} value={all ? 'all' : 'loose'}
             data={[{ value: 'loose', label: t('musicArchive.trackScope') }, { value: 'all', label: t('musicArchive.allScope') }]}

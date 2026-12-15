@@ -356,6 +356,9 @@ impl Application {
                         }
                     }
                 }
+                if let Err(error) = app.prune_archive_outputs().await {
+                    tracing::warn!(%error, "could not retire obsolete archive output receipts");
+                }
             }
         });
     }

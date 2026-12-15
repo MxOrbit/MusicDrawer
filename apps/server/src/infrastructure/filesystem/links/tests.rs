@@ -137,6 +137,58 @@ fn retargets_after_move_replays_exchange_and_refreshes_same_path_identity() -> R
 }
 
 #[test]
+fn target_ownership_accepts_in_place_edits_and_rejects_replaced_entries_and_ancestry() -> Result<()>
+{
+    let (_temp, root) = fixture()?;
+    let receipt = done(advance(&root, &stage(&root, create(&root)?)?)?);
+    let receipt = roundtrip(&receipt)?;
+    assert!(owns_target(&root, &receipt)?);
+    stdfs::write(root.join(TRACK), b"longer bytes on the original inode")?;
+    assert!(owns_alias(&root, &receipt)?);
+    assert!(!verify(&root, &receipt, TRACK, receipt.target_identity())?);
+    if cfg!(target_vendor = "apple") || receipt.target.born.is_some() {
+        assert!(owns_target(&root, &receipt)?);
+    } else {
+        assert!(owns_target(&root, &receipt).is_err());
+    }
+
+    stdfs::rename(root.join(TRACK), root.join(MOVED))?;
+    assert!(!owns_target(&root, &receipt)?);
+    let moved = identity(&root, MOVED)?;
+    if cfg!(target_vendor = "apple") || receipt.target.born.is_some() {
+        assert!(owns_relocated_target(&root, &receipt, MOVED, &moved)?);
+    } else {
+        assert!(owns_relocated_target(&root, &receipt, MOVED, &moved).is_err());
+    }
+    assert!(!owns_relocated_target(
+        &root,
+        &receipt,
+        MOVED,
+        receipt.target_identity()
+    )?);
+    stdfs::write(root.join(TRACK), b"foreign bytes")?;
+    assert!(!owns_target(&root, &receipt)?);
+    assert!(!owns_relocated_target(
+        &root,
+        &receipt,
+        TRACK,
+        &identity(&root, TRACK)?
+    )?);
+    stdfs::remove_file(root.join(TRACK))?;
+    symlink("new.flac", root.join(TRACK))?;
+    assert!(!owns_target(&root, &receipt)?);
+    assert!(!owns_relocated_target(&root, &receipt, TRACK, &moved)?);
+
+    stdfs::remove_file(root.join(TRACK))?;
+    stdfs::rename(root.join("music"), root.join("former"))?;
+    stdfs::create_dir(root.join("music"))?;
+    stdfs::rename(root.join("former/new.flac"), root.join(TRACK))?;
+    assert!(!owns_target(&root, &receipt)?);
+    assert!(owns_alias(&root, &receipt)?);
+    Ok(())
+}
+
+#[test]
 fn preflight_rejects_recreated_symlink_with_the_same_contents() -> Result<()> {
     let (_temp, root) = fixture()?;
     let old = done(advance(&root, &stage(&root, create(&root)?)?)?);
@@ -299,7 +351,7 @@ fn unsupported_promotion_cleans_only_its_own_staged_symlink() -> Result<()> {
         let stage_dir = slot.parent().context("expected staging directory")?;
         stdfs::write(stage_dir.join("unrelated"), b"unrelated data")?;
 
-        let result = advance_with(&root, &ready, |_, _, dir, name, flags| {
+        let result = advance_with(&root, &ready, false, |_, _, dir, name, flags| {
             if retarget {
                 assert_eq!(flags, RenameFlags::EXCHANGE);
             } else {
@@ -332,7 +384,7 @@ fn unsupported_promotion_cleans_only_its_own_staged_symlink() -> Result<()> {
 fn permission_error_leaves_ready_checkpoint_replayable() -> Result<()> {
     let (_temp, root) = fixture()?;
     let ready = stage(&root, create(&root)?)?;
-    let result = advance_with(&root, &ready, |_, _, _, _, _| Err(Errno::ACCESS));
+    let result = advance_with(&root, &ready, false, |_, _, _, _, _| Err(Errno::ACCESS));
     assert_eq!(
         result.unwrap_err().downcast_ref::<Errno>(),
         Some(&Errno::ACCESS)
@@ -365,7 +417,7 @@ fn unsupported_rollback_preserves_displaced_foreign_file_until_retry() -> Result
     stdfs::write(root.join(LINK), b"foreign audio")?;
     fs::renameat_with(&workspace, slot_name, &dir, name, RenameFlags::EXCHANGE)?;
     assert!(matches!(
-        advance_with(&root, &ready, |_, _, _, _, flags| {
+        advance_with(&root, &ready, false, |_, _, _, _, flags| {
             assert_eq!(flags, RenameFlags::EXCHANGE);
             Err(Errno::OPNOTSUPP)
         })?,
@@ -377,5 +429,116 @@ fn unsupported_rollback_preserves_displaced_foreign_file_until_retry() -> Result
     assert!(matches!(advance(&root, &ready)?, Step::Conflict(_)));
     assert_eq!(stdfs::read(root.join(LINK))?, b"foreign audio");
     assert!(stdfs::symlink_metadata(root.join(&slot)).is_err());
+    Ok(())
+}
+
+#[test]
+fn reconcile_ignores_unpublished_work_and_recovers_a_direct_companion_link() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let target = "music/original.en.srt";
+    let alias = "albums/Nested/01.en.SRT";
+    stdfs::write(root.join(target), b"subtitles")?;
+    let expected = identity(&root, target)?;
+    let planned = prepared(prepare_create(&root, alias, "albums", target, &expected)?);
+    assert!(reconcile(&root, &planned)?.is_none());
+    assert!(!root.join("albums/Nested").exists());
+    let ready = stage(&root, planned)?;
+    assert!(reconcile(&root, &ready)?.is_none());
+    assert!(stdfs::symlink_metadata(root.join(alias)).is_err());
+
+    let staged = ready.staging_path();
+    let (workspace, slot) = open_parent(&root, &staged)?;
+    let (dir, name) = open_parent(&root, alias)?;
+    fs::renameat_with(&workspace, slot, &dir, name, RenameFlags::NOREPLACE)?;
+    let receipt = done(reconcile(&root, &roundtrip(&ready)?)?.context("Expected replay step")?);
+    assert!(verify(&root, &receipt, target, &expected)?);
+    assert!(points_to(&root, alias, target)?);
+
+    let user = "albums/Nested/user.srt";
+    symlink("../.././music/original.en.srt", root.join(user))?;
+    assert!(points_to(&root, user, target)?);
+    assert!(!owns_alias(
+        &root,
+        &Receipt {
+            link_path: user.into(),
+            ..receipt
+        }
+    )?);
+    assert!(!points_to(&root, user, alias)?);
+    Ok(())
+}
+
+fn removal_checkpoint(step: RemovalStep) -> Removal {
+    match step {
+        RemovalStep::Checkpoint(next) => next,
+        other => panic!("expected removal checkpoint, got {other:?}"),
+    }
+}
+
+#[test]
+fn removal_replays_quarantine_and_never_unlinks_a_user_alias() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let receipt = done(advance(&root, &stage(&root, create(&root)?)?)?);
+    let user = root.join(PARENT).join("manual.flac");
+    symlink(&receipt.link.relative, &user)?;
+    stdfs::remove_file(root.join(TRACK))?;
+    assert!(owns_alias(&root, &receipt)?);
+    assert!(!owns_target(&root, &receipt)?);
+    let prepared = prepare_remove(&receipt);
+    let reserved = removal_checkpoint(advance_remove(&root, &roundtrip(&prepared)?)?);
+    assert!(owns_alias(&root, &receipt)?);
+    let staged = reserved.staging_path();
+    if receipt.link.inode.born.is_some() {
+        // This replay can verify the rename without a live pin when birth time is known.
+        let (workspace, slot) = open_parent(&root, &staged)?;
+        let (dir, name) = open_parent(&root, LINK)?;
+        fs::renameat_with(&dir, name, &workspace, slot, RenameFlags::NOREPLACE)?;
+    }
+    let quarantined = removal_checkpoint(advance_remove(&root, &roundtrip(&reserved)?)?);
+    assert!(matches!(
+        advance_remove(&root, &quarantined)?,
+        RemovalStep::Removed
+    ));
+    assert!(matches!(
+        advance_remove(&root, &roundtrip(&quarantined)?)?,
+        RemovalStep::Removed
+    ));
+    assert!(matches!(
+        advance_remove(&root, &prepared)?,
+        RemovalStep::Missing
+    ));
+    assert!(stdfs::symlink_metadata(root.join(LINK)).is_err());
+    assert!(stdfs::symlink_metadata(root.join(staged)).is_err());
+    assert_eq!(stdfs::read_link(user)?, Path::new(&receipt.link.relative));
+    Ok(())
+}
+
+#[test]
+fn removal_preserves_changed_aliases_and_restores_a_displaced_foreign_entry() -> Result<()> {
+    for displaced in [false, true] {
+        let (_temp, root) = fixture()?;
+        let receipt = done(advance(&root, &stage(&root, create(&root)?)?)?);
+        stdfs::remove_file(root.join(TRACK))?;
+        let reserved = removal_checkpoint(advance_remove(&root, &prepare_remove(&receipt))?);
+        stdfs::rename(root.join(LINK), root.join("kept"))?;
+        stdfs::write(root.join(LINK), b"foreign")?;
+        let staged = reserved.staging_path();
+        if displaced {
+            // A foreign entry was caught between a final observation and the move.
+            let (workspace, slot) = open_parent(&root, &staged)?;
+            let (dir, name) = open_parent(&root, LINK)?;
+            fs::renameat_with(&dir, name, &workspace, slot, RenameFlags::NOREPLACE)?;
+        }
+        assert!(matches!(
+            advance_remove(&root, &roundtrip(&reserved)?)?,
+            RemovalStep::Changed
+        ));
+        assert_eq!(stdfs::read(root.join(LINK))?, b"foreign");
+        assert!(stdfs::symlink_metadata(root.join(staged)).is_err());
+        assert_eq!(
+            stdfs::read_link(root.join("kept"))?,
+            Path::new(&receipt.link.relative)
+        );
+    }
     Ok(())
 }

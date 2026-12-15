@@ -28,12 +28,17 @@ use musicdrawer::{
     infrastructure::{filesystem, monitor, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection};
 use tower::ServiceExt;
+
+#[path = "duplicates/managed_link.rs"]
+mod managed_link;
 
 struct Fixture {
     temp: tempfile::TempDir,
     root: PathBuf,
     app: Router,
+    service: Application,
 }
 
 impl Fixture {
@@ -58,7 +63,8 @@ impl Fixture {
         Ok(Self {
             temp,
             root,
-            app: router(application, base.join("web")),
+            app: router(application.clone(), base.join("web")),
+            service: application,
         })
     }
 
@@ -443,7 +449,8 @@ async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacemen
     let f = Fixture {
         temp,
         root,
-        app: router(application, base.join("web")),
+        app: router(application.clone(), base.join("web")),
+        service: application,
     };
     let stats_url = format!("/api/jobs/{}/stats", queued.id);
     let items_url = format!("/api/jobs/{}/items?include_unchanged=true", queued.id);
@@ -1386,7 +1393,8 @@ async fn concurrent_delete_removes_once_and_keeps_foreign_shared_lyrics() -> Res
 }
 
 #[tokio::test]
-async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Result<()> {
+async fn previews_and_deletes_only_verified_audio_and_lyric_aliases_after_history_prune()
+-> Result<()> {
     const ORIGINAL: &str = "Inbox/source.wav";
     const COPY: &str = "Outside/copy.wav";
     let f = Fixture::new().await?;
@@ -1408,9 +1416,41 @@ async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Resul
     let selected = items[0].actual_path.as_str();
     let alias = &items[0].links[0];
     let alias_path = f.root.join(alias);
-    let target = fs::read_link(&alias_path)?;
     assert_eq!(alias_path.canonicalize()?, f.root.join(selected));
     f.copy(selected, COPY)?;
+
+    let url = format!("sqlite://{}", f.temp.path().join("jobs.db").display());
+    let store = Store::connect(&url).await?;
+    let key = store.root_key(&grouped.id).await?.context("grouped root")?;
+    let lyric = Path::new(selected).with_extension("zh.lrc");
+    let lyric = lyric.to_str().context("UTF-8 lyric path")?;
+    fs::write(f.root.join(lyric), b"[00:01.00]lyrics")?;
+    const MANAGED_LYRIC: &str = "Links/managed.zh.lrc";
+    const CHANGED: &str = "Links/changed.wav";
+    const USER: &str = "Links/user.wav";
+    const KEEPER: &str = "Links/keeper.wav";
+    managed_link::register(&f.root, &store, &key, MANAGED_LYRIC, lyric).await?;
+    managed_link::register(&f.root, &store, &key, CHANGED, selected).await?;
+    managed_link::register(&f.root, &store, &key, KEEPER, COPY).await?;
+    fs::remove_file(f.root.join(CHANGED))?;
+    symlink("../Outside/copy.wav", f.root.join(CHANGED))?;
+    let user_target = format!("../{selected}");
+    symlink(&user_target, f.root.join(USER))?;
+
+    let mut db = SqliteConnection::connect(&url).await?;
+    sqlx::query("UPDATE jobs SET ended_at = 0 WHERE id = $1")
+        .bind(&grouped.id)
+        .execute(&mut db)
+        .await?;
+    f.service.spawn_history_cleanup(1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.snapshot(&grouped.id).await?.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert!(store.managed_link(&key, alias).await?.is_some());
 
     let job = f.submit(json!({"kind":"find_duplicates"})).await?;
     let group = f.only_group(&job).await?;
@@ -1419,10 +1459,10 @@ async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Resul
     let url = group_url(&job, &group);
     let preview = f.preview(&url, &[selected]).await?;
     assert_eq!(preview.audio, [selected]);
-    assert_eq!(
-        preview.affected_links.as_slice(),
-        std::slice::from_ref(alias)
-    );
+    assert_eq!(preview.lyrics, [lyric]);
+    let mut planned = vec![alias.as_str(), MANAGED_LYRIC];
+    planned.sort_unstable();
+    assert_eq!(preview.affected_links, planned);
     let (status, body) = f
         .request(
             "POST",
@@ -1439,7 +1479,89 @@ async fn previews_managed_alias_and_leaves_it_in_place_after_deletion() -> Resul
     assert_eq!(resolved.deleted, [selected]);
     assert!(!f.root.join(selected).exists());
     assert!(f.root.join(COPY).is_file());
-    assert_eq!(fs::read_link(&alias_path)?, target);
-    assert!(!alias_path.exists());
+    assert!(!f.root.join(lyric).exists());
+    for removed in [alias.as_str(), MANAGED_LYRIC] {
+        assert_eq!(
+            f.root.join(removed).symlink_metadata().unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(store.managed_link(&key, removed).await?.is_none());
+    }
+    assert_eq!(fs::read_link(f.root.join(USER))?, Path::new(&user_target));
+    assert_eq!(
+        fs::read_link(f.root.join(CHANGED))?,
+        Path::new("../Outside/copy.wav")
+    );
+    assert!(store.managed_link(&key, CHANGED).await?.is_none());
+    assert_eq!(f.root.join(KEEPER).canonicalize()?, f.root.join(COPY));
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_confirmation_reserves_verified_alias_and_rechecks_a_manual_retarget() -> Result<()>
+{
+    use rustix::fs::{FlockOperation, flock};
+
+    const KEEP: &str = "Inbox/keep.wav";
+    const REMOVE: &str = "Inbox/remove.wav";
+    const ALIAS: &str = "Links/managed.wav";
+    let f = Fixture::new().await?;
+    f.wav(KEEP, 17)?;
+    f.copy(KEEP, REMOVE)?;
+    let job = f.submit(json!({"kind":"find_duplicates"})).await?;
+    let url = group_url(&job, &f.only_group(&job).await?);
+    let db_url = format!("sqlite://{}", f.temp.path().join("jobs.db").display());
+    let store = Store::connect(&db_url).await?;
+    let key = store.root_key(&job.id).await?.context("duplicate root")?;
+    managed_link::register(&f.root, &store, &key, ALIAS, REMOVE).await?;
+    let preview = f.preview(&url, &[REMOVE]).await?;
+    assert_eq!(preview.affected_links, [ALIAS]);
+
+    let lock = File::open(f.root.join(REMOVE))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let endpoint = format!("{url}/delete");
+    let request = f.request(
+        "POST",
+        &endpoint,
+        Some(json!({"paths":[REMOVE], "token":preview.token})),
+    );
+    let retarget = async {
+        let mut db = SqliteConnection::connect(&db_url).await?;
+        let paths: Vec<String> = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row: Option<String> =
+                    sqlx::query_scalar("SELECT paths FROM duplicate_queue WHERE job_id = $1")
+                        .bind(&job.id)
+                        .fetch_optional(&mut db)
+                        .await?;
+                if let Some(paths) = row {
+                    return anyhow::Ok(serde_json::from_str(&paths)?);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_eq!(paths, [KEEP, REMOVE, ALIAS]);
+        fs::remove_file(f.root.join(ALIAS))?;
+        symlink("../Inbox/keep.wav", f.root.join(ALIAS))?;
+        flock(&lock, FlockOperation::Unlock)?;
+        anyhow::Ok(())
+    };
+    let (outcome, ()) = tokio::try_join!(request, retarget)?;
+    assert_eq!(outcome, error(StatusCode::CONFLICT, "duplicate_conflict"));
+    assert!(f.root.join(REMOVE).is_file());
+    let fresh = f.preview(&url, &[REMOVE]).await?;
+    assert!(fresh.affected_links.is_empty());
+    let (status, body) = f
+        .request(
+            "POST",
+            &endpoint,
+            Some(json!({"paths":[REMOVE], "token":fresh.token})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "resolved");
+    assert_eq!(f.root.join(ALIAS).canonicalize()?, f.root.join(KEEP));
+    assert!(store.managed_link(&key, ALIAS).await?.is_none());
     Ok(())
 }

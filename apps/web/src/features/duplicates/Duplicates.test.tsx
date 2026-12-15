@@ -313,7 +313,7 @@ describe('duplicate results', () => {
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies({}, 'similar_audio')] },
       lyricsOf: { [twin]: lyrics },
-      affectedLinks: ['Playlist/01 Song.flac'],
+      affectedLinks: ['Playlist/01 Song.lrc'],
     });
 
     const weak = await screen.findByRole('checkbox', { name: 'Delete copy 3' });
@@ -327,9 +327,12 @@ describe('duplicate results', () => {
     const lyricsList = within(dialog).getByRole('list', { name: 'Lyrics and subtitle files' });
     expect(lyricsList).toHaveAttribute('tabindex', '0');
     expect(within(lyricsList).getAllByRole('listitem').map((entry) => entry.textContent)).toEqual(lyrics);
-    expect(within(dialog).getByRole('list', { name: 'Links to the audio files' })).toHaveTextContent('Playlist/01 Song.flac');
+    expect(within(dialog).getByRole('list', { name: 'Managed symlinks to be removed' })).toHaveTextContent('Playlist/01 Song.lrc');
     expect(within(dialog).getByText(appI18n.t('duplicates.delete.summary', { audio: 2, lyrics: 3 }))).toBeInTheDocument();
-    await waitFor(() => expect(within(dialog).getByText(appI18n.t('duplicates.delete.permanent'))).toBeVisible());
+    await waitFor(() => {
+      expect(within(dialog).getByText(appI18n.t('musicArchive.affectedLinkCount', { count: 1 }))).toBeVisible();
+      expect(within(dialog).getByText(appI18n.t('duplicates.delete.permanent'))).toBeVisible();
+    });
 
     const confirm = within(dialog).getByRole('button', { name: 'Delete 5 files permanently' });
     expect(confirm.style.getPropertyValue('--button-bg')).toBe('var(--mantine-color-red-9)');
@@ -357,6 +360,7 @@ describe('duplicate results', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Delete 2 selected copies…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete copies permanently' });
+    await waitFor(() => expect(within(dialog).getByText(appI18n.t('musicArchive.affectedLinkCount', { count: 0 }))).toBeVisible());
     await user.click(await within(dialog).findByRole('button', { name: 'Delete 2 files permanently' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 

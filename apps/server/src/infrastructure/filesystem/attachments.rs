@@ -17,6 +17,7 @@ use crate::domain::organization::AttachmentPolicy;
 
 mod copy;
 mod operation;
+pub(crate) mod output;
 mod proof;
 mod target;
 
@@ -33,6 +34,21 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    pub(crate) fn verify_readable(&self, root: &Path, path: &str) -> Result<()> {
+        self.verify(root, path)?;
+        let music = MusicRoot::open(root)?;
+        let directory = self.parent.open(&music)?;
+        let checked = Checked::open(&music, &directory, &self.name)?;
+        ensure!(
+            self.proof.as_ref().map_or_else(
+                || checked.proof.stamp == self.stamp,
+                |prior| checked.proof.same_object(prior)
+            ),
+            "Original attachment changed at {path:?}"
+        );
+        Ok(())
+    }
+
     pub(crate) fn capture(root: &Path, path: &str, expected: &FileIdentity) -> Result<Self> {
         ensure!(
             ordinary(path) && valid_path(path),
@@ -150,6 +166,10 @@ pub(crate) struct Intent {
 }
 
 impl Intent {
+    pub(crate) fn published_identity(&self) -> Option<&FileIdentity> {
+        self.operation.as_ref().map(Operation::output_identity)
+    }
+
     pub(crate) fn source_path(&self) -> &str {
         &self.source
     }

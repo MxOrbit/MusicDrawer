@@ -33,6 +33,7 @@ use crate::{
 use anyhow::{Context, Result};
 use tokio::task::spawn_blocking;
 
+pub(super) use super::albums::RetargetState;
 pub(super) use tagging::TagBusy;
 
 impl Application {
@@ -184,6 +185,20 @@ impl Application {
                         super::refinement::finalize_release_refinement(&mut item);
                     }
                     if let Some((replacement, observed, mut media)) = replacement {
+                        let pending = self
+                            .retarget_managed_links(
+                                &physical_path,
+                                &physical_path,
+                                &original_identity,
+                                &replacement.identity,
+                                published_only,
+                                None,
+                            )
+                            .await
+                            .map_err(|error| {
+                                tag_reconciliation(FileErrorStage::Link, &physical_path, error)
+                            })?;
+                        anyhow::ensure!(pending.is_none(), "tag exchange changed the link path");
                         if job.kind == JobKind::Tag
                             && job.tagging.fields.contains(&TagField::Lyrics)
                         {

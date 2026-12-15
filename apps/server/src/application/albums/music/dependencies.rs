@@ -110,6 +110,26 @@ impl State {
     // requested folder) has priority while its own move is still undecided.
     fn blocker(&self, job: &Job, original: &str, path: &str, album: bool) -> Option<String> {
         let key = normalized(path);
+        let may_move = |name: &String| {
+            use crate::domain::organization::{ArchiveOutput, MusicBranch};
+            let Some(candidate) = self.inputs.get(name) else {
+                return true;
+            };
+            let Some(options) = &job.archive_music else {
+                return true;
+            };
+            match candidate.branch {
+                Some(MusicBranch::Album) => options
+                    .albums
+                    .as_ref()
+                    .is_some_and(|rule| rule.output == ArchiveOutput::Move),
+                Some(MusicBranch::Track) => options
+                    .tracks
+                    .as_ref()
+                    .is_some_and(|rule| rule.output == ArchiveOutput::Move),
+                None => false,
+            }
+        };
         if album {
             let source = &self.inputs.get(original)?.album;
             let rule = job.archive_music.as_ref()?.albums.as_ref()?;
@@ -125,6 +145,7 @@ impl State {
                             if Arc::ptr_eq(left,right)
                     );
                     other != original
+                        && may_move(other)
                         && !same_group
                         && self.inputs.get(other).is_none_or(|candidate| {
                             candidate.album != *source
@@ -139,7 +160,7 @@ impl State {
         self.graph
             .paths
             .get(&key)
-            .filter(|&other| other != original)
+            .filter(|&other| other != original && may_move(other))
             .cloned()
     }
 }

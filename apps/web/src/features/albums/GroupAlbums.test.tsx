@@ -79,7 +79,7 @@ describe('album organization in Music Archive', () => {
     const albums = await openAlbumOptions(user);
     expect(albums.getByRole('checkbox', { name: 'Merge albums from the same release' })).toBeChecked();
     expect(albums.getByRole('combobox', { name: 'When a song has several album tags' })).toHaveValue('link');
-    expect(albums.getByText(new RegExp(appI18n.t('musicArchive.link').slice(0, 30)))).toBeInTheDocument();
+    expect(albums.getByText(appI18n.t('musicArchive.linkRisk'), { exact: true })).toBeVisible();
     expect(albums.getByRole('checkbox', { name: 'Also link every track into one more folder' })).not.toBeChecked();
     expect(albums.queryByRole('textbox', { name: 'Also link these tracks into' })).not.toBeInTheDocument();
     expect(albums.getByRole('note', { name: appI18n.t('automaticDecision.warning') })).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
@@ -105,7 +105,7 @@ describe('album organization in Music Archive', () => {
     expect(albums.getByRole('textbox', { name: 'Also link these tracks into' })).toHaveValue('Music root');
     await chooseFolder(user, albums, 'Best Of', true);
     await user.selectOptions(mode, 'copy');
-    expect(albums.getByText(new RegExp(appI18n.t('musicArchive.copy').slice(0, 25)))).toBeInTheDocument();
+    expect(albums.getByText(appI18n.t('musicArchive.copyRisk'), { exact: true })).toBeVisible();
     expect(albums.queryByRole('checkbox', { name: 'Also link every track into one more folder' })).not.toBeInTheDocument();
     await user.selectOptions(mode, 'link');
     expect(albums.getByRole('textbox', { name: 'Also link these tracks into' })).toHaveValue('/Best Of');

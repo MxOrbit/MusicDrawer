@@ -24,6 +24,11 @@ const REASON_OF_OUTCOME: Partial<Record<SourceOutcome, string[]>> = {
   no_match: ['no_match'],
 };
 
+const ARCHIVE_ATTACHMENT_LABELS: Partial<Record<string, string>> = {
+  linked: 'musicArchive.attachmentLinked',
+  skipped: 'musicArchive.attachmentSkipped',
+};
+
 /**
  * Load recorded errors, source activity and field attribution when the file panel opens.
  */
@@ -36,12 +41,15 @@ export function FileDiagnostics({ jobId, rowKey, result, jobKind }: { jobId: str
   }
   if (details.isError) {
     return (
-      <Alert color="red" role="alert" p="xs">
-        <Group justify="space-between">
-          <Text size="sm">{t('diagnostics.loadFailed')}</Text>
-          <Button size="compact-sm" variant="default" onClick={() => void details.refetch()}>{t('files.retry')}</Button>
-        </Group>
-      </Alert>
+      <Stack gap="xs">
+        {jobKind === 'archive_music' ? <ArchiveOutputPaths copies={result.copies ?? []} links={result.links} /> : null}
+        <Alert color="red" role="alert" p="xs">
+          <Group justify="space-between">
+            <Text size="sm">{t('diagnostics.loadFailed')}</Text>
+            <Button size="compact-sm" variant="default" onClick={() => void details.refetch()}>{t('files.retry')}</Button>
+          </Group>
+        </Alert>
+      </Stack>
     );
   }
   // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
@@ -103,9 +111,12 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   const albumPlans = distinctAlbumPlans(details);
   const reasons = resultReasons(result);
   const attachments = details.attachments ?? [];
+  const copies = [...new Set([...(result.copies ?? []), ...(details.copies ?? [])])];
+  const links = [...new Set(result.links)];
+  const showOutputs = jobKind === 'archive_music' && (copies.length > 0 || links.length > 0);
   const partial = details.partial_album || reasons.includes('album_partial');
   const kept = details.collision_kept || reasons.includes('album_collision_kept');
-  if (albumPlans.length === 0 && attachments.length === 0 && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
+  if (!showOutputs && albumPlans.length === 0 && attachments.length === 0 && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
     return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
   const primary = details.album_plan;
@@ -113,9 +124,10 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
     ? primary && (primary.target === '' || result.actual_path.startsWith(`${primary.target}/`))
       ? primary.target : parentPath(result.actual_path)
     : null;
-  const extraFolders = new Set([...result.links, ...(result.copies ?? []), ...(details.copies ?? [])].map(parentPath));
+  const extraFolders = new Set([...links, ...copies].map(parentPath));
   return (
     <Stack gap="sm" component="section" aria-label={t('diagnostics.title')}>
+      {showOutputs ? <ArchiveOutputPaths links={links} copies={copies} /> : null}
       {albumPlans.map((plan) => {
         const primary = plan === details.album_plan;
         const mainMove = primary && (plan.action === 'join' || plan.action === 'disambiguate' || plan.action === 'merge')
@@ -165,6 +177,25 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   );
 }
 
+function ArchiveOutputPaths({ links, copies }: { links: string[]; copies: string[] }) {
+  const { t } = useTranslation();
+  const groups = [
+    { label: 'files.linkedAs', paths: links },
+    { label: 'diagnostics.copies', paths: copies },
+  ].filter(({ paths }) => paths.length > 0);
+  if (groups.length === 0) return null;
+  return (
+    <dl className={classes.albumPaths}>
+      {groups.map(({ label, paths }) => (
+        <div key={label}>
+          <dt>{t(label)}</dt>
+          {paths.map((path) => <dd key={path} dir="auto" translate="no">{`/${path}`}</dd>)}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function CollisionNote({ directory }: { directory: string | null }) {
   const { t } = useTranslation();
   const { open } = useShell();
@@ -193,7 +224,7 @@ function AttachmentDetails({ attachments }: { attachments: NonNullable<JobFileDe
       <ul className={classes.list}>
         {attachments.map(({ source, target, action, message }, index) => (
           <li key={`${source}:${target}:${action}:${index}`} className={classes.item}>
-            <span className={classes.name}>{t(`fileOrganization.attachmentAction.${action}`, { defaultValue: action })}</span>
+            <span className={classes.name}>{t(ARCHIVE_ATTACHMENT_LABELS[action] ?? `fileOrganization.attachmentAction.${action}`, { defaultValue: action })}</span>
             <dl className={classes.albumPaths}>
               {source === '' ? null : (
                 <div>

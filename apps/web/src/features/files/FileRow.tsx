@@ -185,7 +185,7 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
   );
 }
 
-export function RunZone({ result, kind, block = false }: { result: FileResult; kind: JobKind; block?: boolean }) {
+export function RunZone({ result, kind, block = false, showOutputs = true }: { result: FileResult; kind: JobKind; block?: boolean; showOutputs?: boolean }) {
   const { t } = useTranslation();
   const original = splitFilePath(result.path);
   const current = splitFilePath(result.actual_path === '' ? result.path : result.actual_path);
@@ -222,13 +222,13 @@ export function RunZone({ result, kind, block = false }: { result: FileResult; k
           </span>
         </>
       ) : null}
-      {result.links.map((link) => (
+      {showOutputs && result.links.map((link) => (
         <span key={link} className={classes.folderChange} title={link}>
           <span className={classes.folderLabel}>{t('files.linkedAs')}</span>
           <span className={classes.folderPath}>{`/${link}`}</span>
         </span>
       ))}
-      {(result.copies ?? []).map((copy) => (
+      {showOutputs && (result.copies ?? []).map((copy) => (
         <span key={copy} className={classes.folderChange} title={copy}>
           <span className={classes.folderLabel}>{t('diagnostics.copies')}</span>
           <span className={classes.folderPath}>{`/${copy}`}</span>

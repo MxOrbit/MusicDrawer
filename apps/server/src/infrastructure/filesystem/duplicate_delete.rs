@@ -68,6 +68,13 @@ impl Evidence {
                 .map(|entry| entry.path.as_str()),
         )
     }
+
+    pub(crate) fn identity_at(&self, path: &str) -> Option<&FileIdentity> {
+        std::iter::once(&self.audio)
+            .chain(self.lyrics.entries())
+            .find(|entry| entry.path == path)
+            .map(|entry| &entry.stamp.file)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -811,6 +818,16 @@ impl Intent {
 
     pub fn deleted_audio(&self) -> &[String] {
         &self.deleted_audio
+    }
+
+    /// A staged entry has not been unlinked. Earlier cursor entries and a
+    /// current `Removed` checkpoint have durable proof of physical deletion.
+    pub(crate) fn removed_path(&self, path: &str) -> bool {
+        let removed = self.cursor + usize::from(matches!(self.phase, Phase::Removed { .. }));
+        self.entries
+            .iter()
+            .take(removed)
+            .any(|entry| entry.path == path)
     }
 
     pub fn current_path(&self) -> Option<&str> {

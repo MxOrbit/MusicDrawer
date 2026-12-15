@@ -133,6 +133,23 @@ where
     .await
     .context("initializing job file details")?;
     sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS archive_outputs (
+            root_key TEXT NOT NULL,
+            target_key TEXT NOT NULL,
+            request_key TEXT NOT NULL,
+            source TEXT NOT NULL,
+            proposed TEXT NOT NULL,
+            target TEXT NOT NULL,
+            proof TEXT NOT NULL,
+            PRIMARY KEY (root_key, target_key)
+        );
+        CREATE INDEX IF NOT EXISTS archive_outputs_by_source
+            ON archive_outputs (root_key, request_key)",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initializing the archive output registry")?;
+    sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS job_failures (
             job_id TEXT NOT NULL PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
             failure TEXT NOT NULL

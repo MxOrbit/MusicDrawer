@@ -32,6 +32,10 @@ enum Phase {
 }
 
 impl Operation {
+    pub(super) fn output_identity(&self) -> &FileIdentity {
+        self.target.as_ref().unwrap_or(&self.source).identity()
+    }
+
     pub(super) fn discards_different_content(&self) -> bool {
         matches!(
             self.action,

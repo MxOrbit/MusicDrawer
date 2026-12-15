@@ -58,6 +58,10 @@ impl Intent {
         self.movement.affected_paths(&self.parent)
     }
 
+    pub(crate) fn lyric_moves(&self) -> Vec<(String, String, FileIdentity)> {
+        self.movement.lyric_moves(&self.parent)
+    }
+
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         self.movement.output_identity()
     }
@@ -172,7 +176,7 @@ pub fn prepare(
         media,
         &options.destination,
         expected,
-        false,
+        Purpose::Move,
         || archive_target(path, media, options),
     )
 }
@@ -192,7 +196,7 @@ pub fn prepare_target(
         media,
         destination_anchor,
         expected,
-        false,
+        Purpose::Move,
         || ArchiveTarget::Path(target_path.to_owned()),
     )
 }
@@ -211,8 +215,37 @@ pub(super) fn prepare_merge(
         media,
         destination_anchor,
         expected,
-        true,
+        Purpose::Merge,
         || ArchiveTarget::Path(target_path.to_owned()),
+    )
+}
+
+enum Purpose {
+    Move,
+    Merge,
+    Output,
+}
+
+/// Choose the same free audio and lyric stem as a move, without imposing
+/// a shared device on a copy or link. Never apply the resulting move.
+pub(crate) fn output_path(
+    root: &Path,
+    path: &str,
+    media: &Media,
+    anchor: &str,
+    proposed: &str,
+    expected: &FileIdentity,
+) -> Result<Result<(String, bool), JobItem>> {
+    Ok(
+        match prepare_move(root, path, media, anchor, expected, Purpose::Output, || {
+            ArchiveTarget::Path(proposed.to_owned())
+        })? {
+            Decision::Move(intent) => {
+                let intent = merge_audio::Intent(intent);
+                Ok((intent.target_path(), intent.renamed()))
+            }
+            Decision::Done(item) => Err(item),
+        },
     )
 }
 
@@ -222,9 +255,10 @@ fn prepare_move(
     media: &Media,
     destination_anchor: &str,
     expected: &FileIdentity,
-    merge: bool,
+    purpose: Purpose,
     target: impl FnOnce() -> ArchiveTarget,
 ) -> Result<Decision> {
+    let merge = !matches!(purpose, Purpose::Move);
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
     };
@@ -360,7 +394,9 @@ fn prepare_move(
     if target.is_some_and(|dir| dir.id() == directory.id()) && name == source {
         return done(path, ItemStatus::Unchanged, None);
     }
-    if dest.id().device != expected.device || directory.id().device != expected.device {
+    if !matches!(purpose, Purpose::Output)
+        && (dest.id().device != expected.device || directory.id().device != expected.device)
+    {
         return done(path, ItemStatus::Skipped, Some("cross_device"));
     }
     let audio = FileMove {
@@ -388,6 +424,7 @@ fn prepare_move(
         plan_move(path, media, &directory, target, parent, audio)?
     };
     if let super::Decision::Move(plan) = &decision
+        && !matches!(purpose, Purpose::Output)
         && plan
             .lyrics
             .iter()

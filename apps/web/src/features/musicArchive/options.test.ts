@@ -1,10 +1,52 @@
 import { describe, expect, it } from 'vitest';
 import {
-  defaultMusicArchiveForm, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
+  defaultMusicArchiveForm, effectiveConflict, effectiveReleaseMode, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
   toMusicArchiveForm, toMusicArchiveOptions, usesBestAttachment,
 } from './options';
 
 describe('music archive rules', () => {
+  it('reads legacy move with its explicit release choice and normalizes settings independently by branch', () => {
+    const form = toMusicArchiveForm({
+      albums: { destination: 'Albums', release_mode: 'copy', additional_directory: 'Old aliases' },
+      tracks: { destination: 'Singles' },
+    });
+    expect(form.albums.output).toBe('move');
+    expect(effectiveConflict(form.albums)).toBe('keep_both');
+    expect(effectiveReleaseMode(form.albums)).toBe('copy');
+    expect(toMusicArchiveOptions(form).albums).not.toHaveProperty('additional_directory');
+
+    form.albums.output = 'link';
+    form.tracks.output = 'copy';
+    form.tracks.conflict = 'keep_both';
+    const options = toMusicArchiveOptions(form);
+    expect(options).toMatchObject({
+      albums: { destination: 'Albums', output: 'link', conflict: 'skip', release_mode: 'link', additional_directory: 'Old aliases', merge_albums: true, attachment_policy: 'keep_all' },
+      tracks: { destination: 'Singles', output: 'copy', conflict: 'keep_both' },
+    });
+    expect(toMusicArchiveOptions(toMusicArchiveForm(options))).toEqual(options);
+
+    form.albums.releaseMode = 'first';
+    const first = toMusicArchiveOptions(form).albums;
+    expect(first).toMatchObject({ output: 'link', release_mode: 'first' });
+    expect(first).not.toHaveProperty('additional_directory');
+    form.albums.layout = 'keep';
+    expect(toMusicArchiveOptions(form).albums).toEqual({ destination: null, filename_template: null });
+  });
+
+  it('treats saved copy-to-each as the mode default and retains an explicit first release when switching modes', () => {
+    const form = toMusicArchiveForm({
+      albums: { destination: 'Albums', output: 'copy', release_mode: 'copy' },
+      tracks: { destination: 'Singles', output: 'move', conflict: 'keep_both' },
+    });
+    expect(effectiveReleaseMode(form.albums)).toBe('copy');
+    form.albums.output = 'move';
+    expect(effectiveReleaseMode(form.albums)).toBe('link');
+    form.tracks.output = 'link';
+    expect(effectiveConflict(form.tracks)).toBe('skip');
+    form.albums.releaseMode = 'first';
+    form.albums.output = 'copy';
+    expect(toMusicArchiveOptions(form).albums).toMatchObject({ output: 'copy', release_mode: 'first' });
+  });
   it('limits tracks to loose files while album routing is active', () => {
     const form = defaultMusicArchiveForm();
     form.tracks.includeAlbumTracks = true;

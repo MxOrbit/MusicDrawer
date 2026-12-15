@@ -76,6 +76,33 @@ impl Captured {
         let (parent, _) = split_path(self.path()).context("Invalid captured CUE path")?;
         text::references(&self.bytes, parent)
     }
+
+    pub(crate) fn protected_content(
+        &self,
+        root: &Path,
+        target_parent: &str,
+        paths: &BTreeMap<String, String>,
+        update: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let (dir, name) = open_parent(root, self.path())?;
+        ensure!(
+            dir.ancestors == self.source.ancestors
+                && self.source.proof.matches_content(&self.bytes)
+                && files::open_exact(&dir, name, &self.source.proof, false)?.is_some(),
+            "Original CUE changed after capture at {:?}",
+            self.path()
+        );
+        if !update {
+            return Ok(None);
+        }
+        let (parent, _) = split_path(self.path()).context("Invalid captured CUE path")?;
+        let bytes = text::rewrite(&self.bytes, parent, target_parent, paths)?;
+        ensure!(
+            bytes.len() <= files::MAX_BYTES,
+            "Rewritten CUE exceeds size limit"
+        );
+        Ok((bytes != self.bytes).then_some(bytes))
+    }
 }
 
 pub(crate) fn capture(root: &Path, path: &str) -> Result<Captured> {

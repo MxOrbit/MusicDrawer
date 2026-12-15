@@ -53,6 +53,32 @@ afterEach(async () => {
 describe('why a job result came out as it did', () => {
   beforeEach(() => window.localStorage.clear());
 
+  it('shows confirmed copy and link targets separately from skipped attachments', async () => {
+    const user = userEvent.setup();
+    const copy = 'Albums/Record/song.wav';
+    const link = 'Aliases/song.wav';
+    const current = makeFile(1, { path: 'Inbox/song.wav' });
+    const linkedLyric = { source: 'Inbox/song.lrc', target: 'Aliases/song.lrc', action: 'linked' as const };
+    const skippedCover = { source: 'Inbox/cover.jpg', target: 'Albums/Record/cover.jpg', action: 'skipped' as const };
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_music', updated: 1 })],
+      files: [current],
+      items: { 'job-1': [makeJobFile(1, { current }, {
+        path: current.path, actual_path: current.path, status: 'updated', copies: [copy], links: [link],
+      })] },
+      fileDetails: { 'job-1/row-1': { sources: [], file_errors: [], copies: [copy], attachments: [linkedLyric, skippedCover] } },
+    });
+    const panel = await openRow(user, 'View song.wav');
+    const details = within(await panel.findByRole('region', { name: appI18n.t('diagnostics.title') }));
+    expect(details.getByText(appI18n.t('files.linkedAs')).nextElementSibling).toHaveTextContent(`/${link}`);
+    expect(details.getByText(appI18n.t('diagnostics.copies')).nextElementSibling).toHaveTextContent(`/${copy}`);
+    expect(panel.getAllByText(`/${copy}`, { exact: true })).toHaveLength(1);
+    expect(details.getByText(appI18n.t('musicArchive.attachmentLinked'), { exact: true })).toBeVisible();
+    expect(details.getByText(linkedLyric.target, { exact: true })).toBeVisible();
+    expect(details.getByText(appI18n.t('musicArchive.attachmentSkipped'), { exact: true })).toBeVisible();
+    expect(details.getByText(skippedCover.target, { exact: true })).toBeVisible();
+  });
+
   it.each([
     ['disambiguate', 'updated', 'album_disambiguated', 'different_release', 'The original destination name is already used by a different release.'],
     ['merge', 'updated', 'album_merged', 'same_release', 'The destination contains tracks from the same release.'],

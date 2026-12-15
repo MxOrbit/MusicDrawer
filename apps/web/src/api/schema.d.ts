@@ -692,6 +692,7 @@ export interface components {
             additional_directory?: string | null;
             attachment_policy?: components["schemas"]["AttachmentPolicy"];
             catalogs?: components["schemas"]["Catalog"][];
+            conflict?: components["schemas"]["OutputConflict"];
             custom_directory?: boolean;
             custom_filename?: boolean;
             destination?: string | null;
@@ -704,6 +705,7 @@ export interface components {
             lookup_release_date?: boolean;
             match_mode?: components["schemas"]["MatchMode"];
             merge_albums?: boolean;
+            output?: components["schemas"]["ArchiveOutput"];
             prefer_cache?: boolean;
             release_mode?: components["schemas"]["ReleaseMode"];
             skip_missing_filename?: boolean;
@@ -743,6 +745,8 @@ export interface components {
             /** @description Keep CUE file references in sync with final paths. Defaults to true. */
             update_cue?: boolean;
         };
+        /** @enum {string} */
+        ArchiveOutput: "move" | "copy" | "link";
         ArchivePreferences: {
             album_custom_directory?: boolean | null;
             album_custom_filename?: boolean | null;
@@ -759,7 +763,7 @@ export interface components {
             track_skip_missing_filename?: boolean | null;
         };
         /** @enum {string} */
-        AttachmentAction: "moved" | "renamed" | "kept_target" | "replaced_target" | "deduplicated" | "updated" | "retained" | "failed";
+        AttachmentAction: "moved" | "linked" | "skipped" | "renamed" | "kept_target" | "replaced_target" | "deduplicated" | "updated" | "retained" | "failed";
         /** @enum {string} */
         AttachmentPolicy: "best" | "keep_all";
         AttachmentResult: {
@@ -897,7 +901,7 @@ export interface components {
             right: string;
         };
         DuplicatePreview: {
-            /** @description Managed symlinks that will still reference a removed audio path. */
+            /** @description Verified managed symlinks scheduled for removal with their audio or lyrics target. */
             affected_links: string[];
             audio: string[];
             lyrics: string[];
@@ -1161,6 +1165,8 @@ export interface components {
             tracks?: null | components["schemas"]["TrackRule"];
             update_cue?: boolean;
         };
+        /** @enum {string} */
+        OutputConflict: "skip" | "keep_both";
         PreviewSelection: {
             paths: string[];
         };
@@ -1531,6 +1537,7 @@ export interface components {
             match_mode?: null | components["schemas"]["MatchMode"];
         };
         TrackRule: {
+            conflict?: components["schemas"]["OutputConflict"];
             custom_directory?: boolean;
             custom_filename?: boolean;
             destination?: string | null;
@@ -1538,6 +1545,7 @@ export interface components {
             fallback_directory?: string | null;
             filename_template?: string | null;
             include_album_tracks?: boolean;
+            output?: components["schemas"]["ArchiveOutput"];
             skip_missing_filename?: boolean;
         };
         /** @enum {string} */

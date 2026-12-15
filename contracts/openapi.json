@@ -2905,6 +2905,9 @@
               "$ref": "#/components/schemas/Catalog"
             }
           },
+          "conflict": {
+            "$ref": "#/components/schemas/OutputConflict"
+          },
           "custom_directory": {
             "type": "boolean"
           },
@@ -2955,6 +2958,9 @@
           },
           "merge_albums": {
             "type": "boolean"
+          },
+          "output": {
+            "$ref": "#/components/schemas/ArchiveOutput"
           },
           "prefer_cache": {
             "type": "boolean"
@@ -3043,6 +3049,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "ArchiveOutput": {
+        "type": "string",
+        "enum": [
+          "move",
+          "copy",
+          "link"
+        ]
       },
       "ArchivePreferences": {
         "type": "object",
@@ -3141,6 +3155,8 @@
         "type": "string",
         "enum": [
           "moved",
+          "linked",
+          "skipped",
           "renamed",
           "kept_target",
           "replaced_target",
@@ -3757,7 +3773,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Managed symlinks that will still reference a removed audio path."
+            "description": "Verified managed symlinks scheduled for removal with their audio or lyrics target."
           },
           "audio": {
             "type": "array",
@@ -4831,6 +4847,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "OutputConflict": {
+        "type": "string",
+        "enum": [
+          "skip",
+          "keep_both"
+        ]
       },
       "PreviewSelection": {
         "type": "object",
@@ -6059,6 +6082,9 @@
       "TrackRule": {
         "type": "object",
         "properties": {
+          "conflict": {
+            "$ref": "#/components/schemas/OutputConflict"
+          },
           "custom_directory": {
             "type": "boolean"
           },
@@ -6088,6 +6114,9 @@
           },
           "include_album_tracks": {
             "type": "boolean"
+          },
+          "output": {
+            "$ref": "#/components/schemas/ArchiveOutput"
           },
           "skip_missing_filename": {
             "type": "boolean"

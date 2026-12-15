@@ -82,7 +82,7 @@ pub struct DuplicateGroup {
 pub struct DuplicatePreview {
     pub audio: Vec<String>,
     pub lyrics: Vec<String>,
-    /// Managed symlinks that will still reference a removed audio path.
+    /// Verified managed symlinks scheduled for removal with their audio or lyrics target.
     pub affected_links: Vec<String>,
     pub token: String,
 }

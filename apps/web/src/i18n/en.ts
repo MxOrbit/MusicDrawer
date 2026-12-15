@@ -713,7 +713,7 @@ export const en = {
       summary: 'Files to delete · Audio {{audio, number}} · Lyrics and subtitles {{lyrics, number}}',
       audioFiles: 'Audio files',
       lyricsFiles: 'Lyrics and subtitle files',
-      linksTitle: 'Links to the audio files',
+      linksTitle: 'Managed symlinks to be removed',
       linksDescription: 'These links stay on disk and may stop working after their target audio is deleted.',
       permanent: 'Deletion is permanent. Lyrics and subtitle files still used by audio you keep stay on disk.',
       conflict: 'The files changed after this preview. Review the deletion again.',

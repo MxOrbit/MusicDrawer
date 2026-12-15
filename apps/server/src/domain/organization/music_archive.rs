@@ -32,6 +32,10 @@ pub struct MusicArchiveOptions {
 pub struct AlbumRule {
     #[serde(default)]
     pub destination: Option<String>,
+    #[serde(default)]
+    pub output: ArchiveOutput,
+    #[serde(default)]
+    pub conflict: OutputConflict,
     #[serde(default = "archive_albums::default_directory_template")]
     pub directory_template: String,
     #[serde(default)]
@@ -73,6 +77,10 @@ pub struct AlbumRule {
 pub struct TrackRule {
     #[serde(default)]
     pub destination: Option<String>,
+    #[serde(default)]
+    pub output: ArchiveOutput,
+    #[serde(default)]
+    pub conflict: OutputConflict,
     #[serde(default = "archive::default_directory_template")]
     pub directory_template: String,
     #[serde(default)]
@@ -87,6 +95,36 @@ pub struct TrackRule {
     pub skip_missing_filename: bool,
     #[serde(default)]
     pub include_album_tracks: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveOutput {
+    #[default]
+    Move,
+    Copy,
+    Link,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputConflict {
+    #[default]
+    Skip,
+    KeepBoth,
+}
+
+impl ArchiveOutput {
+    fn for_destination(self, destination: Option<&str>) -> Self {
+        destination.map_or(Self::Move, |_| self)
+    }
+
+    pub fn effective_conflict(self, conflict: OutputConflict) -> OutputConflict {
+        match self {
+            Self::Move => OutputConflict::KeepBoth,
+            Self::Copy | Self::Link => conflict,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -133,6 +171,8 @@ impl Default for AlbumRule {
     fn default() -> Self {
         Self {
             destination: None,
+            output: ArchiveOutput::default(),
+            conflict: OutputConflict::default(),
             directory_template: archive_albums::default_directory_template(),
             custom_directory: false,
             fallback_directory: None,
@@ -158,6 +198,8 @@ impl Default for TrackRule {
     fn default() -> Self {
         Self {
             destination: None,
+            output: ArchiveOutput::default(),
+            conflict: OutputConflict::default(),
             directory_template: archive::default_directory_template(),
             custom_directory: false,
             fallback_directory: None,
@@ -184,12 +226,14 @@ impl MusicArchiveOptions {
 
     pub fn normalize(&mut self) {
         if let Some(rule) = &mut self.albums {
+            rule.output = rule.output.for_destination(rule.destination.as_deref());
+            rule.conflict = rule.output.effective_conflict(rule.conflict);
+            rule.release_mode = rule.effective_release_mode();
             if rule.destination.is_none() {
                 rule.custom_directory = false;
                 rule.directory_template = archive_albums::default_directory_template();
                 rule.disc_mode = DiscMode::Flat;
                 rule.merge_albums = false;
-                rule.release_mode = ReleaseMode::First;
             } else {
                 rule.custom_directory |= !matches!(
                     rule.directory_template.as_str(),
@@ -199,7 +243,7 @@ impl MusicArchiveOptions {
                         | "{album} ({date})"
                 );
             }
-            if !rule.merge_albums {
+            if !rule.merge_albums || rule.output != ArchiveOutput::Move {
                 rule.attachment_policy = AttachmentPolicy::KeepAll;
             }
             if !rule.custom_directory {
@@ -223,6 +267,8 @@ impl MusicArchiveOptions {
             }
         }
         if let Some(rule) = &mut self.tracks {
+            rule.output = rule.output.for_destination(rule.destination.as_deref());
+            rule.conflict = rule.output.effective_conflict(rule.conflict);
             if rule.destination.is_none() {
                 rule.custom_directory = false;
                 rule.directory_template = archive::default_directory_template();
@@ -268,6 +314,23 @@ fn disc_template(template: &str) -> bool {
 }
 
 impl AlbumRule {
+    pub fn effective_release_mode(&self) -> ReleaseMode {
+        if self.destination.is_none() || self.release_mode == ReleaseMode::First {
+            return ReleaseMode::First;
+        }
+        match self.output {
+            ArchiveOutput::Move => self.release_mode,
+            ArchiveOutput::Copy => ReleaseMode::Copy,
+            ArchiveOutput::Link => ReleaseMode::Link,
+        }
+    }
+
+    pub fn effective_additional_directory(&self) -> Option<&str> {
+        self.additional_directory
+            .as_deref()
+            .filter(|_| self.effective_release_mode() == ReleaseMode::Link)
+    }
+
     fn valid(&self) -> bool {
         if !valid_filename(self.filename_template.as_deref()) {
             return false;
@@ -283,11 +346,9 @@ impl AlbumRule {
             && (self.disc_mode != DiscMode::Custom
                 || self.disc_template.as_deref().is_some_and(disc_template)
                     && self.fallback_disc.as_deref().is_none_or(disc_template))
-            && (self.release_mode != ReleaseMode::Link
-                || self
-                    .additional_directory
-                    .as_deref()
-                    .is_none_or(albums::valid_directory))
+            && self
+                .effective_additional_directory()
+                .is_none_or(albums::valid_directory)
     }
 
     pub fn lookup_enabled(&self) -> bool {
@@ -615,9 +676,165 @@ mod tests {
             json!({"albums":{"mode":"copy"}}),
             json!({"tracks":{"disc_mode":"auto"}}),
             json!({"albums":{"disc_mode":"unknown"}}),
+            json!({"albums":{"output":"Move"}}),
+            json!({"tracks":{"conflict":"overwrite"}}),
         ] {
             assert!(from_value::<MusicArchiveOptions>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn release_output_defaults_follow_the_primary_and_preserve_first() {
+        for (output, requested, release_mode, conflict) in [
+            (
+                ArchiveOutput::Move,
+                None,
+                ReleaseMode::Link,
+                OutputConflict::KeepBoth,
+            ),
+            (
+                ArchiveOutput::Move,
+                Some(ReleaseMode::Copy),
+                ReleaseMode::Copy,
+                OutputConflict::KeepBoth,
+            ),
+            (
+                ArchiveOutput::Copy,
+                None,
+                ReleaseMode::Copy,
+                OutputConflict::Skip,
+            ),
+            (
+                ArchiveOutput::Copy,
+                Some(ReleaseMode::Link),
+                ReleaseMode::Copy,
+                OutputConflict::Skip,
+            ),
+            (
+                ArchiveOutput::Copy,
+                Some(ReleaseMode::First),
+                ReleaseMode::First,
+                OutputConflict::Skip,
+            ),
+            (
+                ArchiveOutput::Link,
+                None,
+                ReleaseMode::Link,
+                OutputConflict::Skip,
+            ),
+            (
+                ArchiveOutput::Link,
+                Some(ReleaseMode::Copy),
+                ReleaseMode::Link,
+                OutputConflict::Skip,
+            ),
+            (
+                ArchiveOutput::Link,
+                Some(ReleaseMode::First),
+                ReleaseMode::First,
+                OutputConflict::Skip,
+            ),
+        ] {
+            let mut raw = json!({"albums": {
+                "destination":"Albums", "output":output, "additional_directory":"Aliases",
+                "attachment_policy":"best", "merge_albums":true
+            }});
+            if let Some(mode) = requested {
+                raw["albums"]["release_mode"] = json!(mode);
+            }
+            let normalized = options(raw);
+            assert!(valid_music_archive_options(&normalized));
+            let album = normalized.albums.as_ref().unwrap();
+            assert_eq!(album.output, output);
+            assert_eq!(album.conflict, conflict);
+            assert_eq!(album.release_mode, release_mode);
+            assert_eq!(
+                album.additional_directory.is_some(),
+                release_mode == ReleaseMode::Link
+            );
+            assert!(album.merge_albums);
+            assert_eq!(
+                album.attachment_policy,
+                if output == ArchiveOutput::Move {
+                    AttachmentPolicy::Best
+                } else {
+                    AttachmentPolicy::KeepAll
+                }
+            );
+            assert_eq!(options(json!(normalized)), normalized);
+        }
+    }
+
+    #[test]
+    fn output_rules_are_independent_and_only_effective_targets_enter_scope() {
+        let legacy =
+            options(json!({"albums":{"destination":"Albums"},"tracks":{"destination":"Singles"}}));
+        let album = legacy.albums.as_ref().unwrap();
+        let track = legacy.tracks.as_ref().unwrap();
+        assert_eq!(
+            (album.output, track.output),
+            (ArchiveOutput::Move, ArchiveOutput::Move)
+        );
+        assert_eq!(
+            (album.conflict, track.conflict),
+            (OutputConflict::KeepBoth, OutputConflict::KeepBoth)
+        );
+        assert_eq!(album.release_mode, ReleaseMode::Link);
+
+        let mixed = options(json!({
+            "albums":{"destination":"Albums","output":"copy","additional_directory":"../Aliases"},
+            "tracks":{"destination":"Singles","output":"link","conflict":"keep_both"},
+        }));
+        assert!(valid_music_archive_options(&mixed));
+        assert_eq!(
+            mixed.target_directories().collect::<Vec<_>>(),
+            ["Albums", "Singles"]
+        );
+        let track = mixed.tracks.as_ref().unwrap();
+        assert_eq!(
+            (track.output, track.conflict),
+            (ArchiveOutput::Link, OutputConflict::KeepBoth)
+        );
+
+        let linked = options(json!({
+            "albums":{"destination":"Albums","output":"link","release_mode":"copy","additional_directory":""},
+            "tracks":{"output":"copy","conflict":"skip","filename_template":"{title}"},
+        }));
+        assert!(valid_music_archive_options(&linked));
+        assert_eq!(
+            linked.target_directories().collect::<Vec<_>>(),
+            ["Albums", ""]
+        );
+        let track = linked.tracks.as_ref().unwrap();
+        assert_eq!(
+            (track.output, track.conflict),
+            (ArchiveOutput::Move, OutputConflict::KeepBoth)
+        );
+        assert_eq!(
+            track
+                .target("Inbox/old.wav", &song(), &AlbumTags::default())
+                .unwrap()
+                .path,
+            "Inbox/One _ Two.wav"
+        );
+
+        let in_place = options(json!({
+            "albums":{"output":"link","release_mode":"link","additional_directory":"Aliases","conflict":"skip"}
+        }));
+        let album = in_place.albums.as_ref().unwrap();
+        assert_eq!(
+            (album.output, album.conflict, album.release_mode),
+            (
+                ArchiveOutput::Move,
+                OutputConflict::KeepBoth,
+                ReleaseMode::First
+            )
+        );
+        assert!(in_place.target_directories().next().is_none());
+        assert!(!album.merge_albums);
+        assert!(!valid_music_archive_options(&options(json!({
+            "albums":{"destination":"Albums","output":"link","release_mode":"copy","additional_directory":"../Aliases"}
+        }))));
     }
 
     #[test]

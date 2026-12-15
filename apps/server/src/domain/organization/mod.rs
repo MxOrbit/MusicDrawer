@@ -20,8 +20,8 @@ pub use archive_albums::{
     album_root_for, archive_release_track, music_releases, valid_archive_albums_options,
 };
 pub use music_archive::{
-    AlbumRule, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget, TrackRule,
-    valid_music_archive_options,
+    AlbumRule, ArchiveOutput, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget,
+    OutputConflict, TrackRule, valid_music_archive_options,
 };
 
 pub use release::{ReleaseIdentity, album_candidate, release_identities};

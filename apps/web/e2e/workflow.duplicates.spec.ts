@@ -35,6 +35,7 @@ test('finds duplicates, previews the permanent deletion and deletes the chosen c
   const audio = dialog.getByRole('list', { name: text('duplicates.delete.audioFiles') });
   await expect(audio.getByRole('listitem')).toHaveText([relative(first), relative(second)]);
   const lyrics = dialog.getByRole('list', { name: text('duplicates.delete.lyricsFiles') });
+  await expect(dialog.getByText(text('musicArchive.affectedLinkCount', { count: 0 }), { exact: true })).toBeVisible();
   const expectedLyrics = [secondLyrics, ...translatedLyrics].map(relative);
   await expect(lyrics.getByRole('listitem')).toHaveCount(expectedLyrics.length);
   for (const path of expectedLyrics) await expect(lyrics.getByText(path, { exact: true })).toBeAttached();

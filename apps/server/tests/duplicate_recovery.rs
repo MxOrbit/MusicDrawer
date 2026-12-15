@@ -22,6 +22,9 @@ use sqlx::{Connection, SqliteConnection};
 use tokio::runtime::Builder;
 use tower::ServiceExt;
 
+#[path = "duplicates/managed_link.rs"]
+mod managed_link;
+
 fn runtime<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     Builder::new_current_thread()
         .enable_all()
@@ -334,6 +337,126 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
                 .availability,
             FileAvailability::Removed
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn restart_releases_a_verified_lyric_alias_receipt_after_losing_the_database_ack() -> Result<()> {
+    const ALIAS: &str = "Links/managed.zh.lrc";
+    const LYRIC: &str = "remove.zh.lrc";
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("music");
+    fs::create_dir_all(root.join("Links"))?;
+    fs::write(root.join("keep.wav"), WAV)?;
+    fs::write(root.join("remove.wav"), WAV)?;
+    fs::write(root.join(LYRIC), b"[00:01.00]lyrics")?;
+    let url = format!("sqlite://{}", base.join("jobs.db").display());
+    let (job, id, key) = runtime(async {
+        let store = Store::connect(&url).await?;
+        let app = start(&root, &store)?;
+        let job: Job = serde_json::from_value(
+            post(
+                &app,
+                "/api/jobs",
+                json!({"kind":"find_duplicates"}),
+                StatusCode::ACCEPTED,
+            )
+            .await?,
+        )?;
+        let key = store.root_key(&job.id).await?.context("duplicate root")?;
+        managed_link::register(&root, &store, &key, ALIAS, LYRIC).await?;
+        let id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(group) = store.duplicate_groups(&job.id, None, 0, 1).await?.pop() {
+                    return anyhow::Ok(group.id);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        let endpoint = format!("/api/jobs/{}/duplicates/{id}", job.id);
+        let preview = post(
+            &app,
+            &format!("{endpoint}/preview"),
+            json!({"paths":["remove.wav"]}),
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(preview["affected_links"], json!([ALIAS]));
+
+        let mut db = SqliteConnection::connect(&url).await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_alias_ack BEFORE DELETE ON managed_links
+                    WHEN OLD.link_path = 'Links/managed.zh.lrc'
+                    BEGIN SELECT RAISE(ABORT, 'injected alias acknowledgement failure'); END",
+        )
+        .execute(&mut db)
+        .await?;
+        let pending = post(
+            &app,
+            &format!("{endpoint}/delete"),
+            json!({"paths":["remove.wav"],"token":preview["token"]}),
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(pending["state"], "deleting");
+        assert_eq!(pending["deleted"], json!(["remove.wav"]));
+        let diagnostic = pending["diagnostic"]["message"]
+            .as_str()
+            .context("pending diagnostic")?;
+        assert!(diagnostic.contains(ALIAS), "{diagnostic}");
+        assert!(
+            diagnostic.contains("injected alias acknowledgement failure"),
+            "{diagnostic}"
+        );
+        assert!(store.managed_link(&key, ALIAS).await?.is_some());
+        assert_eq!(
+            root.join(ALIAS).symlink_metadata().unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(!root.join(LYRIC).exists());
+        assert!(!root.join("remove.wav").exists());
+        Ok((job.id, id, key))
+    })?;
+
+    fs::write(root.join(LYRIC), b"foreign lyric")?;
+    std::os::unix::fs::symlink("../remove.zh.lrc", root.join(ALIAS))?;
+    runtime(async {
+        let mut db = SqliteConnection::connect(&url).await?;
+        sqlx::query("DROP TRIGGER fail_alias_ack")
+            .execute(&mut db)
+            .await?;
+        let store = Store::connect(&url).await?;
+        let _app = start(&root, &store)?;
+        let group = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (group, _) = store.duplicate_group(&job, &id).await?.context("group")?;
+                if group.state != DuplicateState::Deleting {
+                    return anyhow::Ok(group);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_eq!(group.state, DuplicateState::Resolved);
+        assert_eq!(group.deleted, ["remove.wav"]);
+        assert!(
+            group
+                .diagnostic
+                .context("replacement preserved")?
+                .message
+                .contains(ALIAS)
+        );
+        assert!(store.managed_link(&key, ALIAS).await?.is_none());
+        assert_eq!(fs::read(root.join(ALIAS))?, b"foreign lyric");
+        assert_eq!(
+            fs::read_link(root.join(ALIAS))?,
+            Path::new("../remove.zh.lrc")
+        );
+        assert_eq!(fs::read(root.join("keep.wav"))?, WAV);
+        assert_eq!(fs::read_dir(root.join("Links"))?.count(), 1);
         Ok(())
     })
 }
