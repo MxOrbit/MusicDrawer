@@ -283,39 +283,6 @@ fn exact_own_change_cannot_hide_other_album_changes() -> Result<()> {
 }
 
 #[test]
-fn verifies_a_complete_album_move_and_rejects_an_impostor() -> Result<()> {
-    let (_temp, root) = library()?;
-    stdfs::create_dir_all(root.join("Inbox/Record/CD1"))?;
-    stdfs::create_dir(root.join("Library"))?;
-    stdfs::write(root.join("Inbox/Record/CD1/track.flac"), b"track")?;
-    stdfs::write(root.join("Inbox/Record/CD1/track.lrc"), b"lyrics")?;
-    let evidence = WriteEvidence::album_move(&root, "Inbox/Record", "Library/Record")?;
-    stdfs::rename(root.join("Inbox/Record"), root.join("Library/Record"))?;
-    let changes = evidence.confirmed(&root, None)?;
-    let changed = |name: &str, before: bool, after: bool| {
-        changes.iter().any(|change| {
-            change.path == Path::new(name)
-                && change.before.is_some() == before
-                && change.after.is_some() == after
-        })
-    };
-    assert!(changed("Inbox/Record", true, false));
-    assert!(changed("Library/Record", false, true));
-    assert!(changed("Inbox/Record/CD1/track.flac", true, false));
-    assert!(changed("Library/Record/CD1/track.lrc", false, true));
-
-    let evidence = WriteEvidence::album_move(&root, "Library/Record", "Inbox/Record")?;
-    stdfs::rename(root.join("Library/Record"), root.join("Inbox/Record"))?;
-    stdfs::write(root.join("replacement"), b"lyrics")?;
-    stdfs::rename(
-        root.join("replacement"),
-        root.join("Inbox/Record/CD1/track.lrc"),
-    )?;
-    assert!(evidence.confirmed(&root, None)?.is_empty());
-    Ok(())
-}
-
-#[test]
 fn confirms_exact_track_move_including_sidecar_and_exact_tag_replacement() -> Result<()> {
     let (_temp, root) = library()?;
     stdfs::write(root.join("track.flac"), b"track")?;

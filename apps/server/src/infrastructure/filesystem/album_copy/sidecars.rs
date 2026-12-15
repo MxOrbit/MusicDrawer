@@ -67,6 +67,16 @@ fn bare_lrc(audio: &str, name: &str) -> bool {
 }
 
 impl CopyProof {
+    pub(crate) fn copied_lyric(&self, name: &str, source: &str) -> Option<&CopyFileProof> {
+        let Some(LyricsProof::Named(entries)) = &self.lyrics else {
+            return None;
+        };
+        entries
+            .iter()
+            .find(|entry| entry.name == name && entry.source == source)
+            .map(|entry| &entry.output)
+    }
+
     pub(super) fn check_names(&self, audio: &str, names: &[String]) -> Result<()> {
         let matches = match &self.lyrics {
             None => names.is_empty(),

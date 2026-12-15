@@ -36,7 +36,6 @@ import {
   type SourceConfig,
   type TaggingPreferences,
 } from '../api/types';
-import { DEFAULT_ALBUM_FOLDER_TEMPLATE, needsCatalogs, toArchiveAlbumsForm } from '../features/albumArchive/options';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
@@ -61,8 +60,6 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     tagging: defaultTaggingOptions(),
     archive_music: null,
     duplicates: null,
-    group_albums: null,
-    archive_albums: null,
     origin: null,
     trigger: 'manual',
     watch_batch: null,
@@ -474,9 +471,9 @@ export function createFakeApi(state: FakeApiState) {
 
   function startSavedRule(id: string, kind: SourceActionKind): Job {
     const source = getSource(id);
-    const rule = source.config.actions?.find(({ action }) => action.kind === kind);
-    if (!rule) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
-    return startSourceJob(source, rule.action);
+    const action = source.config.actions?.map((rule) => rule.action).find((action): action is SourceAction => action.kind === kind);
+    if (!action) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
+    return startSourceJob(source, action);
   }
 
   function getJob(id: string): Job {
@@ -682,27 +679,12 @@ export function createFakeApi(state: FakeApiState) {
         tagging,
         archive_music: body.archive_music ?? null,
         duplicates: body.duplicates ?? null,
-        group_albums: body.group_albums ?? null,
-        archive_albums: body.archive_albums ?? null,
       });
       if (body.kind === 'tag') {
         taggingMatchMode = tagging.match_mode;
         if (body.remember_sources != null) {
           taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
         }
-      }
-      if (body.kind === 'archive_albums' && body.archive_albums) {
-        const albumForm = toArchiveAlbumsForm(body.archive_albums);
-        if (needsCatalogs(albumForm)) {
-          archivePreferences.match_mode = albumForm.matchMode;
-          if (body.archive_albums.catalogs && body.remember_sources != null) {
-            taggingPreference = body.remember_sources ? [...body.archive_albums.catalogs] : null;
-          }
-        }
-      }
-      if (body.archive_albums && body.remember_directory_template != null) {
-        archivePreferences.album_directory_template = body.remember_directory_template
-          ? body.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE : null;
       }
       if (body.kind === 'archive_music' && body.archive_music) {
         const form = toMusicArchiveForm(body.archive_music);

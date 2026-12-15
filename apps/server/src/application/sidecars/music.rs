@@ -74,6 +74,17 @@ struct Registration {
     release: Option<ReleaseIdentity>,
 }
 
+pub(super) fn folder_release(folder: &FolderPlan) -> Result<ReleaseIdentity> {
+    let row: Registration = serde_json::from_str(
+        folder
+            .output
+            .evidence
+            .as_deref()
+            .context("Missing album evidence")?,
+    )?;
+    row.release.context("Missing verified release")
+}
+
 impl Application {
     async fn source_layout(
         &self,
@@ -167,7 +178,15 @@ impl Application {
         templates.dedup();
         let root = self.root.clone();
         let directory = work.target.clone();
-        let source = if work.next_path().is_some() {
+        let donor = if let Some(contribution) = &work.contribution {
+            let files = contribution
+                .verify(self, job, &work.source, &work.target)
+                .await?;
+            Some((work.source.clone(), contribution.layout.clone(), files))
+        } else {
+            None
+        };
+        let source = if donor.is_none() && work.next_path().is_some() {
             let mut layout = work
                 .music
                 .as_ref()
@@ -190,7 +209,13 @@ impl Application {
             .is_some_and(|options| options.albums.is_none());
         let protected = work.output.is_some();
         let link = work.output.as_ref().is_some_and(outputs::Output::linked);
-        let require_album = !protected || work.music.as_ref().is_some_and(|music| music.album);
+        let require_album = !protected
+            || work.contribution.is_some()
+            || work.music.as_ref().is_some_and(|music| music.album);
+        let donated = work
+            .contribution
+            .as_ref()
+            .map(|evidence| evidence.releases.clone());
         let guard = spawn_blocking(move || {
             let mut guard = if link {
                 attachments::TargetGuard::capture_links(&root, directory.clone(), discs, templates)?
@@ -200,12 +225,26 @@ impl Application {
             if let Some((source, layout, allowed)) = source {
                 guard.guard_source(&root, source, layout, &allowed)?;
             }
+            if let Some((source, layout, files)) = donor {
+                let allowed = files
+                    .iter()
+                    .map(|(path, (identity, _))| (path.clone(), identity.clone()))
+                    .collect();
+                guard.guard_source(&root, source, layout, &allowed)?;
+                for (path, (identity, changed)) in files {
+                    ensure!(
+                        attachments::file_change_time(&root, &path, &identity)? == changed,
+                        "Album contribution source changed at {path:?}"
+                    );
+                }
+            }
             if !require_album {
                 return Ok(guard);
             }
             let mut members = Vec::with_capacity(guard.audio().len() + 1);
             let key = expected.as_ref().map(ReleaseIdentity::key);
             members.extend(expected);
+            members.extend(donated.into_iter().flatten());
             for (path, identity) in guard.audio() {
                 let (media, _) = discovery::read_cached(&root, path, identity, None)?;
                 if tracks_only && media.album.is_none() {
@@ -390,6 +429,17 @@ impl Snapshot {
 }
 
 impl Evidence {
+    pub(super) fn for_contribution(folder: FolderPlan) -> Self {
+        Self {
+            changed: BTreeMap::new(),
+            target_members: BTreeMap::new(),
+            layout: DiscLayout::default(),
+            album: false,
+            folder: Some(Box::new(folder)),
+            issue: None,
+        }
+    }
+
     pub(super) fn verify(
         &self,
         root: &Path,
@@ -449,10 +499,10 @@ impl Work {
     }
 
     pub(super) fn independent(&self, job: &Job) -> bool {
-        self.output.is_some()
-            || self.sheet_scope.is_some()
-            || self.source != self.target
-                && matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic)
+        self.contribution.is_none()
+            && (self.output.is_some()
+                || self.sheet_scope.is_some()
+                || self.source != self.target && job.kind == JobKind::ArchiveMusic)
     }
 
     pub(super) fn plan_music(&mut self, root: &Path, inputs: Inputs, subset: bool) {

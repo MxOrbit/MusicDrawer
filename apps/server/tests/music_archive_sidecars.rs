@@ -1,3 +1,5 @@
+#[path = "music_archive_sidecars/contributions.rs"]
+mod contributions;
 #[allow(dead_code)]
 #[path = "console_refactor/fixture.rs"]
 mod fixture;
@@ -85,110 +87,6 @@ async fn resume(app: &Console, job: &Job) -> Result<Job> {
         )
         .await?;
     app.finished(&resumed, JobStatus::Completed).await
-}
-
-#[test]
-fn legacy_archive_checks_other_journals_before_moving_and_when_resuming_attachments() -> Result<()>
-{
-    let library = library()?;
-    let root = &library.root;
-    Song::album("C", "Old").write(&library, "Inbox/B/b.wav")?;
-    fs::create_dir_all(root.join("Inbox/B/Scans"))?;
-    let old = root.join("Inbox/B/Scans/book.pdf");
-    fs::write(&old, b"old B")?;
-    let prior = fs::File::open(&old)?;
-    flock(&prior, FlockOperation::NonBlockingLockExclusive)?;
-    session(async {
-        let app = library.start().await?;
-        let job = app.submit(archive()).await?;
-        wait_for_lock(&app, &job).await?;
-        cancel(&app, &job).await?;
-        let mut database = SqliteConnection::connect(&library.database).await?;
-        sqlx::query("DELETE FROM jobs WHERE id = ?")
-            .bind(&job.id)
-            .execute(&mut database)
-            .await?;
-        Ok(())
-    })?;
-    flock(&prior, FlockOperation::Unlock)?;
-    let song = Song::album("Scans", "Incoming").write(&library, "Singles/A/a.wav")?;
-    let book = root.join("Singles/A/book.pdf");
-    fs::write(&book, b"the much larger incoming booklet")?;
-    let incoming = fs::File::open(&book)?;
-    let request = json!({
-        "kind":"archive_albums", "directory":"Singles",
-        "archive_albums":{"destination":"Inbox/B","directory_template":"{album}","lookup_release_date":false}
-    });
-    session(async {
-        let app = library.start().await?;
-        let first = app.submit(request.clone()).await?;
-        let blocked = app.finished(&first, JobStatus::Completed).await?;
-        assert_eq!((blocked.failed, blocked.updated), (1, 0));
-        assert!(
-            details(&app, &blocked)
-                .await?
-                .file_errors
-                .iter()
-                .any(|error| error.message.contains("Inbox/B/Scans"))
-        );
-        song.check(&library, "Singles/A/a.wav")?;
-        assert_eq!(fs::metadata(&old)?.ino(), prior.metadata()?.ino());
-        let mut db = SqliteConnection::connect(&library.database).await?;
-        sqlx::query(
-            "CREATE TABLE held_claim AS SELECT * FROM album_work WHERE kind='group_albums'",
-        )
-        .execute(&mut db)
-        .await?;
-        let removed = sqlx::query("DELETE FROM album_work WHERE kind='group_albums'")
-            .execute(&mut db)
-            .await?;
-        assert_eq!(removed.rows_affected(), 1);
-        sqlx::query(
-            "CREATE TRIGGER restore_claim AFTER UPDATE OF payload ON album_work
-             WHEN NEW.kind='archive_albums' AND instr(NEW.payload, '\"output\":\"Inbox/B/Scans/a.wav\"') > 0
-             BEGIN
-                 INSERT INTO album_work SELECT * FROM held_claim;
-                 DELETE FROM held_claim;
-             END",
-        ).execute(&mut db).await?;
-        let second = app.submit(request.clone()).await?;
-        let done = app.finished(&second, JobStatus::Completed).await?;
-        song.check(&library, "Inbox/B/Scans/a.wav")?;
-        assert!(details(&app, &done).await?.partial_album);
-        assert_eq!(fs::read(&old)?, b"old B");
-        assert_eq!(fs::read(&book)?, b"the much larger incoming booklet");
-        Ok(())
-    })?;
-    session(async {
-        let app = library.start().await?;
-        let retry = app.submit(request).await?;
-        let done = app.finished(&retry, JobStatus::Completed).await?;
-        assert_eq!((done.failed, done.updated), (1, 0));
-        let report = details(&app, &done).await?;
-        assert!(
-            report
-                .attachments
-                .iter()
-                .any(|result| result.action == AttachmentAction::Failed
-                    && result
-                        .message
-                        .as_deref()
-                        .is_some_and(|message| message.contains("reserved by group_albums"))),
-            "{report:?}"
-        );
-        assert_eq!(fs::read(&old)?, b"old B");
-        assert_eq!(fs::metadata(&old)?.ino(), prior.metadata()?.ino());
-        assert_eq!(fs::read(&book)?, b"the much larger incoming booklet");
-        assert_eq!(fs::metadata(&book)?.ino(), incoming.metadata()?.ino());
-        let mut db = SqliteConnection::connect(&library.database).await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM album_work WHERE kind IN ('group_albums','archive_albums')",
-        )
-        .fetch_one(&mut db)
-        .await?;
-        assert_eq!(count, 2);
-        Ok(())
-    })
 }
 
 #[test]
@@ -532,7 +430,7 @@ fn a_different_release_on_replay_cannot_delete_the_staged_previous_booklet() -> 
         let mut database = SqliteConnection::connect(&library.database).await?;
         sqlx::query(
             "CREATE TRIGGER stop_before_delete BEFORE UPDATE OF payload ON album_work
-             WHEN NEW.kind = 'group_albums' AND instr(NEW.payload, '\"phase\":\"Staged\"') > 0
+             WHEN NEW.kind = 'music_companions' AND instr(NEW.payload, '\"phase\":\"Staged\"') > 0
              BEGIN SELECT RAISE(ABORT, 'lost attachment stage acknowledgement'); END",
         )
         .execute(&mut database)
@@ -876,74 +774,6 @@ async fn an_out_of_edition_disc_appearing_during_the_attachment_wait_protects_bo
         assert_eq!(fs::read(&new)?, b"the much larger incoming book");
     }
     Ok(())
-}
-
-#[test]
-fn unified_album_rule_resumes_a_legacy_group_after_history_pruning_only_within_scope() -> Result<()>
-{
-    let library = library()?;
-    let root = &library.root;
-    Song {
-        release: Some(media::FIRST),
-        disc: Some(1),
-        ..Song::album("Box", "One")
-    }
-    .write(&library, "Inbox/Set/a.wav")?;
-    let book = root.join("Inbox/Set/book.pdf");
-    fs::write(&book, b"bookmark")?;
-    let lock = fs::File::open(&book)?;
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-    session(async {
-        let app = library.start().await?;
-        let job = app
-            .submit(json!({
-                "kind":"group_albums","directory":"Inbox",
-                "group_albums":{"destination":"Albums","release_mode":"copy"}
-            }))
-            .await?;
-        wait_for_lock(&app, &job).await?;
-        cancel(&app, &job).await?;
-        let mut database = SqliteConnection::connect(&library.database).await?;
-        sqlx::query("DELETE FROM jobs WHERE id = $1")
-            .bind(&job.id)
-            .execute(&mut database)
-            .await?;
-        Ok(())
-    })?;
-    flock(&lock, FlockOperation::Unlock)?;
-    session(async {
-        let app = library.start().await?;
-        let mut request = archive();
-        request["archive_music"] = json!({"albums":{
-            "destination":"Albums","release_mode":"copy",
-            "directory_template":"{album} - {album_artist}", "lookup_release_date":false
-        }});
-        let mut other = request.clone();
-        other["archive_music"]["albums"]["destination"] = json!("Singles");
-        assert_eq!(run(&app, other).await?.updated, 0);
-        let mut other = request.clone();
-        other["directory"] = json!("Singles");
-        assert_eq!(run(&app, other).await?.updated, 0);
-        assert_eq!(fs::read(&book)?, b"bookmark");
-        let restored = run(&app, request.clone()).await?;
-        assert_eq!(restored.updated, 1);
-        let stats: Value = app.get(&format!("/api/jobs/{}/stats", restored.id)).await?;
-        assert_eq!(stats["processed_files"], 0);
-        assert_eq!(stats["processed_albums"], 1);
-        let output = root.join("Albums/Box - Band/book.pdf");
-        assert_eq!(fs::metadata(&output)?.ino(), lock.metadata()?.ino());
-        assert_eq!(fs::read(output)?, b"bookmark");
-        assert!(!book.exists());
-        assert_eq!(run(&app, request).await?.updated, 0);
-        let mut database = SqliteConnection::connect(&library.database).await?;
-        let pending: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM album_work WHERE kind IN ('group_inputs','group_albums')",
-        )
-        .fetch_one(&mut database)
-        .await?;
-        assert_eq!(pending, 0);
-        Ok(())
-    })
 }
 
 #[test]

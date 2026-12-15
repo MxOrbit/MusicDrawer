@@ -1,13 +1,12 @@
-import { Accordion, Alert, Badge, Button, Group, Modal, NumberInput, Stack, Text, TextInput } from '@mantine/core';
+import { Accordion, Alert, Button, Group, Modal, NumberInput, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, Source } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
-import { needsCatalogs } from '../albumArchive/options';
 import { DirectoryPicker } from '../library/DirectoryPicker';
-import { needsCatalogs as needsMusicArchiveCatalogs, usesBestAttachment } from '../musicArchive/options';
+import { archiveDecisionRisks, needsCatalogs } from '../musicArchive/options';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { useCatalogs } from '../refinement/queries';
 import { defaultTaggingOptions } from '../tagging/options';
@@ -17,10 +16,9 @@ import {
   createSourceForm,
   getSourceFormErrors,
   hasRule,
-  isLegacyArchiveKind,
   needsSourceList,
   MAX_GRACE_SECONDS,
-  sourceActionKinds,
+  SOURCE_ACTION_KINDS,
   sourceToForm,
   timezoneOptions,
   toSourceConfig,
@@ -51,7 +49,6 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const [form, setForm] = useState(() => source === null ? createSourceForm() : sourceToForm(source));
-  const actionKinds = sourceActionKinds(form.savedRules);
   const [timezone] = useState(browserTimezone);
   const [timezones] = useState(() => timezoneOptions([
     timezone,
@@ -79,13 +76,11 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
   const pending = save.isPending || backfill.isPending;
   const waitingForCatalogs = needsSourceList(form) && !catalogs.isSuccess;
   const catalogPickerVisible = openedRules.includes('tag')
-    || (openedRules.includes('archive_music') && needsMusicArchiveCatalogs(form.musicArchive))
-    || (openedRules.includes('archive_albums') && needsCatalogs(form.archiveAlbums));
+    || (openedRules.includes('archive_music') && needsCatalogs(form.musicArchive));
   const showsPolicy = (kind: EditableSourceAction) =>
     form.rules[kind].enabled && (hasRule(form, kind) || openedRules.includes(kind));
-  const choosesAttachments = (showsPolicy('group_albums') && form.groupAlbums.attachmentPolicy !== 'keep_all')
-    || (showsPolicy('archive_albums') && form.archiveAlbums.attachmentPolicy !== 'keep_all')
-    || (hasRule(form, 'archive_music') && usesBestAttachment(form.musicArchive));
+  const archiveRisks = hasRule(form, 'archive_music') || openedRules.includes('archive_music')
+    ? archiveDecisionRisks(form.musicArchive) : undefined;
 
   function update(changes: Partial<SourceForm>) {
     setForm((current) => ({ ...current, ...changes }));
@@ -199,14 +194,13 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                 multiple
                 variant="separated"
                 value={openedRules}
-                onChange={(values) => setOpenedRules(actionKinds.filter((kind) => values.includes(kind)))}
+                onChange={(values) => setOpenedRules(SOURCE_ACTION_KINDS.filter((kind) => values.includes(kind)))}
               >
-                {actionKinds.map((kind) => (
+                {SOURCE_ACTION_KINDS.map((kind) => (
                   <Accordion.Item key={kind} value={kind}>
                     <Accordion.Control>
                       <Group gap="xs">
                         <Text size="sm" fw={500}>{sourceActionLabel(t, kind)}</Text>
-                        {isLegacyArchiveKind(kind) ? <Badge color="gray" variant="outline">{t('musicArchive.automationLegacy')}</Badge> : null}
                         <RuleStatus
                           kind={kind}
                           enabled={form.rules[kind].enabled}
@@ -252,7 +246,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
             </fieldset>
           </div>
           <Stack gap="xs" className={classes.saveArea} role="group" aria-label={t('folderAutomation.save')}>
-            <AutomaticDecisionNotice attachments={choosesAttachments} tags={showsPolicy('tag') && tagging.overwrite} />
+            <AutomaticDecisionNotice {...archiveRisks} tags={showsPolicy('tag') && tagging.overwrite} />
             <Group justify="flex-end" gap="xs">
               <Button variant="default" onClick={close} disabled={pending}>{t('sources.form.cancel')}</Button>
               <Button type="button" onClick={submit} loading={save.isPending} disabled={waitingForCatalogs}>

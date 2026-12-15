@@ -27,8 +27,8 @@ fn rename() -> Value {
 
 fn group() -> Value {
     json!({
-        "kind": "group_albums", "directory": "Inbox",
-        "group_albums": {"destination": "Albums"}
+        "kind": "archive_music", "directory": "Inbox",
+        "archive_music":{"albums":{"directory_template":"{album} - {album_artist}", "disc_mode":"flat", "filename_template":"{disc}-{track} - {title}", "lookup_release_date":false,  "release_mode":"first", "destination": "Albums"}}
     })
 }
 
@@ -377,6 +377,7 @@ async fn group_does_not_merge_a_nested_attachment_back_into_its_own_source() -> 
     fs::write(source.join("Scans/notes.txt"), b"nested")?;
     let mut request = group();
     request["directory"] = json!("");
+    request["archive_music"]["mode"] = json!("full");
     let job = run(&app, request.clone()).await?;
     assert_eq!(job.updated, 1);
     assert!(album.join("One.wav").is_file());
@@ -385,143 +386,6 @@ async fn group_does_not_merge_a_nested_attachment_back_into_its_own_source() -> 
     let retry = run(&app, request).await?;
     assert_eq!((retry.updated, retry.unchanged), (0, 1));
     assert_eq!(fs::read(source.join("Scans/notes.txt"))?, b"nested");
-    Ok(())
-}
-
-#[tokio::test]
-async fn new_group_job_recovers_the_first_disc_after_early_cancellation() -> Result<()> {
-    retry_after_early_cancel(OriginalOutput::Intact).await
-}
-
-#[tokio::test]
-async fn new_group_job_refuses_to_adopt_a_replacement_after_early_cancellation() -> Result<()> {
-    retry_after_early_cancel(OriginalOutput::AudioReplaced).await
-}
-
-#[tokio::test]
-async fn new_group_job_refuses_a_replaced_directory_even_when_the_track_inode_matches() -> Result<()>
-{
-    retry_after_early_cancel(OriginalOutput::DirectoryReplaced).await
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum OriginalOutput {
-    Intact,
-    AudioReplaced,
-    DirectoryReplaced,
-}
-
-async fn retry_after_early_cancel(output: OriginalOutput) -> Result<()> {
-    let library = Library::new()?;
-    let app = library.start().await?;
-    let root = &library.root;
-    let album = root.join("Albums/Record - Album Artist");
-    fs::create_dir(root.join("Albums"))?;
-    write_wav(&root.join("Inbox/CD1/a.wav"), Some("One"), Some("Record"))?;
-    write_wav(&root.join("Inbox/CD2/b.wav"), Some("Two"), Some("Record"))?;
-    fs::write(
-        root.join("Inbox/list.cue"),
-        b"FILE CD1/a.wav WAVE\r\nFILE CD2/b.wav WAVE\r\n",
-    )?;
-    fs::write(root.join("Inbox/notes.txt"), b"original longer notes")?;
-    let locked = fs::File::open(root.join("Inbox/CD2/b.wav"))?;
-    flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
-    let first = app.submit(group()).await?;
-    until("first track moved while the other is locked", || async {
-        Ok((app.job(&first.id).await?.updated == 1).then_some(()))
-    })
-    .await?;
-    let inode = fs::metadata(album.join("One.wav"))?.ino();
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", first.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    app.finished(&first, JobStatus::Cancelled).await?;
-    let mut database = SqliteConnection::connect(&library.database).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_work WHERE kind='group_inputs'")
-            .fetch_one(&mut database)
-            .await?,
-        1
-    );
-    sqlx::query("DELETE FROM jobs WHERE id = $1")
-        .bind(&first.id)
-        .execute(&mut database)
-        .await?;
-    if output == OriginalOutput::DirectoryReplaced {
-        let old = root.join("retired");
-        fs::rename(&album, &old)?;
-        fs::create_dir(&album)?;
-        fs::rename(old.join("One.wav"), album.join("One.wav"))?;
-    }
-    let foreign = album.join("notes.txt");
-    fs::write(&foreign, b"later")?;
-    let foreign_inode = fs::metadata(&foreign)?.ino();
-    fs::write(root.join("Inbox/new.txt"), b"later source")?;
-    if output == OriginalOutput::AudioReplaced {
-        fs::rename(album.join("One.wav"), root.join("retired.wav"))?;
-        fs::copy(root.join("retired.wav"), album.join("One.wav"))?;
-    }
-    flock(&locked, FlockOperation::Unlock)?;
-    let retry = run(&app, group()).await?;
-    assert_eq!((retry.updated, retry.failed), (1, 0));
-    assert_eq!(fs::metadata(&foreign)?.ino(), foreign_inode);
-    assert_eq!(fs::read(foreign)?, b"later");
-    if output != OriginalOutput::Intact {
-        assert!(details(&app, &retry).await?.partial_album);
-        assert_eq!(
-            fs::metadata(album.join("One.wav"))?.ino() == inode,
-            output == OriginalOutput::DirectoryReplaced
-        );
-        assert_eq!(
-            fs::read(root.join("Inbox/notes.txt"))?,
-            b"original longer notes"
-        );
-        assert!(!album.join("list.cue").exists());
-        assert_eq!(
-            fs::read(root.join("Inbox/list.cue"))?,
-            b"FILE CD1/a.wav WAVE\r\nFILE CD2/b.wav WAVE\r\n"
-        );
-        let again = app.submit(group()).await?;
-        let again = app.finished(&again, JobStatus::Completed).await?;
-        assert_eq!((again.updated, again.failed), (0, 1));
-        let report = details(&app, &again).await?;
-        assert!(report.attachments.iter().any(|entry| {
-            entry
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("Record - Album Artist"))
-        }));
-        assert_eq!(fs::metadata(album.join("notes.txt"))?.ino(), foreign_inode);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM album_work WHERE kind='group_inputs'"
-            )
-            .fetch_one(&mut database)
-            .await?,
-            1
-        );
-        return Ok(());
-    }
-    assert_eq!(fs::metadata(album.join("One.wav"))?.ino(), inode);
-    assert_eq!(
-        fs::read(album.join("notes (2).txt"))?,
-        b"original longer notes"
-    );
-    assert_eq!(fs::read(root.join("Inbox/new.txt"))?, b"later source");
-    assert_eq!(
-        fs::read(album.join("list.cue"))?,
-        b"FILE One.wav WAVE\r\nFILE Two.wav WAVE\r\n"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_work")
-            .fetch_one(&mut database)
-            .await?,
-        0
-    );
     Ok(())
 }
 
@@ -643,8 +507,23 @@ async fn group_resumes_both_discs_before_publishing_the_original_shared_sheet() 
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755))?;
     let repeated = result?;
     assert_eq!((repeated.updated, repeated.failed), (0, 1));
-    assert!(details(&app, &repeated).await?.partial_album);
+    let blocked_result = app
+        .items(&repeated, &[])
+        .await?
+        .into_iter()
+        .find(|row| row.result.path == "Inbox/CD2/b.wav")
+        .context("missing blocked disc result")?;
+    let repeated_detail: JobFileDetails = app
+        .get(&format!(
+            "/api/jobs/{}/items/{}/details",
+            repeated.id, blocked_result.id
+        ))
+        .await?;
+    assert!(repeated_detail.partial_album, "{repeated_detail:?}");
     assert_eq!(fs::read(&sheet)?, original);
+    assert_eq!(fs::read(root.join("Inbox/booklet.pdf"))?, b"booklet");
+    assert!(!album.join("list.cue").exists());
+    assert!(!album.join("booklet.pdf").exists());
     fs::write(root.join("Inbox/late.txt"), b"late source")?;
     fs::write(album.join("booklet.pdf"), b"new")?;
     let retry = run(&app, group()).await?;
@@ -722,8 +601,8 @@ async fn group_retry_uses_the_new_keep_all_policy_and_cue_setting() -> Result<()
     assert_eq!(fs::read(root.join("Inbox/tracks.cue"))?, sheet);
     flock(&locked, FlockOperation::Unlock)?;
     let mut retry = group();
-    retry["group_albums"]["attachment_policy"] = json!("keep_all");
-    retry["group_albums"]["update_cue"] = json!(false);
+    retry["archive_music"]["albums"]["attachment_policy"] = json!("keep_all");
+    retry["archive_music"]["update_cue"] = json!(false);
     let recovered = run(&app, retry).await?;
     assert_eq!(recovered.updated, 1);
     assert_eq!(fs::read(original)?, b"target");
@@ -763,9 +642,11 @@ async fn group_recovers_only_the_authorized_remainder_after_history_removal() ->
         .execute(&mut database)
         .await?;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_work WHERE kind='group_albums'")
-            .fetch_one(&mut database)
-            .await?,
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM album_work WHERE kind='music_companions'"
+        )
+        .fetch_one(&mut database)
+        .await?,
         1
     );
     fs::remove_file(target.join("Scans"))?;
@@ -780,9 +661,11 @@ async fn group_recovers_only_the_authorized_remainder_after_history_removal() ->
     assert!(!root.join("Inbox/Sub").exists());
     assert!(root.join("Inbox").exists());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_work WHERE kind='group_albums'")
-            .fetch_one(&mut database)
-            .await?,
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM album_work WHERE kind='music_companions'"
+        )
+        .fetch_one(&mut database)
+        .await?,
         0
     );
     assert_eq!(fs::read_dir(target)?.count(), 2);
@@ -809,7 +692,7 @@ async fn group_moves_shared_files_only_after_every_member_reaches_the_same_album
     fs::write(folder.join("readme.txt"), b"old")?;
     fs::write(folder.join("list.cue"), b"existing sheet")?;
     let mut request = group();
-    request["group_albums"]["attachment_policy"] = json!("keep_all");
+    request["archive_music"]["albums"]["attachment_policy"] = json!("keep_all");
     let job = run(&app, request).await?;
     assert_eq!(job.updated, 2);
     assert_eq!(fs::read(folder.join("readme.txt"))?, b"old");
@@ -825,80 +708,25 @@ async fn group_moves_shared_files_only_after_every_member_reaches_the_same_album
 }
 
 #[tokio::test]
-async fn mixed_or_unselected_music_keeps_ordinary_attachments_at_source() -> Result<()> {
-    for partial in [true, false] {
-        let library = Library::new()?;
-        let app = library.start().await?;
-        let root = &library.root;
-        fs::create_dir(root.join("Albums"))?;
-        write_wav(&root.join("Inbox/first.wav"), Some("One"), Some("Record"))?;
-        let second_album = if partial { "Record" } else { "Other" };
-        write_wav(
-            &root.join("Inbox/second.wav"),
-            Some("Two"),
-            Some(second_album),
-        )?;
-        fs::write(root.join("Inbox/notes.txt"), b"shared")?;
-        let mut request = group();
-        if partial {
-            app.scan("Inbox").await?;
-            let id = app.file("Inbox/first.wav").await?.id;
-            request["selection"] = json!({"mode":"files","ids":[id]});
-        }
-        let job = run(&app, request).await?;
-        assert_eq!(job.updated, if partial { 1 } else { 2 });
-        assert_eq!(fs::read(root.join("Inbox/notes.txt"))?, b"shared");
-        assert!(!root.join("Albums/Record - Album Artist/notes.txt").exists());
-        assert!(!root.join("Albums/Other - Album Artist/notes.txt").exists());
-        assert_eq!(root.join("Inbox/second.wav").exists(), partial);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancelled_group_resumes_the_sheet_only_after_the_locked_track_moves() -> Result<()> {
+async fn selected_album_member_leaves_shared_attachments_for_unselected_members() -> Result<()> {
     let library = Library::new()?;
     let app = library.start().await?;
     let root = &library.root;
     fs::create_dir(root.join("Albums"))?;
-    write_wav(&root.join("Inbox/a.wav"), Some("One"), Some("Record"))?;
-    write_wav(&root.join("Inbox/b.wav"), Some("Two"), Some("Record"))?;
-    let lock = fs::File::open(root.join("Inbox/b.wav"))?;
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-    let bytes = b"FILE a.wav WAVE\nFILE b.wav WAVE\n";
-    fs::write(root.join("Inbox/list.cue"), bytes)?;
-    fs::write(root.join("Inbox/info.txt"), b"notes")?;
-    let job = app.submit(group()).await?;
-    until("first file reported", || async {
-        Ok((app.job(&job.id).await?.updated == 1).then_some(()))
-    })
-    .await?;
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", job.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    app.finished(&job, JobStatus::Cancelled).await?;
-    assert_eq!(fs::read(root.join("Inbox/list.cue"))?, bytes);
-    assert_eq!(fs::read(root.join("Inbox/info.txt"))?, b"notes");
-    flock(&lock, FlockOperation::Unlock)?;
-    let resumed: Job = app
-        .post(
-            &format!("/api/jobs/{}/resume", job.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    let done = app.finished(&resumed, JobStatus::Completed).await?;
-    assert_eq!((done.updated, done.failed), (2, 0));
-    let folder = root.join("Albums/Record - Album Artist");
+    write_wav(&root.join("Inbox/first.wav"), Some("One"), Some("Record"))?;
+    write_wav(&root.join("Inbox/second.wav"), Some("Two"), Some("Record"))?;
+    fs::write(root.join("Inbox/notes.txt"), b"shared")?;
+    app.scan("Inbox").await?;
+    let id = app.file("Inbox/first.wav").await?.id;
+    let mut request = group();
+    request["selection"] = json!({"mode":"files","ids":[id]});
+    let job = run(&app, request).await?;
+    assert_eq!(job.updated, 1);
+    assert_eq!(fs::read(root.join("Inbox/notes.txt"))?, b"shared");
+    assert!(root.join("Inbox/second.wav").is_file());
     assert_eq!(
-        fs::read(folder.join("list.cue"))?,
-        b"FILE One.wav WAVE\nFILE Two.wav WAVE\n"
+        fs::read(root.join("Albums/Record - Album Artist/notes.txt"))?,
+        b"shared"
     );
-    assert_eq!(fs::read(folder.join("info.txt"))?, b"notes");
-    assert_eq!(fs::read_dir(folder)?.count(), 4);
     Ok(())
 }

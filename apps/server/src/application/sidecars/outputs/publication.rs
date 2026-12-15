@@ -153,6 +153,9 @@ impl Work {
     ) -> Result<Transition> {
         let output = self.output.as_ref().context("Missing output mode")?;
         output.verify(root)?;
+        if let Some(contribution) = &self.contribution {
+            contribution.verify_winners(root, &self.target)?;
+        }
         self.target_directory
             .as_ref()
             .context("Missing output directory")?

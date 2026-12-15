@@ -44,8 +44,6 @@
     "folderScope": "整個資料夾（含子資料夾）",
     "selectedScope": "僅選取的檔案",
     "selectedHint": "同一專輯中的其他曲目會留在原處。",
-    "mixed": "歸檔混合曲目",
-    "automationLegacy": "舊版規則",
     "automationRun": "立即執行 · {{action}}",
     "automationDiscoveryScope": "發現新檔案時一律使用資料庫增量。",
     "albums": "依專輯",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "已略過",
     "affectedLinkCount_one": "將移除 {{count, number}} 個已驗證的受管符號連結。",
     "affectedLinkCount_other": "將移除 {{count, number}} 個已驗證的受管符號連結。",
+    "deletionPreview": {
+      "title": "封存刪除",
+      "prepared": "準備時已驗證",
+      "removed": "已確認刪除",
+      "exclusive_lyrics": "副本獨有的歌詞檔案",
+      "managed_links": "已驗證的受管理符號連結"
+    },
     "folder": "資料夾結構",
     "keepFolder": "保留目前的資料夾",
     "keepName": "保留原始檔名",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "目標資料夾：{{directories}}。",
     "scopeExtras": "同時整理目標資料夾中的其他音樂",
-    "automationRunScope": "手動及排程執行使用「{{mode}}」。"
+    "automationRunScope": "手動及排程執行使用「{{mode}}」。",
+    "selection": {
+      "strategyLabel": "重複曲目處理",
+      "strategy": {
+        "independent": "分別封存每份副本",
+        "best": "保留最佳完整副本",
+        "merge": "合併最佳音訊、標籤和附件"
+      },
+      "dispositionLabel": "其他已驗證的副本",
+      "disposition": {
+        "keep": "保留原位",
+        "standard_path": "將標準路徑留給最佳副本",
+        "move_to_directory": "移至指定資料夾",
+        "delete": "永久刪除"
+      },
+      "standardPathHint": "只會重新命名符合條件且占用標準路徑的副本，為最佳副本騰出位置。",
+      "directory": "其他副本的資料夾",
+      "chooseDirectory": "選擇其他副本的資料夾",
+      "directoryHint": "本次封存會排除此資料夾及其子資料夾。",
+      "directoryRequired": "請選擇音樂根目錄下的資料夾。",
+      "directorySource": "請選擇來源資料夾之外或其下的子資料夾。",
+      "directoryOutput": "請選擇與任何輸出資料夾不重疊的資料夾。",
+      "unify": "統一專輯中繼資料",
+      "unifyHint": "在此規則可更新的檔案中統一專輯標籤和封面。",
+      "preferenceLabel": "專輯中繼資料衝突時",
+      "preference": {
+        "target": "優先採用目標",
+        "source": "優先採用來源",
+        "online": "優先採用線上資料庫（嚴格比對）"
+      },
+      "useOnline": "使用線上來源取得專輯中繼資料",
+      "strictOnline": "線上專輯中繼資料須依來源順序嚴格驗證發行版本。",
+      "risk": {
+        "choose": "轉碼可能影響品質判斷，讓系統選錯副本。",
+        "merge": "合併可能改寫輸出的曲目標籤、封面和歌詞。",
+        "link": "連結可能指向錯誤的來源錄音。",
+        "unify": "統一專輯中繼資料可能覆寫現有的專輯標籤和封面。",
+        "delete": "發布並驗證最佳副本後，MusicDrawer 會永久刪除其他已驗證的副本、僅由這些副本使用的歌詞檔案和已驗證的受管理連結。"
+      },
+      "lookupForNamingAndMetadata": "為資料夾命名查找缺少的專輯藝人或發行日期。優先採用線上資料庫時，嚴格比對相符的發行版本也可為輸出提供專輯標籤。",
+      "lookupForMetadata": "優先採用線上資料庫時，嚴格比對相符的發行版本可為輸出提供專輯標籤。"
+    },
+    "comparison": {
+      "title": "曲目比較",
+      "winner": "選取的音訊來源",
+      "quality": "入選依據",
+      "candidates": "其他已驗證的副本",
+      "contributions": "採用的標籤和附件",
+      "albumLookup": "每次查詢都以整張專輯為單位。曲目比較會顯示輸出實際採用了哪些內容。",
+      "fingerprintFallback": "部分副本無法取得音訊指紋，只會檢查檔案內容或解碼後的音訊是否完全相同。",
+      "review": "檢視其他副本",
+      "rejected": "未通過比對的候選",
+      "rejectedReason": {
+        "unverified_release": "無法驗證發行版本",
+        "unverified_audio": "無法驗證音訊",
+        "different_release": "發行版本不同",
+        "track_identity": "曲目身分不符",
+        "fingerprint_unavailable": "無法取得音訊指紋",
+        "different_audio": "音訊不符"
+      },
+      "unapplied": "連結輸出保留的差異",
+      "unappliedDifference": {
+        "tags": "標籤差異",
+        "lyrics": "歌詞差異",
+        "cover": "封面差異"
+      },
+      "detailsUnavailable": "無法取得詳細資訊"
+    }
   },
   "jobKind": {
     "scan": "掃描音樂庫",
     "find_duplicates": "尋找重複檔案",
     "tag": "填寫檔案標籤",
-    "group_albums": "按專輯整理",
-    "archive_albums": "歸檔專輯",
     "archive_music": "音樂歸檔",
     "refine": "手動編輯標籤"
   },
@@ -152,8 +222,6 @@
     "skipped": "已略過",
     "failed": "失敗",
     "read": "已讀取",
-    "moved": "已移動",
-    "grouped": "已整理",
     "deleted": "已刪除"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "檔案系統無法安全地更新專輯連結",
     "album_copy_conflict": "專輯副本路徑已被占用",
     "album_copy_failed": "無法建立專輯副本",
-    "group_failed": "專輯整理失敗",
-    "group_unverified": "無法確認是否已完成專輯整理",
-    "album_partial_selection": "未選取專輯內的所有檔案",
-    "album_incomplete_metadata": "專輯標籤不完整",
-    "album_mixed_releases": "資料夾包含多個發行版本",
     "album_disambiguated": "已調整專輯資料夾名稱",
     "album_joined": "已加入現有專輯",
-    "album_merge_required": "需要合併專輯資料夾，已略過",
     "album_dependency_cycle": "專輯移動互相依賴，已略過",
-    "album_archive_unsafe": "資料夾有不明檔案或連結，或無法安全移動",
     "album_archive_conflict": "專輯歸檔時發生衝突",
-    "album_archive_unsupported": "檔案系統無法安全地移動專輯資料夾",
-    "album_archive_pending": "無法確認是否已歸檔，重新啟動後會重試",
-    "album_archive_failed": "專輯歸檔失敗",
-    "album_date_conflict": "專輯發行日期不一致，已跳過整張專輯",
     "refinement_changed": "檔案在編輯器開啟後已變更",
     "duplicate_deleted": "已刪除重複檔案",
     "fingerprint_unavailable": "此伺服器不支援音訊指紋",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "無法驗證歸檔配對",
     "archive_mapping_different": "歸檔候選檔案的內容不同",
     "archive_already_mapped": "已配對歸檔音樂",
-    "archive_unknown_target": "目標資料夾內有尚未確認配對的音樂"
+    "archive_unknown_target": "目標資料夾內有尚未確認配對的音樂",
+    "archive_other_copy": "其他副本保留原位",
+    "archive_copy_moved": "已移動其他副本",
+    "archive_copy_deleted": "已永久刪除其他副本",
+    "archive_selection_changed": "副本在比較後有變更",
+    "archive_fingerprint_unavailable": "音訊指紋無法取得",
+    "archive_disposition_directory": "其他副本的資料夾與本次封存衝突",
+    "archive_units_combined": "已合併曲目內容"
   },
   "errors": {
     "directory_unavailable": "無法存取此資料夾。",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "這組重複檔案已不存在。",
     "fingerprint_unavailable": "此伺服器不支援比對相似音訊。請改用嚴格比對掃描。",
     "invalid_job": "任務設定無效。",
-    "invalid_group_albums": "專輯整理設定無效。請檢查專輯資料夾和連結資料夾。",
     "invalid_source": "來源設定無效。",
     "invalid_schedule": "排程無效。請檢查時間與時區。",
     "source_not_found": "找不到這個來源，可能已被刪除。",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "在資料夾及其子資料夾中尋找同一錄音的副本。掃描不會刪除任何檔案。掃描後可逐組檢查，再決定要刪除哪些檔案。",
       "scan": "讀取資料夾及其子資料夾內音訊檔案現有的標籤、封面和歌詞。掃描不會修改檔案。",
-      "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。",
-      "group_albums": "只用現有專輯標籤將曲目整理到專輯資料夾。關聯的歌詞和字幕檔案會隨曲目移動。",
-      "archive_albums": "封存只包含一個完整發行版本的資料夾。目的地資料夾會依專輯標籤命名。"
+      "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。"
     },
     "directory": "資料夾",
     "sourceDirectory": "來源資料夾",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "開始掃描",
       "find_duplicates": "開始掃描重複檔案",
-      "tag": "開始填寫標籤",
-      "group_albums": "開始整理專輯",
-      "archive_albums": "開始歸檔專輯"
+      "tag": "開始填寫標籤"
     },
     "failed": "無法啟動任務。",
     "failedWithDetail": "無法啟動任務（{{detail}}）。"
@@ -379,12 +438,7 @@
     "folder": "資料夾",
     "destination": "目的地",
     "archiveFoldersNone": "無，檔案直接移入目的地",
-    "otherReleases": "其他發行版本",
-    "otherReleasesFirst": "僅放入第一張專輯",
-    "otherReleasesLinked": "連結至移動後的檔案",
-    "otherReleasesCopied": "複製為獨立檔案",
     "additionalFolder": "連結資料夾",
-    "albumFolders": "專輯資料夾",
     "failureReason": "任務失敗",
     "matching": "比對",
     "matchingStrict": "僅嚴格比對",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "專輯資料夾",
-    "destinationHint": "請選擇現有資料夾。曲目將移入其中的各個專輯子資料夾。若要直接在音樂根目錄下整理，請選取音樂根目錄。",
-    "chooseDestination": "選擇專輯資料夾…",
-    "destinationPickerTitle": "選擇專輯資料夾",
     "releaseMode": "一首歌有多個專輯標籤時",
-    "releaseModes": {
-      "first": "只放入第一張專輯",
-      "link": "建立符號連結",
-      "copy": "複製檔案"
-    },
-    "releaseModeDescriptions": {
-      "first": "依檔案中的標籤順序，只移入第一張專輯的資料夾。",
-      "link": "原始檔移入第一張專輯，其他專輯各放一個指向它的連結。",
-      "copy": "原始檔移入第一張專輯，其他專輯各放一份獨立副本。"
-    },
-    "releaseModeNotes": {
-      "link": "播放器必須支援符號連結。刪除原始音訊或用其他應用程式移動它，可能使連結失效。關聯的歌詞和字幕檔案會留在原始音訊旁。",
-      "copy": "複製音訊及其關聯的歌詞和字幕檔案會占用額外空間。音訊副本保留原有標籤，之後的編輯只會影響被編輯的副本。"
-    },
     "additionalEnable": "同時在另一個資料夾中為每首曲目建立連結",
     "additionalEnableHint": "只有一個專輯標籤的曲目也會建立連結。",
     "additional": "額外的連結資料夾",
-    "additionalHint": "預設為音樂根目錄。",
     "chooseAdditional": "選擇連結資料夾…",
     "additionalPickerTitle": "選擇要建立曲目連結的資料夾"
   },
   "albumPlanning": {
-    "groupPolicy": "同一發行版本的曲目可以加入現有專輯資料夾。如果同名資料夾屬於另一個版本，新資料夾名稱會依序嘗試加入專輯演出者、更精確的發行日期和數字序號。",
-    "archivePolicy": "範本決定目的地名稱。同一發行版本的專輯會合併。若名稱已被不同版本使用，會依序嘗試加入專輯演出者、更精確的發行日期及數字序號。",
-    "mixedTitle": "混有多個發行版本的資料夾",
-    "mixedDirectories": "{{value}} 個混合資料夾",
-    "mixedTracks": "{{value}} 首受影響曲目",
-    "groupMixedTracks": "依專輯整理這些曲目",
-    "noAvailableTracks": "沒有可整理的受影響曲目。",
     "decision": "專輯資料夾處理",
     "source": "來源專輯資料夾",
     "proposed": "原擬專輯資料夾",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "目的地資料夾",
-    "destinationHint": "請選擇現有資料夾。若要直接歸檔至音樂根目錄，請選取音樂根目錄。",
-    "chooseDestination": "選擇目的地…",
-    "pickerTitle": "選擇目的地資料夾",
-    "layout": "專輯資料夾名稱",
-    "layouts": {
-      "artist_album": "專輯演出者 / 專輯",
-      "artist_album_date": "專輯演出者 / 專輯（日期）",
-      "album_date_artist": "專輯（發行日期） - 專輯藝術家",
-      "album": "僅專輯（發行日期）",
-      "custom": "自訂"
-    },
     "layoutDescriptions": {
       "artist_album": "依專輯演出者建立資料夾，每張專輯各有子資料夾。無法確認專輯演出者時使用 Various Artists。",
       "artist_album_date": "依專輯演出者建立資料夾。無法確認專輯演出者時使用 Various Artists。可靠的發行日期會附在專輯名稱後。",
       "album_date_artist": "專輯直接放入目標資料夾。缺少日期或專輯藝術家時，省略對應的括號或分隔符號。",
-      "album": "專輯直接放入目標資料夾，有發行日期時在專輯名稱後附上日期。",
-      "custom": "使用專輯標籤 {album_artist}、{album} 和 {date} 組成資料夾路徑。"
+      "album": "專輯直接放入目標資料夾，有發行日期時在專輯名稱後附上日期。"
     },
     "lookupReleaseDate": "線上查詢專輯資訊",
     "lookupReleaseDateHint": "資料夾範本需要專輯演出者或發行日期，而本機標籤無法提供時才查詢。查詢結果只用於資料夾命名。",
@@ -587,22 +602,7 @@
       "relaxed": "允許名稱略有差異、使用演出者別名或曲目清單不完整。證據不足或難以區分多個發行版本時，改查下一個來源。"
     },
     "catalogOrder": "依此順序查詢來源，直到取得所需的專輯資訊。",
-    "rememberSources": "記住來源和順序（與補標籤共用）",
-    "dateHint": "找不到可靠的發行日期時，會省略日期與括號。",
-    "offlineDateHint": "僅採用可靠的本機發行日期。若無可靠日期，便省略日期與括號。",
-    "folderTemplate": "專輯資料夾範本",
-    "rememberFolderTemplate": "記住專輯資料夾範本",
-    "example": "目標資料夾範例 · {{path}}",
-    "exampleUnavailable": "請修正範本以查看範例。",
-    "errors": {
-      "empty": "請輸入範本。",
-      "unknownField": "不明欄位 {{field}}。請使用 {album_artist}、{album} 或 {date}。",
-      "unbalanced": "請用大括號將欄位名稱括起來。",
-      "pathSeparator": "資料夾名稱之間只能用 / 分隔。",
-      "unsafeCharacter": "名稱不可含有 : * ? \" < > | 或控制字元。",
-      "invalidFolder": "每層資料夾都需要有效的名稱。請移除空白或只有句點的部分。",
-      "tooLong": "資料夾名稱最多可占 255 位元組。"
-    }
+    "rememberSources": "記住來源和順序（與補標籤共用）"
   },
   "automaticDecision": {
     "warning": "自動選擇可能出錯。",
@@ -879,7 +879,6 @@
     "reconciling": "正在核對先前的操作（{{count, number}} 項）",
     "processedFiles": "已處理檔案",
     "processedAlbums": "已處理專輯",
-    "archiveAlbumCountHint": "已完成處理的來源專輯資料夾，包含略過的專輯。",
     "groupAlbumCountHint": "經驗證的實體輸出專輯資料夾，按目錄去重。",
     "networkRequests": "網路請求",
     "cacheHits": "快取命中",
@@ -1006,8 +1005,6 @@
     "scan": "掃描檔案",
     "find_duplicates": "尋找重複項目",
     "tag": "從來源標記",
-    "group_albums": "依專輯分組",
-    "archive_albums": "封存專輯",
     "archive_music": "音樂歸檔",
     "refine": "編輯標籤"
   },
@@ -1064,7 +1061,7 @@
     "copies": "副本",
     "albumSources": "專輯查詢來源",
     "lookupUsageHint": "計數包含目錄查詢所用輔助服務的活動。",
-    "albumLookupHint": "每次查詢皆以整張專輯為單位。採用的欄位用於資料夾命名。",
+    "albumLookupHint": "每次查詢都以整張專輯為單位。查詢結果可用於資料夾命名，優先採用線上資料庫時，也可從嚴格比對相符的發行版本取得專輯標籤。",
     "contributedFields": "採用的欄位：{{fields}}",
     "writtenFields": "已寫入欄位：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
@@ -1164,12 +1161,10 @@
       "best": "圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
       "keep_all": "內容不同時加上序號。經驗證內容完全相同的附件只保留一份。"
     },
-    "audioPolicy": "即使內容相同，同名曲目也會用編號分開保留。關聯的歌詞和字幕檔案會使用相同的編號。",
     "reasonCount": "{{reason}}（{{value}}）",
     "collisionHint": "兩首曲目都已保留。可搜尋重複音樂來確認是否為相同錄音。",
     "findDuplicatesHere": "在此目的地資料夾搜尋重複音樂…",
     "partialHint": "已處理的曲目留在目的地。請查看下方路徑與詳細資料以瞭解未完成的部分。",
-    "partialArchiveHint": "已處理的曲目留在目的地。若要重試未完成的作業，請在來源資料夾再次執行「封存專輯」，並使用相同的目的地和資料夾範本。",
     "attachments": "附件",
     "attachmentSource": "來源路徑",
     "attachmentTarget": "目的地路徑",

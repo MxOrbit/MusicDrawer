@@ -276,11 +276,7 @@ async fn source_save_resolves_archive_directories_before_deciding_same_root_scop
             "mode":"scan","include_target_extras":true,
             "albums":{"destination":"inbox","additional_directory":"albums","release_mode":"link"},
             "tracks":{"destination":"inbox"}
-        }}},
-        {"action":{"kind":"group_albums","group_albums":{
-            "destination":"albums","additional_directory":"singles","release_mode":"link"
-        }}},
-        {"action":{"kind":"archive_albums","archive_albums":{"destination":"albums"}}}
+        }}}
     ]});
     let saved: Value = app
         .post("/api/sources", config.clone(), StatusCode::CREATED)
@@ -295,13 +291,6 @@ async fn source_save_resolves_archive_directories_before_deciding_same_root_scop
             actual("albums", "Albums")
         );
         assert_eq!(music["include_target_extras"], !same_directory);
-        let group = &actions[1]["action"]["group_albums"];
-        assert_eq!(group["destination"], actual("albums", "Albums"));
-        assert_eq!(group["additional_directory"], actual("singles", "Singles"));
-        assert_eq!(
-            actions[2]["action"]["archive_albums"]["destination"],
-            actual("albums", "Albums")
-        );
     };
     check(&saved);
     let mut edited = config;

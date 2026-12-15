@@ -1,6 +1,5 @@
 use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     future::Future,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -46,48 +45,11 @@ struct LiveWaits {
     sequence: u64,
     jobs: BTreeMap<String, JobWaits>,
     measurements: BTreeMap<String, usize>,
-    postponed: BTreeMap<String, BTreeMap<Provider, BTreeSet<Arc<str>>>>,
 }
 
 type RequestTail = Mutex<Option<oneshot::Receiver<()>>>;
 
 type JobWaits = BTreeMap<Provider, BTreeMap<String, BTreeMap<u64, Deadline>>>;
-
-pub(super) struct PostponedAlbums<'a> {
-    live: &'a Mutex<LiveWaits>,
-    job_id: &'a str,
-}
-
-impl PostponedAlbums<'_> {
-    pub(super) fn insert(&self, provider: Provider, path: Arc<str>) {
-        self.live
-            .lock()
-            .unwrap()
-            .postponed
-            .entry(self.job_id.to_owned())
-            .or_default()
-            .entry(provider)
-            .or_default()
-            .insert(path);
-    }
-
-    pub(super) fn remove(&self, provider: Provider, path: &str) {
-        let mut live = self.live.lock().unwrap();
-        if let Some(paths) = live
-            .postponed
-            .get_mut(self.job_id)
-            .and_then(|job| job.get_mut(&provider))
-        {
-            paths.remove(path);
-        }
-    }
-}
-
-impl Drop for PostponedAlbums<'_> {
-    fn drop(&mut self) {
-        self.live.lock().unwrap().postponed.remove(self.job_id);
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Deadline {
@@ -110,13 +72,6 @@ impl Telemetry {
             telemetry: self.clone(),
             job_id: job_id.into(),
             path: path.into(),
-        }
-    }
-
-    pub(super) fn postponed_albums<'a>(&'a self, job_id: &'a str) -> PostponedAlbums<'a> {
-        PostponedAlbums {
-            live: &self.live,
-            job_id,
         }
     }
 
@@ -189,10 +144,6 @@ impl Telemetry {
         let live = self.live.lock().unwrap();
         if let Some(waits) = live.jobs.get(job_id) {
             for (&provider, files) in waits {
-                let postponed = live
-                    .postponed
-                    .get(job_id)
-                    .and_then(|job| job.get(&provider));
                 let mut result = ProviderWaiting {
                     provider,
                     resume_at: 0,
@@ -207,9 +158,6 @@ impl Telemetry {
                         .max()
                     {
                         result.resume_at = result.resume_at.max(deadline);
-                        if postponed.is_some_and(|paths| paths.contains(path.as_str())) {
-                            continue;
-                        }
                         result.count += 1;
                         if result.paths.len() < PATH_SAMPLE_LIMIT {
                             result.paths.push(path.clone());
@@ -217,17 +165,6 @@ impl Telemetry {
                     }
                 }
                 if result.resume_at > 0 {
-                    if let Some(paths) = postponed {
-                        result.count += paths.len() as i64;
-                        result.paths.extend(
-                            paths
-                                .iter()
-                                .take(PATH_SAMPLE_LIMIT)
-                                .map(ToString::to_string),
-                        );
-                        result.paths.sort_unstable();
-                        result.paths.truncate(PATH_SAMPLE_LIMIT);
-                    }
                     pending.push(result);
                 }
             }
@@ -239,63 +176,7 @@ impl Telemetry {
 tokio::task_local! {
     static TRACK: Track;
     static DISPATCH_SLOT: Arc<DispatchSlot>;
-    static FIRST_REQUEST: FirstRequest;
     pub(super) static INTERVAL_WAITS: watch::Sender<usize>;
-}
-
-#[derive(Clone)]
-pub(super) struct LookupWindow(Arc<[Arc<Semaphore>; Provider::COUNT]>);
-
-struct FirstRequest {
-    window: LookupWindow,
-    overflow: Cell<Option<oneshot::Sender<Provider>>>,
-    permit: Cell<Option<OwnedSemaphorePermit>>,
-}
-
-impl LookupWindow {
-    pub(super) fn new(per_provider: usize) -> Self {
-        Self(Arc::new(std::array::from_fn(|_| {
-            Arc::new(Semaphore::new(per_provider))
-        })))
-    }
-
-    pub(super) fn reserve(&self, provider: Provider) -> Option<OwnedSemaphorePermit> {
-        self.0[provider as usize].clone().try_acquire_owned().ok()
-    }
-
-    pub(super) async fn lookup<F: Future>(
-        &self,
-        reservation: Option<OwnedSemaphorePermit>,
-        lookup: F,
-    ) -> Result<F::Output, Provider> {
-        let (sender, overflow) = oneshot::channel();
-        let request = FirstRequest {
-            window: self.clone(),
-            overflow: Cell::new(reservation.is_none().then_some(sender)),
-            permit: Cell::new(reservation),
-        };
-        tokio::select! {
-            result = FIRST_REQUEST.scope(request, lookup) => Ok(result),
-            Ok(provider) = overflow => Err(provider),
-        }
-    }
-}
-
-pub(crate) async fn admit_lookup(provider: Provider) {
-    let deferred = FIRST_REQUEST.try_with(|request| {
-        let sender = request.overflow.take()?;
-        match request.window.reserve(provider) {
-            Some(permit) => {
-                request.permit.set(Some(permit));
-                None
-            }
-            None => Some(sender),
-        }
-    });
-    if let Ok(Some(overflow)) = deferred {
-        let _ = overflow.send(provider);
-        std::future::pending::<()>().await;
-    }
 }
 
 struct DispatchSlot {
@@ -749,57 +630,6 @@ pub(crate) fn millis(duration: Duration) -> i64 {
 mod tests {
     use super::*;
     use tokio::time::timeout;
-
-    #[tokio::test]
-    async fn postponed_albums_count_only_during_their_own_live_cooldown() -> Result<()> {
-        let telemetry = Telemetry::new(Store::connect("sqlite::memory:").await?);
-        let provider = Provider::Musicbrainz;
-        let backlog = telemetry.postponed_albums("archive");
-        for name in ["a", "b", "c"] {
-            backlog.insert(provider, name.into());
-        }
-        backlog.insert(Provider::Netease, "other".into());
-        let deadline = Deadline {
-            instant: Some(Instant::now() + Duration::from_secs(60)),
-            unix_ms: now_ms() + 60_000,
-        };
-        let _foreign = telemetry.track("other", "z").register(provider, deadline);
-        let track = telemetry.track("archive", "a");
-        let _expired = track.register(
-            provider,
-            Deadline {
-                instant: Some(Instant::now()),
-                unix_ms: now_ms(),
-            },
-        );
-        assert!(telemetry.provider_waits("archive").is_empty());
-        let current = track.register(provider, deadline);
-        let mut expected = ProviderWaiting {
-            provider,
-            resume_at: deadline.unix_ms,
-            count: 3,
-            paths: vec!["a".into(), "b".into(), "c".into()],
-        };
-        assert_eq!(telemetry.provider_waits("archive"), [expected.clone()]);
-        backlog.remove(provider, "c");
-        expected.count -= 1;
-        expected.paths.pop();
-        assert_eq!(telemetry.provider_waits("archive"), [expected.clone()]);
-        drop(current);
-        assert!(telemetry.provider_waits("archive").is_empty());
-        let extended = Deadline {
-            instant: Some(Instant::now() + Duration::from_secs(120)),
-            unix_ms: deadline.unix_ms + 60_000,
-        };
-        let _renewed = track.register(provider, extended);
-        expected.resume_at = extended.unix_ms;
-        assert_eq!(telemetry.provider_waits("archive"), [expected.clone()]);
-        drop(backlog);
-        expected.count -= 1;
-        expected.paths.pop();
-        assert_eq!(telemetry.provider_waits("archive"), [expected]);
-        Ok(())
-    }
 
     #[tokio::test]
     async fn a_finished_http_branch_does_not_hold_the_slot_for_its_parked_sibling() {

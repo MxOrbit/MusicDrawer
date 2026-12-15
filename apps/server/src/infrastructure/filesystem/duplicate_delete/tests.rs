@@ -44,6 +44,16 @@ impl Library {
         self.intent(&[self.chosen()?], &[self.keeper()?])
     }
 
+    fn archive_intent(&self) -> Result<Intent> {
+        prepare_archive(
+            &self.root,
+            &self.chosen()?,
+            &self.keeper()?,
+            &BTreeSet::new(),
+        )?
+        .context("prepare archive removal")
+    }
+
     fn advance(&self, intent: &Intent, verify_content: bool) -> Result<Intent> {
         checkpoint(advance(&self.root, intent, verify_content)?)
     }
@@ -690,6 +700,7 @@ fn late_foreign_replacement_raced_into_stage_is_restored_without_unlink() -> Res
         &library.root,
         &reserved,
         false,
+        false,
         |dir, name, stage| {
             stdfs::rename(&original, &saved).unwrap();
             symlink("../Keep.wav", &original).unwrap();
@@ -713,13 +724,19 @@ fn two_occupants_at_restore_are_preserved_as_pending() -> Result<()> {
     let saved = library.root.join("Original.flac");
     let intent = library.standard_intent()?;
     let reserved = library.advance(&intent, true)?;
-    let step = advance_with(&library.root, &reserved, false, |dir, name, stage| {
-        stdfs::rename(&original, &saved).unwrap();
-        stdfs::write(&original, b"first import").unwrap();
-        fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)?;
-        stdfs::write(&original, b"second import").unwrap();
-        Ok(())
-    })?;
+    let step = advance_with(
+        &library.root,
+        &reserved,
+        false,
+        false,
+        |dir, name, stage| {
+            stdfs::rename(&original, &saved).unwrap();
+            stdfs::write(&original, b"first import").unwrap();
+            fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)?;
+            stdfs::write(&original, b"second import").unwrap();
+            Ok(())
+        },
+    )?;
     assert!(matches!(step, Step::Pending(reason) if reason.contains("original path")));
     assert!(matches!(
         advance(&library.root, &reserved, true)?,
@@ -802,6 +819,94 @@ fn replacement_after_unlink_without_ack_remains_pending() -> Result<()> {
 }
 
 #[test]
+fn foreign_replacement_cannot_turn_an_unarmed_or_occupied_slot_into_an_unlink() -> Result<()> {
+    let library = Library::new()?;
+    let reserved = library.advance(&library.archive_intent()?, true)?;
+    let staged = library.advance(&reserved, true)?;
+    let armed = library.advance(&staged, true)?;
+    let original = library.root.join("Copies/Song.flac");
+    let workspace = library.root.join(armed.staging_path().context("stage")?);
+    let slot = workspace.join(SLOT);
+    stdfs::write(&original, b"new import")?;
+    assert!(matches!(
+        advance(&library.root, &armed, true)?,
+        Step::Pending(_)
+    ));
+    assert_eq!(stdfs::read(&original)?, b"new import");
+    assert_eq!(stdfs::read(&slot)?, b"1234");
+
+    // An earlier checkpoint contains no proof authorizing the unlink.
+    let recovered = library.root.join("Recovered.flac");
+    stdfs::rename(&slot, &recovered)?;
+    assert!(matches!(
+        advance(&library.root, &staged, true)?,
+        Step::Pending(_)
+    ));
+    assert_eq!(stdfs::read(&original)?, b"new import");
+    assert_eq!(stdfs::read(recovered)?, b"1234");
+    Ok(())
+}
+
+#[test]
+fn archive_restoration_checkpoint_recovers_without_recording_a_deletion() -> Result<()> {
+    let library = Library::new()?;
+    let reserved = library.advance(&library.archive_intent()?, true)?;
+    let staged = library.advance(&reserved, true)?;
+    let armed = library.advance(&staged, true)?;
+    let original = library.root.join("Copies/Song.flac");
+    stdfs::rename(
+        library.root.join("Keep.wav"),
+        library.root.join("NewKeep.wav"),
+    )?;
+    let restoring = library.advance(&armed, true)?;
+    assert!(matches!(
+        restoring.phase,
+        Phase::Staged {
+            action: Some(StagedAction::Restore { .. }),
+            ..
+        }
+    ));
+    assert!(!original.exists());
+    let stopped = library.advance(&restoring, true)?;
+    assert!(matches!(stopped.phase, Phase::Stopped { .. }));
+
+    let restored = library.root.join("Restored.flac");
+    stdfs::rename(&original, &restored)?;
+    stdfs::write(&original, b"new import")?;
+    let (step, replay) = library.finish(restoring)?;
+    assert!(matches!(step, Step::Conflict(_)));
+    assert!(replay.deleted_audio().is_empty());
+    assert_eq!(stdfs::read(original)?, b"new import");
+    assert_eq!(stdfs::read(restored)?, b"1234");
+    Ok(())
+}
+
+#[test]
+fn archive_recovers_unlink_only_from_its_durable_action() -> Result<()> {
+    let library = Library::new()?;
+    let original = library.root.join("Copies/Song.flac");
+    let reserved = library.advance(&library.archive_intent()?, true)?;
+    let staged = library.advance(&reserved, true)?;
+    let unlink = library.advance(&staged, true)?;
+    assert_eq!(
+        library.advance(&unlink, true)?.deleted_audio(),
+        ["Copies/Song.flac"]
+    );
+    stdfs::write(&original, b"new import")?;
+    assert!(matches!(
+        advance(&library.root, &staged, true)?,
+        Step::Pending(_)
+    ));
+
+    let recovered = library.advance(&unlink, true)?;
+    assert_eq!(recovered.deleted_audio(), ["Copies/Song.flac"]);
+    let (step, _) = library.finish(recovered)?;
+    assert!(matches!(step, Step::Conflict(_)));
+    assert_eq!(stdfs::read(original)?, b"new import");
+    Ok(())
+}
+
+#[test]
 fn new_audio_owner_after_lyric_staging_restores_lyrics() -> Result<()> {
     let library = Library::new()?;
     let lyric = library.root.join("Copies/Song.LRC");
@@ -825,9 +930,13 @@ fn denied_pre_mutation_rename_finishes_without_removal() -> Result<()> {
     for error in [Errno::ACCESS, Errno::PERM, Errno::ROFS] {
         let library = Library::new()?;
         let reserved = library.advance(&library.standard_intent()?, true)?;
-        let stopped = checkpoint(advance_with(&library.root, &reserved, false, |_, _, _| {
-            Err(error)
-        })?)?;
+        let stopped = checkpoint(advance_with(
+            &library.root,
+            &reserved,
+            false,
+            false,
+            |_, _, _| Err(error),
+        )?)?;
         assert!(matches!(
             advance(&library.root, &stopped, true)?,
             Step::Conflict(Some(reason)) if reason.contains(&error.to_string())

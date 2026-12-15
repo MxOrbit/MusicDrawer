@@ -1,25 +1,25 @@
 import { Alert, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
-import type { CreateJobRequest, Job, JobKind } from '../../api/types';
+import type { ConsoleJobKind, CreateJobRequest, Job } from '../../api/types';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { FILES_JOB_DIRECTORY, ScopeSummary } from '../files/ScopeSummary';
 import { errorLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
+import { archiveDecisionRisks } from '../musicArchive/options';
 import { useMusicArchiveForm } from '../musicArchive/useMusicArchiveForm';
+import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { TaggingFields } from '../tagging/TaggingFields';
 import { useTaggingOptions } from '../tagging/useTaggingOptions';
 import type { ActionTarget } from './inspectorRequest';
 import classes from './Inspector.module.css';
 
 interface ActionPanelProps {
-  action: JobKind;
+  action: ConsoleJobKind;
   target: ActionTarget;
   onCancel: () => void;
   onCreated: (job: Job) => void;
@@ -27,58 +27,6 @@ interface ActionPanelProps {
 
 /** Starts a job on a folder or on files the user selected, with the options of that kind of job. */
 export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanelProps) {
-  if (target.kind === 'mixed_albums') {
-    return <MixedAlbumsAction jobId={target.jobId} onCancel={onCancel} onCreated={onCreated} />;
-  }
-  return <ActionForm action={action} target={target} onCancel={onCancel} onCreated={onCreated} />;
-}
-
-function MixedAlbumsAction({ jobId, onCancel, onCreated }: Pick<ActionPanelProps, 'onCancel' | 'onCreated'> & { jobId: string }) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const selection = useQuery({
-    queryKey: ['mixed-album-selection', jobId],
-    queryFn: async ({ signal }) => (await api.selectJobFiles(jobId, {
-      q: '', conditions: [], reason: 'album_mixed_releases', outcomes: ['skipped'],
-    }, undefined, signal)).ids,
-    gcTime: 0,
-    staleTime: Infinity,
-    retry: false,
-  });
-
-  if (selection.data !== undefined && selection.data.length > 0) {
-    return (
-      <ActionForm
-        action="archive_music"
-        target={{ kind: 'files', scope: { ids: selection.data, hidden: 0, unavailable: 0 } }}
-        onCancel={onCancel}
-        onCreated={onCreated}
-      />
-    );
-  }
-
-  return (
-    <div className={classes.content}>
-      <div className={classes.body}>
-        {selection.isPending ? (
-          <Group gap="xs" role="status"><Loader size="xs" />{t('selection.loadingMatching')}</Group>
-        ) : selection.isError ? (
-          <Alert color="red" role="alert">
-            <Group justify="space-between">
-              <Text size="sm">{t('selection.failed')}</Text>
-              <Button variant="default" size="compact-sm" onClick={() => void selection.refetch()}>{t('files.retry')}</Button>
-            </Group>
-          </Alert>
-        ) : <Text size="sm" role="status">{t('albumPlanning.noAvailableTracks')}</Text>}
-      </div>
-      <div className={classes.footer}>
-        <Button variant="default" onClick={onCancel}>{t('inspector.close')}</Button>
-      </div>
-    </div>
-  );
-}
-
-function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelProps, 'target'> & { target: Exclude<ActionTarget, { kind: 'mixed_albums' }> }) {
   const { t } = useTranslation();
   const [pickerOpened, picker] = useDisclosure(false);
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);
@@ -87,7 +35,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
   const tagging = useTaggingOptions(action === 'tag');
   const archiving = action === 'archive_music';
   const sourceDirectory = target.kind === 'folder' ? directory : undefined;
-  const archive = useMusicArchiveForm(archiving, sourceDirectory);
+  const archive = useMusicArchiveForm(archiving, sourceDirectory, directory);
   function chooseSource(nextDirectory: string) {
     if (archiving && directory !== nextDirectory && archive.form.includeTargetExtras) {
       archive.setForm({ ...archive.form, includeTargetExtras: false });
@@ -170,7 +118,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
           {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
             <MusicArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember}
-              sourceDirectory={sourceDirectory} />
+              sourceDirectory={sourceDirectory} scopeDirectory={directory} />
           ))}
           {archiving && attempted && !archive.valid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
 
@@ -182,6 +130,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
         </Stack>
       </div>
       <div className={classes.footer}>
+        {archiving && !archive.pending ? <AutomaticDecisionNotice {...archiveDecisionRisks(archive.form)} /> : null}
         <Button variant="default" onClick={onCancel}>{t('controls.cancel')}</Button>
         <Button
           type={archiving ? 'button' : 'submit'}

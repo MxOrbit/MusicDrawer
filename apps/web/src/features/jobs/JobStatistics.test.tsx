@@ -105,7 +105,7 @@ it('labels a single measured file without plural wording tied to the count', asy
 });
 
 it('shows the recorded cause of a file stuck checking an earlier operation, inside the affected paths, once', async () => {
-  const job = makeJob({ kind: 'archive_albums', status: 'running' });
+  const job = makeJob({ kind: 'archive_music', status: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({
@@ -124,12 +124,9 @@ it('shows the recorded cause of a file stuck checking an earlier operation, insi
   unmount();
 });
 
-it.each([
-  ['archive_albums', 'Completed source album folders, including skipped albums.'],
-  ['group_albums', 'Distinct verified physical output album folders.'],
-] as const)('shows work units and usage for %s, with the request service breakdown', async (kind, albumNote) => {
+it('shows archive work units and usage with the request service breakdown', async () => {
   const user = userEvent.setup();
-  const job = makeJob({ kind });
+  const job = makeJob({ kind: 'archive_music' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({
@@ -160,7 +157,7 @@ it.each([
   await user.click(screen.getByRole('button', { name: 'Run statistics' }));
   expect(screen.getByText('Files processed').nextElementSibling).toHaveTextContent(/^12$/);
   expect(screen.getByText('Albums processed').nextElementSibling).toHaveTextContent(/^1$/);
-  expect(screen.getByText(albumNote)).toBeVisible();
+  expect(screen.getByText('Distinct verified physical output album folders.')).toBeVisible();
   expect(screen.getAllByText('Network requests')[0]!.nextElementSibling).toHaveTextContent(/^2$/);
   expect(screen.getAllByText('In-flight requests shared')[0]!.nextElementSibling).toHaveTextContent(/^11$/);
 
@@ -176,7 +173,7 @@ it.each([
 });
 
 it.each([23, 0])('keeps %i known network requests when other counters are incomplete', async (requests) => {
-  const job = makeJob({ kind: 'archive_albums', status: 'running' });
+  const job = makeJob({ kind: 'archive_music', status: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({

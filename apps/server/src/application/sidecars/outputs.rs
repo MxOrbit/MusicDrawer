@@ -48,6 +48,18 @@ pub(super) struct Output {
 }
 
 impl Output {
+    pub(super) fn for_contribution(mode: ArchiveOutput, conflict: OutputConflict) -> Self {
+        Self {
+            rule: Rule {
+                album: true,
+                mode,
+                conflict,
+            },
+            members: Vec::new(),
+            pending: None,
+        }
+    }
+
     pub(super) async fn mark_finished(&self, app: &Application, job: &str) -> Result<()> {
         for member in &self.members {
             app.store
@@ -75,17 +87,39 @@ impl Output {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Member {
-    original: String,
-    source: String,
-    target: String,
-    identity: FileIdentity,
+pub(super) struct Member {
+    pub(super) original: String,
+    pub(super) source: String,
+    pub(super) target: String,
+    pub(super) identity: FileIdentity,
     changed: (i64, i64),
     link: Option<links::Receipt>,
 }
 
 impl Member {
-    fn verify(&self, root: &Path) -> Result<()> {
+    pub(super) fn capture(
+        root: &Path,
+        original: String,
+        source: String,
+        target: String,
+        expected: FileIdentity,
+        link: Option<links::Receipt>,
+    ) -> Result<Self> {
+        let physical = if link.is_some() { &source } else { &target };
+        let changed = attachments::file_change_time(root, physical, &expected)?;
+        let member = Self {
+            original,
+            source,
+            target,
+            identity: expected,
+            changed,
+            link,
+        };
+        member.verify(root)?;
+        Ok(member)
+    }
+
+    pub(super) fn verify(&self, root: &Path) -> Result<()> {
         let path = if let Some(receipt) = &self.link {
             ensure!(
                 receipt.link_path() == self.target
@@ -208,12 +242,14 @@ impl Application {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::application) async fn confirm_output_sidecars(
         &self,
         job: &Job,
         original: &str,
         source: &str,
         target: &str,
+        expected: &FileIdentity,
         folder_plan: Option<&FolderPlan>,
         album_rule: bool,
     ) -> Result<()> {
@@ -222,12 +258,15 @@ impl Application {
         };
         let directory = self.sidecar_directory(job, source).await?;
         let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
-        if folder == directory
-            || !self
+        let ordinary = folder != directory
+            && self
                 .store
                 .has_job_sidecars(&job.id, &rule.key(&directory))
-                .await?
-        {
+                .await?;
+        let contribution = album_rule
+            && folder_plan.is_some()
+            && self.expects_album_contribution(job, original).await?;
+        if !ordinary && !contribution {
             return Ok(());
         }
         ensure!(
@@ -253,20 +292,10 @@ impl Application {
         let original = original.to_owned();
         let source = source.to_owned();
         let target = target.to_owned();
+        let expected = expected.clone();
         let plan = folder_plan.cloned();
         let receipt = spawn_blocking(move || {
-            let physical = if link.is_some() { &source } else { &target };
-            let identity = filesystem::identity(&root, physical)?;
-            let changed = attachments::file_change_time(&root, physical, &identity)?;
-            let member = Member {
-                original,
-                source,
-                target,
-                identity,
-                changed,
-                link,
-            };
-            member.verify(&root)?;
+            let member = Member::capture(&root, original, source, target, expected, link)?;
             anyhow::Ok(Confirmation {
                 directory,
                 album: album_rule,
@@ -276,9 +305,15 @@ impl Application {
             })
         })
         .await??;
-        self.store
-            .save_job_sidecars(&job.id, &key, &serde_json::to_string(&receipt)?)
-            .await?;
+        if ordinary {
+            self.store
+                .save_job_sidecars(&job.id, &key, &serde_json::to_string(&receipt)?)
+                .await?;
+        }
+        if contribution && let Some(folder) = receipt.folder {
+            self.save_album_contribution_output(job, receipt.member, folder, receipt.destination)
+                .await?;
+        }
         Ok(())
     }
 
@@ -389,6 +424,7 @@ impl Application {
                 music: None,
                 sheet_scope: None,
                 output: None,
+                contribution: None,
             };
             // A physical move in this source folder belongs to the other rule.
             // It still makes shared attachments ambiguous if it preceded capture.

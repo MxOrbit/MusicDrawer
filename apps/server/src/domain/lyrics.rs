@@ -59,7 +59,9 @@ pub enum LyricCarrier {
 }
 
 /// The role of the text, independent of its timing and file format.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize,
+)]
 pub enum LyricKind {
     #[default]
     Lyrics,

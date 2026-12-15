@@ -19,8 +19,11 @@ test('reports a renamed album as a filterable update with source, proposed and a
   taggedTrack(proposed, 'Existing Track', 'Shared Name', 'Existing Artist');
 
   const job = await createJob(request, {
-    kind: 'archive_albums', directory: source,
-    archive_albums: { destination, directory_template: '{album}', lookup_release_date: false },
+    kind: 'archive_music', directory: source,
+    archive_music: {
+      albums: { destination, directory_template: '{album}', custom_directory: true, lookup_release_date: false },
+      tracks: null,
+    },
   });
   await waitForCompletion(request, job.id);
   await expectReasonCounts(request, job.id, { album_disambiguated: 1 });

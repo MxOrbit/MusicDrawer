@@ -1,23 +1,22 @@
 mod albums;
 mod archive;
 mod archive_albums;
+pub mod archive_selection;
 mod music_archive;
 mod release;
 
 use std::path::Path;
 
-pub use albums::{
-    AlbumPlacement, AlbumTags, GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode,
-    group_album_targets, valid_group_albums_options,
-};
-pub(crate) use archive_albums::{ArchiveAlbum, archive_album, archive_albums_target};
+pub use albums::{AlbumPlacement, AlbumTags, ReleaseMode};
+pub(crate) use archive_albums::{ArchiveAlbum, archive_album};
 pub use archive_albums::{
-    ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
-    album_root_for, archive_release_track, music_releases, valid_archive_albums_options,
+    ArchiveReleaseTrack, ArchiveReleaseTrackError, album_root_for, archive_release_track,
+    music_releases,
 };
 pub use music_archive::{
-    AlbumRule, ArchiveMode, ArchiveOutput, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget,
-    OutputConflict, TrackRule, valid_music_archive_options,
+    AlbumRule, ArchiveMode, ArchiveOutput, DiscMode, LoserDisposition, MetadataPreference,
+    MusicArchiveOptions, MusicBranch, MusicTarget, OutputConflict, TrackRule, UnitSelection,
+    UnitStrategy, valid_music_archive_options,
 };
 
 pub use release::{ReleaseIdentity, album_candidate, release_identities};

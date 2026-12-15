@@ -270,8 +270,8 @@ async fn whole_album_archive_waits_for_contained_tag_write_then_moves_fresh_albu
 
     let archive = f
         .submit(json!({
-            "kind":"archive_albums","directory":"Inbox",
-            "archive_albums":{"destination":"Library","directory_template":"{date}/{album}"}
+            "kind":"archive_music","directory":"Inbox",
+            "archive_music":{"albums":{"destination":"Library","directory_template":"{date}/{album}"}}
         }))
         .await?;
     f.wait_blockers(&archive, &[&tag]).await?;

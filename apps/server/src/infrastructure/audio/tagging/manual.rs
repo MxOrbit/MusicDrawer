@@ -193,7 +193,7 @@ fn jpeg_frame(bytes: &[u8]) -> Option<()> {
     None
 }
 
-fn editable_tags(file: &TaggedFile) -> EditableTags {
+pub(super) fn editable_tags(file: &TaggedFile) -> EditableTags {
     displayed_tags(file, &EmbeddedLyrics::read(file))
 }
 
@@ -363,6 +363,7 @@ fn plan_from_input(
         phase: Phase::Planned,
         overwrite: true,
         patch: Some(Box::new(patch.clone())),
+        archive_patch: None,
         report,
         local_sidecar: None,
         inventory: None,
@@ -805,7 +806,7 @@ fn hash_text_position(hash: &mut blake3::Hasher, key: &str, value: &str, separat
     }
 }
 
-fn hash_id3_frame(hash: &mut blake3::Hasher, frame: &Frame<'static>) -> Result<()> {
+pub(super) fn hash_id3_frame(hash: &mut blake3::Hasher, frame: &Frame<'static>) -> Result<()> {
     if let Frame::Binary(binary) = frame {
         hash.update(&[1]);
         hash_bytes(hash, frame.id_str().as_bytes());
@@ -841,7 +842,7 @@ fn hash_id3_frame(hash: &mut blake3::Hasher, frame: &Frame<'static>) -> Result<(
     Ok(())
 }
 
-fn hash_atom(hash: &mut blake3::Hasher, atom: Atom<'static>) -> Result<()> {
+pub(super) fn hash_atom(hash: &mut blake3::Hasher, atom: Atom<'static>) -> Result<()> {
     let mut entry = Ilst::new();
     entry.insert(atom);
     entry.dump_to(hash, WriteOptions::default())?;
@@ -1138,6 +1139,53 @@ pub(super) fn stage(
     verify_stage(temp, path, patch, &original)
         .context(TagVerification)
         .map(Some)
+}
+
+pub(super) fn stage_archive(
+    source: &mut File,
+    temp: &mut File,
+    path: &str,
+    patch: &archive::Patch,
+) -> Result<Option<Vec<TagField>>> {
+    let original = parse(source, path)?;
+    lyrics::ensure_writable(&original, false)?;
+    let changes = if patch.tags == TagPatch::default() {
+        Vec::new()
+    } else {
+        validated_changes(&original, &patch.tags)?
+    };
+    let mut edit = ManualEdit::read(source, &original)?;
+    match &mut edit {
+        ManualEdit::Id3(tag) => {
+            for change in changes {
+                change.apply_id3(tag)?;
+            }
+            archive::edit_id3(tag, patch)?;
+        }
+        ManualEdit::Vorbis(tag) => {
+            for change in changes {
+                change.apply_vorbis(tag)?;
+            }
+            archive::edit_vorbis(tag, patch)?;
+        }
+        ManualEdit::Mp4(tag) => {
+            for change in changes {
+                change.apply_mp4(tag)?;
+            }
+            archive::edit_mp4(tag, patch)?;
+        }
+    }
+    source.rewind()?;
+    std::io::copy(source, temp)?;
+    edit.save_and_verify(temp, original.file_type())?;
+    let mut fields = verify_stage(temp, path, &patch.tags, &original).context(TagVerification)?;
+    if patch.cover.is_some() {
+        fields.push(TagField::Artwork);
+    }
+    if !patch.lyrics.is_empty() {
+        fields.push(TagField::Lyrics);
+    }
+    Ok(Some(fields))
 }
 
 fn verify_stage(

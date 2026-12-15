@@ -1,6 +1,6 @@
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'group_albums', 'archive_albums', 'archive_music', 'find_duplicates', 'refine')),
+    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'archive_music', 'find_duplicates', 'refine')),
     directory TEXT NOT NULL,
     archive_music TEXT,
     created_at BIGINT NOT NULL,
@@ -15,10 +15,7 @@ CREATE TABLE jobs (
     tagging TEXT,
     selection TEXT,
     origin TEXT,
-    group_albums TEXT,
-    archive_albums TEXT,
     duplicates TEXT,
-    archive_inputs_sealed BIGINT NOT NULL DEFAULT 0 CHECK (archive_inputs_sealed IN (0, 1)),
     cancel_requested BIGINT NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
     trigger TEXT NOT NULL DEFAULT 'manual' CHECK (trigger IN ('manual', 'automatic', 'watch')),
     watch_batch_id TEXT,
@@ -167,7 +164,6 @@ WHEN OLD.revision = NEW.revision AND (
     OR OLD.watch_last_event_at IS NOT NEW.watch_last_event_at
     OR OLD.watch_file_count IS NOT NEW.watch_file_count
     OR OLD.inputs_sealed IS NOT NEW.inputs_sealed
-    OR OLD.archive_inputs_sealed IS NOT NEW.archive_inputs_sealed
     OR OLD.ended_at IS NOT NEW.ended_at
     OR OLD.updated IS NOT NEW.updated
     OR OLD.unchanged IS NOT NEW.unchanged
@@ -242,27 +238,6 @@ CREATE TABLE album_directories (
     normalized_path TEXT NOT NULL,
     PRIMARY KEY (root_key, destination, release_key),
     UNIQUE (root_key, normalized_path)
-);
-
-CREATE TABLE archive_album_groups (
-    job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-    album_root TEXT NOT NULL,
-    intent TEXT,
-    inventory_source TEXT,
-    inventory_target TEXT,
-    PRIMARY KEY (job_id, album_root)
-);
-
-CREATE INDEX archive_album_repairs ON archive_album_groups (job_id, album_root) WHERE intent IS NOT NULL;
-
-CREATE INDEX archive_album_inventory_scope ON archive_album_groups (job_id) WHERE inventory_source IS NOT NULL OR inventory_target IS NOT NULL;
-
-CREATE TABLE archive_album_inputs (
-    job_id TEXT NOT NULL,
-    album_root TEXT NOT NULL,
-    path TEXT NOT NULL,
-    PRIMARY KEY (job_id, album_root, path),
-    FOREIGN KEY (job_id, album_root) REFERENCES archive_album_groups (job_id, album_root) ON DELETE CASCADE
 );
 
 CREATE TABLE duplicate_groups (

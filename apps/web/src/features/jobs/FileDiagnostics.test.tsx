@@ -53,6 +53,36 @@ afterEach(async () => {
 describe('why a job result came out as it did', () => {
   beforeEach(() => window.localStorage.clear());
 
+  it('shows the prepared and confirmed deletion counts in a running archive job', async () => {
+    const user = userEvent.setup();
+    const loser = 'Inbox/Other/song.wav';
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_music', status: 'running', updated: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, {
+        path: file.path, actual_path: file.path, status: 'updated',
+      })] },
+      fileDetails: {
+        'job-1/row-1': {
+          sources: [], file_errors: [],
+          archive_deletion_previews: [{
+            path: loser,
+            prepared: { exclusive_lyrics: 1, managed_links: 2 },
+            removed: { exclusive_lyrics: 0, managed_links: 0 },
+          }],
+        },
+      },
+    });
+
+    const panel = await openRow(user, 'View a.flac');
+    const preview = within(await panel.findByRole('table', { name: `/${loser}` }));
+    expect(preview.getByRole('columnheader', { name: 'Verified at preparation' })).toBeVisible();
+    expect(preview.getByRole('columnheader', { name: 'Confirmed removed' })).toBeVisible();
+    expect(within(preview.getByRole('row', { name: 'Exclusive lyric files 1 0' })).getAllByRole('cell'))
+      .toHaveLength(2);
+    expect(preview.getByRole('row', { name: 'Verified managed links 2 0' })).toBeVisible();
+  });
+
   it('shows confirmed copy and link targets separately from skipped attachments', async () => {
     const user = userEvent.setup();
     const copy = 'Albums/Record/song.wav';
@@ -82,7 +112,7 @@ describe('why a job result came out as it did', () => {
   it.each([
     ['disambiguate', 'updated', 'album_disambiguated', 'different_release', 'The original destination name is already used by a different release.'],
     ['merge', 'updated', 'album_merged', 'same_release', 'The destination contains tracks from the same release.'],
-    ['merge', 'skipped', 'album_merge_required', 'same_release', 'The destination contains tracks from the same release.'],
+    ['cycle', 'skipped', 'album_dependency_cycle', 'dependency_cycle', 'Each folder in the cycle needs another folder in the same job to move first.'],
   ] as const)('shows the %s destination with the recorded cause (%s)', async (action, status, reason, cause, explanation) => {
     const user = userEvent.setup();
     const moved = status === 'updated';
@@ -91,7 +121,7 @@ describe('why a job result came out as it did', () => {
     const target = 'Albums/Greatest Hits - Band';
     const current = makeFile(1, { path: moved ? `${target}/CD1/a.flac` : `${source}/a.flac` });
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums' })],
+      jobs: [makeJob({ kind: 'archive_music' })],
       files: [current],
       items: { 'job-1': [makeJobFile(1, { current }, {
         status,
@@ -120,7 +150,7 @@ describe('why a job result came out as it did', () => {
     const target = 'Library/Record';
     const current = makeFile(1, { path: `${target}/CD1/Track (2).flac` });
     const { created } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums' })],
+      jobs: [makeJob({ kind: 'archive_music' })],
       items: { 'job-1': [
         makeJobFile(1, { current }, {
           path: `${source}/CD1/Track.flac`, actual_path: current.path,
@@ -150,7 +180,7 @@ describe('why a job result came out as it did', () => {
     expect(attachments.getByText(`${target}/CD1/Track (2).lrc`)).toBeInTheDocument();
     expect(attachments.getByText(`${source}/cover.jpg`)).toBeInTheDocument();
     expect(attachments.getByText('Permission denied (os error 13)')).toBeInTheDocument();
-    expect(panel.getByText(/run Archive albums from the source folder/)).toBeInTheDocument();
+    expect(panel.getByText(/Check the paths and details below for unfinished work/)).toBeInTheDocument();
 
     await user.click(panel.getByRole('button', { name: 'Find duplicates in this target folder…' }));
     expect(panel.getByRole('textbox', { name: 'Folder' })).toHaveValue(`/${target}`);
@@ -165,7 +195,7 @@ describe('why a job result came out as it did', () => {
   ] as const)('displays a standalone attachment recovery record (%s)', async (status, reason, label, action) => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', [status]: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', [status]: 1 })],
       items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, {
         path: 'Inbox/Record', actual_path: status === 'updated' ? 'Library/Record' : '', reason, status,
       })] },
@@ -193,7 +223,7 @@ describe('why a job result came out as it did', () => {
     const failure = 'Could not publish a different requested placement';
     const failed = evidence !== 'details.copies';
     renderApp('/jobs/job-1?file=row-1', {
-      jobs: [makeJob({ kind: 'group_albums' })],
+      jobs: [makeJob({ kind: 'archive_music' })],
       files: [current],
       items: { 'job-1': [makeJobFile(1, { current }, {
         path: 'Inbox/a.flac', actual_path: current.path, status: failed ? 'failed' : 'updated',
@@ -274,7 +304,7 @@ describe('why a job result came out as it did', () => {
       { catalog: 'netease', outcome: 'not_queried', fields: [], errors: [], reason: 'album_lookup_disabled' },
     ];
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums' })],
+      jobs: [makeJob({ kind: 'archive_music' })],
       items: { 'job-1': [makeJobFile(1, { current: file }, { status: 'updated' })] },
       fileDetails: { 'job-1/row-1': { file_errors: [], sources } },
     });
@@ -401,7 +431,7 @@ describe('why a job result came out as it did', () => {
   it('names the stage of every kind of job error', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', failed: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, reason: 'album_archive_failed' })] },
       fileDetails: {
@@ -420,7 +450,7 @@ describe('why a job result came out as it did', () => {
   it('shows the recorded cause of a skipped result too', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', skipped: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, status: 'skipped', reason: 'destination_exists' })] },
       fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'plan', message: 'Library/Album already holds other files' }], sources: [] } },
@@ -433,7 +463,7 @@ describe('why a job result came out as it did', () => {
   it('shows why a whole job failed on its page', async () => {
     const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', status: 'failed', reason: 'directory_unavailable', failure })],
+      jobs: [makeJob({ kind: 'archive_music', status: 'failed', reason: 'directory_unavailable', failure })],
       items: { 'job-1': [] },
     });
     const alert = await screen.findByRole('alert', { name: 'Job failed' });
@@ -442,7 +472,7 @@ describe('why a job result came out as it did', () => {
   });
 
   it('says plainly when a failed job kept no cause', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_albums', status: 'failed' })], items: { 'job-1': [] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', status: 'failed' })], items: { 'job-1': [] } });
     const alert = await screen.findByRole('alert', { name: 'Job failed' });
     expect(within(alert).getByText('No cause was recorded for this job.')).toBeInTheDocument();
   });
@@ -511,7 +541,7 @@ describe('a whole-job failure beside the job page', () => {
     const user = userEvent.setup();
     const failure = { stage: 'run' as const, message: 'database is locked' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', status: 'running', failure })],
+      jobs: [makeJob({ kind: 'archive_music', status: 'running', failure })],
       items: { 'job-1': [] },
     });
     const warning = await screen.findByRole('status', { name: 'Latest error' });
@@ -534,7 +564,7 @@ describe('a whole-job failure beside the job page', () => {
     const user = userEvent.setup();
     const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', status: 'failed', reason: 'directory_unavailable', failure })],
+      jobs: [makeJob({ kind: 'archive_music', status: 'failed', reason: 'directory_unavailable', failure })],
       items: { 'job-1': [] },
     });
     await screen.findByRole('alert', { name: 'Job failed' });
@@ -545,11 +575,11 @@ describe('a whole-job failure beside the job page', () => {
 });
 
 describe('a per-file skip for an unavailable folder', () => {
-  it.each(['group_albums', 'archive_albums'] as const)('names the reason on a %s result in English and Chinese', async (kind) => {
+  it('names the reason on a music archive result in English and Chinese', async () => {
     const skipped: Partial<FileResult> = { status: 'skipped', reason: 'directory_unavailable', missing: [], path: file.path, actual_path: file.path };
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind, skipped: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, skipped)] },
       fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'plan', message: 'Library/Album: No such file or directory (os error 2)' }], sources: [] } },

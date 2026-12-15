@@ -79,6 +79,38 @@
   overflow-wrap: anywhere;
 }
 
+.selection {
+  padding-block: var(--mantine-spacing-xs);
+  border-block-start: 1px solid var(--md-rule);
+}
+
+.radioChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  margin-block-start: var(--mantine-spacing-xs);
+}
+
+.radioChoices :global(.mantine-Radio-labelWrapper) {
+  min-width: 0;
+}
+
+.radioChoices :global(.mantine-Radio-label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 30em) {
+  .radioChoices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.deleteChoice {
+  color: var(--mantine-color-red-light-color);
+  font-weight: 600;
+}
+
 .example {
   display: grid;
   gap: 2px;
@@ -145,4 +177,30 @@
   display: grid;
   gap: 4px;
   font-size: var(--mantine-font-size-sm);
+}
+
+.comparison {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.comparison dl {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+}
+
+.comparison dt {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--md-ink-muted);
+}
+
+.comparison dd,
+.comparison ul {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.comparison ul {
+  padding-inline-start: var(--mantine-spacing-lg);
 }

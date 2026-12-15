@@ -2896,6 +2896,9 @@
               "null"
             ]
           },
+          "album_metadata_preference": {
+            "$ref": "#/components/schemas/MetadataPreference"
+          },
           "attachment_policy": {
             "$ref": "#/components/schemas/AttachmentPolicy"
           },
@@ -2970,54 +2973,55 @@
           },
           "skip_missing_filename": {
             "type": "boolean"
+          },
+          "unify_album_metadata": {
+            "type": "boolean"
+          },
+          "unit_selection": {
+            "$ref": "#/components/schemas/UnitSelection"
           }
         },
         "additionalProperties": false
       },
-      "ArchiveAlbumsOptions": {
+      "ArchiveDeletionCounts": {
         "type": "object",
         "required": [
-          "destination"
+          "exclusive_lyrics",
+          "managed_links"
         ],
         "properties": {
-          "attachment_policy": {
-            "$ref": "#/components/schemas/AttachmentPolicy",
-            "description": "Best permanently removes lower-ranked ordinary attachments after verification."
+          "exclusive_lyrics": {
+            "type": "integer",
+            "minimum": 0
           },
-          "catalogs": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Catalog"
-            },
-            "description": "Catalogs in priority order for album information lookups."
-          },
-          "destination": {
-            "type": "string",
-            "description": "An existing directory relative to the music root. Empty selects the root."
-          },
-          "directory_template": {
-            "type": "string",
-            "description": "Slash-separated directory components using album, album_artist, or date.",
-            "default": "{album_artist}/{album}"
-          },
-          "lookup_release_date": {
-            "type": "boolean",
-            "description": "Look up missing album artist or release date when the folder template needs it.\nLookup values are used for folder naming only. Defaults to true."
-          },
-          "match_mode": {
-            "$ref": "#/components/schemas/MatchMode",
-            "description": "Match strictly first. Defaults to strict matching only."
-          },
-          "prefer_cache": {
-            "type": "boolean",
-            "description": "Read valid source cache entries first. Defaults to true."
-          },
-          "update_cue": {
-            "type": "boolean",
-            "description": "Keep CUE file references in sync with final paths. Defaults to true."
+          "managed_links": {
+            "type": "integer",
+            "description": "Managed audio and lyric symlinks.",
+            "minimum": 0
           }
-        },
-        "additionalProperties": false
+        }
+      },
+      "ArchiveDeletionPreview": {
+        "type": "object",
+        "required": [
+          "path",
+          "prepared",
+          "removed"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Physical path of the losing audio at preparation."
+          },
+          "prepared": {
+            "$ref": "#/components/schemas/ArchiveDeletionCounts",
+            "description": "Exact associated paths verified before this deletion could start."
+          },
+          "removed": {
+            "$ref": "#/components/schemas/ArchiveDeletionCounts",
+            "description": "Associated entries whose removal has been confirmed by the saved work."
+          }
+        }
       },
       "ArchiveMode": {
         "type": "string",
@@ -3125,6 +3129,103 @@
               "boolean",
               "null"
             ]
+          }
+        }
+      },
+      "ArchiveSelectionDifference": {
+        "type": "object",
+        "required": [
+          "path",
+          "difference"
+        ],
+        "properties": {
+          "difference": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ArchiveSelectionPeer": {
+        "type": "object",
+        "required": [
+          "path",
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "$ref": "#/components/schemas/DuplicateEvidence"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ArchiveSelectionRejection": {
+        "type": "object",
+        "required": [
+          "path",
+          "reason"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ArchiveSelectionReport": {
+        "type": "object",
+        "required": [
+          "winner",
+          "candidates"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveSelectionPeer"
+            }
+          },
+          "contributions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "fingerprint_unavailable": {
+            "type": "boolean"
+          },
+          "quality": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AudioQualityReason"
+              }
+            ]
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveSelectionRejection"
+            }
+          },
+          "unapplied": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveSelectionDifference"
+            }
+          },
+          "winner": {
+            "type": "string"
           }
         }
       },
@@ -3338,17 +3439,6 @@
           "kind"
         ],
         "properties": {
-          "archive_albums": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ArchiveAlbumsOptions",
-                "description": "Required for `archive_albums` jobs."
-              }
-            ]
-          },
           "archive_music": {
             "oneOf": [
               {
@@ -3373,17 +3463,6 @@
               }
             ]
           },
-          "group_albums": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/GroupAlbumsOptions",
-                "description": "Required for `group_albums` jobs."
-              }
-            ]
-          },
           "kind": {
             "$ref": "#/components/schemas/JobKind"
           },
@@ -3394,12 +3473,6 @@
             ]
           },
           "remember_album_filename_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "remember_directory_template": {
             "type": [
               "boolean",
               "null"
@@ -4058,42 +4131,6 @@
           }
         }
       },
-      "GroupAlbumsOptions": {
-        "type": "object",
-        "required": [
-          "destination"
-        ],
-        "properties": {
-          "additional_directory": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An existing root-relative folder for extra links in Link mode. Empty selects the root."
-          },
-          "attachment_policy": {
-            "$ref": "#/components/schemas/AttachmentPolicy",
-            "description": "Best permanently removes lower-ranked ordinary attachments after verification."
-          },
-          "destination": {
-            "type": "string",
-            "description": "An existing directory relative to the music root. Empty selects the root."
-          },
-          "release_mode": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ReleaseMode"
-              }
-            ],
-            "default": "first"
-          },
-          "update_cue": {
-            "type": "boolean",
-            "description": "Keep CUE file references in sync with final paths. Defaults to true."
-          }
-        },
-        "additionalProperties": false
-      },
       "InventoryChange": {
         "type": "string",
         "enum": [
@@ -4133,16 +4170,6 @@
           "missing_tags"
         ],
         "properties": {
-          "archive_albums": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ArchiveAlbumsOptions"
-              }
-            ]
-          },
           "archive_music": {
             "oneOf": [
               {
@@ -4186,16 +4213,6 @@
               {
                 "$ref": "#/components/schemas/FileError",
                 "description": "Cause of a failed run, or the latest run-level error while it retries."
-              }
-            ]
-          },
-          "group_albums": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/GroupAlbumsOptions"
               }
             ]
           },
@@ -4323,6 +4340,23 @@
               }
             ]
           },
+          "archive_deletion_previews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveDeletionPreview"
+            },
+            "description": "Verified deletion checkpoints for this losing copy or for the copies this file won against."
+          },
+          "archive_selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveSelectionReport"
+              }
+            ]
+          },
           "attachments": {
             "type": "array",
             "items": {
@@ -4362,6 +4396,9 @@
             "items": {
               "$ref": "#/components/schemas/SourceLookup"
             }
+          },
+          "units_combined": {
+            "type": "boolean"
           }
         }
       },
@@ -4372,8 +4409,6 @@
           "find_duplicates",
           "tag",
           "refine",
-          "archive_albums",
-          "group_albums",
           "archive_music"
         ]
       },
@@ -4677,6 +4712,15 @@
           "not_queried"
         ]
       },
+      "LoserDisposition": {
+        "type": "string",
+        "enum": [
+          "standard_path",
+          "move_to_directory",
+          "keep",
+          "delete"
+        ]
+      },
       "MatchLevel": {
         "type": "string",
         "enum": [
@@ -4760,6 +4804,14 @@
             "minimum": 0
           }
         }
+      },
+      "MetadataPreference": {
+        "type": "string",
+        "enum": [
+          "target",
+          "source",
+          "online"
+        ]
       },
       "MusicArchiveOptions": {
         "type": "object",
@@ -5580,42 +5632,6 @@
           {
             "type": "object",
             "required": [
-              "group_albums",
-              "kind"
-            ],
-            "properties": {
-              "group_albums": {
-                "$ref": "#/components/schemas/GroupAlbumsOptions"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "group_albums"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "archive_albums",
-              "kind"
-            ],
-            "properties": {
-              "archive_albums": {
-                "$ref": "#/components/schemas/ArchiveAlbumsOptions"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "archive_albums"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "archive_music",
               "kind"
             ],
@@ -6012,6 +6028,9 @@
           },
           "skip_missing_filename": {
             "type": "boolean"
+          },
+          "unit_selection": {
+            "$ref": "#/components/schemas/UnitSelection"
           }
         },
         "additionalProperties": false
@@ -6023,6 +6042,32 @@
           "watch",
           "schedule",
           "discovery"
+        ]
+      },
+      "UnitSelection": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disposition": {
+            "$ref": "#/components/schemas/LoserDisposition"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/UnitStrategy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnitStrategy": {
+        "type": "string",
+        "enum": [
+          "independent",
+          "best",
+          "merge"
         ]
       },
       "VersionedRelease": {

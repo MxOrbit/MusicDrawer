@@ -124,9 +124,7 @@ pub(super) fn mp4_tags(ilst: &Ilst) -> AlbumTags {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::organization::{
-        GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode, group_album_targets,
-    };
+    use crate::domain::organization::{ArchiveReleaseTrackError, music_releases};
     use crate::infrastructure::audio::{read_albums, read_with_identity, tests::write_wav};
     use crate::infrastructure::filesystem::identity;
     use anyhow::{Result, ensure};
@@ -138,16 +136,6 @@ mod tests {
 
     const FIRST: &str = "5a271ed1-b8e4-4a9b-a568-5aa60f9c319a";
     const SECOND: &str = "1f2a8d0f-2124-4c24-b8d0-c7f59e4510b1";
-
-    fn options() -> GroupAlbumsOptions {
-        GroupAlbumsOptions {
-            destination: "Library".into(),
-            release_mode: ReleaseMode::Link,
-            additional_directory: Some(String::new()),
-            update_cue: true,
-            attachment_policy: Default::default(),
-        }
-    }
 
     #[test]
     fn id3_multivalue_albums_and_ids_keep_names_and_primary_position() -> Result<()> {
@@ -171,33 +159,15 @@ mod tests {
         assert_eq!(media.album.as_deref(), Some("Original/Release"));
         assert_eq!(tags.albums, ["Original/Release", "The Collection"]);
         assert_eq!(tags.release_ids, [FIRST, SECOND]);
-        let slots = crate::domain::organization::music_releases(&tags).unwrap();
+        let slots = music_releases(&tags).unwrap();
         assert_eq!(slots[0].disc_total(), Some(3));
         assert!(slots[0].multi_disc());
         assert_eq!(slots[1].disc_total(), None);
         assert!(!slots[1].multi_disc());
-        let GroupAlbumsTarget::Targets { primary, others } =
-            group_album_targets(path, &media, &tags, &options())
-        else {
-            panic!("expected targets for {tags:?}");
-        };
-        assert_eq!(primary.path, "Library/Original_Release/2-04 - The Song.WAV");
-        assert_eq!(primary.release_key, Some(format!("mb:{FIRST}")));
-        assert_eq!(others.len(), 2);
-        assert_eq!(others[0].path, "Library/The Collection/The Song.WAV");
-        assert_eq!(others[0].release_key, Some(format!("mb:{SECOND}")));
-        assert_eq!(others[1].path, "The Song.WAV");
-        assert_eq!(others[1].release_key, None);
-
-        let mut options = options();
-        options.release_mode = ReleaseMode::First;
-        options.additional_directory = None;
-        let GroupAlbumsTarget::Targets { others, .. } =
-            group_album_targets(path, &media, &tags, &options)
-        else {
-            panic!("expected primary target");
-        };
-        assert!(others.is_empty());
+        assert_eq!(slots[0].release().key(), format!("mb:{FIRST}"));
+        assert_eq!(slots[1].release().key(), format!("mb:{SECOND}"));
+        assert_eq!(slots[0].track(), Some(4));
+        assert_eq!(slots[1].track(), None);
         Ok(())
     }
 
@@ -232,11 +202,13 @@ mod tests {
         id3.insert_user_text("MusicBrainz Album Id".into(), format!("{FIRST}\0{SECOND}"));
         id3.save_to_path(&file, WriteOptions::default())?;
 
-        let (media, _, tags) = read_albums(&root, path)?;
+        let (_, _, tags) = read_albums(&root, path)?;
         assert_eq!(tags.albums, ["A/B"]);
         assert_eq!(
-            group_album_targets(path, &media, &tags, &options()),
-            GroupAlbumsTarget::Skipped("album_metadata_ambiguous")
+            music_releases(&tags),
+            Err(ArchiveReleaseTrackError::Skipped(
+                "album_metadata_ambiguous"
+            ))
         );
         Ok(())
     }
@@ -355,16 +327,10 @@ mod tests {
             assert_eq!(identity, observed);
             assert_eq!(cached, media);
             assert_eq!(cached.cache.unwrap().albums, tags);
-            let GroupAlbumsTarget::Targets { primary, others } =
-                group_album_targets(path, &media, &tags, &options())
-            else {
-                panic!("expected targets for {tags:?}");
-            };
-            assert_eq!(
-                primary.path,
-                format!("Library/Original_Release (2003-06-07)/{path}")
-            );
-            assert_eq!(others[0].path, format!("Library/Collection/{path}"));
+            let releases = music_releases(&tags).unwrap();
+            assert_eq!(releases[0].release().date(), Some("2003-06-07"));
+            assert_eq!(releases[0].release().key(), format!("mb:{FIRST}"));
+            assert_eq!(releases[1].release().key(), format!("mb:{SECOND}"));
         }
         Ok(())
     }

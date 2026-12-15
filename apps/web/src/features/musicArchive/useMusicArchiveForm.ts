@@ -22,7 +22,7 @@ function initialForm(preferences?: ArchivePreferences): MusicArchiveForm {
   return form;
 }
 
-export function useMusicArchiveForm(enabled: boolean, sourceDirectory?: string) {
+export function useMusicArchiveForm(enabled: boolean, sourceDirectory?: string, scopeDirectory = sourceDirectory) {
   const preferences = useArchivePreferences(enabled);
   const sources = useTaggingPreferences(enabled);
   const catalogs = useCatalogs();
@@ -56,7 +56,7 @@ export function useMusicArchiveForm(enabled: boolean, sourceDirectory?: string) 
   return {
     form, setForm: setDraft, remember, pending, rememberRequest,
     ready: !pending && (!online || catalogs.isSuccess),
-    valid: isMusicArchiveFormValid(form, catalogs.data),
+    valid: isMusicArchiveFormValid(form, catalogs.data, scopeDirectory),
     options: toMusicArchiveOptions(form, catalogs.data, sourceDirectory),
   };
 }

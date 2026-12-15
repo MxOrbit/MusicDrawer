@@ -58,16 +58,13 @@ impl Application {
         job: &Job,
         input: &str,
         error: &anyhow::Error,
-        album_members: Option<&[String]>,
     ) -> Result<()> {
         let limit = self.queue.file_busy_timeout;
         let wait = error.downcast_ref::<Deferred>();
         let delay = wait.map_or(Duration::from_secs(1), |wait| wait.delay);
         let mut deadline = None;
         if !limit.is_zero() {
-            if album_members.is_none()
-                && let Some(since) = self.store.busy_started_at(&job.id, input).await?
-            {
+            if let Some(since) = self.store.busy_started_at(&job.id, input).await? {
                 let elapsed = now_millis()?.saturating_sub(since).max(0) as u64;
                 self.activity
                     .restore_busy(&job.id, input, Duration::from_millis(elapsed));
@@ -84,13 +81,8 @@ impl Application {
             let remaining = limit.saturating_sub(elapsed);
             if remaining.is_zero() {
                 check_cancelled()?;
-                let skipped = match album_members {
-                    Some(members) => self.skip_busy_album(job, input, members).await?,
-                    None => self.skip_busy_file(job, input).await?,
-                };
-                if skipped {
-                    self.activity
-                        .forget_path(&job.id, input, album_members.is_some());
+                if self.skip_busy_file(job, input).await? {
+                    self.activity.forget_path(&job.id, input, false);
                     return Ok(());
                 }
                 self.activity.reset_busy(&job.id, input);
@@ -99,31 +91,10 @@ impl Application {
                 deadline = Some(now_millis()?.saturating_add(millis.max(1)));
             }
         }
-        if let Some(members) = album_members {
-            let mut remaining = false;
-            for path in members {
-                let track = self.telemetry.track(&job.id, path);
-                if self.store.has_final_archive_item(&job.id, path).await? {
-                    track.finish().await?;
-                } else {
-                    remaining = true;
-                    track.begin_file_wait().await?;
-                }
-            }
-            if !remaining {
-                // Only the common attachments are blocked. Keep the album
-                // visible without re-opening the completed tracks' timers.
-                self.telemetry
-                    .track(&job.id, input)
-                    .begin_file_wait()
-                    .await?;
-            }
-        } else {
-            self.telemetry
-                .track(&job.id, input)
-                .begin_file_wait()
-                .await?;
-        }
+        self.telemetry
+            .track(&job.id, input)
+            .begin_file_wait()
+            .await?;
         self.store
             .defer_busy(
                 &job.id,

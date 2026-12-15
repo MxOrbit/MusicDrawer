@@ -41,8 +41,6 @@ function ownOutcomes(kind: JobKind): readonly JobOutcome[] {
       return SCAN_OUTCOMES;
     case 'tag':
       return TAG_OUTCOMES;
-    case 'group_albums':
-    case 'archive_albums':
     case 'archive_music':
       return ORGANIZER_OUTCOMES;
     default:

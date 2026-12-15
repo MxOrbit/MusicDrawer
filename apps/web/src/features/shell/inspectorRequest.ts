@@ -1,4 +1,4 @@
-import type { Job, JobKind } from '../../api/types';
+import type { ConsoleJobKind, Job, JobKind } from '../../api/types';
 import type { SelectionScope } from '../console/editor';
 import type { EditorRequest } from '../console/editorContract';
 import type { ActionScope } from '../files/ScopeSummary';
@@ -8,7 +8,6 @@ import type { ListRow } from '../files/model';
 export type ActionTarget =
   | { kind: 'folder'; directory: string }
   | { kind: 'files'; scope: ActionScope; selection?: readonly string[] }
-  | { kind: 'mixed_albums'; jobId: string }
   /** The files a finished job could not complete. They stay in the folder of that job. */
   | { kind: 'missing_tags'; job: Job; count: number };
 
@@ -21,7 +20,7 @@ export type InspectorRequest =
   | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind; jobId?: string }
   | { mode: 'record'; rowKey: string; jobId: string; row: ListRow; jobKind?: JobKind }
   | { mode: 'editor'; request: Exclude<EditorRequest, { mode: 'single' }>; scope?: SelectionScope; rowKey?: string }
-  | { mode: 'action'; kind: JobKind; target: ActionTarget; rowKey?: string }
+  | { mode: 'action'; kind: ConsoleJobKind; target: ActionTarget; rowKey?: string }
   | { mode: 'job'; jobId: string };
 
 /** Whether the request needs the wide inspector that overlays the list. */

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicatePair, DuplicateState};
+use crate::domain::media::Media;
 use crate::domain::organization::{ReleaseIdentity, normalize, normalized_artist};
 use crate::domain::quality::{AudioQuality, AudioQualityReason};
 
@@ -144,9 +145,11 @@ fn identical_pcm(left: &Candidate, right: &Candidate) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum ArchiveIdentity<'a> {
     Unverified,
+    /// The caller established that this track has no album assignment.
     Single,
     VerifiedRelease {
         release: &'a ReleaseIdentity,
+        /// Use disc one when the release was independently verified as single-disc.
         disc: Option<u32>,
         track: Option<u32>,
     },
@@ -196,14 +199,10 @@ pub fn archive_evidence(
     match (left_identity, right_identity) {
         (Unverified, _) | (_, Unverified) => return Err(UnverifiedRelease),
         (Single, Single) => {
-            if [left, right].iter().any(|audio| {
-                audio
-                    .file
-                    .media
-                    .album
-                    .as_deref()
-                    .is_some_and(|title| !title.trim().is_empty())
-            }) {
+            if [left, right]
+                .iter()
+                .any(|audio| has_album(&audio.file.media))
+            {
                 return Err(UnverifiedRelease);
             }
         }
@@ -225,13 +224,12 @@ pub fn archive_evidence(
             if !first.same_release(second) {
                 return Err(DifferentRelease);
             }
-            if first_disc
-                .zip(second_disc)
-                .is_some_and(|(first, second)| first != second)
-                || first_track
-                    .zip(second_track)
-                    .is_some_and(|(first, second)| first != second)
-            {
+            let position = |disc: Option<u32>, track: Option<u32>| {
+                disc.filter(|&disc| disc > 0)
+                    .zip(track.filter(|&track| track > 0))
+            };
+            let first = position(first_disc, first_track);
+            if first.is_none() || first != position(second_disc, second_track) {
                 return Err(TrackIdentity);
             }
         }
@@ -246,27 +244,53 @@ pub fn archive_evidence(
     {
         return Err(UnverifiedAudio);
     }
-    if evidence == DuplicateEvidence::SimilarAudio {
-        let same_text =
-            |first: Option<&str>, second: Option<&str>, canonical: fn(&str) -> String| {
-                first.zip(second).is_some_and(|(first, second)| {
-                    let first = canonical(first);
-                    !first.is_empty() && first == canonical(second)
-                })
-            };
-        let first = &left.file.media;
-        let second = &right.file.media;
-        if !same_text(first.title.as_deref(), second.title.as_deref(), normalize)
-            || !same_text(
-                first.artist.as_deref(),
-                second.artist.as_deref(),
-                normalized_artist,
-            )
-        {
-            return Err(TrackIdentity);
-        }
+    let single = matches!(left_identity, Single);
+    if (single || evidence == DuplicateEvidence::SimilarAudio) && !same_track_tags(left, right) {
+        return Err(TrackIdentity);
+    }
+    if single
+        && !track_duration(left)
+            .zip(track_duration(right))
+            .is_some_and(|(left, right)| compatible_duration(left, right))
+    {
+        return Err(TrackIdentity);
     }
     Ok(evidence)
+}
+
+fn has_album(media: &Media) -> bool {
+    media
+        .album
+        .as_deref()
+        .into_iter()
+        .chain(
+            media
+                .cache
+                .iter()
+                .flat_map(|cache| cache.albums.albums.iter().map(String::as_str)),
+        )
+        .any(|title| !title.trim().is_empty())
+}
+
+fn same_track_tags(left: &Candidate, right: &Candidate) -> bool {
+    let same_text = |first: Option<&str>, second: Option<&str>, canonical: fn(&str) -> String| {
+        first.zip(second).is_some_and(|(first, second)| {
+            let first = canonical(first);
+            !first.is_empty() && first == canonical(second)
+        })
+    };
+    let first = &left.file.media;
+    let second = &right.file.media;
+    same_text(first.title.as_deref(), second.title.as_deref(), normalize)
+        && same_text(
+            first.artist.as_deref(),
+            second.artist.as_deref(),
+            normalized_artist,
+        )
+}
+
+fn track_duration(candidate: &Candidate) -> Option<u64> {
+    candidate.file.duration_ms.filter(|&duration| duration > 0)
 }
 
 struct Components {
@@ -358,11 +382,8 @@ struct Fingerprint<'a> {
 
 impl<'a> Fingerprint<'a> {
     fn from_candidate(candidate: &'a Candidate) -> Result<Self, &'static str> {
-        let duration = candidate
-            .file
-            .duration_ms
-            .filter(|&duration| duration > 0)
-            .ok_or("track duration unavailable for weak matching")?;
+        let duration =
+            track_duration(candidate).ok_or("track duration unavailable for weak matching")?;
         let words = candidate
             .fingerprint
             .as_deref()
@@ -500,10 +521,13 @@ fn duration_tolerance(duration: u64) -> u64 {
     (duration / 50).clamp(750, MAX_DURATION_DELTA_MS)
 }
 
+fn compatible_duration(left: u64, right: u64) -> bool {
+    left.abs_diff(right) <= duration_tolerance(left.min(right))
+}
+
 fn similar(left: &Fingerprint<'_>, right: &Fingerprint<'_>, offset: isize) -> bool {
-    let duration_diff = left.duration.abs_diff(right.duration);
     let longer = left.words.len().max(right.words.len());
-    if duration_diff > duration_tolerance(left.duration.min(right.duration))
+    if !compatible_duration(left.duration, right.duration)
         || left.words.len().abs_diff(right.words.len()) > MAX_WORD_OFFSET
     {
         return false;
@@ -565,7 +589,9 @@ fn informative(words: &[u32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::media::Media;
+    use crate::domain::organization::archive_selection::{
+        ArchiveCandidate, ArchiveRejection, SelectionMode, select,
+    };
     use crate::domain::organization::{AlbumTags, release_identities};
 
     fn candidate(path: &str) -> Candidate {
@@ -752,6 +778,17 @@ mod tests {
             matches(slot(&first, 1), slot(&first, 2)),
             Err(ArchiveMismatch::TrackIdentity)
         );
+        for (disc, track) in [(None, Some(1)), (Some(1), None), (Some(1), Some(0))] {
+            let unverified_slot = ArchiveIdentity::VerifiedRelease {
+                release: &first,
+                disc,
+                track,
+            };
+            assert_eq!(
+                matches(slot(&first, 1), unverified_slot),
+                Err(ArchiveMismatch::TrackIdentity)
+            );
+        }
         assert_eq!(
             matches(slot(&first, 1), ArchiveIdentity::Unverified),
             Err(ArchiveMismatch::UnverifiedRelease)
@@ -822,6 +859,17 @@ mod tests {
         assert_eq!(
             archive_evidence(&first, Single, &second, Single),
             Ok(DuplicateEvidence::IdenticalFile)
+        );
+        second.file.duration_ms = None;
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::TrackIdentity)
+        );
+        second.file.duration_ms = first.file.duration_ms;
+        second.file.media.artist = None;
+        assert_eq!(
+            archive_evidence(&first, Single, &second, Single),
+            Err(ArchiveMismatch::TrackIdentity)
         );
     }
 
@@ -930,6 +978,49 @@ mod tests {
             archive_evidence(&first, Single, &last, Single),
             Err(ArchiveMismatch::DifferentAudio)
         );
+        let select_chain = |first: &Candidate, middle: &Candidate, last: &Candidate| {
+            select(
+                &[first, middle, last].map(|audio| ArchiveCandidate::new(audio, Single)),
+                SelectionMode::Best,
+            )
+            .unwrap()
+        };
+        let selection = select_chain(&first, &middle, &last);
+        assert_eq!(selection.winner, 0);
+        assert_eq!(
+            selection
+                .peers
+                .iter()
+                .find(|peer| peer.candidate == 2)
+                .unwrap()
+                .evidence,
+            Err(ArchiveRejection {
+                against: 0,
+                reason: ArchiveMismatch::DifferentAudio,
+            })
+        );
+        middle.file.lossless = Some(true);
+        middle.modified_nanos = first.modified_nanos + 1;
+        let selection = select_chain(&first, &middle, &last);
+        assert_eq!(selection.winner, 1);
+        assert_eq!(
+            selection.peers[0].evidence,
+            Ok(DuplicateEvidence::SimilarAudio)
+        );
+        assert_eq!(
+            selection
+                .peers
+                .iter()
+                .find(|peer| peer.candidate == 2)
+                .unwrap()
+                .evidence,
+            Err(ArchiveRejection {
+                against: 0,
+                reason: ArchiveMismatch::DifferentAudio,
+            })
+        );
+        middle.file.lossless = None;
+        middle.modified_nanos = last.modified_nanos;
         let result = groups(&[first, middle, last]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].files.len(), 3);

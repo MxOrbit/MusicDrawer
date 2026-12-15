@@ -228,8 +228,10 @@ def verify_cover_ranking(container, app_origin, tagged):
     copy_fixture(container, incoming / "cover.png", large)
     copy_fixture(container, target / "cover.png", small)
     item = run_job(app_origin, {
-        "kind": "archive_albums", "directory": "Incoming",
-        "archive_albums": {"destination": "", "directory_template": "{album}", "lookup_release_date": False},
+        "kind": "archive_music", "directory": "Incoming",
+        "archive_music": {"mode": "full", "albums": {
+            "destination": "", "directory_template": "{album}", "lookup_release_date": False
+        }},
     })
     assert item["result"]["status"] == "updated" and item["current"]["path"] == f"{ALBUM}/track.wav", item
     assert read_fixture(container, target / "cover.png") == large, "packaged cover decoder did not choose the larger image"

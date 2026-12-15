@@ -489,26 +489,27 @@ impl Application {
         // final verification. An unresolved receipt remains fenced for repair.
         let mut repair = job.clone();
         repair.status = JobStatus::Cancelled;
-        for (path, album) in self.store.marked_inputs(&job.id).await? {
-            let result = if album {
-                let Some(payload) = self.store.archive_group_intent(&job.id, &path).await? else {
-                    continue;
-                };
-                self.apply_album_group(&repair, &path, &payload, true)
-                    .boxed()
-                    .await
-            } else {
-                let Some(payload) = self.store.file_intent(&job.id, &path).await? else {
-                    continue;
-                };
-                self.reconcile_terminal_file_intent(&repair, path.clone(), &payload)
-                    .boxed()
-                    .await
+        for path in self.store.marked_inputs(&job.id).await? {
+            let Some(payload) = self.store.file_intent(&job.id, &path).await? else {
+                continue;
             };
-            if let Err(error) = result {
+            if let Err(error) = self
+                .reconcile_terminal_file_intent(&repair, path.clone(), &payload)
+                .boxed()
+                .await
+            {
                 tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
             }
         }
+        // The workers above have drained. Disposition recovery can now
+        // acknowledge completed effects or restore their private staging.
+        let (_, recover) = watch::channel(false);
+        CANCEL
+            .scope(
+                recover,
+                self.repair_archive_dispositions(Some(&repair)).boxed(),
+            )
+            .await?;
         self.store
             .set_status(&job.id, JobStatus::Cancelled, None)
             .await
@@ -526,8 +527,8 @@ impl Application {
 
     async fn repair_pending(&self) -> Result<()> {
         self.repair_terminal_files().await?;
+        self.repair_archive_dispositions(None).await?;
         self.repair_album_links().await?;
-        self.repair_archived_albums().await?;
         self.repair_duplicate_actions().await?;
         Ok(())
     }
@@ -621,6 +622,11 @@ impl Application {
         let result = track
             .scope(async {
                 check_cancelled()?;
+                if let Some(run) = archive
+                    && run.record_other_copy(self, job, &path).await?
+                {
+                    return Ok(());
+                }
                 let _lease = self.queue.reserve(&job.id, &path, &[&path])?;
                 // A verified primary can already have a result while some
                 // secondary lyric copies still need their saved checkpoint.
@@ -652,7 +658,7 @@ impl Application {
                     Err(error) => return Err(error),
                 };
                 let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
-                if matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic) {
+                if job.kind == JobKind::ArchiveMusic {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, &resolved.path, false).await?;
                 }
@@ -718,10 +724,10 @@ impl Application {
             self.store.clear_intent(&job.id, path).await?;
         }
         let Some(wait) = error.downcast_ref::<Deferred>() else {
-            return self.defer_external(job, path, error, None).await;
+            return self.defer_external(job, path, error).await;
         };
         if wait.reason == "file_busy" {
-            return self.defer_external(job, path, error, None).await;
+            return self.defer_external(job, path, error).await;
         }
         self.activity.reset_busy(&job.id, path);
         self.telemetry.track(&job.id, path).end_file_wait().await?;

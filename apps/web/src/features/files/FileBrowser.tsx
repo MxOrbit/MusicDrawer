@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
-import type { Job, JobKind } from '../../api/types';
+import type { ConsoleJobKind, Job, JobKind } from '../../api/types';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
@@ -275,15 +275,44 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }
 
   /** The IDs and counts frozen for the panel that opens now. Unavailable files are left out. */
-  function actionScope(): ActionScope {
-    const gone = new Set(unavailableIds);
-    return { ids: selection.ids.filter((id) => !gone.has(id)), hidden, unavailable };
+  function actionScope(snapshot = review.data): ActionScope {
+    const gone = new Set(snapshot?.unavailable_ids);
+    return {
+      ids: selection.ids.filter((id) => !gone.has(id)),
+      hidden: snapshot?.hidden ?? 0,
+      unavailable: snapshot?.unavailable ?? 0,
+    };
   }
 
-  const openAction = (kind: JobKind) => {
-    const target: ActionTarget = { kind: 'files', scope: actionScope(), selection: selection.ids };
+  const openAction = (kind: ConsoleJobKind, scope = actionScope()) => {
+    const target: ActionTarget = { kind: 'files', scope, selection: selection.ids };
     open({ mode: 'action', kind, target });
   };
+
+  async function findSelectedDuplicates() {
+    if (source.kind !== 'job' || jobKind !== 'archive_music') {
+      openAction('find_duplicates');
+      return;
+    }
+    const own = new AbortController();
+    const selected = selection.ids;
+    controller.current = own;
+    setSelecting(true);
+    setMessage('');
+    try {
+      const snapshot = await api.selectJobFiles(source.jobId, query, selected, own.signal);
+      if (own.signal.aborted || store.read(view).selected !== selected) return;
+      if (snapshot.review === null) throw new Error('Missing selection review');
+      openAction('find_duplicates', actionScope(snapshot.review));
+    } catch {
+      if (!own.signal.aborted) setMessage(t('selection.failed'));
+    } finally {
+      if (controller.current === own) {
+        controller.current = null;
+        setSelecting(false);
+      }
+    }
+  }
 
   async function copySelectedPaths() {
     if (selection.ids.length === 0) return;
@@ -317,7 +346,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     { id: 'release', label: t('selection.matchRelease'), icon: IconDiscountCheck, disabled: busy, run: () => open({ mode: 'editor', request: { mode: 'release', fileIds: selection.ids }, scope: editorScope }) },
     { id: 'tag', label: t('selection.tagFromSources'), icon: IconTag, disabled: busy, run: () => openAction('tag') },
     { id: 'archive', label: t('musicArchive.title'), icon: IconArchive, disabled: busy, run: () => openAction('archive_music') },
-    { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => openAction('find_duplicates') },
+    { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => void findSelectedDuplicates() },
     { id: 'copy', label: t('selection.copyPaths'), icon: IconClipboardCopy, disabled: busy, run: () => void copySelectedPaths() },
     { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, run: clearSelection },
   ];

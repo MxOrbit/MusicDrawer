@@ -1,5 +1,6 @@
 import { Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
+import { SelectionSummary } from '../musicArchive/MusicArchiveSettings';
 import { archiveTargets, examplePath, pathErrors, type MusicArchiveForm, type Paths } from '../musicArchive/options';
 import { OutputSummary } from '../musicArchive/OutputSummary';
 import classes from './SourcesPanel.module.css';
@@ -25,6 +26,7 @@ export function SourceArchiveSummary({ form, sourceDirectory, onDiscovery }: {
             <strong>{t('musicArchive.albums')}</strong> · {t('musicArchive.albumScope')}
           </Text>
           <OutputSummary rule={albums} />
+          <SelectionSummary rule={albums} />
           <ExamplePath rule={albums} />
         </div>
       ) : null}
@@ -34,6 +36,7 @@ export function SourceArchiveSummary({ form, sourceDirectory, onDiscovery }: {
             <strong>{t('musicArchive.tracks')}</strong> · {t(!albums.enabled && tracks.includeAlbumTracks ? 'musicArchive.allScope' : 'musicArchive.trackScope')}
           </Text>
           <OutputSummary rule={tracks} />
+          <SelectionSummary rule={tracks} />
           <ExamplePath rule={tracks} />
         </div>
       ) : null}

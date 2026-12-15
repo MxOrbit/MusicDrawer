@@ -44,8 +44,6 @@
     "folderScope": "整个文件夹（含子文件夹）",
     "selectedScope": "仅选中的文件",
     "selectedHint": "同一专辑中的其他曲目会留在原处。",
-    "mixed": "归档混合曲目",
-    "automationLegacy": "旧版规则",
     "automationRun": "立即运行 · {{action}}",
     "automationDiscoveryScope": "发现新文件时始终使用数据库增量。",
     "albums": "按专辑",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "已跳过",
     "affectedLinkCount_one": "将删除 {{count, number}} 条已核验的受管软链接。",
     "affectedLinkCount_other": "将删除 {{count, number}} 条已核验的受管软链接。",
+    "deletionPreview": {
+      "title": "归档删除",
+      "prepared": "准备时已核验",
+      "removed": "已确认删除",
+      "exclusive_lyrics": "副本独占歌词文件",
+      "managed_links": "已核验的受管软链接"
+    },
     "folder": "目录结构",
     "keepFolder": "保留当前目录",
     "keepName": "保留原文件名",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "目标目录：{{directories}}。",
     "scopeExtras": "同时整理目标目录中的其他音乐",
-    "automationRunScope": "手动及定时运行使用「{{mode}}」。"
+    "automationRunScope": "手动及定时运行使用「{{mode}}」。",
+    "selection": {
+      "strategyLabel": "重复曲目处理",
+      "strategy": {
+        "independent": "分别归档每份副本",
+        "best": "保留最佳完整副本",
+        "merge": "合并最佳音频、标签和附件"
+      },
+      "dispositionLabel": "其他已核验的副本",
+      "disposition": {
+        "keep": "保留原位",
+        "standard_path": "将标准路径留给最佳副本",
+        "move_to_directory": "移至指定文件夹",
+        "delete": "永久删除"
+      },
+      "standardPathHint": "仅对符合条件且占用标准路径的副本改名，为最佳副本腾出位置。",
+      "directory": "其他副本的文件夹",
+      "chooseDirectory": "选择其他副本的文件夹",
+      "directoryHint": "本次归档会排除此文件夹及其子文件夹。",
+      "directoryRequired": "请选择音乐根目录下的文件夹。",
+      "directorySource": "请选择来源文件夹之外或其下的子文件夹。",
+      "directoryOutput": "请选择与任何输出文件夹不重叠的文件夹。",
+      "unify": "统一专辑元数据",
+      "unifyHint": "在此规则可更新的文件中统一专辑标签和封面。",
+      "preferenceLabel": "专辑元数据冲突时",
+      "preference": {
+        "target": "优先目标",
+        "source": "优先来源",
+        "online": "优先在线数据库（严格匹配）"
+      },
+      "useOnline": "使用在线来源获取专辑元数据",
+      "strictOnline": "在线专辑元数据须按来源顺序严格核验发行版本。",
+      "risk": {
+        "choose": "转码可能影响质量判断，导致系统选错副本。",
+        "merge": "合并可能改写输出中的曲目标签、封面和歌词。",
+        "link": "链接可能指向错误的来源录音。",
+        "unify": "统一专辑元数据可能覆盖已有专辑标签和封面。",
+        "delete": "发布并核验最佳副本后，MusicDrawer 会永久删除其他已核验的副本、仅由这些副本使用的歌词文件及已核验的受管链接。"
+      },
+      "lookupForNamingAndMetadata": "为文件夹命名查找缺失的专辑艺人或发行日期。优先使用在线数据库时，严格匹配到的发行版也可为输出提供专辑标签。",
+      "lookupForMetadata": "优先使用在线数据库时，严格匹配到的发行版可以为输出提供专辑标签。"
+    },
+    "comparison": {
+      "title": "曲目比较",
+      "winner": "选中的音频来源",
+      "quality": "入选依据",
+      "candidates": "其他已核验的副本",
+      "contributions": "采用的标签和附件",
+      "albumLookup": "每次查询针对整张专辑。曲目比较会显示输出实际采用了哪些内容。",
+      "fingerprintFallback": "部分副本无法获取音频指纹，仅检查文件内容或解码后的音频是否完全相同。",
+      "review": "查看其他副本",
+      "rejected": "未通过比较的候选",
+      "rejectedReason": {
+        "unverified_release": "发行版无法核验",
+        "unverified_audio": "音频无法核验",
+        "different_release": "发行版不同",
+        "track_identity": "曲目身份不匹配",
+        "fingerprint_unavailable": "音频指纹不可用",
+        "different_audio": "音频不匹配"
+      },
+      "unapplied": "链接输出保留的差异",
+      "unappliedDifference": {
+        "tags": "标签差异",
+        "lyrics": "歌词差异",
+        "cover": "封面差异"
+      },
+      "detailsUnavailable": "详细信息不可用"
+    }
   },
   "jobKind": {
     "scan": "扫描音乐库",
     "find_duplicates": "查找重复音频",
     "tag": "补全标签",
-    "group_albums": "按专辑整理",
-    "archive_albums": "归档专辑",
     "archive_music": "音乐归档",
     "refine": "手动编辑标签"
   },
@@ -152,8 +222,6 @@
     "skipped": "已跳过",
     "failed": "失败",
     "read": "已读取",
-    "moved": "已移动",
-    "grouped": "已按专辑整理",
     "deleted": "已删除"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "文件系统不支持安全更新专辑链接",
     "album_copy_conflict": "专辑副本路径已被占用",
     "album_copy_failed": "无法创建专辑副本",
-    "group_failed": "按专辑整理失败",
-    "group_unverified": "无法验证专辑整理结果",
-    "album_partial_selection": "未选中专辑中的全部文件",
-    "album_incomplete_metadata": "专辑标签不完整",
-    "album_mixed_releases": "文件夹中包含多个发行版本",
     "album_disambiguated": "已调整专辑目录名",
     "album_joined": "已加入现有专辑",
-    "album_merge_required": "需要合并专辑目录，已跳过",
     "album_dependency_cycle": "专辑移动互相依赖，已跳过",
-    "album_archive_unsafe": "文件夹含有无法识别的文件或链接，或因其他原因无法安全移动",
     "album_archive_conflict": "专辑归档冲突",
-    "album_archive_unsupported": "文件系统不支持安全移动专辑文件夹",
-    "album_archive_pending": "无法验证归档结果，将在重启后重试",
-    "album_archive_failed": "专辑归档失败",
-    "album_date_conflict": "专辑发行日期不一致，已跳过整张专辑",
     "refinement_changed": "文件在编辑器中打开后发生了变化",
     "duplicate_deleted": "已作为重复文件删除",
     "fingerprint_unavailable": "此服务器不支持音频指纹",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "无法核验归档匹配",
     "archive_mapping_different": "归档候选内容不同",
     "archive_already_mapped": "已匹配归档音乐",
-    "archive_unknown_target": "目标目录中有尚未确认对应关系的音乐"
+    "archive_unknown_target": "目标目录中有尚未确认对应关系的音乐",
+    "archive_other_copy": "其他副本保留原位",
+    "archive_copy_moved": "已移动其他副本",
+    "archive_copy_deleted": "已永久删除其他副本",
+    "archive_selection_changed": "副本在比较后发生变化",
+    "archive_fingerprint_unavailable": "音频指纹不可用",
+    "archive_disposition_directory": "其他副本的文件夹与本次归档冲突",
+    "archive_units_combined": "已合并曲目内容"
   },
   "errors": {
     "directory_unavailable": "此文件夹不可用。",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "这组重复文件已不存在。",
     "fingerprint_unavailable": "此服务器不支持相似音频匹配，请使用严格扫描。",
     "invalid_job": "任务选项无效。",
-    "invalid_group_albums": "专辑整理选项无效。请检查专辑文件夹和链接文件夹。",
     "invalid_source": "音乐来源设置无效。",
     "invalid_schedule": "定时设置无效。请检查时间和时区。",
     "source_not_found": "找不到此音乐来源，它可能已被删除。",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
-      "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。",
-      "group_albums": "仅使用现有专辑标签将曲目分入专辑目录。关联的歌词和字幕文件随曲目移动。",
-      "archive_albums": "归档只包含一个完整发行版的文件夹。目标目录根据专辑标签命名。"
+      "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。"
     },
     "directory": "文件夹",
     "sourceDirectory": "来源文件夹",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "开始扫描",
       "find_duplicates": "开始查重",
-      "tag": "开始补全标签",
-      "group_albums": "开始按专辑整理",
-      "archive_albums": "开始归档专辑"
+      "tag": "开始补全标签"
     },
     "failed": "无法启动任务。",
     "failedWithDetail": "无法启动任务（{{detail}}）。"
@@ -379,12 +438,7 @@
     "folder": "文件夹",
     "destination": "目标文件夹",
     "archiveFoldersNone": "无，文件直接放入目标文件夹",
-    "otherReleases": "其他发行版本",
-    "otherReleasesFirst": "仅放入第一张专辑",
-    "otherReleasesLinked": "链接到移动后的文件",
-    "otherReleasesCopied": "复制为独立文件",
     "additionalFolder": "链接文件夹",
-    "albumFolders": "专辑文件夹",
     "failureReason": "任务失败",
     "matching": "匹配",
     "matchingStrict": "仅严格匹配",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "专辑文件夹位置",
-    "destinationHint": "请选择一个现有文件夹。曲目会移入其中的各个专辑文件夹。选择音乐根目录可直接在根目录下按专辑整理。",
-    "chooseDestination": "选择专辑文件夹位置…",
-    "destinationPickerTitle": "选择专辑文件夹位置",
     "releaseMode": "一首歌有多个专辑标签时",
-    "releaseModes": {
-      "first": "只放入第一张专辑",
-      "link": "创建符号链接",
-      "copy": "复制文件"
-    },
-    "releaseModeDescriptions": {
-      "first": "按文件里的标签顺序，只移入第一张专辑的文件夹。",
-      "link": "原文件移入第一张专辑，其他专辑各放一个指向它的链接。",
-      "copy": "原文件移入第一张专辑，其他专辑各放一份独立副本。"
-    },
-    "releaseModeNotes": {
-      "link": "播放器需要支持符号链接。删除原音频，或用其他应用移动它，都可能让链接失效。关联的歌词和字幕文件留在原音频旁。",
-      "copy": "复制音频及其关联的歌词和字幕文件会占用额外空间。音频副本保留原标签，后续编辑只影响被编辑的副本。"
-    },
     "additionalEnable": "同时在另一个文件夹中为每首曲目创建链接",
     "additionalEnableHint": "只有一个专辑标签的曲目也会创建链接。",
     "additional": "额外的链接文件夹",
-    "additionalHint": "默认为音乐根目录。",
     "chooseAdditional": "选择存放链接的文件夹…",
     "additionalPickerTitle": "选择存放曲目链接的文件夹"
   },
   "albumPlanning": {
-    "groupPolicy": "同一发行版的曲目可以加入现有专辑目录。若同名目录属于另一发行版，新目录名依次尝试补充专辑艺人、更精确的发行日期和数字序号。",
-    "archivePolicy": "模板决定目标名称。同一发行版的专辑会合并。如果名称已被不同发行版使用，将依次尝试加入专辑艺人、更精确的发行日期和数字序号。",
-    "mixedTitle": "混有多个发行版的目录",
-    "mixedDirectories": "{{value}} 个混合目录",
-    "mixedTracks": "{{value}} 首受影响曲目",
-    "groupMixedTracks": "按专辑整理这些曲目",
-    "noAvailableTracks": "没有可整理的受影响曲目。",
     "decision": "专辑目录处理",
     "source": "来源专辑目录",
     "proposed": "原拟专辑目录",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "目标文件夹",
-    "destinationHint": "请选择一个现有文件夹。选择音乐根目录可直接归档到根目录。",
-    "chooseDestination": "选择目标文件夹…",
-    "pickerTitle": "选择目标文件夹",
-    "layout": "专辑文件夹命名方式",
-    "layouts": {
-      "artist_album": "专辑艺人 / 专辑",
-      "artist_album_date": "专辑艺人 / 专辑（发行日期）",
-      "album_date_artist": "专辑（发行日期） - 专辑艺术家",
-      "album": "仅专辑（发行日期）",
-      "custom": "自定义"
-    },
     "layoutDescriptions": {
       "artist_album": "每位专辑艺人一个文件夹，旗下专辑各有子文件夹。无法确认专辑艺人时使用 Various Artists。",
       "artist_album_date": "按专辑艺人分文件夹。无法确认专辑艺人时使用 Various Artists。可靠的发行日期附在专辑名之后。",
       "album_date_artist": "专辑直接放入目标文件夹。缺少日期或专辑艺术家时，省略对应的括号或分隔符。",
-      "album": "专辑直接放入目标文件夹，有发行日期时在专辑名后附上日期。",
-      "custom": "根据专辑标签 {album_artist}、{album} 和 {date} 生成文件夹路径。"
+      "album": "专辑直接放入目标文件夹，有发行日期时在专辑名后附上日期。"
     },
     "lookupReleaseDate": "在线查询专辑信息",
     "lookupReleaseDateHint": "当文件夹模板需要专辑艺人或发行日期，而本地标签无法确定时查询。查询结果仅用于文件夹命名。",
@@ -587,22 +602,7 @@
       "relaxed": "允许名称略有差异、使用艺人别名或曲目表不完整。证据不足或难以区分多个发行版本时，继续查询下一个来源。"
     },
     "catalogOrder": "按此顺序查询来源，直到取得所需的专辑信息。",
-    "rememberSources": "记住来源和顺序（与补标签共用）",
-    "dateHint": "如果找不到可靠的发行日期，则省略日期和括号。",
-    "offlineDateHint": "仅使用可靠的本地发行日期。如果没有，则省略日期和括号。",
-    "folderTemplate": "专辑文件夹模板",
-    "rememberFolderTemplate": "记住专辑文件夹模板",
-    "example": "目标目录示例 · {{path}}",
-    "exampleUnavailable": "修正模板后即可查看示例。",
-    "errors": {
-      "empty": "请输入模板。",
-      "unknownField": "未知字段 {{field}}。请使用 {album_artist}、{album} 或 {date}。",
-      "unbalanced": "花括号必须成对，并括住字段名。",
-      "pathSeparator": "只能用 / 分隔文件夹名称。",
-      "unsafeCharacter": "名称不能包含 : * ? \" < > | 或控制字符。",
-      "invalidFolder": "文件夹名称不能为空或只含点号，请移除这类路径段。",
-      "tooLong": "文件夹名称最多可占 255 字节。"
-    }
+    "rememberSources": "记住来源和顺序（与补标签共用）"
   },
   "automaticDecision": {
     "warning": "自动选择可能出错。",
@@ -879,7 +879,6 @@
     "reconciling": "正在核对先前的操作（{{count, number}} 项）",
     "processedFiles": "已处理文件",
     "processedAlbums": "已处理专辑",
-    "archiveAlbumCountHint": "已完成处理的源专辑文件夹，含跳过的专辑。",
     "groupAlbumCountHint": "经验证的实体输出专辑文件夹，按目录去重。",
     "networkRequests": "网络请求",
     "cacheHits": "缓存命中",
@@ -1006,8 +1005,6 @@
     "scan": "扫描文件",
     "find_duplicates": "查找重复项",
     "tag": "从来源打标签",
-    "group_albums": "按专辑分组",
-    "archive_albums": "归档专辑",
     "archive_music": "音乐归档",
     "refine": "编辑标签"
   },
@@ -1064,7 +1061,7 @@
     "copies": "副本",
     "albumSources": "专辑查询来源",
     "lookupUsageHint": "计数包含目录查询所用辅助服务的活动。",
-    "albumLookupHint": "每次查询针对整张专辑。采用的字段用于文件夹命名。",
+    "albumLookupHint": "每次查询针对整张专辑。查询结果可用于文件夹命名，优先使用在线数据库时，也可从严格匹配的发行版获取专辑标签。",
     "contributedFields": "采用的字段：{{fields}}",
     "writtenFields": "已写入字段：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
@@ -1164,12 +1161,10 @@
       "best": "图片先比较能否打开，再比较像素数和文件大小。其他附件优先保留较大的文件。并列时保留目标文件。",
       "keep_all": "内容不同时追加序号。经核验内容完全相同的附件只保留一份。"
     },
-    "audioPolicy": "同名曲目会加序号分别保留，即使内容完全相同。关联的歌词和字幕文件使用相同的序号。",
     "reasonCount": "{{reason}}（{{value}}）",
     "collisionHint": "两首曲目都已保留。可以查找重复音乐，确认是否为同一份录音。",
     "findDuplicatesHere": "在此目标文件夹查找重复音乐…",
     "partialHint": "已处理的曲目留在目标文件夹。请查看下方的路径和详情了解未完成的部分。",
-    "partialArchiveHint": "已处理的曲目留在目标文件夹。要重试未完成的操作，请从源文件夹再次运行“归档专辑”，并使用相同的目标和目录模板。",
     "attachments": "附件",
     "attachmentSource": "源路径",
     "attachmentTarget": "目标路径",

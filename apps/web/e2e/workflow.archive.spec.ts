@@ -8,7 +8,7 @@ import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAl
 
 const { source, picks, destination, artists, picksArtists } = ARCHIVE_FIXTURE;
 
-test('copies album tracks while moving loose tracks in the same keyboard-submitted run', async ({ page, request }) => {
+test('copies both album releases independently while moving loose tracks in the same keyboard-submitted run', async ({ page, request }) => {
   const input = 'Output mixed input';
   const albumsTo = 'Output album copies';
   const tracksTo = 'Output loose moves';
@@ -17,9 +17,13 @@ test('copies album tracks while moving loose tracks in the same keyboard-submitt
   const looseName = 'loose.wav';
   const albumSource = `${input}/${albumName}`;
   const albumCopy = `${albumsTo}/Artist/Release/${albumName}`;
+  const collectionCopy = `${albumsTo}/Collection Artist/Collection/${albumName}`;
   const looseSource = `${input}/${looseName}`;
   const looseMove = `${tracksTo}/Artist/${looseName}`;
-  const bytes = wavFile({ artist: 'Artist', albumArtist: 'Artist', album: 'Release', title: 'Edition' });
+  // ID3v2.4 text frames use NUL separators for multiple values.
+  const bytes = wavFile({
+    artist: 'Artist', albumArtist: 'Artist\0Collection Artist', album: 'Release\0Collection', title: 'Edition', releaseDate: '2020',
+  });
   writeFileSync(musicPath(albumSource), bytes);
   writeFileSync(musicPath(looseSource), wavFile({ artist: 'Artist', title: 'Loose' }));
   const albumInode = statSync(musicPath(albumSource)).ino;
@@ -79,8 +83,14 @@ test('copies album tracks while moving loose tracks in the same keyboard-submitt
   const jobId = await newJobSince(request, before, 'archive_music');
   await expectJobCounts(request, jobId, { updated: 2, skipped: 0, failed: 0 });
   expect(statSync(musicPath(albumSource)).ino).toBe(albumInode);
-  expect(statSync(musicPath(albumCopy)).ino).not.toBe(albumInode);
-  expect(readFileSync(musicPath(albumCopy))).toEqual(bytes);
+  const copyInodes = [albumInode];
+  for (const path of [albumCopy, collectionCopy]) {
+    const copy = musicPath(path);
+    expect(lstatSync(copy).isFile()).toBe(true);
+    copyInodes.push(statSync(copy).ino);
+    expect(readFileSync(copy)).toEqual(bytes);
+  }
+  expect(new Set(copyInodes).size).toBe(3);
   expect(pathExists(looseSource)).toBe(false);
   expect(statSync(musicPath(looseMove)).ino).toBe(looseInode);
 

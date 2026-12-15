@@ -15,6 +15,59 @@ struct Retry {
 pub(super) use super::statistics::finalize_job_statistics as record_job_end;
 
 impl Store {
+    pub(crate) async fn archive_selections(&self, job: &str) -> Result<Vec<(String, String)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let entries = sqlx::query_as(
+                "SELECT path, payload FROM job_archive_selection WHERE job_id = $1 ORDER BY path",
+            )
+            .bind(job)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(entries)
+        })
+    }
+
+    pub(crate) async fn save_archive_selections(
+        &self,
+        job: &str,
+        rows: &[(String, String)],
+    ) -> Result<()> {
+        let insert = match &self.pool {
+            Pool::Sqlite(_) => {
+                "INSERT INTO job_archive_selection (job_id, path, payload)
+                 SELECT $1, value ->> 0, value ->> 1 FROM json_each($2) WHERE TRUE
+                 ON CONFLICT (job_id, path) DO NOTHING"
+            }
+            Pool::Postgres(_) => {
+                "INSERT INTO job_archive_selection (job_id, path, payload)
+                 SELECT $1, value ->> 0, value ->> 1 FROM jsonb_array_elements(CAST($2 AS jsonb))
+                 ON CONFLICT (job_id, path) DO NOTHING"
+            }
+        };
+        begin_write!(&self.pool, pool, tx, {
+            let changed = sqlx::query(
+                "INSERT INTO job_archive_selection (job_id, path, payload) VALUES ($1, '', '')
+                 ON CONFLICT (job_id, path) DO NOTHING",
+            )
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+            if changed.rows_affected() != 0 {
+                for page in rows.chunks(256) {
+                    sqlx::query(insert)
+                        .bind(job)
+                        .bind(serde_json::to_string(page)?)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     pub async fn save_music_evidence(&self, job_id: &str, rows: &[(String, String)]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
@@ -59,6 +112,7 @@ impl Store {
     }
 
     /// Save the chosen paths and verified inventory IDs before processing begins.
+    #[cfg(test)]
     pub(crate) async fn freeze_file_inputs(
         &self,
         id: &str,
@@ -96,7 +150,7 @@ impl Store {
         with_inventory_write!(&self.pool, tx, pg, root, {
             let capturing = sqlx::query(
                 "UPDATE jobs SET inputs_sealed = inputs_sealed WHERE id = $1 AND root_key = $2
-                 AND (NOT inputs_sealed OR (kind = 'archive_albums' AND archive_inputs_sealed = 0))
+                 AND NOT inputs_sealed
                  AND status IN ('queued', 'running') AND cancel_requested = 0",
             )
             .bind(id)
@@ -365,8 +419,7 @@ impl Store {
             let updated = sqlx::query(
                 "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL, cancel_requested = 0
                  WHERE id = $1 AND root_key = $2 AND status IN ('cancelled', 'interrupted')
-                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')
-                 AND (kind <> 'archive_albums' OR archive_inputs_sealed = 1)",
+                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')",
             )
             .bind(id)
             .bind(root)
@@ -402,7 +455,7 @@ impl Store {
             // can outlive cancellation and even a subsequent resume.
             sqlx::query(
                 "UPDATE jobs SET usage_complete = FALSE
-                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_albums', 'archive_music')
+                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_music')
                    AND (status = 'running' OR EXISTS (
                        SELECT 1 FROM job_provider_statistics p
                        WHERE p.job_id = jobs.id AND p.requests_started <> p.requests
@@ -414,8 +467,7 @@ impl Store {
             sqlx::query(
                 "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
                  WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
-                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')
-                 AND (kind <> 'archive_albums' OR archive_inputs_sealed = 1)",
+                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')",
             )
             .bind(root)
             .execute(&mut *tx)
@@ -446,15 +498,12 @@ impl Store {
 
     /// After the workers drain, only these checkpoints might have already
     /// changed the filesystem. Other plans stay dormant until explicit resume.
-    pub(crate) async fn marked_inputs(&self, job: &str) -> Result<Vec<(String, bool)>> {
+    pub(crate) async fn marked_inputs(&self, job: &str) -> Result<Vec<String>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let marked = sqlx::query_as(
-                "SELECT path, FALSE FROM file_intents WHERE job_id = $1
-                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL)
-                 UNION ALL
-                 SELECT album_root, TRUE FROM archive_album_groups WHERE job_id = $1
-                    AND intent IS NOT NULL AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL)",
+            let marked = sqlx::query_scalar(
+                "SELECT path FROM file_intents WHERE job_id = $1
+                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL)",
             )
             .bind(job)
             .fetch_all(&mut *tx)
@@ -499,7 +548,8 @@ impl Store {
                     SELECT j.id FROM jobs j
                     WHERE j.ended_at < $1 AND j.status IN ('completed', 'failed', 'cancelled', 'interrupted')
                     AND NOT EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id)
-                    AND NOT EXISTS (SELECT 1 FROM archive_album_groups a WHERE a.job_id = j.id AND a.intent IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM archive_disposition_work d
+                        WHERE d.job_id = j.id AND d.recovering)
                     AND NOT EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = j.id AND d.action IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = j.id)
                     AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
@@ -776,11 +826,19 @@ mod tests {
         },
     };
 
+    fn archive_writer(directory: String) -> Result<crate::domain::jobs::Job> {
+        let mut job = queued(JobKind::ArchiveMusic, directory)?;
+        job.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}"#,
+        )?);
+        Ok(job)
+    }
+
     #[tokio::test]
     async fn music_archive_recovers_a_sealed_file_queue_and_counts_physical_albums_once()
     -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
-        let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        let mut job = archive_writer("Inbox".into())?;
         job.archive_music = Some(serde_json::from_str(
             r#"{"albums":{"destination":"Albums"}}"#,
         )?);
@@ -855,7 +913,7 @@ mod tests {
         let root = "test-library";
         let tag = queued(JobKind::Tag, String::new())?;
         let scan = queued(JobKind::Scan, String::new())?;
-        let unfrozen = queued(JobKind::GroupAlbums, String::new())?;
+        let unfrozen = archive_writer(String::new())?;
         for job in [&tag, &scan, &unfrozen] {
             store.create_scoped(job, root).await?;
             store.set_status(&job.id, JobStatus::Running, None).await?;
@@ -958,7 +1016,7 @@ mod tests {
 
         let store = Store::connect("sqlite::memory:").await?;
         let root = "library";
-        let job = queued(JobKind::GroupAlbums, "Inbox".into())?;
+        let job = archive_writer("Inbox".into())?;
         store.create_scoped(&job, root).await?;
         let path = "Inbox/record.wav";
         let observation = InventoryObservation {
@@ -988,7 +1046,7 @@ mod tests {
             store.frozen_file(&job.id, path).await?,
             Some(("10:20:-".into(), Some("previous".into())))
         );
-        let matching = queued(JobKind::GroupAlbums, "Inbox".into())?;
+        let matching = archive_writer("Inbox".into())?;
         store.create_scoped(&matching, root).await?;
         store
             .freeze_manual_inputs(&matching.id, root, &current)
@@ -999,7 +1057,7 @@ mod tests {
                 .await?
                 .is_none()
         );
-        let writer = queued(JobKind::GroupAlbums, "Inbox".into())?;
+        let writer = archive_writer("Inbox".into())?;
         store.create_scoped(&writer, root).await?;
         let prior = store.inventory_path(root, path).await?.unwrap();
         let destination = "Out/moved.wav";
@@ -1060,7 +1118,7 @@ mod tests {
         let root = "library";
         let original = "Inbox/song.flac";
         let moved = "Sorted/Album/CD1/song.flac";
-        let consumer = queued(JobKind::GroupAlbums, "Inbox".into())?;
+        let consumer = archive_writer("Inbox".into())?;
         store.create_scoped(&consumer, root).await?;
         let observation = InventoryObservation {
             path: original.into(),
@@ -1141,7 +1199,7 @@ mod tests {
         .bind(&scan.id)
         .execute(pool)
         .await?;
-        let earlier = queued(JobKind::GroupAlbums, "before".into())?;
+        let earlier = archive_writer("before".into())?;
         let later = queued(JobKind::Tag, "after".into())?;
         let paths = vec!["before/song.flac".into(), "copy/song.flac".into()];
         store.create_scoped(&earlier, root).await?;
@@ -1187,7 +1245,7 @@ mod tests {
         let root = "test-library";
         let completed = queued(JobKind::Scan, String::new())?;
         let pending = queued(JobKind::Tag, String::new())?;
-        let active = queued(JobKind::GroupAlbums, String::new())?;
+        let active = archive_writer(String::new())?;
         for job in [&completed, &pending, &active] {
             store.create_scoped(job, root).await?;
         }
@@ -1224,7 +1282,7 @@ mod tests {
     async fn expired_move_history_prunes_with_unrelated_active_and_resumable_jobs() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let root = "test-library";
-        let moved = queued(JobKind::GroupAlbums, "Jazz".into())?;
+        let moved = archive_writer("Jazz".into())?;
         let active = queued(JobKind::Scan, "Podcasts".into())?;
         let recent = queued(JobKind::Tag, "Rock".into())?;
         for job in [&moved, &active, &recent] {

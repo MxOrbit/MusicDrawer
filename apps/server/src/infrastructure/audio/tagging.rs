@@ -33,6 +33,7 @@ use crate::infrastructure::filesystem::{
     open_parent,
 };
 
+pub(crate) mod archive;
 mod lyrics;
 use lyrics::parse_sync;
 pub(super) use lyrics::{EmbeddedLyrics, restore_uslt};
@@ -127,6 +128,8 @@ pub struct TagIntent {
     overwrite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     patch: Option<Box<crate::domain::refinement::TagPatch>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_patch: Option<Box<archive::Patch>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report: Option<Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -807,6 +810,7 @@ fn plan_inner(
         phase: Phase::Planned,
         overwrite,
         patch: None,
+        archive_patch: None,
         report,
         local_sidecar: sidecar_selected.then_some(sidecar),
         inventory: None,
@@ -988,9 +992,10 @@ fn stage(
     intent: &TagIntent,
     sidecar: bool,
 ) -> Result<Option<Vec<TagField>>> {
-    let changed = match &intent.patch {
-        Some(patch) => manual::stage(source, temp, &intent.path, patch)?,
-        None => {
+    let changed = match (&intent.patch, &intent.archive_patch) {
+        (_, Some(patch)) => manual::stage_archive(source, temp, &intent.path, patch)?,
+        (Some(patch), None) => manual::stage(source, temp, &intent.path, patch)?,
+        (None, None) => {
             let fields = stage_provider(source, temp, intent, sidecar)?;
             (!fields.is_empty()).then_some(fields)
         }
@@ -1083,9 +1088,22 @@ pub(crate) fn reconcile(root: &Path, intent: &TagIntent) -> Result<Step> {
 }
 
 fn advance_write(root: &Path, intent: &TagIntent, published_only: bool) -> Result<Step> {
-    advance_mode(root, intent, published_only, |dir, temp, name| {
-        fs::renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE)
-    })
+    advance_checked(root, intent, published_only, &|| Ok(()))
+}
+
+fn advance_checked(
+    root: &Path,
+    intent: &TagIntent,
+    published_only: bool,
+    before_publish: &impl Fn() -> Result<()>,
+) -> Result<Step> {
+    advance_mode(
+        root,
+        intent,
+        published_only,
+        before_publish,
+        |dir, temp, name| fs::renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE),
+    )
 }
 
 #[cfg(test)]
@@ -1094,13 +1112,14 @@ fn advance_with(
     intent: &TagIntent,
     exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
 ) -> Result<Step> {
-    advance_mode(root, intent, false, exchange)
+    advance_mode(root, intent, false, &|| Ok(()), exchange)
 }
 
 fn advance_mode(
     root: &Path,
     intent: &TagIntent,
     published_only: bool,
+    before_publish: &impl Fn() -> Result<()>,
     exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
 ) -> Result<Step> {
     let (dir, name) =
@@ -1140,6 +1159,7 @@ fn advance_mode(
         return Err(TagBusy::Changed.into());
     }
     let mut exchanged = false;
+    let mut validation_failed = false;
     let mut run = || -> Result<Step> {
         let retry = || retry_from_source(&dir, &temp_name, intent);
         let mut source = match open_regular_file(&dir, name) {
@@ -1406,6 +1426,7 @@ fn advance_mode(
                         "Lyrics sidecar changed after tag planning",
                     ));
                 }
+                before_publish().inspect_err(|_| validation_failed = true)?;
                 current_parent()?;
                 if !guard.recheck()? || change_time(guard.file())? != intent.change_time {
                     return retry();
@@ -1475,7 +1496,7 @@ fn advance_mode(
     };
     match run() {
         Ok(step) => Ok(step),
-        Err(error) if published_only || exchanged => Err(error),
+        Err(error) if published_only || exchanged || validation_failed => Err(error),
         Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed) => {
             retry_from_source(&dir, &temp_name, intent)
         }

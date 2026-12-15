@@ -16,7 +16,9 @@ use crate::{
     },
 };
 
-use super::{Application, Operation, diagnostics::error_message, root_key};
+use super::{
+    Application, Operation, albums::AssemblyReplacement, diagnostics::error_message, root_key,
+};
 
 #[derive(Debug)]
 pub(super) struct ResolvedInput {
@@ -186,15 +188,102 @@ impl Application {
         self.store.put_file_item(job, file_id, &item).await
     }
 
+    pub(super) async fn observe_archive_replacement(
+        &self,
+        job: &str,
+        item: &JobItem,
+        source: &str,
+        replacement: &AssemblyReplacement,
+    ) -> Result<(filesystem::FileObservation, InventoryObservation)> {
+        let key = self.inventory_root_key()?;
+        let bound = self.store.job_inventory_input(job, &item.path).await?;
+        let belongs_to_input =
+            |row: &FileVersion| bound.as_ref().is_none_or(|input| input.file.id == row.id);
+        let destination = self.store.inventory_path(key, &item.actual_path).await?;
+        let moved = source != item.actual_path;
+        let prior = if moved {
+            self.store.inventory_path(key, source).await?
+        } else {
+            destination.clone()
+        };
+        let root = self.root.clone();
+        let target = item.actual_path.clone();
+        let proof = replacement.clone();
+        let (output, media, observed) =
+            spawn_blocking(move || proof.observe(&root, &target)).await??;
+        let discovery::FileObservation {
+            identity, version, ..
+        } = observed;
+        let change = if destination
+            .as_ref()
+            .is_some_and(|row| row.identity == identity && belongs_to_input(row))
+        {
+            // The archive mapping or a retained link repair already published the exchange.
+            ObservationChange::Read {
+                identity,
+                version,
+                media,
+            }
+        } else {
+            let before = &replacement.source;
+            let prior = prior
+                .filter(|row| {
+                    belongs_to_input(row)
+                        && row.identity == before.identity
+                        && (!before.identity.ends_with(":-") || row.version == before.version)
+                })
+                .context("The inventory no longer identifies the original archive input")?;
+            if moved {
+                ObservationChange::MoveAndWrite {
+                    source: source.to_owned(),
+                    prior,
+                    identity,
+                    version,
+                    media,
+                }
+            } else {
+                ObservationChange::Write {
+                    identity,
+                    version,
+                    media,
+                }
+            }
+        };
+        Ok((
+            output,
+            InventoryObservation {
+                path: item.actual_path.clone(),
+                expected: destination,
+                change,
+            },
+        ))
+    }
+
     pub(super) async fn complete_moved_input(
         &self,
         job: &str,
         item: &JobItem,
         source: &str,
-        expected: &FileIdentity,
+        (expected, replacement): (&FileIdentity, Option<&AssemblyReplacement>),
         version: Option<&str>,
         retain_intent: bool,
     ) -> Result<()> {
+        if let Some(replacement) = replacement {
+            let (output, observation) = self
+                .observe_archive_replacement(job, item, source, replacement)
+                .await?;
+            return self
+                .store
+                .complete_inventory_assembly(
+                    job,
+                    item,
+                    (source, &replacement.original, &output),
+                    &observation,
+                    retain_intent,
+                    None,
+                )
+                .await;
+        }
         let moved = !item.actual_path.is_empty() && item.actual_path != source;
         let key = root_key(&self.root)?;
         let (verified, observation, verification_error) = if !item.actual_path.is_empty() {
@@ -472,7 +561,7 @@ impl Application {
         let claimed = self
             .verify_source_claim(job, &path, &version, &observed)
             .await?
-            .unwrap_or(job.kind == JobKind::ArchiveAlbums);
+            .unwrap_or_default();
         if !claimed {
             return Ok(Err(verification_issue(
                 "The file could not be verified against this folder automation's original input",

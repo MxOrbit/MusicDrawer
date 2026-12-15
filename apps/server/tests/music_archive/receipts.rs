@@ -48,6 +48,142 @@ async fn receipts(library: &Library) -> Result<SqlitePool> {
 }
 
 #[tokio::test]
+async fn move_merge_keeps_inventory_id_and_refreshes_managed_audio_and_lyric_receipts() -> Result<()>
+{
+    use std::{
+        os::unix::fs::MetadataExt,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    use anyhow::Context;
+    use lofty::{
+        TextEncoding,
+        config::WriteOptions,
+        id3::v2::{Frame, Id3v2Tag, UnsynchronizedTextFrame},
+        prelude::{TagExt, TaggedFileExt},
+    };
+
+    const WORDS: &str = "Contributed embedded lyrics";
+    const LRC: &str = "[00:01.00]Contributed timed lyrics\n";
+    for in_place in [false, true] {
+        let lib = library()?;
+        fs::create_dir(lib.root.join("Mirrors"))?;
+        let winner = if in_place {
+            "Inbox/Song.wav"
+        } else {
+            "Inbox/raw.wav"
+        };
+        let target = if in_place { winner } else { "Singles/Song.wav" };
+        let sidecar = |path: &str| lib.root.join(path).with_extension("en.lrc");
+        let song = Song::loose("Song");
+        song.write(&lib, winner)?;
+        fs::write(sidecar(winner), "[ti:Song]\n[00:01.00]\n")?;
+        let winner_inode = fs::metadata(lib.root.join(winner))?.ino();
+        let lyric_inode = fs::metadata(sidecar(winner))?.ino();
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        File::open(lib.root.join(winner))?
+            .set_times(fs::FileTimes::new().set_modified(modified))?;
+
+        let app = lib.start().await?;
+        app.scan("Inbox").await?;
+        let id = app.file(winner).await?.id;
+        let mut link = request("full", "link");
+        link["archive_music"]["tracks"]["destination"] = json!("Mirrors");
+        assert_eq!(app.run(link).await?.updated, 1);
+        let alias = lib.root.join("Mirrors/Song.wav");
+        let lyric_alias = sidecar("Mirrors/Song.wav");
+        let alias_inode = fs::symlink_metadata(&alias)?.ino();
+        let lyric_alias_inode = fs::symlink_metadata(&lyric_alias)?.ino();
+
+        let donor = "Inbox/donor.wav";
+        song.write(&lib, donor)?;
+        let donor_path = lib.root.join(donor);
+        let tagged = lofty::read_from_path(&donor_path)?;
+        let mut tag = Id3v2Tag::from(tagged.primary_tag().context("donor tags")?.clone());
+        tag.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"eng",
+            "",
+            WORDS,
+        )));
+        tag.save_to_path(&donor_path, WriteOptions::default())?;
+        File::open(&donor_path)?
+            .set_times(fs::FileTimes::new().set_modified(modified - Duration::from_secs(1)))?;
+        fs::write(sidecar(donor), LRC)?;
+
+        let mut merge = request("full", "move");
+        let tracks = &mut merge["archive_music"]["tracks"];
+        tracks["destination"] = json!(if in_place { "Inbox" } else { "Singles" });
+        tracks["unit_selection"] = json!({"strategy":"merge", "disposition":"keep"});
+        let job = app.run(merge).await?;
+        let items = app.rows(&job).await?;
+        let winner_result = result(&items, winner)?;
+        assert_eq!(
+            winner_result.result.status,
+            ItemStatus::Updated,
+            "{items:?}"
+        );
+        let current = winner_result.current.as_ref().context("missing winner")?;
+        assert_eq!(
+            (current.id.as_str(), current.path.as_str()),
+            (id.as_str(), target)
+        );
+        assert_eq!(
+            current.media.as_ref().and_then(|media| media.lyrics_bytes),
+            Some((WORDS.len() + LRC.len()) as u64)
+        );
+        assert_eq!(app.file(target).await?.id, id);
+
+        let audio_target = lib.root.join(target);
+        assert_ne!(fs::metadata(&audio_target)?.ino(), winner_inode);
+        assert_ne!(fs::metadata(sidecar(target))?.ino(), lyric_inode);
+        assert_eq!(fs::canonicalize(&alias)?, fs::canonicalize(&audio_target)?);
+        assert_eq!(
+            fs::canonicalize(&lyric_alias)?,
+            fs::canonicalize(sidecar(target))?
+        );
+        assert_eq!(fs::read_to_string(&lyric_alias)?, LRC);
+        if in_place {
+            assert_eq!(fs::symlink_metadata(&alias)?.ino(), alias_inode);
+            assert_eq!(fs::symlink_metadata(&lyric_alias)?.ino(), lyric_alias_inode);
+        }
+
+        app.scan("").await?;
+        let pool = receipts(&lib).await?;
+        let registered: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT link_path, json_extract(receipt, '$.target.identity.inode')
+             FROM managed_links ORDER BY link_path",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            registered,
+            [
+                (
+                    "Mirrors/Song.en.lrc".into(),
+                    fs::metadata(&lyric_alias)?.ino() as i64
+                ),
+                (
+                    "Mirrors/Song.wav".into(),
+                    fs::metadata(&alias)?.ino() as i64
+                ),
+            ]
+        );
+
+        let handoff = app
+            .submit(json!({
+                "kind":"find_duplicates", "directory":"",
+                "selection":{"mode":"files", "ids":[id]}
+            }))
+            .await?;
+        app.finished(&handoff, JobStatus::Completed).await?;
+        let items = app.rows(&handoff).await?;
+        assert_eq!(result(&items, target)?.result.status, ItemStatus::Unchanged);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_unchanged_diagnostic_cannot_enroll_a_foreign_target() -> Result<()> {
     let lib = library()?;
     Song::loose("Song").write(&lib, "Inbox/raw.wav")?;

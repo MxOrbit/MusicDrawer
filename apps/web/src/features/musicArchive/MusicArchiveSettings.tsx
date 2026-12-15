@@ -1,7 +1,12 @@
+import { Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import type { MusicArchiveOptions } from '../../api/types';
+import { useFolderLabel } from '../shell/labels';
 import { catalogName } from '../tagging/catalogs';
-import { affectsDestinationPeers, archiveTargets, chosenCatalogs, folderTemplate, supportsLookup, toMusicArchiveForm, type AlbumPaths, type Paths } from './options';
+import {
+  affectsDestinationPeers, albumLookupEnabled, archiveTargets, chosenCatalogs, effectiveMatchMode, folderTemplate,
+  supportsNamingLookup, toMusicArchiveForm, type AlbumPaths, type Paths,
+} from './options';
 import { OutputSummary } from './OutputSummary';
 import classes from './MusicArchiveFields.module.css';
 
@@ -9,25 +14,49 @@ function AlbumSettings({ rule }: { rule: AlbumPaths }) {
   const { t } = useTranslation();
   const disc = rule.discMode === 'auto' ? t('musicArchive.discAuto') : rule.discMode === 'flat'
     ? t('musicArchive.discFlat') : rule.discTemplate;
+  const online = albumLookupEnabled(rule);
+  const namingLookup = supportsNamingLookup(rule);
   return (
     <>
       <div>{t('musicArchive.disc')} · {disc}</div>
       {rule.discMode === 'custom' ? <div>{t('musicArchive.discMissing')} · {rule.fallbackDisc ?? t('musicArchive.skip')}</div> : null}
       <div>{t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')}</div>
       {affectsDestinationPeers(rule) ? <div>{t('fileOrganization.attachmentPolicy')} · {t(`fileOrganization.policy.${rule.attachments}`)}</div> : null}
-      {supportsLookup(rule) ? (
+      {namingLookup || online ? (
         <>
           <div>
-            {t('archiveAlbums.lookupReleaseDate')} · {rule.lookup
+            {t(namingLookup ? 'archiveAlbums.lookupReleaseDate' : 'musicArchive.online')} · {online
               ? chosenCatalogs(rule).map((source) => catalogName(t, source)).join(' → ') : t('folderAutomation.disabled')}
           </div>
-          {rule.lookup ? (
+          {online ? (
             <>
-              <div>{t('detail.matchMode')} · <span>{t(`tagging.matchModes.${rule.matchMode}`)}</span></div>
+              <div>{t('detail.matchMode')} · <span>{t(`tagging.matchModes.${effectiveMatchMode(rule)}`)}</span></div>
               <div>{t('sourceCache.prefer')} · <span>{t(rule.preferCache ? 'sourceCache.enabled' : 'sourceCache.bypassed')}</span></div>
             </>
           ) : null}
         </>
+      ) : null}
+    </>
+  );
+}
+
+export function SelectionSummary({ rule }: { rule: Paths | AlbumPaths }) {
+  const { t } = useTranslation();
+  const folder = useFolderLabel();
+  if (!rule.enabled || rule.layout === 'keep') return null;
+  const { strategy, disposition, directory } = rule.unitSelection;
+  const album = 'unifyAlbumMetadata' in rule ? rule : null;
+  return (
+    <>
+      <Text size="xs">{t(`musicArchive.selection.strategy.${strategy}`)}</Text>
+      {strategy !== 'independent' && rule.output === 'move' ? (
+        <Text size="xs">
+          {t('musicArchive.selection.dispositionLabel')} · {t(`musicArchive.selection.disposition.${disposition}`)}
+          {disposition === 'move_to_directory' && directory !== null ? <> · <bdi>{folder(directory)}</bdi></> : null}
+        </Text>
+      ) : null}
+      {album?.unifyAlbumMetadata ? (
+        <Text size="xs">{t('musicArchive.selection.unify')} · {t(`musicArchive.selection.preference.${album.albumMetadataPreference}`)}</Text>
       ) : null}
     </>
   );
@@ -45,6 +74,7 @@ function RuleSettings({ rule, scope }: { rule: Paths | AlbumPaths; scope: string
         <dd>
           <strong>{scope}</strong>
           <OutputSummary rule={rule} />
+          <SelectionSummary rule={rule} />
           {keep ? null : (
             <>
               <div>{t('musicArchive.folder')} · {folderTemplate(rule) || t('detail.archiveFoldersNone')}</div>

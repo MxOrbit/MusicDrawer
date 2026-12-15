@@ -13,6 +13,23 @@ pub(super) fn work_key(source: &str, target: &str) -> String {
 }
 
 impl Store {
+    /// A later job can finish an album's attachments after all audio was
+    /// moved. Its one history row describes the source folder.
+    pub(crate) async fn put_album_recovery(
+        &self,
+        id: &str,
+        item: &crate::domain::jobs::JobItem,
+    ) -> Result<()> {
+        begin_write!(&self.pool, pool, tx, {
+            write_item!(&mut *tx, id, item);
+            if !item.path.is_empty() {
+                super::statistics::insert_processed_album!(&mut *tx, id, &item.path);
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     /// Hand off the original, pre-move evidence to the verified final paths.
     /// A failed insert must leave the original evidence available after pruning.
     pub async fn promote_group_inputs(
@@ -43,7 +60,7 @@ impl Store {
             }
             let published = sqlx::query(
                 "INSERT INTO album_work (root_key, kind, work_key, source_path, target_path, payload)
-                 VALUES ($1, 'group_albums', $2, $3, $4, $5)
+                 VALUES ($1, 'music_companions', $2, $3, $4, $5)
                  ON CONFLICT (root_key, kind, work_key) DO NOTHING",
             )
             .bind(root)
@@ -244,7 +261,10 @@ mod tests {
     #[tokio::test]
     async fn pruning_job_history_does_not_clear_pending_album_work() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
-        let job = queued(JobKind::ArchiveAlbums, "Inbox".into())?;
+        let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        job.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}"#,
+        )?);
         store.create_scoped(&job, "root").await?;
         assert!(
             store
@@ -255,7 +275,7 @@ mod tests {
             store
                 .save_album_work(
                     "root",
-                    "merge",
+                    "music_companions",
                     "Inbox/Album",
                     "Library/Album",
                     None,
@@ -271,7 +291,7 @@ mod tests {
         assert!(store.next_job_sidecars(&job.id, None).await?.is_none());
         assert_eq!(
             store
-                .album_work("root", "merge", "Inbox/Album", "Library/Album")
+                .album_work("root", "music_companions", "Inbox/Album", "Library/Album")
                 .await?
                 .as_deref(),
             Some("pending")

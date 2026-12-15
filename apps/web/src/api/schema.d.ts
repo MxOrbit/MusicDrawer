@@ -690,6 +690,7 @@ export interface components {
         };
         AlbumRule: {
             additional_directory?: string | null;
+            album_metadata_preference?: components["schemas"]["MetadataPreference"];
             attachment_policy?: components["schemas"]["AttachmentPolicy"];
             catalogs?: components["schemas"]["Catalog"][];
             conflict?: components["schemas"]["OutputConflict"];
@@ -709,30 +710,21 @@ export interface components {
             prefer_cache?: boolean;
             release_mode?: components["schemas"]["ReleaseMode"];
             skip_missing_filename?: boolean;
+            unify_album_metadata?: boolean;
+            unit_selection?: components["schemas"]["UnitSelection"];
         };
-        ArchiveAlbumsOptions: {
-            /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
-            attachment_policy?: components["schemas"]["AttachmentPolicy"];
-            /** @description Catalogs in priority order for album information lookups. */
-            catalogs?: components["schemas"]["Catalog"][];
-            /** @description An existing directory relative to the music root. Empty selects the root. */
-            destination: string;
-            /**
-             * @description Slash-separated directory components using album, album_artist, or date.
-             * @default {album_artist}/{album}
-             */
-            directory_template: string;
-            /**
-             * @description Look up missing album artist or release date when the folder template needs it.
-             *     Lookup values are used for folder naming only. Defaults to true.
-             */
-            lookup_release_date?: boolean;
-            /** @description Match strictly first. Defaults to strict matching only. */
-            match_mode?: components["schemas"]["MatchMode"];
-            /** @description Read valid source cache entries first. Defaults to true. */
-            prefer_cache?: boolean;
-            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
-            update_cue?: boolean;
+        ArchiveDeletionCounts: {
+            exclusive_lyrics: number;
+            /** @description Managed audio and lyric symlinks. */
+            managed_links: number;
+        };
+        ArchiveDeletionPreview: {
+            /** @description Physical path of the losing audio at preparation. */
+            path: string;
+            /** @description Exact associated paths verified before this deletion could start. */
+            prepared: components["schemas"]["ArchiveDeletionCounts"];
+            /** @description Associated entries whose removal has been confirmed by the saved work. */
+            removed: components["schemas"]["ArchiveDeletionCounts"];
         };
         /** @enum {string} */
         ArchiveMode: "full" | "database" | "scan";
@@ -752,6 +744,29 @@ export interface components {
             track_fallback_directory?: string | null;
             track_filename_template: string | null;
             track_skip_missing_filename?: boolean | null;
+        };
+        ArchiveSelectionDifference: {
+            difference: string;
+            path: string;
+        };
+        ArchiveSelectionPeer: {
+            evidence: components["schemas"]["DuplicateEvidence"];
+            path: string;
+        };
+        ArchiveSelectionRejection: {
+            path: string;
+            reason: string;
+        };
+        ArchiveSelectionReport: {
+            candidates: components["schemas"]["ArchiveSelectionPeer"][];
+            contributions?: {
+                [key: string]: string;
+            };
+            fingerprint_unavailable?: boolean;
+            quality?: null | components["schemas"]["AudioQualityReason"];
+            rejected?: components["schemas"]["ArchiveSelectionRejection"][];
+            unapplied?: components["schemas"]["ArchiveSelectionDifference"][];
+            winner: string;
         };
         /** @enum {string} */
         AttachmentAction: "moved" | "linked" | "skipped" | "renamed" | "kept_target" | "replaced_target" | "deduplicated" | "updated" | "retained" | "failed";
@@ -797,15 +812,12 @@ export interface components {
         /** @enum {string} */
         Confidence: "manual" | "strict" | "relaxed";
         CreateJob: {
-            archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             directory?: string;
             duplicates?: null | components["schemas"]["DuplicateOptions"];
-            group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             remember_album_directory_template?: boolean | null;
             remember_album_filename_template?: boolean | null;
-            remember_directory_template?: boolean | null;
             /**
              * @description For `tag` jobs and archive jobs with online album information enabled for the template.
              *     True remembers the chosen source order, false clears it and omission keeps it.
@@ -958,24 +970,11 @@ export interface components {
             /** @description First 20 currently waiting paths. */
             paths: string[];
         };
-        GroupAlbumsOptions: {
-            /** @description An existing root-relative folder for extra links in Link mode. Empty selects the root. */
-            additional_directory?: string | null;
-            /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
-            attachment_policy?: components["schemas"]["AttachmentPolicy"];
-            /** @description An existing directory relative to the music root. Empty selects the root. */
-            destination: string;
-            /** @default first */
-            release_mode: components["schemas"]["ReleaseMode"];
-            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
-            update_cue?: boolean;
-        };
         /** @enum {string} */
         InventoryChange: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable";
         /** @enum {string} */
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
         Job: {
-            archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             can_resume: boolean;
             /**
@@ -988,7 +987,6 @@ export interface components {
             /** Format: int64 */
             failed: number;
             failure?: null | components["schemas"]["FileError"];
-            group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             id: string;
             kind: components["schemas"]["JobKind"];
             /** Format: int64 */
@@ -1026,6 +1024,9 @@ export interface components {
         };
         JobFileDetails: {
             album_plan?: null | components["schemas"]["AlbumPlan"];
+            /** @description Verified deletion checkpoints for this losing copy or for the copies this file won against. */
+            archive_deletion_previews?: components["schemas"]["ArchiveDeletionPreview"][];
+            archive_selection?: null | components["schemas"]["ArchiveSelectionReport"];
             attachments?: components["schemas"]["AttachmentResult"][];
             collision_kept?: boolean;
             /** @description Verified independent audio files placed in other release directories. */
@@ -1035,9 +1036,10 @@ export interface components {
             other_album_plans?: components["schemas"]["AlbumPlan"][];
             partial_album?: boolean;
             sources: components["schemas"]["SourceLookup"][];
+            units_combined?: boolean;
         };
         /** @enum {string} */
-        JobKind: "scan" | "find_duplicates" | "tag" | "refine" | "archive_albums" | "group_albums" | "archive_music";
+        JobKind: "scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1125,6 +1127,8 @@ export interface components {
         /** @enum {string} */
         LookupOutcome: "found" | "no_data" | "no_match" | "failed" | "not_queried";
         /** @enum {string} */
+        LoserDisposition: "standard_path" | "move_to_directory" | "keep" | "delete";
+        /** @enum {string} */
         MatchLevel: "all" | "strict" | "weak";
         /** @enum {string} */
         MatchMode: "strict" | "relaxed";
@@ -1146,6 +1150,8 @@ export interface components {
             /** Format: int32 */
             track?: number | null;
         };
+        /** @enum {string} */
+        MetadataPreference: "target" | "source" | "online";
         MusicArchiveOptions: {
             albums?: null | components["schemas"]["AlbumRule"];
             include_target_extras?: boolean;
@@ -1370,14 +1376,6 @@ export interface components {
             kind: "tag";
             tagging: components["schemas"]["TaggingOptions"];
         } | {
-            group_albums: components["schemas"]["GroupAlbumsOptions"];
-            /** @enum {string} */
-            kind: "group_albums";
-        } | {
-            archive_albums: components["schemas"]["ArchiveAlbumsOptions"];
-            /** @enum {string} */
-            kind: "archive_albums";
-        } | {
             archive_music: components["schemas"]["MusicArchiveOptions"];
             /** @enum {string} */
             kind: "archive_music";
@@ -1521,9 +1519,17 @@ export interface components {
             include_album_tracks?: boolean;
             output?: components["schemas"]["ArchiveOutput"];
             skip_missing_filename?: boolean;
+            unit_selection?: components["schemas"]["UnitSelection"];
         };
         /** @enum {string} */
         Trigger: "manual" | "watch" | "schedule" | "discovery";
+        UnitSelection: {
+            directory?: string | null;
+            disposition?: components["schemas"]["LoserDisposition"];
+            strategy?: components["schemas"]["UnitStrategy"];
+        };
+        /** @enum {string} */
+        UnitStrategy: "independent" | "best" | "merge";
         VersionedRelease: {
             release: components["schemas"]["ReleaseSummary"];
             revision: string;

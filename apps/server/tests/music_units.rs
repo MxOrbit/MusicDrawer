@@ -164,7 +164,7 @@ async fn rename_and_archive_tracks_keep_language_suffixes_and_leave_live_lyrics(
 }
 
 #[tokio::test]
-async fn archive_album_merge_reserves_one_stem_for_audio_and_all_translations() -> Result<()> {
+async fn unified_album_archive_reserves_one_stem_for_audio_and_all_translations() -> Result<()> {
     const INPUT: &str = "Inbox/Incoming/简单爱.wav";
     const TARGET: &str = "Library/Studio/简单爱.wav";
     const MOVED: &str = "Library/Studio/简单爱 (3).wav";
@@ -186,10 +186,10 @@ async fn archive_album_merge_reserves_one_stem_for_audio_and_all_translations() 
 
     let job = library
         .job(json!({
-            "kind":"archive_albums", "directory":"Inbox",
-            "archive_albums": {
+            "kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"albums":{
                 "destination":"Library", "directory_template":"{album}", "lookup_release_date":false
-            }
+            }}
         }))
         .await?;
     assert_eq!((job.updated, job.skipped, job.failed), (1, 0, 0));

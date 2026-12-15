@@ -46,9 +46,6 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(3);
   const newArchiveHeader = addDialog.getByRole('button', { name: `${text('musicArchive.title')} No schedule`, exact: true });
   await expect(newArchiveHeader).toBeVisible();
-  for (const kind of ['group_albums', 'archive_albums']) {
-    await expect(addDialog.getByText(text(`jobKind.${kind}`), { exact: true })).toHaveCount(0);
-  }
   await expect(addDialog.getByText(text('jobKind.find_duplicates'), { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Enabled', { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Disabled', { exact: true })).toHaveCount(0);

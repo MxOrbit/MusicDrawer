@@ -15,7 +15,7 @@ use crate::{
 };
 use evidence::{Album, Unit, UnitKey};
 
-pub(super) use evidence::stamp;
+pub(super) use evidence::{digest, stamp};
 
 const AMBIGUOUS: &str = "archive_mapping_ambiguous";
 const UNVERIFIED: &str = "archive_mapping_unverified";

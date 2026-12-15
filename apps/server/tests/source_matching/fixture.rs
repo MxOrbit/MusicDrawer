@@ -521,11 +521,11 @@ impl<'a> Fixture<'a> {
     ) -> Result<(Job, Vec<JobFile>)> {
         let job = self
             .run(json!({
-                "kind": "archive_albums", "directory": directory,
-                "archive_albums": {
+                "kind": "archive_music", "directory": directory,
+                "archive_music": {"albums": {
                     "catalogs": catalogs, "match_mode": mode, "prefer_cache": false,
                     "destination": "Library", "directory_template": ARCHIVE_TEMPLATE
-                }
+                }}
             }))
             .await?;
         let rows: Vec<JobFile> = self.items(&job).await?;
@@ -642,9 +642,13 @@ impl<'a> Fixture<'a> {
         if let Some(mode) = mode {
             options["match_mode"] = json!(mode);
         }
-        let kind = if tag { "tag" } else { "archive_albums" };
+        let kind = if tag { "tag" } else { "archive_music" };
         let mut request = json!({"kind":kind,"directory":DIRECTORY});
-        request[if tag { "tagging" } else { "archive_albums" }] = options;
+        if tag {
+            request["tagging"] = options;
+        } else {
+            request["archive_music"] = json!({"albums": options});
+        }
         let before = names
             .iter()
             .map(|name| {

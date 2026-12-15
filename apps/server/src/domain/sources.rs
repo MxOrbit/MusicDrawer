@@ -10,9 +10,7 @@ use utoipa::ToSchema;
 use std::path::Path;
 
 use super::{
-    duplicates::DuplicateOptions,
-    jobs::JobKind,
-    organization::{ArchiveAlbumsOptions, GroupAlbumsOptions, MusicArchiveOptions},
+    duplicates::DuplicateOptions, jobs::JobKind, organization::MusicArchiveOptions,
     tagging::TaggingOptions,
 };
 
@@ -186,12 +184,6 @@ pub enum SourceAction {
     Tag {
         tagging: TaggingOptions,
     },
-    GroupAlbums {
-        group_albums: GroupAlbumsOptions,
-    },
-    ArchiveAlbums {
-        archive_albums: ArchiveAlbumsOptions,
-    },
     ArchiveMusic {
         archive_music: Box<MusicArchiveOptions>,
     },
@@ -211,8 +203,6 @@ impl SourceAction {
         match self {
             Self::Scan {} => JobKind::Scan,
             Self::Tag { .. } => JobKind::Tag,
-            Self::GroupAlbums { .. } => JobKind::GroupAlbums,
-            Self::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
             Self::ArchiveMusic { .. } => JobKind::ArchiveMusic,
             Self::FindDuplicates { .. } => JobKind::FindDuplicates,
         }

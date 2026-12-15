@@ -116,7 +116,7 @@ impl<'a> EmbeddedLyrics<'a> {
     }
 }
 
-fn render(timed: &SynchronizedTextFrame<'_>) -> String {
+pub(super) fn render(timed: &SynchronizedTextFrame<'_>) -> String {
     let mut text = String::new();
     for (ms, line) in &timed.content {
         if !text.is_empty() {

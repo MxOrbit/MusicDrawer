@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    application::archive_albums::NamingMember,
+    application::album_naming::NamingMember,
     domain::{
         media::{Media, MediaCache},
         organization::AlbumTags,

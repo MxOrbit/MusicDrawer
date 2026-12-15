@@ -1,14 +1,12 @@
-import { Alert, Button, Checkbox, Group, NativeSelect, SegmentedControl, Stack, Switch, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, NativeSelect, Radio, SegmentedControl, Stack, Switch, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconChevronDown, IconDisc, IconMusic } from '@tabler/icons-react';
 import { useEffect, useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/TemplateInput';
-import { ARCHIVE_FIELDS, type ArchiveTemplateError } from '../archive/options';
+import { ALBUM_FOLDER_FIELDS, ARCHIVE_FIELDS, type ArchiveTemplateError } from '../archive/options';
 import type { RememberControl } from '../archive/preferences';
-import { ALBUM_FOLDER_FIELDS } from '../albumArchive/options';
 import { DirectoryPicker } from '../library/DirectoryPicker';
-import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useCatalogs } from '../refinement/queries';
 import { useFolderLabel } from '../shell/labels';
@@ -17,8 +15,10 @@ import { MatchModeField } from '../tagging/MatchModeField';
 import { isCatalogChoiceValid } from '../tagging/options';
 import { PreferSourceCache } from '../tagging/PreferSourceCache';
 import {
-  affectsDestinationPeers, albumLayouts, chosenCatalogs, effectiveConflict, effectiveReleaseMode, filenames,
-  hasAdditionalDirectory, outputModes, pathErrors, preview, supportsLookup, updateArchiveForm,
+  affectsDestinationPeers, albumLayouts, albumLookupEnabled, chosenCatalogs, dispositionDirectoryError,
+  effectiveConflict, effectiveMatchMode, effectiveReleaseMode, filenames, hasAdditionalDirectory, loserDispositions,
+  metadataPreferences, outputModes, pathErrors, preview, supportsAlbumMetadata, supportsNamingLookup, unitStrategies,
+  updateArchiveForm, usesOnlineAlbumMetadata,
   type AlbumPaths, type MusicArchiveForm, type OutputMode, type Paths,
 } from './options';
 import { conflictLabels, outputLabels, OutputEffects, releaseLabels } from './OutputSummary';
@@ -30,8 +30,8 @@ interface MusicArchiveFieldsProps {
   value: MusicArchiveForm;
   onChange: (value: MusicArchiveForm) => void;
   showErrors: boolean;
-  showDecisionNotice?: boolean;
   sourceDirectory?: string;
+  scopeDirectory?: string;
   remember?: ArchiveMemory;
 }
 
@@ -60,17 +60,29 @@ function Disclosure({ label, summary, children, invalid = false }: {
   );
 }
 
-function FolderPicker({ additional, path, onChange }: { additional?: boolean; path: string; onChange: (path: string) => void }) {
+const folderPickerLabels = {
+  destination: { label: 'archive.destination', button: 'archive.chooseDestination', title: 'archive.pickerTitle' },
+  additional: { label: 'groupAlbums.additional', button: 'groupAlbums.chooseAdditional', title: 'groupAlbums.additionalPickerTitle' },
+  copies: { label: 'musicArchive.selection.directory', button: 'musicArchive.selection.chooseDirectory', title: 'musicArchive.selection.chooseDirectory' },
+} as const;
+
+function FolderPicker({ kind = 'destination', path, error, onChange }: {
+  kind?: keyof typeof folderPickerLabels;
+  path: string | null;
+  error?: string;
+  onChange: (path: string) => void;
+}) {
   const [opened, picker] = useDisclosure(false);
   const { t } = useTranslation();
   const folder = useFolderLabel();
+  const labels = folderPickerLabels[kind];
   return (
     <Group align="flex-end" gap="xs">
-      <TextInput className={classes.location} readOnly label={t(additional ? 'groupAlbums.additional' : 'archive.destination')}
-        value={folder(path)} />
+      <TextInput className={classes.location} readOnly label={t(labels.label)}
+        value={path === null ? '' : folder(path)} error={error} />
       <Button type="button" size="xs" variant="default" aria-haspopup="dialog"
-        onClick={picker.open}>{t(additional ? 'groupAlbums.chooseAdditional' : 'archive.chooseDestination')}</Button>
-      <DirectoryPicker opened={opened} initialPath={path} title={t(additional ? 'groupAlbums.additionalPickerTitle' : 'archive.pickerTitle')}
+        onClick={picker.open}>{t(labels.button)}</Button>
+      <DirectoryPicker opened={opened} initialPath={path ?? ''} title={t(labels.title)}
         onClose={picker.close} onSelect={onChange} />
     </Group>
   );
@@ -211,28 +223,106 @@ function PathFields({ rule, update, remember, showErrors, children }: {
   );
 }
 
-function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
+function UnitSelectionFields({ rule, update, directoryError }: {
+  rule: Paths;
+  update: (patch: Partial<Paths>) => void;
+  directoryError: ReturnType<typeof dispositionDirectoryError>;
+}) {
+  const { t } = useTranslation();
+  const { output, unitSelection } = rule;
+  if (rule.layout === 'keep') return null;
+  return (
+    <Stack gap="xs" className={classes.selection}>
+      <Radio.Group label={t('musicArchive.selection.strategyLabel')} value={unitSelection.strategy}
+        onChange={(value) => {
+          const strategy = unitStrategies.find((choice) => choice === value);
+          if (strategy) update({ unitSelection: { ...unitSelection, strategy } });
+        }}>
+        <div className={classes.radioChoices}>
+          {unitStrategies.filter((choice) => output !== 'link' || choice !== 'merge').map((choice) => (
+            <Radio key={choice} value={choice} label={t(`musicArchive.selection.strategy.${choice}`)} />
+          ))}
+        </div>
+      </Radio.Group>
+      {unitSelection.strategy !== 'independent' && output === 'move' ? (
+        <Radio.Group label={t('musicArchive.selection.dispositionLabel')} value={unitSelection.disposition}
+          description={unitSelection.disposition === 'standard_path' ? t('musicArchive.selection.standardPathHint') : undefined}
+          onChange={(value) => {
+            const disposition = loserDispositions.find((choice) => choice === value);
+            if (disposition) update({ unitSelection: { ...unitSelection, disposition } });
+          }}>
+          <div className={classes.radioChoices}>
+            {loserDispositions.map((choice) => (
+              <Radio key={choice} value={choice} label={t(`musicArchive.selection.disposition.${choice}`)}
+                classNames={choice === 'delete' ? { label: classes.deleteChoice } : undefined} />
+            ))}
+          </div>
+        </Radio.Group>
+      ) : null}
+      {unitSelection.disposition === 'move_to_directory' ? (
+        <Stack gap={4}>
+          <FolderPicker kind="copies" path={unitSelection.directory}
+            error={directoryError ? t(`musicArchive.selection.${directoryError}`) : undefined}
+            onChange={(directory) => update({ unitSelection: { ...unitSelection, directory } })} />
+          <Text size="xs" c="dimmed">{t('musicArchive.selection.directoryHint')}</Text>
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
+function AlbumMetadataFields({ rule, update }: { rule: AlbumPaths; update: (patch: Partial<AlbumPaths>) => void }) {
+  const { t } = useTranslation();
+  if (!supportsAlbumMetadata(rule)) return null;
+  return (
+    <Stack gap="xs" className={classes.selection}>
+      <Checkbox label={t('musicArchive.selection.unify')} description={t('musicArchive.selection.unifyHint')}
+        checked={rule.unifyAlbumMetadata} onChange={(event) => update({ unifyAlbumMetadata: event.currentTarget.checked })} />
+      {rule.unifyAlbumMetadata ? (
+        <Radio.Group label={t('musicArchive.selection.preferenceLabel')} value={rule.albumMetadataPreference}
+          description={usesOnlineAlbumMetadata(rule) ? t('musicArchive.selection.strictOnline') : undefined}
+          onChange={(value) => {
+            const preference = metadataPreferences.find((choice) => choice === value);
+            if (preference) update({ albumMetadataPreference: preference });
+          }}>
+          <div className={classes.radioChoices}>
+            {metadataPreferences.filter((preference) => rule.lookup || preference !== 'online').map((preference) => (
+              <Radio key={preference} value={preference} label={t(`musicArchive.selection.preference.${preference}`)} />
+            ))}
+          </div>
+        </Radio.Group>
+      ) : null}
+    </Stack>
+  );
+}
+
+function AlbumOptions({ rule, update, remember }: {
   rule: AlbumPaths;
   update: (patch: Partial<AlbumPaths>) => void;
   remember?: ArchiveMemory;
-  showDecisionNotice: boolean;
 }) {
   const { t } = useTranslation();
   const catalogs = useCatalogs();
-  const online = supportsLookup(rule) && rule.lookup;
+  const namingLookup = supportsNamingLookup(rule);
+  const online = albumLookupEnabled(rule);
+  const strict = usesOnlineAlbumMetadata(rule);
+  const lookupHint = rule.unifyAlbumMetadata
+    ? t(namingLookup ? 'musicArchive.selection.lookupForNamingAndMetadata' : 'musicArchive.selection.lookupForMetadata')
+    : t('archiveAlbums.lookupReleaseDateHint');
   const moving = rule.output === 'move';
   const release = effectiveReleaseMode(rule);
   const releases = moving ? ['link', 'copy', 'first'] as const : [rule.output === 'copy' ? 'copy' : 'link', 'first'] as const;
   const chosen = chosenCatalogs(rule, catalogs.data);
   const onlineSummary = online
-    ? [t(`tagging.matchModes.${rule.matchMode}`), rule.preferCache ? t('sourceCache.prefer') : t('sourceCache.bypassed')].join(' · ')
-    : t('folderAutomation.disabled');
+    ? [t(`tagging.matchModes.${effectiveMatchMode(rule)}`), rule.preferCache ? t('sourceCache.prefer') : t('sourceCache.bypassed')].join(' · ')
+    : rule.lookup ? undefined : t('folderAutomation.disabled');
   return (
     <>
-      {supportsLookup(rule) ? (
+      {namingLookup || rule.unifyAlbumMetadata ? (
         <Disclosure label={t('musicArchive.online')} summary={onlineSummary}
           invalid={online && (catalogs.isError || !isCatalogChoiceValid(chosen, catalogs.data))}>
-          <Checkbox label={t('archiveAlbums.lookupReleaseDate')} description={t('archiveAlbums.lookupReleaseDateHint')}
+          <Checkbox label={t(namingLookup ? 'archiveAlbums.lookupReleaseDate' : 'musicArchive.selection.useOnline')}
+            description={lookupHint}
             checked={rule.lookup} onChange={(event) => update({ lookup: event.currentTarget.checked })} />
           {online ? (
             <>
@@ -240,7 +330,8 @@ function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
                 description={t('archiveAlbums.catalogOrder')}
                 remember={remember && { ...remember.sources, label: t('archiveAlbums.rememberSources') }} />
               <PreferSourceCache checked={rule.preferCache} onChange={(preferCache) => update({ preferCache })} />
-              <MatchModeField context="archiveAlbums" value={rule.matchMode} onChange={(matchMode) => update({ matchMode })} />
+              {strict ? <Text size="sm">{t('tagging.matchMode')} · {t('tagging.matchModes.strict')}</Text>
+                : <MatchModeField context="archiveAlbums" value={rule.matchMode} onChange={(matchMode) => update({ matchMode })} />}
             </>
           ) : null}
         </Disclosure>
@@ -262,13 +353,12 @@ function AlbumOptions({ rule, update, remember, showDecisionNotice }: {
           <>
             <Checkbox label={t('groupAlbums.additionalEnable')} description={t('groupAlbums.additionalEnableHint')}
               checked={rule.additional !== null} onChange={(event) => update({ additional: event.currentTarget.checked ? '' : null })} />
-            {rule.additional !== null ? <FolderPicker additional path={rule.additional}
+            {rule.additional !== null ? <FolderPicker kind="additional" path={rule.additional}
               onChange={(additional) => update({ additional })} /> : null}
           </>
         ) : null}
       </Disclosure>
       <Text size="xs" c="dimmed">{t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')}</Text>
-      {showDecisionNotice ? <AutomaticDecisionNotice attachments={affectsDestinationPeers(rule) && rule.attachments === 'best'} /> : null}
     </>
   );
 }
@@ -332,7 +422,8 @@ function Rule({ label, rule, scope, update, children }: {
   );
 }
 
-export function MusicArchiveFields({ value, onChange: commit, showErrors, showDecisionNotice = true, sourceDirectory, remember }: MusicArchiveFieldsProps) {
+export function MusicArchiveFields({ value, onChange: commit, showErrors, sourceDirectory,
+  scopeDirectory = sourceDirectory, remember }: MusicArchiveFieldsProps) {
   const { t } = useTranslation();
   const { albums, tracks } = value;
   const onChange = (next: MusicArchiveForm) => commit(updateArchiveForm(value, next));
@@ -340,18 +431,23 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, showDe
   const updateTracks = (patch: Partial<MusicArchiveForm['tracks']>) => onChange({ ...value, tracks: { ...tracks, ...patch } });
   const bothOff = !albums.enabled && !tracks.enabled;
   const all = !albums.enabled && tracks.includeAlbumTracks;
+  const directoryError = (rule: Paths) => {
+    const error = dispositionDirectoryError(value, rule, scopeDirectory);
+    return showErrors || rule.unitSelection.directory !== null ? error : null;
+  };
   return (
     <Stack gap="sm" className={classes.form}>
       {sourceDirectory !== undefined ? (
         <ArchiveScopeField form={value} sourceDirectory={sourceDirectory} onChange={onChange} />
       ) : null}
       <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
+        <UnitSelectionFields rule={albums} update={updateAlbums} directoryError={directoryError(albums)} />
+        <AlbumMetadataFields rule={albums} update={updateAlbums} />
         <PathFields rule={albums} update={updateAlbums} remember={remember} showErrors={showErrors}>
           <DiscFields rule={albums} update={updateAlbums} showErrors={showErrors} />
         </PathFields>
         {albums.layout !== 'keep' ? (
-          <AlbumOptions rule={albums} update={updateAlbums} remember={remember}
-            showDecisionNotice={showDecisionNotice} />
+          <AlbumOptions rule={albums} update={updateAlbums} remember={remember} />
         ) : null}
       </Rule>
       <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
@@ -360,6 +456,7 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, showDe
             data={[{ value: 'loose', label: t('musicArchive.trackScope') }, { value: 'all', label: t('musicArchive.allScope') }]}
             onChange={(event) => updateTracks({ includeAlbumTracks: event.currentTarget.value === 'all' })} />
         ) : null}
+        <UnitSelectionFields rule={tracks} update={updateTracks} directoryError={directoryError(tracks)} />
         <PathFields rule={tracks} update={updateTracks} remember={remember} showErrors={showErrors} />
       </Rule>
       {bothOff ? <Alert color="red" role="alert">{t('musicArchive.disabled')}</Alert> : (

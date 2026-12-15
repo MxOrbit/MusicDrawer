@@ -44,8 +44,6 @@
     "folderScope": "フォルダー全体（サブフォルダーを含む）",
     "selectedScope": "選択したファイルのみ",
     "selectedHint": "同じアルバムのほかの曲は元の場所に残ります。",
-    "mixed": "混在する曲を整理",
-    "automationLegacy": "旧形式のルール",
     "automationRun": "今すぐ実行 · {{action}}",
     "automationDiscoveryScope": "新しいファイルの検出時は常にデータベース範囲を使用します。",
     "albums": "アルバム単位",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "スキップ済み",
     "affectedLinkCount_one": "確認済みの管理リンクを {{count, number}} 件削除します。",
     "affectedLinkCount_other": "確認済みの管理リンクを {{count, number}} 件削除します。",
+    "deletionPreview": {
+      "title": "アーカイブ時の削除",
+      "prepared": "準備時に確認済み",
+      "removed": "削除を確認済み",
+      "exclusive_lyrics": "このコピー専用の歌詞ファイル",
+      "managed_links": "確認済みの管理リンク"
+    },
     "folder": "フォルダー構成",
     "keepFolder": "現在のフォルダーを保持",
     "keepName": "元のファイル名を保持",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "保存先フォルダー：{{directories}}。",
     "scopeExtras": "保存先フォルダーのほかの楽曲も整理する",
-    "automationRunScope": "手動実行とスケジュール実行の範囲：{{mode}}。"
+    "automationRunScope": "手動実行とスケジュール実行の範囲：{{mode}}。",
+    "selection": {
+      "strategyLabel": "重複トラックの処理",
+      "strategy": {
+        "independent": "コピーをそれぞれ整理する",
+        "best": "最良のコピー一式を保持する",
+        "merge": "最良の音声、タグ、添付ファイルをまとめる"
+      },
+      "dispositionLabel": "検証済みの他のコピー",
+      "disposition": {
+        "keep": "元の場所に残す",
+        "standard_path": "最良のコピーに標準パスを割り当てる",
+        "move_to_directory": "フォルダーに移動する",
+        "delete": "完全に削除する"
+      },
+      "standardPathHint": "標準パスを使用している対象コピーのみ名前を変更し、最良のコピーを配置します。",
+      "directory": "他のコピーを移動するフォルダー",
+      "chooseDirectory": "他のコピーのフォルダーを選択",
+      "directoryHint": "このフォルダーとそのサブフォルダーは今回の整理から除外されます。",
+      "directoryRequired": "音楽ルートの下にあるフォルダーを選択してください。",
+      "directorySource": "ソースフォルダーの外にあるフォルダーか、そのサブフォルダーを選択してください。",
+      "directoryOutput": "どの出力先フォルダーとも重ならないフォルダーを選択してください。",
+      "unify": "アルバムのメタデータを統一",
+      "unifyHint": "このルールで更新できるファイルのアルバムタグとカバー画像を統一します。",
+      "preferenceLabel": "アルバムのメタデータが競合した場合",
+      "preference": {
+        "target": "移動先を優先",
+        "source": "ソースを優先",
+        "online": "オンラインカタログを優先（厳密に照合）"
+      },
+      "useOnline": "アルバムのメタデータにオンラインソースを使う",
+      "strictOnline": "オンラインのメタデータを使うには、指定されたカタログ順でリリースを厳密に照合する必要があります。",
+      "risk": {
+        "choose": "音質の判定によって誤ったコピーが選ばれることがあります。特に再エンコードされた場合に起こりやすくなります。",
+        "merge": "統合により、出力のトラックタグ、カバー画像、歌詞が置き換わることがあります。",
+        "link": "リンクが別の音源を指すことがあります。",
+        "unify": "メタデータの統一により、既存のアルバムタグやカバー画像が上書きされることがあります。",
+        "delete": "MusicDrawer は最良のコピーの配置と検証が完了した後、他の検証済みコピー、それらのコピーだけが使用する歌詞ファイル、およびそれらの検証済み管理リンクを完全に削除します。"
+      },
+      "lookupForNamingAndMetadata": "フォルダー名に必要なアルバムアーティストや発売日が不足している場合に検索します。オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグも取得できます。",
+      "lookupForMetadata": "オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグを取得できます。"
+    },
+    "comparison": {
+      "title": "トラックの比較",
+      "winner": "選択された音源",
+      "quality": "選択理由",
+      "candidates": "検証済みの他のコピー",
+      "contributions": "使用されたタグと添付ファイル",
+      "albumLookup": "検索はアルバム全体に対して行われます。実際に出力に使われたものは比較結果に表示されます。",
+      "fingerprintFallback": "一部のコピーでは音声フィンガープリントを取得できませんでした。それらのコピーでは、ファイル内容またはデコード済みの音声が同一かどうかのみを確認しました。",
+      "review": "他のコピーを確認",
+      "rejected": "除外された候補",
+      "rejectedReason": {
+        "unverified_release": "リリースを確認できませんでした",
+        "unverified_audio": "音声を確認できませんでした",
+        "different_release": "異なるリリース",
+        "track_identity": "トラックの識別情報が一致しない",
+        "fingerprint_unavailable": "音声フィンガープリントを取得できない",
+        "different_audio": "音声が一致しない"
+      },
+      "unapplied": "リンク出力で変更されなかった差分",
+      "unappliedDifference": {
+        "tags": "タグの差分",
+        "lyrics": "歌詞の差分",
+        "cover": "カバー画像の差分"
+      },
+      "detailsUnavailable": "詳細を取得できない"
+    }
   },
   "jobKind": {
     "scan": "ライブラリをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "タグを付ける",
-    "group_albums": "アルバムごとにまとめる",
-    "archive_albums": "アルバムを整理",
     "archive_music": "音楽の整理",
     "refine": "タグを手動編集"
   },
@@ -152,8 +222,6 @@
     "skipped": "スキップ",
     "failed": "失敗",
     "read": "読み取り済み",
-    "moved": "移動済み",
-    "grouped": "アルバムに分類済み",
     "deleted": "削除済み"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "このファイルシステムではアルバムへのリンクを安全に更新できません",
     "album_copy_conflict": "アルバムのコピー先のパスはすでに使われています",
     "album_copy_failed": "アルバムのコピーを作成できませんでした",
-    "group_failed": "アルバムにまとめられませんでした",
-    "group_unverified": "アルバムにまとめた結果を確認できませんでした",
-    "album_partial_selection": "アルバム内のファイルが一部しか選択されていません",
-    "album_incomplete_metadata": "アルバムのタグが不足しています",
-    "album_mixed_releases": "フォルダーに複数のリリースが混在しています",
     "album_disambiguated": "アルバムフォルダー名を調整しました",
     "album_joined": "既存のアルバムに追加しました",
-    "album_merge_required": "アルバムフォルダーの統合が必要なためスキップしました",
     "album_dependency_cycle": "アルバムの移動が互いに依存しているためスキップしました",
-    "album_archive_unsafe": "不明なファイルやリンクが含まれているか、フォルダーを安全に移動できません",
     "album_archive_conflict": "アルバムの整理中に競合が発生しました",
-    "album_archive_unsupported": "このファイルシステムではアルバムフォルダーを安全に移動できません",
-    "album_archive_pending": "アルバムの整理結果を確認できませんでした。再起動後に再試行します",
-    "album_archive_failed": "アルバムの整理に失敗しました",
-    "album_date_conflict": "アルバムの発売日が一致しないため、アルバム全体をスキップしました",
     "refinement_changed": "エディターで開いた後にファイルが変更されました",
     "duplicate_deleted": "重複ファイルとして削除しました",
     "fingerprint_unavailable": "このサーバーでは音響指紋を利用できません",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "アーカイブの一致を確認できません",
     "archive_mapping_different": "アーカイブ候補の内容が異なります",
     "archive_already_mapped": "アーカイブ済みの楽曲と照合済み",
-    "archive_unknown_target": "保存先に照合を確認できない楽曲があります"
+    "archive_unknown_target": "保存先に照合を確認できない楽曲があります",
+    "archive_other_copy": "他のコピーを元の場所に保持",
+    "archive_copy_moved": "他のコピーを移動済み",
+    "archive_copy_deleted": "他のコピーを完全に削除済み",
+    "archive_selection_changed": "比較後にコピーが変更された",
+    "archive_fingerprint_unavailable": "音声フィンガープリントを取得できない",
+    "archive_disposition_directory": "他のコピー用のフォルダーが今回の整理と競合しています",
+    "archive_units_combined": "トラックの内容を統合済み"
   },
   "errors": {
     "directory_unavailable": "フォルダーを利用できません。",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "この重複グループは存在しません。",
     "fingerprint_unavailable": "このサーバーでは類似音声を照合できません。完全一致のスキャンを実行してください。",
     "invalid_job": "ジョブの設定が無効です。",
-    "invalid_group_albums": "アルバムにまとめる設定が無効です。アルバムの保存先とリンク先フォルダーを確認してください。",
     "invalid_source": "ソースの設定が無効です。",
     "invalid_schedule": "スケジュールが無効です。時刻とタイムゾーンを確認してください。",
     "source_not_found": "ソースが見つかりません。削除された可能性があります。",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "このフォルダーとサブフォルダーから、同じ録音のファイルを探します。スキャンではファイルを削除しません。スキャン後にグループごとに確認し、削除するファイルを選びます。",
       "scan": "このフォルダーとサブフォルダーにある音声ファイルから、既存のタグ、ジャケット画像、歌詞を読み取ります。ファイルは変更しません。",
-      "tag": "このフォルダーとサブフォルダーにある音声ファイルをオンラインで照合し、見つかったタグを書き込みます。既定では不足しているタグだけを補います。",
-      "group_albums": "すでにあるアルバムタグだけを使って曲をアルバム別に整理します。対応する歌詞・字幕ファイルも曲と一緒に移動します。",
-      "archive_albums": "完全なリリースを1つ含むフォルダーをアーカイブします。移動先のフォルダー名はアルバムタグから決めます。"
+      "tag": "このフォルダーとサブフォルダーにある音声ファイルをオンラインで照合し、見つかったタグを書き込みます。既定では不足しているタグだけを補います。"
     },
     "directory": "フォルダー",
     "sourceDirectory": "処理元フォルダー",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "スキャンを開始",
       "find_duplicates": "重複スキャンを開始",
-      "tag": "タグ付けを開始",
-      "group_albums": "アルバムへの分類を開始",
-      "archive_albums": "アルバムの整理を開始"
+      "tag": "タグ付けを開始"
     },
     "failed": "ジョブを開始できませんでした。",
     "failedWithDetail": "ジョブを開始できませんでした（{{detail}}）。"
@@ -379,12 +438,7 @@
     "folder": "フォルダー",
     "destination": "移動先",
     "archiveFoldersNone": "なし（移動先の直下に配置）",
-    "otherReleases": "ほかのリリース",
-    "otherReleasesFirst": "最初のアルバムにだけ入れる",
-    "otherReleasesLinked": "移動したファイルへのリンクを作成",
-    "otherReleasesCopied": "別ファイルとしてコピー",
     "additionalFolder": "リンク先フォルダー",
-    "albumFolders": "アルバムフォルダー",
     "failureReason": "ジョブが失敗しました",
     "matching": "照合条件",
     "matchingStrict": "完全一致のみ",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "アルバムの保存先",
-    "destinationHint": "既存のフォルダーを指定します。その中にアルバム別のフォルダーを作り、曲を移動します。音楽ルート直下にアルバム別のフォルダーを作るには、音楽ルートを選択してください。",
-    "chooseDestination": "アルバムの保存先を選択…",
-    "destinationPickerTitle": "アルバムの保存先を選択",
     "releaseMode": "1 曲に複数のアルバムタグがあるとき",
-    "releaseModes": {
-      "first": "最初のアルバムにだけ入れる",
-      "link": "シンボリックリンクを作成",
-      "copy": "ファイルをコピー"
-    },
-    "releaseModeDescriptions": {
-      "first": "元のファイルを最初のアルバムに移動します。ほかのアルバムには何も作りません。",
-      "link": "元のファイルを最初のアルバムに移動し、ほかのアルバムごとに相対パスのシンボリックリンクを 1 つ作ります。",
-      "copy": "元のファイルを最初のアルバムに移動し、ほかのアルバムごとにコピーを 1 つ置きます。"
-    },
-    "releaseModeNotes": {
-      "link": "メディアプレーヤーはシンボリックリンクに対応している必要があります。元の音声を削除したり別のアプリで移動したりするとリンクが切れることがあります。対応する歌詞・字幕ファイルは元の音声の場所に残ります。",
-      "copy": "音声と対応する歌詞・字幕ファイルをコピーすると、追加のディスク容量が必要です。音声のコピーには元のタグが残り、編集はそのコピーだけに反映されます。"
-    },
     "additionalEnable": "さらに別のフォルダーにも各曲のリンクを作る",
     "additionalEnableHint": "ほかのアルバムのリンクに加えて、各曲のリンクをこのフォルダーにも 1 つ作ります。",
     "additional": "追加のリンク先",
-    "additionalHint": "初期値は音楽ルートです。",
     "chooseAdditional": "リンク先フォルダーを選択…",
     "additionalPickerTitle": "曲へのリンクを作るフォルダーを選択"
   },
   "albumPlanning": {
-    "groupPolicy": "同じリリースの曲は既存のフォルダーに追加できます。別のリリースが同じ名前を使っている場合、新しいフォルダー名にはアルバムアーティスト、より詳しい発売日、連番の順で追加を試みます。",
-    "archivePolicy": "移動先の名前はテンプレートで決まります。同じリリースのアルバムは統合されます。別のリリースが同じ名前を使用している場合は、アルバムアーティスト、より詳しい発売日、連番の順で名前に追加を試みます。",
-    "mixedTitle": "複数のリリースが混在するフォルダー",
-    "mixedDirectories": "混在フォルダー {{value}} 件",
-    "mixedTracks": "対象の曲 {{value}} 曲",
-    "groupMixedTracks": "これらの曲をアルバム別に整理",
-    "noAvailableTracks": "整理できる対象曲はありません。",
     "decision": "アルバムフォルダーの決定",
     "source": "移動元のアルバムフォルダー",
     "proposed": "当初案のアルバムフォルダー",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "移動先フォルダー",
-    "destinationHint": "既存のフォルダーを指定します。音楽ルート自体を移動先にする場合は、音楽ルートを選択してください。",
-    "chooseDestination": "移動先を選択…",
-    "pickerTitle": "移動先フォルダーを選択",
-    "layout": "アルバムフォルダーの命名規則",
-    "layouts": {
-      "artist_album": "アルバムアーティスト / アルバム",
-      "artist_album_date": "アルバムアーティスト / アルバム（発売日）",
-      "album_date_artist": "アルバム（発売日） - アルバムアーティスト",
-      "album": "アルバムのみ（リリース日）",
-      "custom": "カスタム"
-    },
     "layoutDescriptions": {
       "artist_album": "アルバムアーティスト別のフォルダーに、アルバムごとのフォルダーを作ります。アーティストを確認できない場合は Various Artists を使います。",
       "artist_album_date": "アルバムアーティスト別にフォルダーを分けます。アーティストを確認できない場合は Various Artists を使います。信頼できる発売日があれば、アルバム名の後ろに付けます。",
       "album_date_artist": "アルバムフォルダーを移動先の直下に置きます。発売日またはアルバムアーティストがない場合は、対応するかっこや区切りを省きます。",
-      "album": "アルバムフォルダーを移動先の直下に置きます。発売日がある場合は、アルバム名の後ろに付けます。",
-      "custom": "アルバムタグの {album_artist}、{album}、{date} を使ってフォルダーのパスを組み立てます。"
+      "album": "アルバムフォルダーを移動先の直下に置きます。発売日がある場合は、アルバム名の後ろに付けます。"
     },
     "lookupReleaseDate": "アルバム情報をオンラインで調べる",
     "lookupReleaseDateHint": "フォルダーのテンプレートに必要なアルバムアーティストや発売日がファイル内のタグから確認できない場合に調べます。取得した情報はフォルダー名だけに使います。",
@@ -587,22 +602,7 @@
       "relaxed": "タイトルの多少の違い、アーティストの別名、不完全な曲目一覧を許容します。根拠が弱い場合やリリース版を区別できない場合は、次の取得元を調べます。"
     },
     "catalogOrder": "必要なアルバム情報がそろうまで、この順番で取得元を調べます。",
-    "rememberSources": "アーカイブとタグ付けで取得元と順序を記憶する",
-    "dateHint": "信頼できる発売日が見つからなければ、日付とかっこを省きます。",
-    "offlineDateHint": "ファイル内の信頼できる発売日だけを使います。確認できなければ、日付とかっこを省きます。",
-    "folderTemplate": "アルバムフォルダーのテンプレート",
-    "rememberFolderTemplate": "アルバムフォルダーのテンプレートを記憶する",
-    "example": "移動先フォルダーの例 · {{path}}",
-    "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
-    "errors": {
-      "empty": "テンプレートを入力してください。",
-      "unknownField": "不明な項目「{{field}}」です。{album_artist}、{album}、{date} のいずれかを使ってください。",
-      "unbalanced": "項目名を波かっこで囲んでください。",
-      "pathSeparator": "フォルダー名の区切りには / を使ってください。",
-      "unsafeCharacter": "名前に : * ? \" < > | や制御文字は使えません。",
-      "invalidFolder": "各フォルダーに名前を付けてください。空欄やドットだけの部分は削除してください。",
-      "tooLong": "フォルダー名は 255 バイト以内にしてください。"
-    }
+    "rememberSources": "アーカイブとタグ付けで取得元と順序を記憶する"
   },
   "automaticDecision": {
     "warning": "自動選択には誤りが生じることがあります。",
@@ -879,7 +879,6 @@
     "reconciling": "以前の操作を確認中（{{count, number}} 件）",
     "processedFiles": "処理したファイル",
     "processedAlbums": "処理したアルバム",
-    "archiveAlbumCountHint": "処理が完了した元のアルバムフォルダー数です。スキップしたアルバムも含みます。",
     "groupAlbumCountHint": "出力先で確認できた実体のあるアルバムフォルダーを、重複を除いて数えます。",
     "networkRequests": "ネットワークリクエスト",
     "cacheHits": "キャッシュヒット",
@@ -1006,8 +1005,6 @@
     "scan": "ファイルをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "ソースからタグ付け",
-    "group_albums": "アルバムにまとめる",
-    "archive_albums": "アルバムをアーカイブ",
     "archive_music": "音楽を整理",
     "refine": "タグを編集"
   },
@@ -1064,7 +1061,7 @@
     "copies": "コピー",
     "albumSources": "アルバムの検索ソース",
     "lookupUsageHint": "集計には、カタログの検索で使われた補助サービスも含まれます。",
-    "albumLookupHint": "検索はアルバム単位です。採用した項目はフォルダー名に使われます。",
+    "albumLookupHint": "検索はアルバム全体が対象です。フォルダー名の情報に加え、オンラインカタログを優先する場合は、厳密に一致したリリースからアルバムタグも取得できます。",
     "contributedFields": "採用した項目：{{fields}}",
     "writtenFields": "書き込んだ項目：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
@@ -1164,12 +1161,10 @@
       "best": "画像は開けるかどうか、画素数、ファイルサイズの順に比較します。その他の添付ファイルはサイズが大きい方を優先します。同じ条件の場合は移動先のファイルを保持します。",
       "keep_all": "内容が異なる場合は連番を付けます。内容が完全に一致すると確認できた添付ファイルは1つだけ残します。"
     },
-    "audioPolicy": "同名の曲は内容が同じでも、連番を付けて保持します。対応する歌詞・字幕ファイルにも同じ番号が付きます。",
     "reasonCount": "{{reason}}（{{value}}）",
     "collisionHint": "両方の曲を保持しました。重複検索で同じ録音かどうかを確認できます。",
     "findDuplicatesHere": "この移動先フォルダーで重複を検索…",
     "partialHint": "処理済みの曲は移動先に残ります。未完了の項目は下のパスと詳細を確認してください。",
-    "partialArchiveHint": "処理済みの曲は移動先に残ります。未完了の処理を再試行するには、移動元のフォルダーから同じ移動先とフォルダーテンプレートでアルバムのアーカイブを実行してください。",
     "attachments": "添付ファイル",
     "attachmentSource": "移動元のパス",
     "attachmentTarget": "移動先のパス",

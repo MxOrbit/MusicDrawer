@@ -40,11 +40,11 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
 
     let album = f
         .submit(json!({
-            "kind":"archive_albums","directory":"",
-            "archive_albums":{
+            "kind":"archive_music","directory":"",
+            "archive_music":{"albums":{
                 "destination":"Albums","directory_template":"{album} ({date})",
                 "lookup_release_date":true,"catalogs":["discogs"]
-            }
+            }}
         }))
         .await?;
     eventually("first album's Discogs response to be held", || async {
@@ -280,8 +280,8 @@ async fn group_link_directory_blocks_its_readers_but_explicit_files_default_is_n
 
     let group = f
         .submit(json!({
-            "kind":"group_albums","directory":"Inbox",
-            "group_albums":{"destination":"Grouped","release_mode":"link","additional_directory":"Extras"}
+            "kind":"archive_music","directory":"Inbox",
+            "archive_music":{"albums":{"destination":"Grouped","release_mode":"link","additional_directory":"Extras"}}
         }))
         .await?;
     f.wait_reason(&group, grouped, "file_busy").await?;

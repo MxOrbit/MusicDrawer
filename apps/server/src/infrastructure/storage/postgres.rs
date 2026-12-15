@@ -113,6 +113,12 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .execute(&mut *tx)
         .await
         .context("initializing music archive scope mappings")?;
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/postgres/0009_archive_selection.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .context("initializing music archive selections")?;
     tx.commit().await?;
     Ok(pool)
 }

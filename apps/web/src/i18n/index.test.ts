@@ -116,10 +116,8 @@ describe('translation catalogs', () => {
       'reasons.archive_mapping_different',
       'reasons.archive_already_mapped',
       'reasons.archive_unknown_target',
-      'newJob.kindDescription.group_albums',
-      'groupAlbums.releaseModeNotes.link',
-      'groupAlbums.releaseModeNotes.copy',
-      'fileOrganization.audioPolicy',
+      'musicArchive.linkRisk',
+      'musicArchive.copyRisk',
     ]) {
       expect(i18n.t(key), key).not.toMatch(/\.lrc\b/i);
     }

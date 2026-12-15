@@ -119,11 +119,11 @@ describe('folder automation', () => {
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
   });
 
-  it('saves CUE and attachment policies independently per organizing rule and restores them on edit', async () => {
+  it('saves and reopens the archive CUE and album attachment choices with their schedule', async () => {
+    const user = userEvent.setup();
     const schedules = [{ time: '04:30', timezone: 'Asia/Shanghai' }];
     const source = makeSource({ actions: [
-      { enabled: true, schedules, action: { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: 'Inbox' } } },
-      { enabled: true, action: { kind: 'archive_albums', archive_albums: { destination: '', directory_template: '{album_artist}/{album}', lookup_release_date: false } } },
+      { enabled: true, schedules, action: { kind: 'archive_music', archive_music: { albums: { destination: '', lookup_release_date: false } } } },
     ] });
     const { sourceRequests } = renderSources({ sources: [source] }, `/automation?folder=${source.id}`);
     const edit = await screen.findByRole('button', { name: 'Edit' });
@@ -131,42 +131,31 @@ describe('folder automation', () => {
     const best = appI18n.t('fileOrganization.policy.best');
     const keepAll = appI18n.t('fileOrganization.policy.keep_all');
 
-    function openFields(dialog: HTMLElement, name: string) {
-      const header = within(dialog).getByText(name, { exact: true, selector: 'button *' }).closest('button');
-      expect(header).not.toBeNull();
-      fireEvent.click(header!);
-      const panel = document.getElementById(header!.getAttribute('aria-controls')!);
-      expect(panel).not.toBeNull();
-      return within(panel!);
+    async function albumAdvanced(archive: ReturnType<typeof within>) {
+      const albums = within(archive.getByRole('group', { name: appI18n.t('musicArchive.albums') }));
+      await user.click(albums.getByRole('button', { name: appI18n.t('musicArchive.advanced') }));
+      return albums;
     }
 
-    fireEvent.click(edit);
+    await user.click(edit);
     const dialog = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    for (const action of ['Group into albums', 'Archive albums']) {
-      const fields = openFields(dialog, action);
-      const cue = fields.getByLabelText(cueName, { exact: true });
-      expect(cue).toBeChecked();
-      fireEvent.click(cue);
-      if (action === 'Archive albums' || action === 'Group into albums') {
-        expect(fields.getByLabelText(best, { exact: true })).toBeChecked();
-        const bestHint = fields.getByText(appI18n.t('fileOrganization.policyHint.best'), { exact: true });
-        await waitFor(() => expect(bestHint).toBeVisible());
-        if (action === 'Archive albums') fireEvent.click(fields.getByLabelText(keepAll, { exact: true }));
-      }
-    }
-    fireEvent.click(within(dialog).getByText('Save settings', { exact: true }));
+    const archive = await openRule(user, dialog, 'Archive music');
+    const cue = archive.getByRole('checkbox', { name: cueName });
+    expect(cue).toBeChecked();
+    await user.click(cue);
+    const albums = await albumAdvanced(archive);
+    expect(albums.getByRole('radio', { name: best })).toBeChecked();
+    await user.click(albums.getByRole('radio', { name: keepAll }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(sourceRequests[0]).toMatchObject({ method: 'update', config: { actions: [
-      { schedules, action: { kind: 'group_albums', group_albums: { update_cue: false, release_mode: 'link', additional_directory: 'Inbox' } } },
-      { action: { kind: 'archive_albums', archive_albums: { update_cue: false, attachment_policy: 'keep_all', lookup_release_date: false } } },
+      { schedules, action: { kind: 'archive_music', archive_music: { update_cue: false, albums: { attachment_policy: 'keep_all', lookup_release_date: false } } } },
     ] } });
-    fireEvent.click(edit);
+    await user.click(edit);
     const reopened = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    const archive = openFields(reopened, 'Archive albums');
-    expect(archive.getByLabelText(keepAll, { exact: true })).toBeChecked();
-    expect(archive.getByLabelText(cueName, { exact: true })).not.toBeChecked();
-    const group = openFields(reopened, 'Group into albums');
-    expect(group.getByLabelText(best, { exact: true })).toBeChecked();
+    const savedArchive = await openRule(user, reopened, 'Archive music');
+    expect(savedArchive.getByRole('checkbox', { name: cueName })).not.toBeChecked();
+    expect((await albumAdvanced(savedArchive)).getByRole('radio', { name: keepAll })).toBeChecked();
   });
 
   it('saves the default music root with no automation and runs a manual scan independently', async () => {
@@ -190,9 +179,7 @@ describe('folder automation', () => {
         expect(panel.getByRole('switch', { name: appI18n.t('musicArchive.tracks') })).toBeChecked();
       }
     }
-    for (const oldAction of ['Group into albums', 'Archive albums']) {
-      expect(within(dialog).queryByRole('button', { name: new RegExp(`^${oldAction}(?: |$)`) })).not.toBeInTheDocument();
-    }
+    expect(within(dialog).getAllByRole('button', { name: / No schedule$/ })).toHaveLength(actionNames.length);
     expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByText(appI18n.t('folderAutomation.duplicatesManualOnly'))).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
@@ -341,8 +328,7 @@ describe('folder automation', () => {
   it('keeps one combined attachment and tag warning when the rules are collapsed', async () => {
     const user = userEvent.setup();
     renderSources({ sources: [makeSource({ actions: [
-      { action: { kind: 'group_albums', group_albums: { destination: '', release_mode: 'first', attachment_policy: 'best' } }, enabled: true },
-      { action: { kind: 'archive_albums', archive_albums: { destination: '', directory_template: '{album}', attachment_policy: 'best' } }, enabled: true },
+      { action: { kind: 'archive_music', archive_music: { albums: { destination: '', attachment_policy: 'best', lookup_release_date: false } } }, enabled: true },
       { action: { kind: 'tag', tagging: { ...defaultTaggingOptions(), overwrite: true } }, enabled: true },
     ] })] });
     await user.click(await screen.findByRole('link', { name: '/Inbox' }));
@@ -361,14 +347,12 @@ describe('folder automation', () => {
     expect(fields.getAllByRole('note', { name: heading })).toHaveLength(1);
     await user.click(ruleHeader(dialog, 'Tag files'));
     expect(notice()).toBeVisible();
-    const group = await openRule(user, dialog, 'Group into albums');
-    await user.click(group.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
-    await user.click(ruleHeader(dialog, 'Group into albums'));
-    expect(fields.getAllByText(heading)).toHaveLength(1);
-    const archive = await openRule(user, dialog, 'Archive albums');
+    const archive = await openRule(user, dialog, 'Archive music');
+    await user.click(archive.getByRole('button', { name: appI18n.t('musicArchive.advanced') }));
     await user.click(archive.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
-    await user.click(ruleHeader(dialog, 'Archive albums'));
+    await user.click(ruleHeader(dialog, 'Archive music'));
     expect(notice()).toBeVisible();
+    expect(fields.getAllByRole('note', { name: heading })).toHaveLength(1);
     expect(notice()).not.toHaveTextContent(appI18n.t('automaticDecision.attachments'));
     expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.tags'));
   });

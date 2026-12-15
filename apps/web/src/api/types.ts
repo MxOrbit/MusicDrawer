@@ -16,6 +16,7 @@ export type SelectionReview = components['schemas']['SelectionReview'];
 export type RefinementPreview = components['schemas']['RefinementPreview'];
 export type RefinementRequest = components['schemas']['RefinementRequest'];
 export type JobKind = Job['kind'];
+export type ConsoleJobKind = Extract<JobKind, 'scan' | 'tag' | 'find_duplicates' | 'archive_music'>;
 export type JobStatus = Job['status'];
 export type ItemStatus = components['schemas']['ItemStatus'];
 export type JobOutcome = components['schemas']['JobOutcome'];
@@ -24,12 +25,10 @@ export type JobFileDetails = components['schemas']['JobFileDetails'];
 export type FileErrorDetail = JobFileDetails['file_errors'][number];
 export type SourceDiagnostic = JobFileDetails['sources'][number];
 export type SourceOutcome = SourceDiagnostic['outcome'];
-export type GroupAlbumsOptions = components['schemas']['GroupAlbumsOptions'];
-export type ArchiveAlbumsOptions = components['schemas']['ArchiveAlbumsOptions'];
 export type MusicArchiveOptions = components['schemas']['MusicArchiveOptions'];
 export type AlbumRule = NonNullable<MusicArchiveOptions['albums']>;
 export type TrackRule = NonNullable<MusicArchiveOptions['tracks']>;
-export type AttachmentPolicy = NonNullable<GroupAlbumsOptions['attachment_policy']>;
+export type AttachmentPolicy = NonNullable<AlbumRule['attachment_policy']>;
 export type DuplicateOptions = components['schemas']['DuplicateOptions'];
 export type DuplicateGroup = components['schemas']['DuplicateGroup'];
 export type DuplicateFile = components['schemas']['DuplicateFile'];
@@ -40,7 +39,7 @@ export type DuplicatePreview = components['schemas']['DuplicatePreview'];
 export type DuplicateMatchLevel = components['schemas']['MatchLevel'];
 type ApiTaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = NonNullable<ApiTaggingOptions['match_mode']>;
-export type CreateJobRequest = components['schemas']['CreateJob'];
+export type CreateJobRequest = components['schemas']['CreateJob'] & { kind: ConsoleJobKind };
 export type ArchivePreferences = components['schemas']['ArchivePreferences'];
 export type TaggingPreferences = components['schemas']['TaggingPreferences'];
 /** Files of a job per stable reason code. A reason that is absent from the map has no files. */
@@ -59,7 +58,7 @@ export function processedCount(job: Job): number {
 
 export type Source = components['schemas']['Source'];
 export type SourceConfig = components['schemas']['SourceConfig'];
-export type SourceAction = components['schemas']['SourceAction'];
+export type SourceAction = Extract<components['schemas']['SourceAction'], { kind: ConsoleJobKind }>;
 export type SourceActionKind = SourceAction['kind'];
 
 export function hasMetadata(media: MediaSummary | null | undefined): media is MediaSummary {

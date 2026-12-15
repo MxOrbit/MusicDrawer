@@ -1,0 +1,584 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::Result;
+use sqlx::SqlitePool;
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::{
+    application::{queued, root_key},
+    domain::jobs::JobStatus,
+    infrastructure::{filesystem, providers::Providers, storage::Store},
+};
+
+fn write_wav(path: &Path, fill: u8) -> Result<()> {
+    let audio = [fill; 160];
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((36_u32 + audio.len() as u32).to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16_u32.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(1_u16.to_le_bytes());
+    wave.extend(8000_u32.to_le_bytes());
+    wave.extend(16000_u32.to_le_bytes());
+    wave.extend(2_u16.to_le_bytes());
+    wave.extend(16_u16.to_le_bytes());
+    wave.extend(b"data");
+    wave.extend((audio.len() as u32).to_le_bytes());
+    wave.extend(audio);
+    fs::write(path, wave)?;
+    Ok(())
+}
+
+fn application(root: PathBuf, store: Store) -> Result<Application> {
+    Ok(Application {
+        inventory_root: Some(Arc::from(root_key(&root)?)),
+        root: Arc::new(root),
+        telemetry: crate::application::telemetry::Telemetry::new(store.clone()),
+        store,
+        queue: crate::application::queue::Queue::new(Duration::ZERO),
+        activity: Default::default(),
+        wake: Default::default(),
+        providers: Arc::new(Providers::new()?),
+        album_lookups: Default::default(),
+        refinement_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+        reload_sources: mpsc::channel(1).0,
+        mutation: Default::default(),
+    })
+}
+
+struct Archive {
+    _temp: TempDir,
+    app: Application,
+    db: SqlitePool,
+    url: String,
+    job: Job,
+}
+
+impl Archive {
+    async fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("music");
+        fs::create_dir(&root)?;
+        let url = format!("sqlite://{}/state.db", temp.path().display());
+        // Keep the test job outside the dispatcher and run the actual
+        // disposition entry points directly.
+        let store = Store::connect(&url).await?;
+        let mut job = queued(JobKind::ArchiveMusic, "".into())?;
+        job.archive_music = Some(crate::domain::organization::MusicArchiveOptions::default());
+        job.status = JobStatus::Completed;
+        store.create_scoped(&job, &root_key(&root)?).await?;
+        job.status = JobStatus::Running;
+        let app = application(root, store)?;
+        let db = SqlitePool::connect(&url).await?;
+        Ok(Self {
+            _temp: temp,
+            app,
+            db,
+            url,
+            job,
+        })
+    }
+
+    fn unit(&self, path: &str) -> Result<VerifiedUnit> {
+        let file = filesystem::identity(&self.app.root, path)?;
+        let observation = discovery::observe_file(&self.app.root, path, &file)?;
+        VerifiedUnit::capture(&self.app.root, path, &file, &observation)?
+            .context("expected verified test unit")
+    }
+
+    async fn restart(&mut self) -> Result<()> {
+        self.app = application(
+            self.app.root.as_ref().clone(),
+            Store::connect(&self.url).await?,
+        )?;
+        Ok(())
+    }
+
+    fn plan(
+        &self,
+        policy: LoserDisposition,
+        strategy: UnitStrategy,
+        winner: &str,
+        loser: &str,
+    ) -> Result<Option<Plan>> {
+        Ok(Plan::new(
+            ArchiveOutput::Move,
+            &UnitSelection {
+                strategy,
+                disposition: policy,
+                directory: None,
+            },
+            self.unit(winner)?,
+            vec![self.unit(loser)?],
+        ))
+    }
+
+    async fn publish_winner(&self, source: &str, target: &str, assembled: bool) -> Result<()> {
+        let identity = filesystem::identity(&self.app.root, target)?;
+        let receipt = PublishedPrimary::observe(&self.app.root, target, &identity)?;
+        let mut item = JobItem::failed(source.into(), "test");
+        item.actual_path = target.into();
+        item.status = ItemStatus::Updated;
+        item.reason = None;
+        record_winner(
+            &self.app,
+            &self.job,
+            &item,
+            &receipt,
+            assembled.then_some(&identity),
+        )
+        .await?;
+        self.app.store.put_item(&self.job.id, &item).await
+    }
+}
+
+#[tokio::test]
+async fn terminal_repair_acknowledges_unlink_or_restores_loser_without_deleting_lyrics()
+-> Result<()> {
+    for (unlinked, replaced) in [(false, false), (true, false), (true, true)] {
+        let mut archive = Archive::new().await?;
+        let root = archive.app.root.clone();
+        write_wav(&root.join("winner.wav"), 0)?;
+        write_wav(&root.join("loser.wav"), 1)?;
+        fs::write(root.join("loser.en.lrc"), b"[00:02]loser")?;
+        let loser = archive.unit("loser.wav")?;
+        let frozen = serde_json::json!({
+            "report": {
+                "winner": "winner.wav",
+                "candidates": [{"path": "original-loser.wav", "evidence": "identical_pcm"}]
+            },
+            "stamps": {
+                "original-loser.wav": {
+                    "path": loser.path,
+                    "identity": loser.physical,
+                    "version": loser.version,
+                    "changed": loser.changed,
+                    "file": loser.identity
+                }
+            }
+        });
+        archive
+            .app
+            .store
+            .save_archive_selections(
+                &archive.job.id,
+                &[("winner.wav".into(), frozen.to_string())],
+            )
+            .await?;
+        let plan = archive.plan(
+            LoserDisposition::Delete,
+            UnitStrategy::Best,
+            "winner.wav",
+            "loser.wav",
+        )?;
+        before_placement(
+            &archive.app,
+            &archive.job,
+            "winner.wav",
+            "winner.wav",
+            "final.wav",
+            plan,
+        )
+        .await?;
+        fs::rename(root.join("winner.wav"), root.join("final.wav"))?;
+        archive
+            .publish_winner("winner.wav", "final.wav", false)
+            .await?;
+        let trigger = if unlinked {
+            r#"CREATE TRIGGER interrupt_disposition BEFORE UPDATE ON archive_disposition_work
+               WHEN instr(NEW.payload, '"deleted_audio":["loser.wav"]') > 0
+               BEGIN SELECT RAISE(FAIL, 'lost unlink acknowledgment'); END"#
+        } else {
+            r#"CREATE TRIGGER interrupt_disposition BEFORE UPDATE ON archive_disposition_work
+               WHEN instr(NEW.payload, '"phase":"staged"') > 0
+               BEGIN SELECT RAISE(FAIL, 'lost staging acknowledgment'); END"#
+        };
+        sqlx::query(trigger).execute(&archive.db).await?;
+        assert!(
+            outcome(&archive.app, &archive.job, "winner.wav", "loser.wav")
+                .await
+                .is_err()
+        );
+        assert!(!root.join("loser.wav").exists());
+        let foreign = if replaced {
+            write_wav(&root.join("loser.wav"), 2)?;
+            fs::remove_file(root.join("loser.en.lrc"))?;
+            fs::write(root.join("loser.en.lrc"), b"[00:03]replacement")?;
+            Some((
+                filesystem::identity(&root, "loser.wav")?,
+                filesystem::identity(&root, "loser.en.lrc")?,
+                fs::read(root.join("loser.wav"))?,
+            ))
+        } else {
+            None
+        };
+        sqlx::query("DROP TRIGGER interrupt_disposition")
+            .execute(&archive.db)
+            .await?;
+        archive
+            .app
+            .store
+            .set_status(&archive.job.id, JobStatus::Cancelled, None)
+            .await?;
+        archive.restart().await?;
+        for _ in 0..2 {
+            archive.app.repair_archive_dispositions(None).await?;
+        }
+        assert_eq!(root.join("loser.wav").exists(), !unlinked || replaced);
+        if let Some((audio, lyric, bytes)) = foreign {
+            assert_eq!(filesystem::identity(&root, "loser.wav")?, audio);
+            assert_eq!(filesystem::identity(&root, "loser.en.lrc")?, lyric);
+            assert_eq!(fs::read(root.join("loser.wav"))?, bytes);
+            assert_eq!(fs::read(root.join("loser.en.lrc"))?, b"[00:03]replacement");
+        } else {
+            assert_eq!(fs::read(root.join("loser.en.lrc"))?, b"[00:02]loser");
+        }
+        let repaired = archive
+            .app
+            .store
+            .items(&archive.job.id, 0, 10, Some("archive_copy_deleted"))
+            .await?;
+        assert_eq!(repaired.len(), usize::from(unlinked));
+        if let Some(item) = repaired.first() {
+            assert_eq!(item.path, "original-loser.wav");
+            assert_eq!(item.actual_path, "loser.wav");
+        }
+        assert!(
+            archive
+                .app
+                .store
+                .archive_disposition_repairs(archive.app.inventory_root_key()?, None)
+                .await?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_displacement_recovers_the_original_numbered_pair() -> Result<()> {
+    let mut archive = Archive::new().await?;
+    let root = archive.app.root.clone();
+    write_wav(&root.join("winner.wav"), 0)?;
+    write_wav(&root.join("Song.wav"), 1)?;
+    write_wav(&root.join("Song (2).wav"), 2)?;
+    fs::write(root.join("Song.en.lrc"), b"[00:01]original")?;
+    let plan = archive.plan(
+        LoserDisposition::StandardPath,
+        UnitStrategy::Best,
+        "winner.wav",
+        "Song.wav",
+    )?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_move_ack BEFORE UPDATE ON archive_disposition_work
+           WHEN instr(NEW.payload, '"published":true') > 0
+           BEGIN SELECT RAISE(FAIL, 'lost move receipt'); END"#,
+    )
+    .execute(&archive.db)
+    .await?;
+    assert!(
+        before_placement(
+            &archive.app,
+            &archive.job,
+            "winner.wav",
+            "winner.wav",
+            "Song.wav",
+            plan
+        )
+        .await
+        .is_err()
+    );
+    assert!(!root.join("Song.wav").exists());
+    assert_eq!(fs::read(root.join("Song (3).en.lrc"))?, b"[00:01]original");
+    sqlx::query("DROP TRIGGER fail_move_ack")
+        .execute(&archive.db)
+        .await?;
+    archive.restart().await?;
+    before_placement(
+        &archive.app,
+        &archive.job,
+        "winner.wav",
+        "winner.wav",
+        "Song.wav",
+        None,
+    )
+    .await?;
+    assert_eq!(
+        outcome(&archive.app, &archive.job, "winner.wav", "Song.wav").await?,
+        Outcome::Moved("Song (3).wav".into()),
+    );
+    assert!(root.join("winner.wav").exists());
+    assert!(root.join("Song (2).wav").exists());
+    assert!(!root.join("Song (4).wav").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn nonblocking_loser_moves_once_after_the_winner_and_preserves_public_files() -> Result<()> {
+    let archive = Archive::new().await?;
+    let root = archive.app.root.clone();
+    fs::create_dir(root.join("Retained"))?;
+    write_wav(&root.join("winner.wav"), 0)?;
+    write_wav(&root.join("loser.wav"), 1)?;
+    write_wav(&root.join("Retained/loser.wav"), 2)?;
+    fs::write(root.join("loser.en.lrc"), b"[00:02]loser")?;
+    fs::write(root.join("booklet.pdf"), b"public")?;
+    let plan = Plan::new(
+        ArchiveOutput::Move,
+        &UnitSelection {
+            strategy: UnitStrategy::Best,
+            disposition: LoserDisposition::MoveToDirectory,
+            directory: Some("Retained".into()),
+        },
+        archive.unit("winner.wav")?,
+        vec![archive.unit("loser.wav")?],
+    );
+    before_placement(
+        &archive.app,
+        &archive.job,
+        "winner.wav",
+        "winner.wav",
+        "final.wav",
+        plan,
+    )
+    .await?;
+    assert!(root.join("loser.wav").exists());
+    let occupied = fs::read(root.join("Retained/loser.wav"))?;
+    fs::rename(root.join("winner.wav"), root.join("final.wav"))?;
+    archive
+        .publish_winner("winner.wav", "final.wav", false)
+        .await?;
+    for _ in 0..2 {
+        assert_eq!(
+            outcome(&archive.app, &archive.job, "winner.wav", "loser.wav").await?,
+            Outcome::Moved("Retained/loser (2).wav".into()),
+        );
+    }
+    assert!(!root.join("loser.wav").exists());
+    assert_eq!(fs::read(root.join("Retained/loser.wav"))?, occupied);
+    assert_eq!(
+        fs::read(root.join("Retained/loser (2).en.lrc"))?,
+        b"[00:02]loser"
+    );
+    assert_eq!(fs::read(root.join("booklet.pdf"))?, b"public");
+    Ok(())
+}
+
+#[tokio::test]
+async fn changed_winner_or_loser_stops_deletion() -> Result<()> {
+    for changed_path in ["final.wav", "loser.wav", "final.lrc"] {
+        let archive = Archive::new().await?;
+        let root = archive.app.root.clone();
+        write_wav(&root.join("winner.wav"), 0)?;
+        write_wav(&root.join("loser.wav"), 1)?;
+        fs::write(root.join("winner.lrc"), b"[00:01]original")?;
+        let plan = archive.plan(
+            LoserDisposition::Delete,
+            UnitStrategy::Best,
+            "winner.wav",
+            "loser.wav",
+        )?;
+        before_placement(
+            &archive.app,
+            &archive.job,
+            "winner.wav",
+            "winner.wav",
+            "final.wav",
+            plan,
+        )
+        .await?;
+        fs::rename(root.join("winner.wav"), root.join("final.wav"))?;
+        fs::rename(root.join("winner.lrc"), root.join("final.lrc"))?;
+        archive
+            .publish_winner("winner.wav", "final.wav", false)
+            .await?;
+        fs::write(root.join(changed_path), b"outside edit")?;
+        assert_eq!(
+            outcome(&archive.app, &archive.job, "winner.wav", "loser.wav").await?,
+            Outcome::Kept,
+        );
+        assert!(root.join("loser.wav").exists());
+        assert_eq!(fs::read(root.join(changed_path))?, b"outside edit");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_keep_and_non_move_outputs_create_no_mutation_journal() -> Result<()> {
+    let archive = Archive::new().await?;
+    let root = &archive.app.root;
+    write_wav(&root.join("winner.wav"), 0)?;
+    write_wav(&root.join("Song.wav"), 1)?;
+    let loser = fs::read(root.join("Song.wav"))?;
+    let cases = [
+        (
+            ArchiveOutput::Move,
+            UnitStrategy::Best,
+            LoserDisposition::Keep,
+        ),
+        (
+            ArchiveOutput::Move,
+            UnitStrategy::Independent,
+            LoserDisposition::Delete,
+        ),
+        (
+            ArchiveOutput::Copy,
+            UnitStrategy::Best,
+            LoserDisposition::Delete,
+        ),
+        (
+            ArchiveOutput::Link,
+            UnitStrategy::Best,
+            LoserDisposition::StandardPath,
+        ),
+    ];
+    for (output, strategy, disposition) in cases {
+        let plan = Plan::new(
+            output,
+            &UnitSelection {
+                strategy,
+                disposition,
+                directory: None,
+            },
+            archive.unit("winner.wav")?,
+            vec![archive.unit("Song.wav")?],
+        );
+        assert!(plan.is_none());
+        before_placement(
+            &archive.app,
+            &archive.job,
+            "winner.wav",
+            "winner.wav",
+            "Song.wav",
+            plan,
+        )
+        .await?;
+        assert_eq!(
+            outcome(&archive.app, &archive.job, "winner.wav", "Song.wav").await?,
+            Outcome::Kept
+        );
+        assert_eq!(fs::read(root.join("Song.wav"))?, loser);
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archive_disposition_work")
+        .fetch_one(&archive.db)
+        .await?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn resumes_deletion_after_the_unlink_acknowledgement_is_lost() -> Result<()> {
+    let mut archive = Archive::new().await?;
+    let root = archive.app.root.clone();
+    write_wav(&root.join("winner.wav"), 0)?;
+    write_wav(&root.join("loser.wav"), 1)?;
+    fs::write(root.join("winner.lrc"), b"[00:01]winner")?;
+    fs::write(root.join("loser.en.lrc"), b"[00:02]loser")?;
+    fs::write(root.join("booklet.pdf"), b"public")?;
+    let plan = archive.plan(
+        LoserDisposition::Delete,
+        UnitStrategy::Best,
+        "winner.wav",
+        "loser.wav",
+    )?;
+    before_placement(
+        &archive.app,
+        &archive.job,
+        "winner.wav",
+        "winner.wav",
+        "final.wav",
+        plan,
+    )
+    .await?;
+    assert_eq!(
+        outcome(&archive.app, &archive.job, "winner.wav", "loser.wav").await?,
+        Outcome::Pending
+    );
+    fs::rename(root.join("winner.wav"), root.join("final.wav"))?;
+    fs::rename(root.join("winner.lrc"), root.join("final.lrc"))?;
+    archive
+        .publish_winner("winner.wav", "final.wav", false)
+        .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_delete_ack BEFORE UPDATE ON archive_disposition_work
+           WHEN instr(NEW.payload, '"deleted_audio":["loser.wav"]') > 0
+           BEGIN SELECT RAISE(FAIL, 'lost delete receipt'); END"#,
+    )
+    .execute(&archive.db)
+    .await?;
+    assert!(
+        outcome(&archive.app, &archive.job, "winner.wav", "loser.wav")
+            .await
+            .is_err()
+    );
+    assert!(!root.join("loser.wav").exists());
+    assert!(root.join("loser.en.lrc").exists());
+    sqlx::query("DROP TRIGGER fail_delete_ack")
+        .execute(&archive.db)
+        .await?;
+    archive.restart().await?;
+    for _ in 0..2 {
+        assert_eq!(
+            outcome(&archive.app, &archive.job, "winner.wav", "loser.wav").await?,
+            Outcome::Deleted
+        );
+    }
+    assert!(!root.join("loser.en.lrc").exists());
+    assert_eq!(fs::read(root.join("final.lrc"))?, b"[00:01]winner");
+    assert_eq!(fs::read(root.join("booklet.pdf"))?, b"public");
+    Ok(())
+}
+
+#[tokio::test]
+async fn different_merge_content_requires_the_durable_assembly_receipt() -> Result<()> {
+    for assembled in [false, true] {
+        let archive = Archive::new().await?;
+        let root = &archive.app.root;
+        write_wav(&root.join("winner.wav"), 0)?;
+        write_wav(&root.join("loser.wav"), 1)?;
+        fs::write(root.join("loser.lrc"), b"[00:01]better")?;
+        let plan = archive.plan(
+            LoserDisposition::Delete,
+            UnitStrategy::Merge,
+            "winner.wav",
+            "loser.wav",
+        )?;
+        before_placement(
+            &archive.app,
+            &archive.job,
+            "winner.wav",
+            "winner.wav",
+            "final.wav",
+            plan,
+        )
+        .await?;
+        if assembled {
+            // The real content writer may replace the audio inode.
+            fs::copy(root.join("winner.wav"), root.join("final.wav"))?;
+            fs::copy(root.join("loser.lrc"), root.join("final.lrc"))?;
+        } else {
+            fs::rename(root.join("winner.wav"), root.join("final.wav"))?;
+        }
+        archive
+            .publish_winner("winner.wav", "final.wav", assembled)
+            .await?;
+        let actual = outcome(&archive.app, &archive.job, "winner.wav", "loser.wav").await?;
+        assert_eq!(
+            actual,
+            if assembled {
+                Outcome::Deleted
+            } else {
+                Outcome::Kept
+            }
+        );
+        assert_eq!(root.join("loser.wav").exists(), !assembled);
+    }
+    Ok(())
+}

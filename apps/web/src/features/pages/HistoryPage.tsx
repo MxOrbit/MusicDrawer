@@ -15,7 +15,7 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
-const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine', 'group_albums', 'archive_albums'];
+const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine'];
 const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
 const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
 
@@ -87,7 +87,8 @@ export function HistoryPage() {
   const [status, setStatus] = useState('');
   const [trigger, setTrigger] = useState('');
   const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | undefined) =>
-    (kind === '' || kindValue === kind) && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
+    KINDS.includes(kindValue) && (kind === '' || kindValue === kind)
+    && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
   const pinned = graph.nodes
     .map((node) => ({ node, job: jobs.get(node.job_id) }))
     .filter(({ node, job }) => matches(node.kind, node.status, node.deletion ? undefined : job?.trigger));

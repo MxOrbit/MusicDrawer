@@ -69,7 +69,7 @@ impl Scope {
             JobKind::Scan | JobKind::FindDuplicates => Access::Read,
             JobKind::Refine if single_edit => Access::SingleEdit,
             JobKind::Tag | JobKind::Refine => Access::Tag,
-            JobKind::ArchiveAlbums | JobKind::ArchiveMusic | JobKind::GroupAlbums => Access::Move,
+            JobKind::ArchiveMusic => Access::Move,
         };
         let mut scope = Self {
             access,
@@ -81,27 +81,14 @@ impl Scope {
             Some(selected) => {
                 let shared_sheets = job.uses_shared_sheets();
                 for path in selected {
-                    if job.kind == JobKind::ArchiveAlbums {
-                        scope.add_directory(&album_root_for(path));
-                    } else {
-                        scope.add_file(path);
-                        if shared_sheets {
-                            let folder = album_root_for(path);
-                            scope
-                                .companion_folders
-                                .push((normalized_path(&folder), folder));
-                        }
+                    scope.add_file(path);
+                    if shared_sheets {
+                        let folder = album_root_for(path);
+                        scope
+                            .companion_folders
+                            .push((normalized_path(&folder), folder));
                     }
                 }
-            }
-        }
-        if let Some(options) = &job.archive_albums {
-            scope.add_directory(&options.destination);
-        }
-        if let Some(options) = &job.group_albums {
-            scope.add_directory(&options.destination);
-            if let Some(extra) = &options.additional_directory {
-                scope.add_directory(extra);
             }
         }
         if let Some(options) = &job.archive_music {
@@ -199,10 +186,9 @@ impl Scope {
 
 impl Job {
     pub(crate) fn uses_shared_sheets(&self) -> bool {
-        self.kind == JobKind::GroupAlbums
-            || self.archive_music.as_ref().is_some_and(|options| {
-                options.update_cue || options.target_directories().next().is_some()
-            })
+        self.archive_music.as_ref().is_some_and(|options| {
+            options.update_cue || options.target_directories().next().is_some()
+        })
     }
 }
 
@@ -221,6 +207,7 @@ impl MusicArchiveOptions {
         ]
         .into_iter()
         .flatten()
+        .chain(self.disposition_directories())
     }
 }
 
@@ -253,13 +240,23 @@ mod tests {
     fn music_archive_reserves_both_destinations_extra_links_and_shared_sheets() -> Result<()> {
         let mut music = queued(JobKind::ArchiveMusic, "Inbox".into())?;
         music.archive_music = Some(serde_json::from_value(serde_json::json!({
-            "albums":{"destination":"Library/Albums","additional_directory":"Links"},
+            "albums":{
+                "destination":"Library/Albums",
+                "additional_directory":"Links",
+                "unit_selection":{"strategy":"best","disposition":"move_to_directory","directory":"Holding"}
+            },
             "tracks":{"destination":"Singles"},
             "update_cue":false
         }))?);
         let selected = ["Inbox/Record/CD1/song.wav".into()];
         let archive = Scope::for_job(&music, false, Some(&selected));
-        for directory in ["library", "Singles/Artist", "Links", "Inbox/Record/CD2"] {
+        for directory in [
+            "library",
+            "Singles/Artist",
+            "Links",
+            "Holding",
+            "Inbox/Record/CD2",
+        ] {
             let scan = queued(JobKind::Scan, directory.into())?;
             let scope = Scope::for_job(&scan, false, None);
             assert!(scope.conflict(&archive).is_some(), "{directory}");
@@ -361,7 +358,10 @@ mod tests {
 
     #[test]
     fn selected_disc_covers_its_siblings_and_retargeted_alias() -> Result<()> {
-        let album = queued(JobKind::ArchiveAlbums, String::new())?;
+        let mut album = queued(JobKind::ArchiveMusic, String::new())?;
+        album.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "albums": {"destination": "Library"}
+        }))?);
         let scope = Scope::for_job(&album, false, Some(&["Music/Record/Disc 1/a.wav".into()]))
             .with_extra_paths(&["Links/Track.wav".into()]);
         for folder in ["Music/Record/Disc 2", "Links"] {

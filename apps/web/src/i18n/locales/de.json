@@ -44,8 +44,6 @@
     "folderScope": "Ganzer Ordner einschließlich Unterordner",
     "selectedScope": "Nur ausgewählte Dateien",
     "selectedHint": "Andere Titel desselben Albums bleiben am bisherigen Ort.",
-    "mixed": "Gemischte Titelauswahl archivieren",
-    "automationLegacy": "Ältere Regel",
     "automationRun": "Jetzt ausführen · {{action}}",
     "automationDiscoveryScope": "Beim Entdecken neuer Dateien gilt immer der Umfang Datenbank.",
     "albums": "Nach Album",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "Übersprungen",
     "affectedLinkCount_one": "{{count, number}} geprüfter verwalteter Link wird entfernt.",
     "affectedLinkCount_other": "{{count, number}} geprüfte verwaltete Links werden entfernt.",
+    "deletionPreview": {
+      "title": "Löschen beim Archivieren",
+      "prepared": "Bei Vorbereitung geprüft",
+      "removed": "Entfernung bestätigt",
+      "exclusive_lyrics": "Exklusive Liedtextdateien",
+      "managed_links": "Geprüfte verwaltete Links"
+    },
     "folder": "Ordnerstruktur",
     "keepFolder": "Aktuellen Ordner beibehalten",
     "keepName": "Ursprünglichen Dateinamen beibehalten",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "Zielordner: {{directories}}.",
     "scopeExtras": "Auch andere Musik in den Zielordnern organisieren",
-    "automationRunScope": "Umfang für manuelle und geplante Läufe: {{mode}}."
+    "automationRunScope": "Umfang für manuelle und geplante Läufe: {{mode}}.",
+    "selection": {
+      "strategyLabel": "Doppelte Titel behandeln",
+      "strategy": {
+        "independent": "Jede Kopie archivieren",
+        "best": "Beste vollständige Kopie behalten",
+        "merge": "Beste Audiodaten, Tags und Anhänge zusammenführen"
+      },
+      "dispositionLabel": "Weitere geprüfte Kopien",
+      "disposition": {
+        "keep": "Am bisherigen Ort behalten",
+        "standard_path": "Standardpfad für die beste Kopie freigeben",
+        "move_to_directory": "In einen Ordner verschieben",
+        "delete": "Dauerhaft löschen"
+      },
+      "standardPathHint": "Nur geeignete Kopien am Standardpfad werden umbenannt, um Platz für die beste Kopie zu schaffen.",
+      "directory": "Ordner für weitere Kopien",
+      "chooseDirectory": "Ordner für weitere Kopien wählen",
+      "directoryHint": "Dieser Ordner und seine Unterordner sind von diesem Archivierungslauf ausgeschlossen.",
+      "directoryRequired": "Wähle einen Ordner unterhalb des Musikstammordners.",
+      "directorySource": "Wähle einen Unterordner des Quellordners oder einen Ordner außerhalb davon.",
+      "directoryOutput": "Wähle einen Ordner, der sich mit keinem Ausgabeordner überschneidet.",
+      "unify": "Album-Metadaten vereinheitlichen",
+      "unifyHint": "Gleiche Album-Tags und Cover in den Dateien ab, die diese Regel ändern darf.",
+      "preferenceLabel": "Bei widersprüchlichen Album-Metadaten",
+      "preference": {
+        "target": "Ziel bevorzugen",
+        "source": "Quelle bevorzugen",
+        "online": "Online-Kataloge bevorzugen (strenger Abgleich)"
+      },
+      "useOnline": "Online-Quellen für Album-Metadaten verwenden",
+      "strictOnline": "Für Online-Metadaten muss die Veröffentlichung in der gewählten Katalogreihenfolge eindeutig bestätigt werden.",
+      "risk": {
+        "choose": "Die Qualitätsbewertung kann besonders nach einer Umwandlung die falsche Kopie bevorzugen.",
+        "merge": "Beim Zusammenführen können Titel-Tags, Cover und Liedtexte in der Ausgabe ersetzt werden.",
+        "link": "Links können auf eine andere Aufnahme verweisen.",
+        "unify": "Beim Vereinheitlichen können vorhandene Album-Tags und Cover überschrieben werden.",
+        "delete": "Sobald die beste Kopie veröffentlicht und geprüft wurde, löscht MusicDrawer die weiteren geprüften Kopien, die ausschließlich von ihnen verwendeten Liedtextdateien und ihre geprüften verwalteten Links dauerhaft."
+      },
+      "lookupForNamingAndMetadata": "Ermittelt fehlende Angaben zum Albuminterpreten oder Erscheinungsdatum für die Ordnernamen. Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung auch Album-Tags für die Ausgabe liefern.",
+      "lookupForMetadata": "Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung Album-Tags für die Ausgabe liefern."
+    },
+    "comparison": {
+      "title": "Titelvergleich",
+      "winner": "Ausgewählte Audioquelle",
+      "quality": "Grund für die Auswahl",
+      "candidates": "Weitere geprüfte Kopien",
+      "contributions": "Verwendete Tags und Anhänge",
+      "albumLookup": "Jede Suche gilt für das gesamte Album. Der Vergleich zeigt, was in die Ausgabe übernommen wurde.",
+      "fingerprintFallback": "Für einige Kopien waren keine Audiofingerabdrücke verfügbar. Bei diesen Kopien wurden Dateiinhalte oder dekodierte Audiodaten auf Identität geprüft.",
+      "review": "Weitere Kopien ansehen",
+      "rejected": "Ausgeschlossene Kandidaten",
+      "rejectedReason": {
+        "unverified_release": "Veröffentlichung konnte nicht bestätigt werden",
+        "unverified_audio": "Audio konnte nicht geprüft werden",
+        "different_release": "Andere Veröffentlichung",
+        "track_identity": "Der Titel stimmt nicht überein",
+        "fingerprint_unavailable": "Audiofingerabdrücke nicht verfügbar",
+        "different_audio": "Audio stimmt nicht überein"
+      },
+      "unapplied": "Abweichungen, die bei der Ausgabe als Link bestehen bleiben",
+      "unappliedDifference": {
+        "tags": "Unterschiedliche Tags",
+        "lyrics": "Unterschiedliche Liedtexte",
+        "cover": "Unterschiedliche Cover"
+      },
+      "detailsUnavailable": "Details nicht verfügbar"
+    }
   },
   "jobKind": {
     "scan": "Musiksammlung durchsuchen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Tags schreiben",
-    "group_albums": "In Alben gruppieren",
-    "archive_albums": "Alben archivieren",
     "archive_music": "Musikarchivierung",
     "refine": "Tags manuell bearbeiten"
   },
@@ -152,8 +222,6 @@
     "skipped": "Übersprungen",
     "failed": "Fehlgeschlagen",
     "read": "Gelesen",
-    "moved": "Verschoben",
-    "grouped": "Gruppiert",
     "deleted": "Gelöscht"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "Das Dateisystem kann Albumverknüpfungen nicht sicher aktualisieren",
     "album_copy_conflict": "Der Pfad für die Albumkopie ist bereits belegt",
     "album_copy_failed": "Albumkopie konnte nicht erstellt werden",
-    "group_failed": "Gruppieren fehlgeschlagen",
-    "group_unverified": "Gruppierung konnte nicht überprüft werden",
-    "album_partial_selection": "Es wurden nicht alle Dateien des Albums ausgewählt",
-    "album_incomplete_metadata": "Album-Tags sind unvollständig",
-    "album_mixed_releases": "Der Ordner enthält mehrere Veröffentlichungen",
     "album_disambiguated": "Name des Albumordners angepasst",
     "album_joined": "Zum vorhandenen Album hinzugefügt",
-    "album_merge_required": "Übersprungen, weil der Albumordner zusammengeführt werden müsste",
     "album_dependency_cycle": "Übersprungen, weil die Albumverschiebungen voneinander abhängen",
-    "album_archive_unsafe": "Der Ordner enthält unbekannte Dateien oder Verknüpfungen oder lässt sich nicht sicher verschieben",
     "album_archive_conflict": "Konflikt beim Archivieren des Albums",
-    "album_archive_unsupported": "Das Dateisystem kann Albumordner nicht sicher verschieben",
-    "album_archive_pending": "Archivierung konnte nicht überprüft werden. Nach einem Neustart folgt ein neuer Versuch",
-    "album_archive_failed": "Archivieren des Albums fehlgeschlagen",
-    "album_date_conflict": "Erscheinungsdaten des Albums widersprechen sich, das ganze Album wurde übersprungen",
     "refinement_changed": "Datei wurde nach dem Öffnen im Editor geändert",
     "duplicate_deleted": "Als Duplikat gelöscht",
     "fingerprint_unavailable": "Audiofingerabdrücke sind auf diesem Server nicht verfügbar",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "Archivzuordnung konnte nicht bestätigt werden",
     "archive_mapping_different": "Der Inhalt des Archivkandidaten weicht ab",
     "archive_already_mapped": "Bereits archivierter Musik zugeordnet",
-    "archive_unknown_target": "Das Ziel enthält Musik ohne bestätigte Archivzuordnung"
+    "archive_unknown_target": "Das Ziel enthält Musik ohne bestätigte Archivzuordnung",
+    "archive_other_copy": "Weitere Kopie am bisherigen Ort behalten",
+    "archive_copy_moved": "Weitere Kopie verschoben",
+    "archive_copy_deleted": "Weitere Kopie dauerhaft gelöscht",
+    "archive_selection_changed": "Eine Kopie wurde nach dem Vergleich geändert",
+    "archive_fingerprint_unavailable": "Audiofingerabdrücke nicht verfügbar",
+    "archive_disposition_directory": "Ordner für weitere Kopien steht im Konflikt mit diesem Archivierungslauf",
+    "archive_units_combined": "Titelinhalte zusammengeführt"
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "Diese Duplikatgruppe gibt es nicht mehr.",
     "fingerprint_unavailable": "Die Suche nach ähnlichen Audioinhalten ist auf diesem Server nicht verfügbar. Starte eine Suche nur nach exakten Treffern.",
     "invalid_job": "Diese Auftragseinstellungen sind ungültig.",
-    "invalid_group_albums": "Die Einstellungen zum Gruppieren sind ungültig. Prüfe den Albumordner und den Ordner für Verknüpfungen.",
     "invalid_source": "Diese Quelleinstellungen sind ungültig.",
     "invalid_schedule": "Der Zeitplan ist ungültig. Prüfe Uhrzeit und Zeitzone.",
     "source_not_found": "Diese Quelle wurde nicht gefunden. Möglicherweise wurde sie gelöscht.",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
-      "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt.",
-      "group_albums": "Gruppiert Titel ausschließlich anhand ihrer vorhandenen Album-Tags. Die zugehörigen Liedtext- und Untertiteldateien werden zusammen mit den Titeln verschoben.",
-      "archive_albums": "Archiviert Ordner, die eine vollständige Veröffentlichung enthalten. Die Album-Tags bestimmen den Namen des Zielordners."
+      "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt."
     },
     "directory": "Ordner",
     "sourceDirectory": "Quellordner",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "Scan starten",
       "find_duplicates": "Duplikatsuche starten",
-      "tag": "Tags schreiben",
-      "group_albums": "Gruppieren starten",
-      "archive_albums": "Albumarchivierung starten"
+      "tag": "Tags schreiben"
     },
     "failed": "Der Auftrag konnte nicht gestartet werden.",
     "failedWithDetail": "Der Auftrag konnte nicht gestartet werden ({{detail}})."
@@ -379,12 +438,7 @@
     "folder": "Ordner",
     "destination": "Ziel",
     "archiveFoldersNone": "Keine, Dateien kommen direkt in den Zielordner",
-    "otherReleases": "Weitere Veröffentlichungen",
-    "otherReleasesFirst": "Nur im ersten Album",
-    "otherReleasesLinked": "Mit der verschobenen Datei verknüpft",
-    "otherReleasesCopied": "Als eigene Dateien kopiert",
     "additionalFolder": "Ordner für Verknüpfungen",
-    "albumFolders": "Albumordner",
     "failureReason": "Auftrag fehlgeschlagen",
     "matching": "Abgleich",
     "matchingStrict": "Nur exakte Treffer",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "Ordner für Alben",
-    "destinationHint": "Wähle einen vorhandenen Ordner für die Albumordner. Mit dem Musik-Hauptordner als Ziel werden die Albumordner direkt dort angelegt.",
-    "chooseDestination": "Ordner für Alben auswählen…",
-    "destinationPickerTitle": "Ordner für Alben auswählen",
     "releaseMode": "Wenn ein Titel mehrere Album-Tags hat",
-    "releaseModes": {
-      "first": "Nur im ersten Album ablegen",
-      "link": "Symbolische Links erstellen",
-      "copy": "Dateien kopieren"
-    },
-    "releaseModeDescriptions": {
-      "first": "Das Original kommt ins erste Album. Die anderen Alben erhalten nichts.",
-      "link": "Das Original kommt ins erste Album. Jedes andere Album erhält einen relativen symbolischen Link darauf.",
-      "copy": "Das Original kommt ins erste Album. Jedes andere Album erhält eine eigene Kopie."
-    },
-    "releaseModeNotes": {
-      "link": "Der Mediaplayer muss symbolische Links unterstützen. Wird die Originaldatei gelöscht oder mit einer anderen App verschoben, können die Links ungültig werden. Die zugehörigen Liedtext- und Untertiteldateien bleiben bei der Originaldatei.",
-      "copy": "Kopien der Audiodateien und der zugehörigen Liedtext- und Untertiteldateien brauchen zusätzlichen Speicherplatz. Die Audio-Kopien behalten die ursprünglichen Tags. Spätere Änderungen betreffen nur die bearbeitete Kopie."
-    },
     "additionalEnable": "Zusätzlich jeden Titel in einem weiteren Ordner verknüpfen",
     "additionalEnableHint": "Zusätzlich zu den Links in den anderen Alben erhält jeder Titel einen Link in diesem Ordner.",
     "additional": "Titel zusätzlich verknüpfen in",
-    "additionalHint": "Zunächst der Musik-Hauptordner.",
     "chooseAdditional": "Ordner für Verknüpfungen auswählen…",
     "additionalPickerTitle": "Ordner für Titelverknüpfungen auswählen"
   },
   "albumPlanning": {
-    "groupPolicy": "Titel können einem vorhandenen Ordner derselben Veröffentlichung hinzugefügt werden. Nutzt eine andere Veröffentlichung den Namen bereits, erhält der neue Ordner bei Bedarf den Albuminterpreten, ein genaueres Veröffentlichungsdatum und schließlich eine Nummer.",
-    "archivePolicy": "Die Vorlage bestimmt den Zielnamen. Alben derselben Veröffentlichung werden zusammengeführt. Nutzt eine andere Veröffentlichung denselben Namen, werden nach Bedarf Albuminterpret, genaueres Veröffentlichungsdatum und schließlich eine Nummer ergänzt.",
-    "mixedTitle": "Ordner mit mehreren Veröffentlichungen",
-    "mixedDirectories": "Gemischte Ordner {{value}}",
-    "mixedTracks": "Betroffene Titel {{value}}",
-    "groupMixedTracks": "Diese Titel nach Alben gruppieren",
-    "noAvailableTracks": "Keiner der betroffenen Titel kann gruppiert werden.",
     "decision": "Entscheidung zum Albumordner",
     "source": "Quellordner des Albums",
     "proposed": "Vorgeschlagener Albumordner",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "Zielordner",
-    "destinationHint": "Wähle einen vorhandenen Ordner. Mit dem Musik-Hauptordner als Ziel archivierst du direkt im Hauptordner.",
-    "chooseDestination": "Ziel auswählen…",
-    "pickerTitle": "Zielordner auswählen",
-    "layout": "Albumordner benennen",
-    "layouts": {
-      "artist_album": "Albuminterpret / Album",
-      "artist_album_date": "Albuminterpret / Album (Datum)",
-      "album_date_artist": "Album (Erscheinungsdatum) - Albuminterpret",
-      "album": "Nur Album (Erscheinungsdatum)",
-      "custom": "Benutzerdefiniert"
-    },
     "layoutDescriptions": {
       "artist_album": "Ein Ordner pro Albuminterpret mit einem Unterordner pro Album. Kann der Albuminterpret nicht bestätigt werden, wird Various Artists verwendet.",
       "artist_album_date": "Ein Ordner pro Albuminterpret. Kann der Albuminterpret nicht bestätigt werden, wird Various Artists verwendet. Ein verlässliches Erscheinungsdatum steht hinter dem Albumnamen.",
       "album_date_artist": "Die Albumordner kommen direkt in den Zielordner. Fehlt das Datum oder der Albuminterpret, entfallen die zugehörigen Klammern oder das Trennzeichen.",
-      "album": "Die Albumordner kommen direkt in den Zielordner. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen.",
-      "custom": "Erstelle den Ordnerpfad aus den Album-Tags {album_artist}, {album} und {date}."
+      "album": "Die Albumordner kommen direkt in den Zielordner. Ist ein Erscheinungsdatum vorhanden, steht es hinter dem Albumnamen."
     },
     "lookupReleaseDate": "Albuminformationen online nachschlagen",
     "lookupReleaseDateHint": "Schlägt den Albuminterpreten oder das Erscheinungsdatum nach, wenn die Ordnervorlage die Angabe benötigt und sie sich aus den lokalen Tags nicht ermitteln lässt. Die Angaben dienen nur zur Benennung der Ordner.",
@@ -587,22 +602,7 @@
       "relaxed": "Kleine Titelabweichungen, andere Interpretennamen und unvollständige Titellisten sind erlaubt. Sind die Anhaltspunkte zu schwach oder lassen sich Veröffentlichungen kaum unterscheiden, wird die nächste Quelle geprüft."
     },
     "catalogOrder": "Die Quellen werden in dieser Reihenfolge geprüft, bis die benötigten Albuminformationen vorliegen.",
-    "rememberSources": "Quellen und Reihenfolge für Archivierung und Tagging merken",
-    "dateHint": "Ist kein verlässliches Erscheinungsdatum zu finden, entfallen Datum und Klammern.",
-    "offlineDateHint": "Es wird nur ein verlässliches Erscheinungsdatum aus den lokalen Tags verwendet. Fehlt es, entfallen Datum und Klammern.",
-    "folderTemplate": "Vorlage für Albumordner",
-    "rememberFolderTemplate": "Vorlage für Albumordner merken",
-    "example": "Beispiel für den Zielordner · {{path}}",
-    "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
-    "errors": {
-      "empty": "Gib eine Vorlage ein.",
-      "unknownField": "Unbekanntes Feld {{field}}. Verwende {album_artist}, {album} oder {date}.",
-      "unbalanced": "Geschweifte Klammern müssen einen Feldnamen umschließen.",
-      "pathSeparator": "Trenne Ordnernamen ausschließlich mit /.",
-      "unsafeCharacter": "Ein Name darf keines der Zeichen : * ? \" < > | und keine Steuerzeichen enthalten.",
-      "invalidFolder": "Jeder Ordnername braucht Text. Entferne leere Pfadteile und solche, die nur aus Punkten bestehen.",
-      "tooLong": "Ein Ordnername darf höchstens 255 Byte lang sein."
-    }
+    "rememberSources": "Quellen und Reihenfolge für Archivierung und Tagging merken"
   },
   "automaticDecision": {
     "warning": "Die automatische Auswahl kann sich irren.",
@@ -879,7 +879,6 @@
     "reconciling": "Wird abgeglichen, nachdem ein früherer Vorgang unterbrochen wurde ({{count, number}})",
     "processedFiles": "Verarbeitete Dateien",
     "processedAlbums": "Verarbeitete Alben",
-    "archiveAlbumCountHint": "Albumordner, deren Verarbeitung abgeschlossen ist. Übersprungene Alben zählen mit.",
     "groupAlbumCountHint": "Tatsächlich vorhandene und geprüfte Albumordner am Ziel. Jeder Ordner zählt einmal.",
     "networkRequests": "Netzwerkanfragen",
     "cacheHits": "Cache-Treffer",
@@ -1006,8 +1005,6 @@
     "scan": "Dateien scannen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Aus Quellen taggen",
-    "group_albums": "In Alben gruppieren",
-    "archive_albums": "Alben archivieren",
     "archive_music": "Musik archivieren",
     "refine": "Tags bearbeiten"
   },
@@ -1064,7 +1061,7 @@
     "copies": "Kopien",
     "albumSources": "Quellen für die Albumsuche",
     "lookupUsageHint": "Die Zählung umfasst auch die Aktivität der Dienste, die bei der Katalogabfrage im Hintergrund genutzt wurden.",
-    "albumLookupHint": "Jede Abfrage gilt für das ganze Album. Die übernommenen Felder fließen in den Ordnernamen ein.",
+    "albumLookupHint": "Die Abfrage gilt für das gesamte Album. Sie kann Angaben für Ordnernamen und bei bevorzugten Online-Katalogen Album-Tags aus einer eindeutig bestätigten Veröffentlichung liefern.",
     "contributedFields": "Übernommene Felder: {{fields}}",
     "writtenFields": "Geschriebene Felder: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
@@ -1164,12 +1161,10 @@
       "best": "Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
       "keep_all": "Nummeriert Dateien mit unterschiedlichen Inhalten. Von nachweislich inhaltsgleichen Begleitdateien bleibt eine Kopie erhalten."
     },
-    "audioPolicy": "Gleichnamige Titel werden auch bei identischem Inhalt unter nummerierten Namen behalten. Die zugehörigen Liedtext- und Untertiteldateien bekommen dieselbe Nummer.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Beide Titel wurden behalten. Die Duplikatsuche kann prüfen, ob es sich um dieselbe Aufnahme handelt.",
     "findDuplicatesHere": "Duplikate in diesem Zielordner suchen…",
     "partialHint": "Fertige Titel bleiben im Zielordner. Die Pfade und Details unten zeigen, welche Arbeiten offen sind.",
-    "partialArchiveHint": "Fertige Titel bleiben im Zielordner. Starten Sie die Albumarchivierung erneut vom Quellordner aus, mit demselben Ziel und derselben Ordnervorlage, um offene Arbeiten zu wiederholen.",
     "attachments": "Begleitdateien",
     "attachmentSource": "Quellpfad",
     "attachmentTarget": "Zielpfad",

@@ -1,6 +1,6 @@
 CREATE TABLE jobs (
     id TEXT COLLATE "C" PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'group_albums', 'archive_albums', 'archive_music', 'find_duplicates', 'refine')),
+    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'archive_music', 'find_duplicates', 'refine')),
     directory TEXT NOT NULL,
     archive_music TEXT,
     created_at BIGINT NOT NULL,
@@ -15,10 +15,7 @@ CREATE TABLE jobs (
     tagging TEXT,
     selection TEXT,
     origin TEXT,
-    group_albums TEXT,
-    archive_albums TEXT,
     duplicates TEXT,
-    archive_inputs_sealed BIGINT NOT NULL DEFAULT 0 CHECK (archive_inputs_sealed IN (0, 1)),
     cancel_requested BIGINT NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
     trigger TEXT NOT NULL DEFAULT 'manual' CHECK (trigger IN ('manual', 'automatic', 'watch')),
     watch_batch_id TEXT,
@@ -161,7 +158,6 @@ BEGIN
         OR OLD.watch_last_event_at IS DISTINCT FROM NEW.watch_last_event_at
         OR OLD.watch_file_count IS DISTINCT FROM NEW.watch_file_count
         OR OLD.inputs_sealed IS DISTINCT FROM NEW.inputs_sealed
-        OR OLD.archive_inputs_sealed IS DISTINCT FROM NEW.archive_inputs_sealed
         OR OLD.ended_at IS DISTINCT FROM NEW.ended_at
         OR OLD.updated IS DISTINCT FROM NEW.updated
         OR OLD.unchanged IS DISTINCT FROM NEW.unchanged
@@ -241,27 +237,6 @@ CREATE TABLE album_directories (
     normalized_path TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (root_key, destination, release_key),
     UNIQUE (root_key, normalized_path)
-);
-
-CREATE TABLE archive_album_groups (
-    job_id TEXT COLLATE "C" NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-    album_root TEXT COLLATE "C" NOT NULL,
-    intent TEXT,
-    inventory_source TEXT COLLATE "C",
-    inventory_target TEXT COLLATE "C",
-    PRIMARY KEY (job_id, album_root)
-);
-
-CREATE INDEX archive_album_repairs ON archive_album_groups (job_id, album_root) WHERE intent IS NOT NULL;
-
-CREATE INDEX archive_album_inventory_scope ON archive_album_groups (job_id) WHERE inventory_source IS NOT NULL OR inventory_target IS NOT NULL;
-
-CREATE TABLE archive_album_inputs (
-    job_id TEXT COLLATE "C" NOT NULL,
-    album_root TEXT COLLATE "C" NOT NULL,
-    path TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (job_id, album_root, path),
-    FOREIGN KEY (job_id, album_root) REFERENCES archive_album_groups (job_id, album_root) ON DELETE CASCADE
 );
 
 CREATE TABLE duplicate_groups (

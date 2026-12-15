@@ -6,7 +6,7 @@ use super::{
     error_message, merge_audio, move_busy, planning::replan,
 };
 use crate::{
-    application::{archive_albums::NamingMember, queue, telemetry::Stage},
+    application::{album_naming::NamingMember, queue, telemetry::Stage},
     domain::organization::OutputConflict,
     infrastructure::{
         discovery,
@@ -23,6 +23,8 @@ pub(super) struct CopyReceipt {
     source: FileIdentity,
     physical_id: String,
     pub(super) copy: album_copy::CopyProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) assembly: Option<super::music::content::Receipt>,
 }
 
 pub(super) enum OutputPath {
@@ -77,6 +79,9 @@ impl Application {
                 stamp.physical_identity() == saved.physical_id && stamp.file_identity() == &saved.source) {
                 return Ok(false);
             }
+            if let Some(receipt) = &saved.assembly {
+                return Ok(receipt.verify(&root).is_ok());
+            }
             album_copy::matches_output(&root, &source, &saved.source, &target, &saved.copy)
         }).await?
     }
@@ -87,6 +92,7 @@ impl Application {
         identity: &FileIdentity,
         destination: &AlbumDestination,
         copy: album_copy::CopyProof,
+        assembly: Option<super::music::content::Receipt>,
     ) -> Result<()> {
         let key = self.inventory_root_key()?;
         let target = &destination.path;
@@ -115,6 +121,7 @@ impl Application {
             source: identity.clone(),
             physical_id,
             copy,
+            assembly,
         };
         proof.copy.seal_verified();
         let record = ArchiveOutputRecord {
@@ -199,8 +206,11 @@ impl Application {
                     if stamp.physical_identity() == physical_id),
                 )
             };
-            Ok(valid(&source, &receipt.physical_id)?
-                && valid(&target, &receipt.copy.audio.physical_identity)?)
+            let source_current = valid(&source, &receipt.physical_id)?;
+            if let Some(assembled) = &receipt.assembly {
+                return Ok(source_current && assembled.verify(&root).is_ok());
+            }
+            Ok(source_current && valid(&target, &receipt.copy.audio.physical_identity)?)
         })
         .await?
     }
@@ -451,6 +461,7 @@ impl Application {
             }),
             primary: None,
             publication: None,
+            assembly: None,
             checked: false,
             others: outputs,
             music: Some(report),

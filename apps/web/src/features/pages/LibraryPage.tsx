@@ -3,7 +3,7 @@ import { IconChevronDown, IconPlayerPlay } from '@tabler/icons-react';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { isJobActive, type JobKind } from '../../api/types';
+import { isJobActive, type ConsoleJobKind } from '../../api/types';
 import { CONSOLE_VIEW, useViewState } from '../console/viewStore';
 import { FileBrowser } from '../files/FileBrowser';
 import { useLibraryEvents } from '../files/queries';
@@ -13,7 +13,7 @@ import { libraryHref } from '../shell/FolderTree';
 import { useShell } from '../shell/ShellContext';
 import classes from './Page.module.css';
 
-const RUNNABLE: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates'];
+const RUNNABLE: readonly ConsoleJobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates'];
 
 const covers = (jobDirectory: string, directory: string) => jobDirectory === '' || directory === jobDirectory || directory.startsWith(`${jobDirectory}/`);
 

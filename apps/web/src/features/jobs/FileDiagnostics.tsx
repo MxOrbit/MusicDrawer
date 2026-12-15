@@ -1,7 +1,9 @@
-import { Alert, Badge, Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { Alert, Badge, Button, Group, Loader, Stack, Table, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { isJobActive, type FileErrorDetail, type FileResult, type Job, type JobFileDetails, type SourceDiagnostic, type SourceOutcome } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
 import { parentPath } from '../library/paths';
+import { ArchiveSelectionDetails } from '../musicArchive/ArchiveSelectionDetails';
 import { useShell } from '../shell/ShellContext';
 import { catalogName } from '../tagging/catalogs';
 import { useProviderName } from './JobRunStatus';
@@ -106,7 +108,7 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   absenceNote: string | null;
 }) {
   const { t } = useTranslation();
-  const archiveAlbums = jobKind === 'archive_albums' || jobKind === 'archive_music';
+  const archivesMusic = jobKind === 'archive_music';
   const showUsage = jobKind !== 'refine';
   const albumPlans = distinctAlbumPlans(details);
   const reasons = resultReasons(result);
@@ -116,7 +118,10 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   const showOutputs = jobKind === 'archive_music' && (copies.length > 0 || links.length > 0);
   const partial = details.partial_album || reasons.includes('album_partial');
   const kept = details.collision_kept || reasons.includes('album_collision_kept');
-  if (!showOutputs && albumPlans.length === 0 && attachments.length === 0 && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
+  const selection = archivesMusic ? details.archive_selection : null;
+  const deletions = archivesMusic ? (details.archive_deletion_previews ?? []) : [];
+  if (!showOutputs && selection == null && deletions.length === 0 && albumPlans.length === 0 && attachments.length === 0
+    && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
     return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
   const primary = details.album_plan;
@@ -127,6 +132,8 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   const extraFolders = new Set([...links, ...copies].map(parentPath));
   return (
     <Stack gap="sm" component="section" aria-label={t('diagnostics.title')}>
+      {selection == null ? null : <ArchiveSelectionDetails selection={selection} />}
+      {deletions.length > 0 ? <ArchiveDeletionDetails previews={deletions} /> : null}
       {showOutputs ? <ArchiveOutputPaths links={links} copies={copies} /> : null}
       {albumPlans.map((plan) => {
         const primary = plan === details.album_plan;
@@ -145,7 +152,7 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
       })}
       {kept ? <CollisionNote directory={target} /> : null}
       {partial ? (
-        <Text size="sm">{t(jobKind === 'archive_albums' ? 'fileOrganization.partialArchiveHint' : 'fileOrganization.partialHint')}</Text>
+        <Text size="sm">{t('fileOrganization.partialHint')}</Text>
       ) : null}
       {attachments.length > 0 ? <AttachmentDetails attachments={attachments} /> : null}
       {details.file_errors.length > 0 ? (
@@ -156,8 +163,11 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
       ) : null}
       {details.sources.length > 0 ? (
         <Stack gap={4}>
-          <Text component="h3" size="sm" fw={600} m={0}>{t(archiveAlbums ? 'diagnostics.albumSources' : 'diagnostics.sources')}</Text>
-          {archiveAlbums ? <Text size="xs" c="dimmed">{t('diagnostics.albumLookupHint')}</Text> : null}
+          <Text component="h3" size="sm" fw={600} m={0}>{t(archivesMusic ? 'diagnostics.albumSources' : 'diagnostics.sources')}</Text>
+          {archivesMusic ? (
+            <Text size="xs" c="dimmed">{t(selection?.contributions && Object.keys(selection.contributions).length > 0
+              ? 'musicArchive.comparison.albumLookup' : 'diagnostics.albumLookupHint')}</Text>
+          ) : null}
           {showUsage && details.sources.some(({ usage }) => usage != null) ? (
             <Text size="xs" c="dimmed">{t('diagnostics.lookupUsageHint')}</Text>
           ) : null}
@@ -166,13 +176,46 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
               <SourceRow
                 key={source.catalog}
                 source={source}
-                updatedFields={archiveAlbums ? [] : result.updated_fields}
+                updatedFields={archivesMusic ? [] : result.updated_fields}
                 showUsage={showUsage}
               />
             ))}
           </ul>
         </Stack>
       ) : null}
+    </Stack>
+  );
+}
+
+function ArchiveDeletionDetails({ previews }: { previews: NonNullable<JobFileDetails['archive_deletion_previews']> }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const title = t('musicArchive.deletionPreview.title');
+  const categories = ['exclusive_lyrics', 'managed_links'] as const;
+  return (
+    <Stack gap="xs" component="section" aria-label={title}>
+      <Text component="h3" size="sm" fw={600} m={0}>{title}</Text>
+      {previews.map(({ path, prepared, removed }) => (
+        <Table key={path} captionSide="top" fz="xs" horizontalSpacing={4} className={classes.deletionCounts}>
+          <Table.Caption><bdi translate="no">{`/${path}`}</bdi></Table.Caption>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Td />
+              <Table.Th scope="col">{t('musicArchive.deletionPreview.prepared')}</Table.Th>
+              <Table.Th scope="col">{t('musicArchive.deletionPreview.removed')}</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {categories.map((category) => (
+              <Table.Tr key={category}>
+                <Table.Th scope="row">{t(`musicArchive.deletionPreview.${category}`)}</Table.Th>
+                <Table.Td>{format.number(prepared[category])}</Table.Td>
+                <Table.Td>{format.number(removed[category])}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      ))}
     </Stack>
   );
 }

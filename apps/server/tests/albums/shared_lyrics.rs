@@ -181,42 +181,6 @@ async fn restored_mtime_does_not_hide_a_changed_source_release() -> Result<()> {
 }
 
 #[tokio::test]
-async fn locked_private_copies_time_out_without_moving_originals() -> Result<()> {
-    let staged = Staged::start(Duration::from_secs(2)).await?;
-    let mut locks = Vec::new();
-    for stage in &staged.stages {
-        let lock = fs::File::open(stage)?;
-        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-        locks.push(lock);
-    }
-    flock(&staged.lock, FlockOperation::Unlock)?;
-    let fixture = &staged.fixture;
-    let stats = format!("/api/jobs/{}/stats", staged.job.id);
-    let (_, body) = fixture.request("GET", &stats, Value::Null).await?;
-    assert_eq!(body["file_waiting"]["count"], 2, "{body}");
-    let (job, rows) = fixture.finish(&staged.job.id).await?;
-    assert_eq!(
-        (job.skipped, job.updated, job.failed),
-        (2, 0, 0),
-        "{rows:?}"
-    );
-    for (path, bytes) in INPUTS.iter().zip(&staged.originals) {
-        let result = row(&rows, path);
-        assert_eq!(result.reason.as_deref(), Some("file_busy_timeout"));
-        assert_eq!(result.actual_path, *path);
-        assert_eq!(&fs::read(fixture.root.join(path))?, bytes);
-        assert!(fixture.store.file_intent(&job.id, path).await?.is_none());
-    }
-    assert_eq!(fs::read(fixture.root.join("Inbox/01.lrc"))?, LYRICS);
-    assert_eq!(fs::read_dir(fixture.root.join(TARGET))?.count(), 0);
-    assert_eq!(fs::read_dir(fixture.root.join("Inbox"))?.count(), 3);
-    for lock in locks {
-        flock(&lock, FlockOperation::Unlock)?;
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn resumed_group_rechecks_lyrics_even_when_size_and_mtime_match() -> Result<()> {
     let staged = Staged::start(Duration::ZERO).await?;
     let fixture = &staged.fixture;

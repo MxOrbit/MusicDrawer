@@ -1,4 +1,6 @@
+pub(super) mod content;
 mod dependencies;
+pub(super) mod disposition;
 mod groups;
 mod inputs;
 mod occupants;
@@ -6,6 +8,7 @@ mod peers;
 mod plan;
 mod progress;
 mod scope;
+mod selection;
 mod strict;
 
 use std::{
@@ -21,7 +24,7 @@ use tokio::task::spawn_blocking;
 use super::{Application, Deferred, Placement};
 use crate::{
     application::{
-        archive_albums::{MusicNaming, NamingMember},
+        album_naming::{MusicNaming, NamingMember},
         diagnostics::error_message,
         queue,
     },
@@ -41,6 +44,7 @@ pub(in crate::application) struct MusicRun {
     known: scope::Known,
     state: Arc<Mutex<State>>,
     evidence: BTreeMap<String, Evidence>,
+    selections: selection::Selections,
 }
 
 // These two observations restrict a destination peer to the edition that
@@ -114,6 +118,7 @@ pub(super) struct Validation {
     state: Arc<Mutex<State>>,
     original: String,
     edition: Option<Arc<Edition>>,
+    cohort: Vec<selection::Stamp>,
 }
 
 // A new sibling can disprove a weak member even when every previously
@@ -124,6 +129,7 @@ async fn recheck_peers(
     job: &Job,
     state: &Mutex<State>,
     edition: &Arc<Edition>,
+    relocated: &BTreeSet<String>,
 ) -> Result<bool> {
     let active = {
         let state = state.lock().unwrap();
@@ -132,9 +138,7 @@ async fn recheck_peers(
             .iter()
             .filter_map(|(name, input)| {
                 let source = input.peer_source.as_ref()?;
-                state
-                    .pending
-                    .contains(name)
+                (state.pending.contains(name) && !relocated.contains(name))
                     .then_some((name, input, source))
             })
             .collect::<Vec<_>>()
@@ -153,13 +157,13 @@ async fn recheck_peers(
 
 impl Validation {
     pub(super) async fn current(&self, app: &Application, job: &Job) -> Result<bool> {
+        if !selection::check_stamps(app, job, &self.original, &self.cohort).await? {
+            return Ok(false);
+        }
         let Some(edition) = &self.edition else {
             return Ok(true);
         };
-        if !recheck_peers(app, job, &self.state, edition).await? {
-            return Ok(false);
-        }
-        let members = {
+        let mut members = {
             let state = self.state.lock().unwrap();
             if !matches!(state.assignments.get(&self.original), Some(Assignment::Album(active)) if Arc::ptr_eq(active, edition))
             {
@@ -170,8 +174,13 @@ impl Validation {
                 .iter()
                 .filter(|(original, _)| state.pending.contains(original))
                 .cloned()
-                .collect()
+                .collect::<Vec<_>>()
         };
+        let relocated = disposition::moved_inputs(app, job, &self.original, &members).await?;
+        if !recheck_peers(app, job, &self.state, edition, &relocated).await? {
+            return Ok(false);
+        }
+        members.retain(|(path, _)| !relocated.contains(path));
         Ok(dependencies::changed_input(app, members).await?.is_none())
     }
 }
@@ -189,10 +198,22 @@ pub(super) struct Report {
     sources: Vec<SourceLookup>,
     missing: Vec<String>,
     kept_filename: bool,
+    #[serde(default)]
+    selection: Option<crate::domain::diagnostics::ArchiveSelectionReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) content: Option<content::Plan>,
 }
 
 impl Report {
     pub(super) fn annotate(self, item: &mut JobItem) {
+        if let Some(mut selection) = self.selection {
+            if matches!(item.status, ItemStatus::Skipped | ItemStatus::Failed) {
+                selection.contributions.clear();
+            }
+            item.details
+                .get_or_insert_with(Box::default)
+                .archive_selection = Some(selection);
+        }
         if self.secondary_numbered {
             item.details.get_or_insert_with(Box::default).collision_kept = true;
         }
@@ -355,6 +376,7 @@ impl MusicRun {
             state: Arc::new(Mutex::new(state)),
             known: scope::Known::default(),
             evidence,
+            selections: selection::Selections::default(),
         }
     }
 
@@ -463,6 +485,21 @@ impl MusicRun {
             return Ok(());
         };
         queue::check_cancelled()?;
+        if !self.selections.matches_winner(&original, &input)
+            || !self.selection_current(app, job, &original).await?
+        {
+            let mut item = JobItem::failed(input.member.path.clone(), "archive_selection_changed")
+                .with_file_error(
+                    FileErrorStage::Verify,
+                    "A candidate changed after comparison".into(),
+                );
+            let mut report = Report::default();
+            report.selection = self.selections.report(&original);
+            report.annotate(&mut item);
+            return app
+                .put_observed_item(&job.id, &original, input.member.file_id.as_deref(), item)
+                .await;
+        }
         let (cycle, assignment) = {
             let mut state = self.state.lock().unwrap();
             (
@@ -483,12 +520,16 @@ impl MusicRun {
             _ => None,
         };
         let mut report = Report::default();
+        report.selection = self.selections.report(&original);
+        report.content = self.selections.content(&original);
         if let Some(Assignment::Album(edition)) = &assignment {
             let current = matches!(
                 self.state.lock().unwrap().assignments.get(&original),
                 Some(Assignment::Album(active)) if Arc::ptr_eq(active, edition)
             );
-            if !current || !recheck_peers(app, job, &self.state, edition).await? {
+            let relocated =
+                disposition::moved_inputs(app, job, &original, &edition.members).await?;
+            if !current || !recheck_peers(app, job, &self.state, edition, &relocated).await? {
                 return Err(wait());
             }
         }
@@ -512,6 +553,18 @@ impl MusicRun {
         let member = &input.member;
         let path = &member.path;
         let mut item = match plan {
+            Ok((ref primary, ref others, _))
+                if job.archive_music.as_ref().is_some_and(|options| {
+                    std::iter::once(primary)
+                        .chain(others)
+                        .any(|output| options.is_disposition_path(&output.path))
+                }) =>
+            {
+                JobItem::failed(path.clone(), "archive_disposition_directory").with_file_error(
+                    FileErrorStage::Plan,
+                    "The planned output overlaps the folder for other copies".into(),
+                )
+            }
             Ok((primary, others, edition)) => {
                 if !occupants::permits(app, job, &self.known, &original, &input, &primary.path).await? {
                     let failed = JobItem::failed(path.clone(), "archive_unknown_target")
@@ -521,6 +574,7 @@ impl MusicRun {
                         ));
                     return app.put_observed_item(&job.id, &original, member.file_id.as_deref(), failed).await;
                 }
+                let disposition = self.prepare_disposition(app, job, &original, &input).await?;
                 let placement = Placement {
                     primary,
                     others,
@@ -529,7 +583,9 @@ impl MusicRun {
                         state: self.state.clone(),
                         original: original.clone(),
                         edition,
+                        cohort: self.selections.stamps(&original),
                     }),
+                    disposition,
                 };
                 let result = Box::pin(app.place_track(job, original.clone(), member.clone(), placement)).await;
                 if result.is_ok() {

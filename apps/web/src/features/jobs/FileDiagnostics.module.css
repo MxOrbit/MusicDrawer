@@ -101,6 +101,16 @@
   padding-inline-start: var(--mantine-spacing-lg);
 }
 
+.deletionCounts {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.deletionCounts caption {
+  text-align: start;
+  margin: 0;
+}
+
 .shortcut {
   align-self: flex-start;
   max-width: 100%;

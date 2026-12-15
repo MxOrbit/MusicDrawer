@@ -23,9 +23,7 @@ use crate::{
     domain::{
         diagnostics::FileErrorStage,
         jobs::{Job, JobItem, JobKind, JobTrigger},
-        organization::{
-            ArchiveAlbumsOptions, ArchiveMode, GroupAlbumsOptions, MusicArchiveOptions,
-        },
+        organization::{ArchiveMode, MusicArchiveOptions},
         sources::{
             JobOrigin, Source, SourceAction, SourceRule, SourceRunMode, SourceScope, Trigger,
             contains_path,
@@ -122,11 +120,7 @@ enum DiscoveredInput {
 fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Result<Job> {
     let mut job = queued(action.kind(), source.config.directory.clone())?;
     match action {
-        SourceAction::ArchiveAlbums { archive_albums } => {
-            job.archive_albums = Some(archive_albums.clone())
-        }
         SourceAction::Scan {} => (),
-        SourceAction::GroupAlbums { group_albums } => job.group_albums = Some(group_albums.clone()),
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
         SourceAction::ArchiveMusic { archive_music } => {
             let mut options = archive_music.as_ref().clone();
@@ -190,25 +184,18 @@ impl Application {
     pub(crate) async fn normalize_archive_paths(
         &self,
         directory: Option<&mut String>,
-        group: Option<&mut GroupAlbumsOptions>,
-        archive: Option<&mut ArchiveAlbumsOptions>,
         music: Option<&mut MusicArchiveOptions>,
     ) -> Result<()> {
         let mut paths: Vec<_> = directory.into_iter().collect();
-        if let Some(group) = group {
-            paths.push(&mut group.destination);
-            paths.extend(group.additional_directory.iter_mut());
-        }
-        if let Some(archive) = archive {
-            paths.push(&mut archive.destination);
-        }
         if let Some(music) = music {
             if let Some(albums) = &mut music.albums {
                 paths.extend(albums.destination.iter_mut());
                 paths.extend(albums.additional_directory.iter_mut());
+                paths.extend(albums.unit_selection.directory.iter_mut());
             }
             if let Some(tracks) = &mut music.tracks {
                 paths.extend(tracks.destination.iter_mut());
+                paths.extend(tracks.unit_selection.directory.iter_mut());
             }
         }
         self.normalize_directory_paths(paths).await
@@ -278,13 +265,8 @@ impl Application {
             "music root changed"
         );
         let mut job = source_job(source, action, Trigger::Manual)?;
-        self.normalize_archive_paths(
-            Some(&mut job.directory),
-            job.group_albums.as_mut(),
-            job.archive_albums.as_mut(),
-            job.archive_music.as_mut(),
-        )
-        .await?;
+        self.normalize_archive_paths(Some(&mut job.directory), job.archive_music.as_mut())
+            .await?;
         if let Some(options) = &mut job.archive_music {
             options.normalize_scope(&job.directory, false);
         }
@@ -424,9 +406,6 @@ impl Application {
                 .settle_source_claim(job, &claim.root_key, path, version)
                 .await?
             {
-                if job.kind == JobKind::ArchiveAlbums {
-                    return Ok(None);
-                }
                 return Err(AlreadySeen.into());
             }
             return Ok(Some(true));
@@ -500,9 +479,9 @@ impl Application {
                         .store
                         .claim_changing_source(job, &key, &path, &file)
                         .await?
-                        && !matches!(job.kind, JobKind::ArchiveAlbums | JobKind::FindDuplicates)
+                        && job.kind != JobKind::FindDuplicates
                     {
-                        self.defer_external(job, &path, &Deferred::busy_path(&path), None)
+                        self.defer_external(job, &path, &Deferred::busy_path(&path))
                             .await?;
                     }
                 }
@@ -618,7 +597,7 @@ impl Application {
                         .as_deref()
                         == Some("")
                 {
-                    self.defer_external(job, &input.path, &Deferred::busy_path(&input.path), None)
+                    self.defer_external(job, &input.path, &Deferred::busy_path(&input.path))
                         .await?;
                 }
             }

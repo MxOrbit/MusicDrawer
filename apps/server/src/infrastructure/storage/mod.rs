@@ -185,8 +185,7 @@ macro_rules! pending_publication {
     () => {
         "(EXISTS (SELECT 1 FROM file_intents WHERE job_id = $1
                     AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL))
-          OR EXISTS (SELECT 1 FROM archive_album_groups WHERE job_id = $1 AND intent IS NOT NULL
-                    AND (inventory_source IS NOT NULL OR inventory_target IS NOT NULL))
+          OR EXISTS (SELECT 1 FROM archive_disposition_work WHERE job_id = $1 AND recovering)
           OR EXISTS (SELECT 1 FROM duplicate_groups WHERE job_id = $1 AND action IS NOT NULL))"
     };
 }
@@ -243,11 +242,11 @@ macro_rules! insert_job_unchecked_barrier {
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, archive_music, created_at, status, reason, root_key,
-                tagging, selection, origin, group_albums, archive_albums, duplicates,
+                tagging, selection, origin, duplicates,
                 trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count,
                 selected_count
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                       $16, $17, $18, $19, $20)",
+                       $16, $17, $18)",
         )
         .bind(&job.id)
         .bind($crate::infrastructure::storage::kind_name(job.kind))
@@ -265,18 +264,6 @@ macro_rules! insert_job_unchecked_barrier {
                 .transpose()?,
         )
         .bind(job.origin.as_ref().map(serde_json::to_string).transpose()?)
-        .bind(
-            job.group_albums
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-        )
-        .bind(
-            job.archive_albums
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-        )
         .bind(
             job.duplicates
                 .as_ref()
@@ -322,7 +309,7 @@ mod admission;
 mod admission_deletions;
 mod album_directories;
 mod album_work;
-mod archive_albums;
+mod archive_disposition;
 mod archive_outputs;
 mod archive_scope;
 mod duplicates;
@@ -400,10 +387,10 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query(
-                "SELECT id, kind, directory, archive_music, tagging, origin, group_albums, archive_albums,
+                "SELECT id, kind, directory, archive_music, tagging, origin,
                         duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
-                        watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed,
+                        watch_last_event_at, watch_file_count, revision, inputs_sealed,
                         (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
@@ -428,11 +415,11 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, archive_music, tagging, origin, group_albums, archive_albums, duplicates,
+            "SELECT id, kind, directory, archive_music, tagging, origin, duplicates,
                     CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
-                    revision, inputs_sealed, archive_inputs_sealed,
+                    revision, inputs_sealed,
                     (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
                     (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
@@ -636,10 +623,10 @@ impl Store {
         job_id: &str,
         row_id: &str,
     ) -> Result<Option<JobFileDetails>> {
-        with_pool!(&self.pool, pool, {
+        let row: Option<(String, String, Option<String>)> = with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let row: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT d.details FROM job_items i
+            let row = sqlx::query_as(
+                "SELECT i.path, i.actual_path, d.details FROM job_items i
                  JOIN jobs j ON j.id = i.job_id
                  LEFT JOIN job_file_details d ON d.result_id = i.id
                  WHERE j.root_key = $1 AND i.job_id = $2 AND i.id = $3",
@@ -650,12 +637,26 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             tx.commit().await?;
-            match row {
-                Some(Some(details)) => Ok(Some(serde_json::from_str(&details)?)),
-                Some(None) => Ok(Some(JobFileDetails::default())),
-                None => Ok(None),
-            }
-        })
+            row
+        });
+        let Some((path, actual_path, saved)) = row else {
+            return Ok(None);
+        };
+        let mut details: JobFileDetails = saved
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(selection) = &details.archive_selection
+            && (path == selection.winner
+                || selection.candidates.iter().any(|peer| peer.path == path))
+        {
+            let loser = (path != selection.winner).then_some(actual_path.as_str());
+            details.archive_deletion_previews = self
+                .archive_deletion_previews(root, job_id, &selection.winner, loser)
+                .await?;
+        }
+        Ok(Some(details))
     }
 
     pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
@@ -792,8 +793,6 @@ fn kind_name(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Scan => "scan",
         JobKind::Tag => "tag",
-        JobKind::GroupAlbums => "group_albums",
-        JobKind::ArchiveAlbums => "archive_albums",
         JobKind::ArchiveMusic => "archive_music",
         JobKind::FindDuplicates => "find_duplicates",
         JobKind::Refine => "refine",
@@ -866,13 +865,10 @@ where
         _ => None,
     };
     let sealed: bool = row.try_get("inputs_sealed")?;
-    let archive_sealed: i64 = row.try_get("archive_inputs_sealed")?;
     let tagging: Option<&str> = row.try_get("tagging")?;
     let selection: Option<&str> = row.try_get("selection")?;
     let archive_music: Option<&str> = row.try_get("archive_music")?;
     let origin: Option<&str> = row.try_get("origin")?;
-    let group_albums: Option<&str> = row.try_get("group_albums")?;
-    let archive_albums: Option<&str> = row.try_get("archive_albums")?;
     let duplicates: Option<&str> = row.try_get("duplicates")?;
     Ok(Job {
         id: row.try_get("id")?,
@@ -886,16 +882,13 @@ where
         selection: selection.map(serde_json::from_str).transpose()?,
         selected_count: row.try_get("selected_count")?,
         origin: origin.map(serde_json::from_str).transpose()?,
-        group_albums: group_albums.map(serde_json::from_str).transpose()?,
-        archive_albums: archive_albums.map(serde_json::from_str).transpose()?,
         duplicates: duplicates.map(serde_json::from_str).transpose()?,
         trigger: enum_value(row.try_get("trigger")?)?,
         trigger_count: row.try_get("trigger_count")?,
         watch_batch,
         can_resume: sealed
             && matches!(status, JobStatus::Cancelled | JobStatus::Interrupted)
-            && !matches!(kind, JobKind::Scan | JobKind::FindDuplicates)
-            && (kind != JobKind::ArchiveAlbums || archive_sealed == 1),
+            && !matches!(kind, JobKind::Scan | JobKind::FindDuplicates),
         revision: row.try_get("revision")?,
         created_at: row.try_get("created_at")?,
         status,

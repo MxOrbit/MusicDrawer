@@ -6,7 +6,8 @@ use tokio::task::spawn_blocking;
 
 use super::{
     AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, GroupSource,
-    PublishedPrimary, error_message, mapping_error, move_busy, planning::annotate_secondary,
+    PublishedPrimary, error_message, mapping_error, move_busy, music::content,
+    planning::annotate_secondary,
 };
 use crate::{
     application::queue::check_cancelled,
@@ -30,6 +31,8 @@ struct SavedCopy {
     copy: CopyProof,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<PublishedPrimary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assembly: Option<content::Work>,
 }
 
 pub(super) enum CopyProgress {
@@ -50,6 +53,7 @@ impl Application {
         scope_source: Option<&GroupSource>,
         destinations: Vec<AlbumDestination>,
         folders: &[FolderPlan],
+        content_plan: Option<&content::Plan>,
     ) -> Result<CopyProgress> {
         let mut progress = CopyProgress::Finished;
         let key = self.inventory_root_key()?;
@@ -73,8 +77,14 @@ impl Application {
                 .as_deref()
                 .map(serde_json::from_str::<SavedCopy>)
                 .transpose()?;
-            let (mut proof, publication) = checkpoint
-                .map(|checkpoint| (Some(checkpoint.copy), checkpoint.publication))
+            let (mut proof, publication, mut assembly) = checkpoint
+                .map(|checkpoint| {
+                    (
+                        Some(checkpoint.copy),
+                        checkpoint.publication,
+                        checkpoint.assembly,
+                    )
+                })
                 .unwrap_or_default();
             if published_only && proof.is_none() {
                 if job.kind == crate::domain::jobs::JobKind::ArchiveMusic {
@@ -90,6 +100,7 @@ impl Application {
             let independent = destination.proposed_output.is_some();
             let capture_mapping =
                 job.archive_music.is_some() && job.selection.is_none() && scope_source.is_some();
+            let mut existing_assembly = None;
             if proof.is_none()
                 && let Some(proposed) = &destination.proposed_output
                 && let Some(record) = self.store.archive_output(key, &path).await?
@@ -98,6 +109,7 @@ impl Application {
             {
                 let receipt: super::outputs::CopyReceipt = serde_json::from_str(&record.proof)?;
                 proof = Some(receipt.copy);
+                existing_assembly = receipt.assembly;
             }
             let known_copy = proof.clone();
             let planned = async {
@@ -132,6 +144,7 @@ impl Application {
             let store = self.store.clone();
             let job_id = job.id.clone();
             let input_path = item.path.clone();
+            let content_plan = content_plan.cloned();
             let outcome = match planned {
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) => Ok(Err(error)),
@@ -146,7 +159,17 @@ impl Application {
                         let recover = |proof: &CopyProof| {
                             album_copy::reconcile(&root, &source, &input, &anchor, &target, proof)
                         };
-                        let outcome = if published_only {
+                        let outcome = if assembly.is_some() || existing_assembly.is_some() {
+                            Ok(Outcome::Verified {
+                                identity: proof
+                                    .as_ref()
+                                    .expect("assembly has a copy proof")
+                                    .audio
+                                    .identity
+                                    .clone(),
+                                changed: false,
+                            })
+                        } else if published_only {
                             recover(proof.as_ref().expect("terminal copy has staging evidence"))
                         } else {
                             let mut persist = |proof: &CopyProof| {
@@ -216,7 +239,7 @@ impl Application {
                             other => other?,
                         };
                         let mut paused = None;
-                        let (identity, changed, incomplete) = match outcome {
+                        let (mut identity, mut changed, incomplete) = match outcome {
                             Outcome::Unpublished => return Ok(Ok(None)),
                             Outcome::Conflict(error) if !published_only => {
                                 let Some(proof) = saved.as_ref().or(proof.as_ref()) else {
@@ -248,6 +271,49 @@ impl Application {
                                 (identity, false, Some(error))
                             }
                         };
+                        let mut assembled = existing_assembly;
+                        if let Some(receipt) = &assembled {
+                            receipt.verify(&root).map_err(defer)?;
+                            identity = receipt.identity.clone();
+                        } else if incomplete.is_none()
+                            && let Some(plan) = &content_plan
+                            && (!published_only || assembly.is_some())
+                        {
+                            let copy = saved
+                                .as_ref()
+                                .or(previous.as_ref())
+                                .context("missing copy proof for assembly")?;
+                            let checkpoint = |work: &content::Work| -> Result<()> {
+                                let payload = serde_json::to_string(&SavedCopy {
+                                    copy: copy.clone(),
+                                    publication: None,
+                                    assembly: Some(work.clone()),
+                                })?;
+                                tokio::runtime::Handle::current().block_on(store.save_copy_proof(
+                                    &job_id,
+                                    &input_path,
+                                    &target,
+                                    &payload,
+                                ))
+                            };
+                            let mut work = if let Some(work) = assembly.take() {
+                                work
+                            } else {
+                                let work = plan
+                                    .begin_copy(&root, &target, &identity, copy)
+                                    .map_err(defer)?;
+                                checkpoint(&work).map_err(defer)?;
+                                work
+                            };
+                            let receipt = work
+                                .apply(&root, published_only, &mut |state| checkpoint(state))
+                                .map_err(defer)?;
+                            receipt.verify(&root).map_err(defer)?;
+                            identity = receipt.identity.clone();
+                            changed |= receipt.changed;
+                            assembled = Some(receipt);
+                            assembly = Some(work);
+                        }
                         let (media, observed) =
                             discovery::read_cached(&root, &target, &identity, cache.as_ref())
                                 .map_err(defer)?;
@@ -261,6 +327,7 @@ impl Application {
                                         let checkpoint = SavedCopy {
                                             copy: copy.clone(),
                                             publication: Some(proof.clone()),
+                                            assembly: assembly.clone(),
                                         };
                                         let payload = serde_json::to_string(&checkpoint)?;
                                         tokio::runtime::Handle::current()
@@ -297,6 +364,8 @@ impl Application {
                             incomplete,
                             paused,
                             mapping,
+                            assembled,
+                            identity,
                         ))))
                     })
                     .await?
@@ -310,7 +379,15 @@ impl Application {
                     progress = CopyProgress::AwaitingResume;
                     continue;
                 }
-                Ok(Ok(Some((changed, observation, incomplete, paused, mapping)))) => {
+                Ok(Ok(Some((
+                    changed,
+                    observation,
+                    incomplete,
+                    paused,
+                    mapping,
+                    assembled,
+                    output_identity,
+                )))) => {
                     if let Some(proof) = &paused {
                         self.store
                             .save_copy_proof(
@@ -346,6 +423,9 @@ impl Application {
                     if changed || published_only {
                         item.status = ItemStatus::Updated;
                     }
+                    if assembled.as_ref().is_some_and(|receipt| receipt.changed) {
+                        item.details.get_or_insert_with(Box::default).units_combined = true;
+                    }
                     if let Some(folder) = destination.folder_plan() {
                         self.confirm_folder(folder).await.map_err(|error| {
                             let detail = error_message(&error.context(format!(
@@ -358,16 +438,23 @@ impl Application {
                     }
                     if independent && incomplete.is_none() {
                         let registration = async {
-                            let mut proof =
+                            let (mut proof, assembly) =
                                 match self.store.copy_proof(&job.id, &item.path, &path).await? {
-                                    Some(payload) => serde_json::from_str(&payload)?,
-                                    None => known_copy.context("Missing independent copy proof")?,
+                                    Some(payload) => {
+                                        let saved: SavedCopy = serde_json::from_str(&payload)?;
+                                        (saved.copy, saved.assembly)
+                                    }
+                                    None => (
+                                        known_copy.context("Missing independent copy proof")?,
+                                        None,
+                                    ),
                                 };
                             if published_only {
                                 proof.seal_verified();
                                 let checkpoint = SavedCopy {
                                     copy: proof.clone(),
                                     publication: mapping.clone(),
+                                    assembly,
                                 };
                                 self.store
                                     .save_copy_proof(
@@ -383,6 +470,7 @@ impl Application {
                                 identity,
                                 &destination,
                                 proof,
+                                assembled,
                             )
                             .await?;
                             // Confirmation is read-only on disk. A cancelled
@@ -401,6 +489,7 @@ impl Application {
                                     &item.path,
                                     original_source,
                                     &path,
+                                    &output_identity,
                                     destination.folder_plan(),
                                     destination.album_rule,
                                 )

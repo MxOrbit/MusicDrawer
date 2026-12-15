@@ -181,6 +181,7 @@ pub(super) fn prepare_merge(
     destination_anchor: &str,
     target_path: &str,
     expected: &FileIdentity,
+    displace: bool,
 ) -> Result<Decision> {
     prepare_move(
         root,
@@ -189,14 +190,16 @@ pub(super) fn prepare_merge(
         destination_anchor,
         target_path,
         expected,
-        Purpose::Merge,
+        Purpose::Merge { displace },
     )
 }
 
 enum Purpose {
     #[cfg(test)]
     Move,
-    Merge,
+    Merge {
+        displace: bool,
+    },
     Output,
 }
 
@@ -241,8 +244,9 @@ fn prepare_move(
     let merge = match purpose {
         #[cfg(test)]
         Purpose::Move => false,
-        Purpose::Merge | Purpose::Output => true,
+        Purpose::Merge { .. } | Purpose::Output => true,
     };
+    let displace = matches!(purpose, Purpose::Merge { displace: true });
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
     };
@@ -366,7 +370,7 @@ fn prepare_move(
     }
     let parent = resolved_parent.as_str();
     let target = (anchor == parent).then_some(&dest);
-    if target.is_some_and(|dir| dir.id() == directory.id()) && name == source {
+    if !displace && target.is_some_and(|dir| dir.id() == directory.id()) && name == source {
         return done(path, ItemStatus::Unchanged, None);
     }
     if !matches!(purpose, Purpose::Output)
@@ -393,7 +397,7 @@ fn prepare_move(
             target,
             audio,
             max_name,
-            destination_anchor,
+            (destination_anchor, displace),
         )?
     } else {
         plan_move(path, media, &directory, target, parent, audio)?

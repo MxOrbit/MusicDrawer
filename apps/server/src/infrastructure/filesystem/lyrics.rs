@@ -9,6 +9,8 @@ use super::directory::{PinnedDirectory, stat};
 use crate::domain::music_unit::{is_lyric, language_base, lyric_suffix, stem, stem_key};
 use crate::infrastructure::audio::is_music;
 
+pub(crate) mod archive;
+
 pub(super) struct Sidecars {
     pub(super) source_lyrics: Vec<String>,
     pub(super) destination_lyrics: Vec<String>,

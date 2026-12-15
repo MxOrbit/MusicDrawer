@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog } from '../../api/refinement';
-import type { ArchiveAlbumsOptions, SourceAction } from '../../api/types';
+import type { AlbumRule, SourceAction } from '../../api/types';
 import { makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
 import {
   createSourceForm,
   getSourceFormErrors,
   needsSourceList,
-  sourceActionKinds,
   sourceToForm,
   toSourceConfig,
 } from './form';
@@ -44,41 +43,11 @@ describe('source form', () => {
     expect(toSourceConfig({ ...reopened, directory: 'Inbox' }).disabled_unconfigured_actions).toEqual(['archive_music']);
   });
 
-  it.each(['link', 'copy'] as const)('keeps exact saved %s settings and schedules when adding Archive music', (release_mode) => {
-    const legacy = {
-      action: { kind: 'group_albums' as const, group_albums: { destination: 'Shelf', release_mode, additional_directory: release_mode === 'link' ? 'Extras' : null } },
-      enabled: true,
-      schedules: [{ time: '04:30' }, { time: '07:00', timezone: 'Asia/Shanghai' }],
-      on_discovery: true,
-      scope: 'whole_directory' as const,
-    };
-    const fixture = makeSource({ directory: 'Inbox' });
-    const source = { ...fixture, config: { ...fixture.config, actions: [legacy], disabled_unconfigured_actions: ['tag' as const] } };
-    expect(sourceActionKinds(source.config.actions)).toEqual(['scan', 'tag', 'archive_music', 'group_albums']);
-    const form = sourceToForm(source);
-    form.rules.archive_music = { ...form.rules.archive_music, editedOptions: true, schedules: [{ id: 0, time: '10:00', timezone: 'UTC' }] };
-    form.musicArchive.albums.lookup = false;
-    const config = toSourceConfig(form);
-    expect(config.disabled_unconfigured_actions).toEqual(['tag']);
-    expect(config.actions?.[0]).toEqual(legacy);
-    expect(config.actions?.[1]).toMatchObject({
-      action: { kind: 'archive_music', archive_music: { albums: { lookup_release_date: false }, tracks: { include_album_tracks: false } } },
-      schedules: [{ time: '10:00', timezone: 'UTC' }],
-    });
-    const reopened = sourceToForm({ ...source, config });
-    expect(toSourceConfig(reopened)).toEqual(config);
-
-    reopened.rules.group_albums.enabled = false;
-    expect(toSourceConfig(reopened).actions?.[0]).toEqual({ ...legacy, enabled: false });
-  });
-
   it('round-trips action options and separate schedules, including retained disabled rules', () => {
     const actions: SourceAction[] = [
       { kind: 'scan' },
       { kind: 'tag', tagging: { ...tagging, catalogs: ['discogs', 'musicbrainz'], fields: ['lyrics', 'artwork'] } },
       { kind: 'archive_music', archive_music: { mode: 'full', albums: null, tracks: { destination: 'Shelf', filename_template: '{title}', include_album_tracks: true } } },
-      { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: '' } },
-      { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: true, catalogs: ['musicbrainz'], match_mode: 'relaxed' } },
       { kind: 'find_duplicates', duplicates: { include_weak: true } },
     ];
     const source = makeSource({
@@ -119,11 +88,14 @@ describe('source form', () => {
 
   it('keeps lookup, mode and source order of an album rule through saving and reopening, and checks them', () => {
     const available: Catalog[] = ['musicbrainz', 'discogs'];
-    for (const archive_albums of [
+    for (const albums of [
       { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'], match_mode: 'relaxed' },
       { destination: 'Shelf', directory_template: '{album} ({date}) - {album_artist}', lookup_release_date: false },
-    ] satisfies ArchiveAlbumsOptions[]) {
-      const rule = { action: { kind: 'archive_albums' as const, archive_albums }, enabled: true, schedules: [], on_discovery: false, scope: 'incremental' as const };
+    ] satisfies AlbumRule[]) {
+      const rule = {
+        action: { kind: 'archive_music' as const, archive_music: { mode: 'full' as const, albums } },
+        enabled: true, schedules: [], on_discovery: false,
+      };
       const source = makeSource({ directory: 'Inbox', actions: [rule] });
       expect(toSourceConfig(sourceToForm(source), tagging, available)).toEqual(source.config);
     }
@@ -138,28 +110,6 @@ describe('source form', () => {
       getSourceFormErrors({ ...form, musicArchive: { ...form.musicArchive, albums: { ...form.musicArchive.albums, ...albums } } }, tagging, ['musicbrainz']).actions;
     expect([errors({}), errors({ catalogs: [] }), errors({ catalogs: ['kugou'] }), errors({ lookup: false, catalogs: [] })])
       .toEqual([[], ['archive_music'], ['archive_music'], []]);
-  });
-
-  it('preserves an unavailable legacy catalog on unrelated edits but checks it when action options change', () => {
-    const source = makeSource({ actions: [{
-      action: { kind: 'archive_albums', archive_albums: {
-        destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, catalogs: ['discogs'],
-      } },
-      enabled: true,
-      schedules: [{ time: '04:30', timezone: 'UTC' }],
-    }] });
-    const form = sourceToForm(source);
-    form.graceSeconds = 60;
-    form.rules.archive_albums.enabled = false;
-    expect(needsSourceList(form)).toBe(false);
-    expect(getSourceFormErrors(form, tagging, ['musicbrainz']).actions).toEqual([]);
-    expect(toSourceConfig(form)).toMatchObject({ grace_seconds: 60, actions: [{ ...source.config.actions![0], enabled: false }] });
-
-    form.archiveAlbums.updateCue = false;
-    form.rules.archive_albums.editedOptions = true;
-    expect(needsSourceList(form)).toBe(true);
-    expect(getSourceFormErrors(form, tagging, ['musicbrainz']).actions).toEqual(['archive_albums']);
-    expect(getSourceFormErrors(form, tagging, ['musicbrainz', 'discogs']).actions).toEqual([]);
   });
 
   it('persists a rule and its independent defaults for a one-time tagging request without enabling automation', () => {

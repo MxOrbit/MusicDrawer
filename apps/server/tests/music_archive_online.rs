@@ -27,6 +27,7 @@ use musicdrawer::domain::{
     diagnostics::{LookupOutcome, SourceUsage},
     jobs::{Job, JobStatus},
     source_cache::Confidence,
+    stats::Provider,
     tagging::TagField,
 };
 use serde_json::json;
@@ -169,6 +170,65 @@ async fn one_verified_lookup_per_release_and_one_warm_hit_for_both_members() -> 
         assert_eq!(requests.len(), 1, "{requests:?}");
         assert_eq!(request_path(&requests[0]), mb_path(EDITION));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_online_merge_counts_the_lookup_that_supplied_its_tags() -> Result<()> {
+    let server = CatalogServer::bind(|uri, _| async move {
+        if request_path(&uri) == mb_path(EDITION) {
+            return edition(EDITION, true);
+        }
+        StatusCode::NOT_FOUND.into_response()
+    })
+    .await?;
+    let fixture = Fixture::new(&server).await?;
+    write_group(&fixture)?;
+    let job: Job = fixture
+        .request(
+            Method::POST,
+            "/api/jobs",
+            Some(json!({
+                "kind": "archive_music", "directory": "Inbox",
+                "archive_music": {"albums": {
+                    "destination": "Library",
+                    "directory_template": "{album_artist}/{album} ({date})",
+                    "lookup_release_date": true, "catalogs": ["musicbrainz"],
+                    "match_mode": "relaxed", "unify_album_metadata": true,
+                    "album_metadata_preference": "online",
+                    "unit_selection": {"strategy": "merge"}
+                }}
+            })),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+    let job = fixture.finish(&job.id, JobStatus::Completed).await?;
+    assert_eq!(job.updated, 2);
+    for row in fixture.items(&job.id).await? {
+        let bytes = fs::read(fixture.root.join(row.result.actual_path))?;
+        for value in [ALBUM_ARTIST, DATE] {
+            assert!(
+                bytes
+                    .windows(value.len())
+                    .any(|bytes| bytes == value.as_bytes())
+            );
+        }
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(request_path(&requests[0]), mb_path(EDITION));
+    let stats = fixture.stats(&job.id).await?;
+    assert!(stats.usage_complete);
+    assert_eq!(stats.network_requests, 1, "{stats:?}");
+    assert_eq!(
+        stats
+            .providers
+            .iter()
+            .find(|stats| stats.provider == Provider::Musicbrainz)
+            .context("missing MusicBrainz request statistics")?
+            .requests,
+        1
+    );
     Ok(())
 }
 

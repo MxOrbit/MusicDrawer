@@ -14,6 +14,7 @@ use crate::{
         diagnostics::FileErrorStage,
         organization::{
             ArchiveMode, ArchiveOutput, MusicArchiveOptions, MusicBranch, ReleaseIdentity,
+            UnitStrategy,
         },
     },
     infrastructure::{
@@ -164,7 +165,9 @@ impl Application {
         };
         for entry in entries {
             queue::check_cancelled()?;
-            if !self.source_archive_candidate_allowed(job, &entry.0).await? {
+            if options.is_disposition_path(&entry.0)
+                || !self.source_archive_candidate_allowed(job, &entry.0).await?
+            {
                 continue;
             }
             if is_source(job, options, &entry.0) {
@@ -186,10 +189,10 @@ impl Application {
             for (path, records) in mapped {
                 let input = &inputs[&path];
                 if input.branch != Some(MusicBranch::Track)
-                    || !options
-                        .tracks
-                        .as_ref()
-                        .is_some_and(|rule| rule.output == ArchiveOutput::Copy)
+                    || !options.tracks.as_ref().is_some_and(|rule| {
+                        rule.output == ArchiveOutput::Copy
+                            && rule.unit_selection.strategy == UnitStrategy::Independent
+                    })
                 {
                     continue;
                 }
@@ -498,6 +501,15 @@ impl Application {
             let Some(input) = inputs.get(source) else {
                 continue;
             };
+            if input
+                .branch
+                .and_then(|branch| options.unit_selection(branch))
+                .is_some_and(|rule| rule.strategy != UnitStrategy::Independent)
+            {
+                // Keep the source cohort together until a winner is known.
+                // Placement reuses a verified output for that winner.
+                continue;
+            }
             if options
                 .albums
                 .as_ref()

@@ -118,29 +118,17 @@ impl Fixture {
             Method::POST,
             "/api/jobs",
             Some(json!({
-                "kind": "archive_albums",
+                "kind": "archive_music",
                 "directory": directory,
-                "archive_albums": {
+                "archive_music":{"albums":{
                     "destination": destination,
                     "directory_template": template,
                     "catalogs": catalogs,
-                }
+                }}
             })),
             StatusCode::ACCEPTED,
         )
         .await
-    }
-
-    pub async fn warm_mb_release(&self, id: &str) -> Result<()> {
-        let _: Value = self
-            .request(
-                Method::GET,
-                &format!("/api/refinement/releases/musicbrainz/{id}"),
-                None,
-                StatusCode::OK,
-            )
-            .await?;
-        Ok(())
     }
 
     pub async fn job(&self, id: &str) -> Result<Job> {
@@ -171,18 +159,6 @@ impl Fixture {
     pub async fn details(&self, job: &str, row: &JobFile) -> Result<JobFileDetails> {
         let path = format!("/api/jobs/{job}/items/{}/details", row.id);
         self.request(Method::GET, &path, None, StatusCode::OK).await
-    }
-
-    pub async fn cancel(&self, id: &str) -> Result<()> {
-        let _: Job = self
-            .request(
-                Method::POST,
-                &format!("/api/jobs/{id}/cancel"),
-                None,
-                StatusCode::ACCEPTED,
-            )
-            .await?;
-        Ok(())
     }
 
     pub async fn finish(&self, id: &str, expected: JobStatus) -> Result<Job> {

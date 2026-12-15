@@ -44,8 +44,6 @@
     "folderScope": "폴더 전체(하위 폴더 포함)",
     "selectedScope": "선택한 파일만",
     "selectedHint": "같은 앨범의 다른 트랙은 원래 위치에 남습니다.",
-    "mixed": "섞여 있는 트랙 보관",
-    "automationLegacy": "이전 방식의 규칙",
     "automationRun": "지금 실행 · {{action}}",
     "automationDiscoveryScope": "새 파일을 발견하면 항상 데이터베이스 범위를 사용합니다.",
     "albums": "앨범별",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "건너뜀",
     "affectedLinkCount_one": "확인된 관리 링크 {{count, number}}개를 삭제합니다.",
     "affectedLinkCount_other": "확인된 관리 링크 {{count, number}}개를 삭제합니다.",
+    "deletionPreview": {
+      "title": "아카이브 중 삭제",
+      "prepared": "준비 시 확인됨",
+      "removed": "삭제 확인됨",
+      "exclusive_lyrics": "이 사본 전용 가사 파일",
+      "managed_links": "확인된 관리 링크"
+    },
     "folder": "폴더 구성",
     "keepFolder": "현재 폴더 유지",
     "keepName": "기존 파일 이름 유지",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "대상 폴더: {{directories}}.",
     "scopeExtras": "대상 폴더의 다른 음악도 정리",
-    "automationRunScope": "수동 및 예약 실행 범위: {{mode}}."
+    "automationRunScope": "수동 및 예약 실행 범위: {{mode}}.",
+    "selection": {
+      "strategyLabel": "중복 트랙 처리",
+      "strategy": {
+        "independent": "각 사본 정리",
+        "best": "가장 좋은 사본 전체 유지",
+        "merge": "가장 좋은 오디오, 태그 및 첨부 파일 병합"
+      },
+      "dispositionLabel": "확인된 다른 사본",
+      "disposition": {
+        "keep": "원래 위치에 유지",
+        "standard_path": "가장 좋은 사본에 표준 경로 할당",
+        "move_to_directory": "폴더로 이동",
+        "delete": "영구 삭제"
+      },
+      "standardPathHint": "표준 경로를 차지한 사본 중 조건을 충족하는 것만 이름을 바꿔 가장 좋은 사본이 들어갈 자리를 마련합니다.",
+      "directory": "다른 사본을 둘 폴더",
+      "chooseDirectory": "다른 사본의 폴더 선택",
+      "directoryHint": "이 폴더와 하위 폴더는 이번 정리에서 제외됩니다.",
+      "directoryRequired": "음악 루트 아래의 폴더를 선택하세요.",
+      "directorySource": "원본 폴더의 하위 폴더나 원본 폴더 외부의 폴더를 선택하세요.",
+      "directoryOutput": "출력 폴더와 겹치지 않는 폴더를 선택하세요.",
+      "unify": "앨범 메타데이터 통일",
+      "unifyHint": "이 규칙에서 업데이트할 수 있는 파일의 앨범 태그와 표지를 통일합니다.",
+      "preferenceLabel": "앨범 메타데이터가 충돌할 때",
+      "preference": {
+        "target": "대상 우선",
+        "source": "원본 우선",
+        "online": "온라인 카탈로그 우선(엄격한 일치)"
+      },
+      "useOnline": "앨범 메타데이터에 온라인 소스 사용",
+      "strictOnline": "온라인 메타데이터는 설정된 카탈로그 순서에 따라 발매판이 엄격하게 일치해야 적용됩니다.",
+      "risk": {
+        "choose": "변환된 파일은 품질 판단에서 유리하게 평가되어 잘못 선택될 수 있습니다.",
+        "merge": "병합으로 출력 파일의 트랙 태그, 표지 및 가사가 바뀔 수 있습니다.",
+        "link": "링크가 다른 원본 녹음을 가리킬 수 있습니다.",
+        "unify": "앨범 메타데이터를 통일하면 기존 태그와 표지를 덮어쓸 수 있습니다.",
+        "delete": "MusicDrawer는 가장 좋은 사본을 배치하고 검증한 후 확인된 다른 사본과 해당 사본만 사용하는 가사 파일, 그리고 검증된 관리 링크를 영구 삭제합니다."
+      },
+      "lookupForNamingAndMetadata": "폴더 이름에 필요한 앨범 아티스트나 발매일이 없으면 검색합니다. 온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그도 가져올 수 있습니다.",
+      "lookupForMetadata": "온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그를 가져올 수 있습니다."
+    },
+    "comparison": {
+      "title": "트랙 비교",
+      "winner": "선택된 오디오 소스",
+      "quality": "선택 근거",
+      "candidates": "확인된 다른 사본",
+      "contributions": "사용된 태그와 첨부 파일",
+      "albumLookup": "각 조회는 앨범 전체를 대상으로 합니다. 비교 결과에 출력에 사용된 내용이 표시됩니다.",
+      "fingerprintFallback": "일부 사본의 오디오 지문을 얻을 수 없었습니다. 해당 사본은 파일 내용 또는 디코딩된 오디오가 완전히 같은지만 확인했습니다.",
+      "review": "다른 사본 살펴보기",
+      "rejected": "제외된 후보",
+      "rejectedReason": {
+        "unverified_release": "발매판을 확인할 수 없음",
+        "unverified_audio": "오디오를 확인할 수 없음",
+        "different_release": "다른 발매판",
+        "track_identity": "트랙의 식별 정보가 일치하지 않음",
+        "fingerprint_unavailable": "오디오 지문을 사용할 수 없음",
+        "different_audio": "오디오가 일치하지 않음"
+      },
+      "unapplied": "링크 출력에서 그대로 유지한 차이",
+      "unappliedDifference": {
+        "tags": "태그 차이",
+        "lyrics": "가사 차이",
+        "cover": "표지 차이"
+      },
+      "detailsUnavailable": "세부 정보를 사용할 수 없음"
+    }
   },
   "jobKind": {
     "scan": "라이브러리 스캔",
     "find_duplicates": "중복 파일 찾기",
     "tag": "파일 태그 지정",
-    "group_albums": "앨범별로 묶기",
-    "archive_albums": "앨범 보관",
     "archive_music": "음악 보관",
     "refine": "수동 태그 편집"
   },
@@ -152,8 +222,6 @@
     "skipped": "건너뜀",
     "failed": "실패",
     "read": "읽음",
-    "moved": "이동됨",
-    "grouped": "앨범으로 묶음",
     "deleted": "삭제됨"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "파일 시스템에서 앨범 링크를 안전하게 업데이트할 수 없음",
     "album_copy_conflict": "앨범 복사본 경로가 이미 사용 중임",
     "album_copy_failed": "앨범 복사본을 만들 수 없음",
-    "group_failed": "앨범으로 묶기 실패",
-    "group_unverified": "앨범으로 묶은 결과를 확인할 수 없음",
-    "album_partial_selection": "앨범의 일부 파일만 선택됨",
-    "album_incomplete_metadata": "앨범 태그가 불완전함",
-    "album_mixed_releases": "한 폴더에 여러 발매판이 섞여 있음",
     "album_disambiguated": "앨범 폴더 이름 조정됨",
     "album_joined": "기존 앨범에 추가됨",
-    "album_merge_required": "앨범 폴더를 병합해야 하므로 건너뜀",
     "album_dependency_cycle": "앨범 이동이 서로 의존하므로 건너뜀",
-    "album_archive_unsafe": "폴더에 알 수 없는 파일이나 링크가 있거나 안전하게 이동할 수 없음",
     "album_archive_conflict": "앨범 보관 경로 충돌",
-    "album_archive_unsupported": "파일 시스템에서 앨범 폴더를 안전하게 이동할 수 없음",
-    "album_archive_pending": "보관을 확인할 수 없음. 재시작 후 다시 시도할 예정",
-    "album_archive_failed": "앨범 보관 실패",
-    "album_date_conflict": "앨범 발매일이 서로 달라 앨범 전체를 건너뜀",
     "refinement_changed": "편집기에서 연 뒤 파일이 변경됨",
     "duplicate_deleted": "중복 파일로 삭제됨",
     "fingerprint_unavailable": "이 서버에서 오디오 지문을 사용할 수 없음",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "보관 일치를 확인할 수 없습니다",
     "archive_mapping_different": "보관 후보의 내용이 다릅니다",
     "archive_already_mapped": "이미 보관된 음악과 일치합니다",
-    "archive_unknown_target": "대상에 일치 여부가 확인되지 않은 음악이 있습니다"
+    "archive_unknown_target": "대상에 일치 여부가 확인되지 않은 음악이 있습니다",
+    "archive_other_copy": "다른 사본을 원래 위치에 유지함",
+    "archive_copy_moved": "다른 사본을 이동함",
+    "archive_copy_deleted": "다른 사본을 영구 삭제함",
+    "archive_selection_changed": "비교 후 사본이 변경됨",
+    "archive_fingerprint_unavailable": "오디오 지문을 사용할 수 없음",
+    "archive_disposition_directory": "다른 사본을 둘 폴더가 이번 정리와 충돌함",
+    "archive_units_combined": "트랙 내용을 병합함"
   },
   "errors": {
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "이 중복 그룹은 더 이상 존재하지 않습니다.",
     "fingerprint_unavailable": "이 서버는 유사 오디오 비교를 지원하지 않습니다. 동일 항목만 검색하세요.",
     "invalid_job": "작업 옵션이 올바르지 않습니다.",
-    "invalid_group_albums": "앨범 묶기 옵션이 올바르지 않습니다. 앨범 폴더와 링크 폴더를 확인하세요.",
     "invalid_source": "소스 설정이 올바르지 않습니다.",
     "invalid_schedule": "예약 설정이 올바르지 않습니다. 시간과 시간대를 확인하세요.",
     "source_not_found": "이 소스를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "폴더와 하위 폴더에서 같은 녹음의 중복 파일을 찾습니다. 스캔이 끝나면 그룹별로 확인하고 삭제할 파일을 선택할 수 있습니다. 스캔 중에는 파일을 삭제하지 않습니다.",
       "scan": "폴더와 하위 폴더에 있는 오디오 파일의 기존 태그, 커버, 가사를 읽습니다. 파일은 변경하지 않습니다.",
-      "tag": "폴더와 하위 폴더에 있는 오디오 파일을 각각 온라인으로 검색하여 찾은 태그를 씁니다. 기본값은 빠진 태그만 채우는 것입니다.",
-      "group_albums": "기존 앨범 태그만 사용해 트랙을 앨범별로 정리합니다. 연결된 가사·자막 파일도 트랙과 함께 이동합니다.",
-      "archive_albums": "하나의 전체 릴리스가 들어 있는 폴더를 보관합니다. 대상 폴더 이름은 앨범 태그로 정합니다."
+      "tag": "폴더와 하위 폴더에 있는 오디오 파일을 각각 온라인으로 검색하여 찾은 태그를 씁니다. 기본값은 빠진 태그만 채우는 것입니다."
     },
     "directory": "폴더",
     "sourceDirectory": "소스 폴더",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "스캔 시작",
       "find_duplicates": "중복 스캔 시작",
-      "tag": "태그 지정 시작",
-      "group_albums": "앨범으로 묶기 시작",
-      "archive_albums": "앨범 보관 시작"
+      "tag": "태그 지정 시작"
     },
     "failed": "작업을 시작할 수 없습니다.",
     "failedWithDetail": "작업을 시작할 수 없습니다 ({{detail}})."
@@ -379,12 +438,7 @@
     "folder": "폴더",
     "destination": "대상 폴더",
     "archiveFoldersNone": "하위 폴더 없이 대상 폴더에 바로 저장",
-    "otherReleases": "다른 발매판",
-    "otherReleasesFirst": "첫 번째 앨범에만 넣기",
-    "otherReleasesLinked": "이동한 파일로 링크됨",
-    "otherReleasesCopied": "별도 파일로 복사됨",
     "additionalFolder": "링크 폴더",
-    "albumFolders": "앨범 폴더",
     "failureReason": "작업 실패",
     "matching": "비교 기준",
     "matchingStrict": "동일 항목만",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "앨범 폴더",
-    "destinationHint": "기존 폴더를 선택하세요. 그 안에 앨범별 폴더를 만들어 트랙을 옮깁니다. 음악 루트를 선택하면 루트 바로 아래에 앨범별 폴더를 만듭니다.",
-    "chooseDestination": "앨범 폴더 선택…",
-    "destinationPickerTitle": "앨범 폴더 선택",
     "releaseMode": "한 곡에 앨범 태그가 여러 개일 때",
-    "releaseModes": {
-      "first": "첫 번째 앨범에만 넣기",
-      "link": "심볼릭 링크 만들기",
-      "copy": "파일 복사"
-    },
-    "releaseModeDescriptions": {
-      "first": "원본을 첫 번째 앨범으로 옮깁니다. 나머지 앨범에는 아무것도 만들지 않습니다.",
-      "link": "원본을 첫 번째 앨범으로 옮기고, 나머지 앨범마다 상대 심볼릭 링크를 하나씩 만듭니다.",
-      "copy": "원본을 첫 번째 앨범으로 옮기고, 나머지 앨범마다 복사본을 하나씩 둡니다."
-    },
-    "releaseModeNotes": {
-      "link": "미디어 플레이어가 심볼릭 링크를 지원해야 합니다. 원본 오디오를 삭제하거나 다른 앱에서 옮기면 링크가 끊길 수 있습니다. 연결된 가사·자막 파일은 원본 오디오 옆에 남습니다.",
-      "copy": "오디오와 연결된 가사·자막 파일을 복사하면 디스크 공간이 더 필요합니다. 오디오 사본에는 기존 태그가 유지되며 이후 편집은 편집한 사본에만 적용됩니다."
-    },
     "additionalEnable": "폴더 하나에도 모든 트랙의 링크 추가 만들기",
     "additionalEnableHint": "다른 앨범의 링크와 별개로, 각 트랙의 링크를 이 폴더에도 하나 만듭니다.",
     "additional": "링크를 추가로 만들 폴더",
-    "additionalHint": "처음에는 음악 루트입니다.",
     "chooseAdditional": "링크 폴더 선택…",
     "additionalPickerTitle": "트랙 링크를 만들 폴더 선택"
   },
   "albumPlanning": {
-    "groupPolicy": "같은 릴리스의 기존 폴더에 트랙을 추가할 수 있습니다. 다른 릴리스가 같은 이름을 쓰고 있으면 새 폴더 이름에 앨범 아티스트, 더 정확한 발매일, 번호를 차례로 붙여 봅니다.",
-    "archivePolicy": "템플릿이 대상 이름을 정합니다. 같은 릴리스의 앨범은 병합합니다. 다른 릴리스가 같은 이름을 쓰면 앨범 아티스트, 더 정확한 발매일, 번호를 차례로 붙여 봅니다.",
-    "mixedTitle": "여러 릴리스가 섞인 폴더",
-    "mixedDirectories": "혼합 폴더 {{value}}개",
-    "mixedTracks": "영향을 받은 트랙 {{value}}곡",
-    "groupMixedTracks": "이 트랙을 앨범별로 정리",
-    "noAvailableTracks": "정리할 수 있는 대상 트랙이 없습니다.",
     "decision": "앨범 폴더 결정",
     "source": "원본 앨범 폴더",
     "proposed": "제안된 앨범 폴더",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "대상 폴더",
-    "destinationHint": "기존 폴더를 선택하세요. 음악 루트를 선택하면 루트에 직접 보관합니다.",
-    "chooseDestination": "대상 폴더 선택…",
-    "pickerTitle": "대상 폴더 선택",
-    "layout": "앨범 폴더 이름",
-    "layouts": {
-      "artist_album": "앨범 아티스트 / 앨범",
-      "artist_album_date": "앨범 아티스트 / 앨범 (날짜)",
-      "album_date_artist": "앨범(발매일) - 앨범 아티스트",
-      "album": "앨범만(발매일)",
-      "custom": "사용자 지정"
-    },
     "layoutDescriptions": {
       "artist_album": "앨범 아티스트별 폴더 안에 앨범별 폴더를 만듭니다. 앨범 아티스트를 확인할 수 없으면 Various Artists를 사용합니다.",
       "artist_album_date": "앨범 아티스트별로 폴더를 나눕니다. 앨범 아티스트를 확인할 수 없으면 Various Artists를 사용합니다. 신뢰할 수 있는 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
       "album_date_artist": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 날짜나 앨범 아티스트가 없으면 해당 괄호나 구분 기호를 생략합니다.",
-      "album": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다.",
-      "custom": "앨범 태그 {album_artist}, {album}, {date}로 폴더 경로를 구성합니다."
+      "album": "앨범 폴더를 대상 폴더 바로 아래에 둡니다. 발매일이 있으면 앨범 이름 뒤에 붙입니다."
     },
     "lookupReleaseDate": "온라인으로 앨범 정보 찾기",
     "lookupReleaseDateHint": "폴더 템플릿에 필요한 앨범 아티스트나 발매일을 파일 태그에서 확인할 수 없을 때 조회합니다. 조회한 정보는 폴더 이름에만 사용합니다.",
@@ -587,22 +602,7 @@
       "relaxed": "제목의 사소한 차이, 아티스트의 다른 이름, 불완전한 트랙 목록을 허용합니다. 근거가 부족하거나 발매 버전을 구분하기 어려우면 다음 소스를 확인합니다."
     },
     "catalogOrder": "필요한 앨범 정보를 찾을 때까지 이 순서로 소스를 확인합니다.",
-    "rememberSources": "보관과 태그 지정에 쓸 출처와 순서 기억",
-    "dateHint": "신뢰할 수 있는 발매일을 찾지 못하면 날짜와 괄호를 생략합니다.",
-    "offlineDateHint": "파일 태그에 있는 신뢰할 수 있는 발매일만 사용합니다. 확인할 수 없으면 날짜와 괄호를 생략합니다.",
-    "folderTemplate": "앨범 폴더 템플릿",
-    "rememberFolderTemplate": "앨범 폴더 템플릿 기억하기",
-    "example": "대상 폴더 예시 · {{path}}",
-    "exampleUnavailable": "템플릿을 수정하면 예시를 볼 수 있습니다.",
-    "errors": {
-      "empty": "템플릿을 입력하세요.",
-      "unknownField": "알 수 없는 필드: {{field}}. {album_artist}, {album}, {date} 중 하나를 사용하세요.",
-      "unbalanced": "필드 이름을 중괄호로 감싸세요.",
-      "pathSeparator": "폴더 이름은 /로만 구분하세요.",
-      "unsafeCharacter": "이름에 : * ? \" < > | 또는 제어 문자를 사용할 수 없습니다.",
-      "invalidFolder": "각 폴더에 이름을 입력하세요. 비어 있거나 점으로만 된 경로 부분을 제거하세요.",
-      "tooLong": "폴더 이름은 최대 255바이트까지 입력할 수 있습니다."
-    }
+    "rememberSources": "보관과 태그 지정에 쓸 출처와 순서 기억"
   },
   "automaticDecision": {
     "warning": "자동 선택이 틀릴 수 있습니다.",
@@ -879,7 +879,6 @@
     "reconciling": "이전 작업을 확인하는 중 ({{count, number}}건)",
     "processedFiles": "처리한 파일",
     "processedAlbums": "처리한 앨범",
-    "archiveAlbumCountHint": "처리를 마친 원본 앨범 폴더 수입니다. 건너뛴 앨범도 포함됩니다.",
     "groupAlbumCountHint": "검증된 실제 출력 앨범 폴더를 중복 없이 셉니다.",
     "networkRequests": "네트워크 요청",
     "cacheHits": "캐시 적중",
@@ -1006,8 +1005,6 @@
     "scan": "파일 스캔",
     "find_duplicates": "중복 찾기",
     "tag": "소스로 태그 지정",
-    "group_albums": "앨범으로 묶기",
-    "archive_albums": "앨범 보관",
     "archive_music": "음악 보관",
     "refine": "태그 편집"
   },
@@ -1064,7 +1061,7 @@
     "copies": "복사본",
     "albumSources": "앨범 조회 소스",
     "lookupUsageHint": "카탈로그 조회에 사용된 보조 서비스의 활동도 집계에 포함됩니다.",
-    "albumLookupHint": "조회는 앨범 단위로 이루어집니다. 채택한 필드는 폴더 이름에 사용됩니다.",
+    "albumLookupHint": "앨범 전체를 조회합니다. 폴더 이름에 쓸 정보를 얻을 수 있고, 온라인 카탈로그를 우선하면 엄격하게 일치하는 발매판에서 앨범 태그를 가져올 수 있습니다.",
     "contributedFields": "채택한 필드: {{fields}}",
     "writtenFields": "기록한 필드: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
@@ -1164,12 +1161,10 @@
       "best": "이미지는 열 수 있는지, 픽셀 수, 파일 크기 순으로 비교합니다. 다른 첨부 파일은 크기가 큰 쪽을 보존합니다. 조건이 같으면 기존 대상 파일을 보존합니다.",
       "keep_all": "내용이 다르면 번호를 붙입니다. 내용이 동일하다고 확인된 첨부 파일은 하나만 남깁니다."
     },
-    "audioPolicy": "이름이 같은 트랙은 내용이 같아도 번호가 붙은 별도 이름으로 보존합니다. 연결된 가사·자막 파일에도 같은 번호를 붙입니다.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "두 트랙을 모두 보존했습니다. 중복 검색으로 같은 녹음인지 확인할 수 있습니다.",
     "findDuplicatesHere": "이 대상 폴더에서 중복 검색…",
     "partialHint": "완료된 트랙은 대상에 남습니다. 아래의 경로와 세부 정보에서 미완료 항목을 확인하세요.",
-    "partialArchiveHint": "완료된 트랙은 대상에 남습니다. 미완료 작업을 재시도하려면 원본 폴더에서 같은 대상과 폴더 템플릿으로 앨범 보관을 다시 실행하세요.",
     "attachments": "첨부 파일",
     "attachmentSource": "원본 경로",
     "attachmentTarget": "대상 경로",

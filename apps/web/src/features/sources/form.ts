@@ -1,44 +1,28 @@
 import type { Catalog } from '../../api/refinement';
 import type { Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
 import {
-  DEFAULT_GROUP_ALBUMS_FORM,
-  toGroupAlbumsForm,
-  toGroupAlbumsOptions,
-  type GroupAlbumsForm,
-} from '../albums/options';
-import {
-  DEFAULT_ARCHIVE_ALBUMS_FORM,
-  isArchiveAlbumsFormValid,
-  needsCatalogs,
-  toArchiveAlbumsForm,
-  toArchiveAlbumsOptions,
-  type ArchiveAlbumsForm,
-} from '../albumArchive/options';
-import {
   archiveScopeOptions,
   defaultMusicArchiveForm,
   isMusicArchiveFormValid,
-  needsCatalogs as needsMusicArchiveCatalogs,
+  needsCatalogs,
   toMusicArchiveForm,
   toMusicArchiveOptions,
   type MusicArchiveForm,
 } from '../musicArchive/options';
 import { defaultTaggingOptions, isTaggingValid, normalizeTagging, type TaggingOptions } from '../tagging/options';
 
-type SourceRule = NonNullable<SourceConfig['actions']>[number];
+type ApiSourceRule = NonNullable<SourceConfig['actions']>[number];
+type SourceRule = ApiSourceRule & { action: SourceAction };
 type ScheduleScope = NonNullable<SourceRule['scope']>;
-export type EditableSourceAction = Exclude<SourceActionKind, 'find_duplicates'>;
+export const SOURCE_ACTION_KINDS = ['scan', 'tag', 'archive_music'] as const satisfies readonly SourceActionKind[];
+export type EditableSourceAction = (typeof SOURCE_ACTION_KINDS)[number];
 
-const LEGACY_ARCHIVE_KINDS = ['group_albums', 'archive_albums'] as const;
-const NEW_ACTION_KINDS = ['scan', 'tag', 'archive_music'] as const;
-const SOURCE_ACTION_KINDS: readonly EditableSourceAction[] = [...NEW_ACTION_KINDS, ...LEGACY_ARCHIVE_KINDS];
-
-export function sourceActionKinds(actions: readonly SourceRule[] = []): EditableSourceAction[] {
-  return [...NEW_ACTION_KINDS, ...LEGACY_ARCHIVE_KINDS.filter((kind) => actions.some(({ action }) => action.kind === kind))];
+export function isEditableSourceAction(kind: string): kind is EditableSourceAction {
+  return SOURCE_ACTION_KINDS.some((candidate) => candidate === kind);
 }
 
-export function isLegacyArchiveKind(kind: EditableSourceAction): kind is (typeof LEGACY_ARCHIVE_KINDS)[number] {
-  return LEGACY_ARCHIVE_KINDS.some((legacy) => legacy === kind);
+function isCurrentSourceRule(rule: ApiSourceRule): rule is SourceRule {
+  return rule.action.kind === 'find_duplicates' || isEditableSourceAction(rule.action.kind);
 }
 
 export const DEFAULT_GRACE_SECONDS = 300;
@@ -68,10 +52,8 @@ export interface SourceForm {
   rules: Record<EditableSourceAction, RuleForm>;
   tagging: TaggingOptions | null;
   musicArchive: MusicArchiveForm;
-  groupAlbums: GroupAlbumsForm;
-  archiveAlbums: ArchiveAlbumsForm;
   savedRules: readonly SourceRule[];
-  savedDisabled: Readonly<NonNullable<SourceConfig['disabled_unconfigured_actions']>>;
+  duplicatesDisabled: boolean;
   includeExisting: boolean;
 }
 
@@ -95,15 +77,11 @@ export function createSourceForm(): SourceForm {
       scan: rule,
       tag: rule,
       archive_music: rule,
-      group_albums: rule,
-      archive_albums: rule,
     },
     tagging: null,
     musicArchive: defaultMusicArchiveForm(),
-    groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
-    archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM,
     savedRules: [],
-    savedDisabled: [],
+    duplicatesDisabled: false,
     includeExisting: false,
   };
 }
@@ -115,12 +93,12 @@ export function sourceToForm(source: Source): SourceForm {
   form.watch = watch ?? false;
   form.watchQuietSeconds = watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS;
   form.graceSeconds = grace_seconds ?? DEFAULT_GRACE_SECONDS;
-  form.savedRules = actions ?? [];
-  form.savedDisabled = source.config.disabled_unconfigured_actions ?? [];
+  form.savedRules = (actions ?? []).filter(isCurrentSourceRule);
+  form.duplicatesDisabled = source.config.disabled_unconfigured_actions?.includes('find_duplicates') ?? false;
   for (const kind of SOURCE_ACTION_KINDS) {
     form.rules[kind] = { ...form.rules[kind], enabled: isActionEnabled(source.config, kind) };
   }
-  for (const rule of actions ?? []) {
+  for (const rule of form.savedRules) {
     const { action } = rule;
     if (action.kind === 'find_duplicates') continue;
     form.rules[action.kind] = {
@@ -133,8 +111,6 @@ export function sourceToForm(source: Source): SourceForm {
       case 'scan': break;
       case 'tag': form.tagging = normalizeTagging(action.tagging); break;
       case 'archive_music': form.musicArchive = toMusicArchiveForm(action.archive_music); break;
-      case 'group_albums': form.groupAlbums = toGroupAlbumsForm(action.group_albums); break;
-      case 'archive_albums': form.archiveAlbums = toArchiveAlbumsForm(action.archive_albums); break;
     }
   }
   return form;
@@ -170,19 +146,14 @@ export function hasRule(form: SourceForm, kind: EditableSourceAction): boolean {
 /** Whether saving must wait until the sources that are set up are known, because a rule chooses among them. */
 export function needsSourceList(form: SourceForm): boolean {
   return hasRule(form, 'tag')
-    || (hasRule(form, 'archive_music') && needsMusicArchiveCatalogs(form.musicArchive))
-    || (form.rules.archive_albums.editedOptions && needsCatalogs(form.archiveAlbums));
+    || (hasRule(form, 'archive_music') && needsCatalogs(form.musicArchive));
 }
 
 function optionsValid(form: SourceForm, kind: EditableSourceAction, tagging: TaggingOptions, available?: readonly Catalog[]): boolean {
-  // The server accepts unchanged legacy action options while validating their triggers separately.
-  if (isLegacyArchiveKind(kind) && !form.rules[kind].editedOptions) return true;
   switch (kind) {
-    case 'scan':
-    case 'group_albums': return true;
+    case 'scan': return true;
     case 'tag': return isTaggingValid(tagging, available);
-    case 'archive_music': return isMusicArchiveFormValid(form.musicArchive, available);
-    case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums, available);
+    case 'archive_music': return isMusicArchiveFormValid(form.musicArchive, available, form.directory);
   }
 }
 
@@ -190,7 +161,7 @@ export function getSourceFormErrors(form: SourceForm, tagging: TaggingOptions, a
   return {
     grace: !isGraceValid(form.graceSeconds),
     quiet: form.watch && !isQuietValid(form.watchQuietSeconds),
-    actions: sourceActionKinds(form.savedRules).filter((kind) => {
+    actions: SOURCE_ACTION_KINDS.filter((kind) => {
       if (!hasRule(form, kind)) return false;
       const { schedules } = form.rules[kind];
       return !optionsValid(form, kind, tagging, available) || validScheduleCount(schedules) !== schedules.length;
@@ -203,8 +174,6 @@ function toAction(form: SourceForm, kind: EditableSourceAction, tagging: Tagging
     case 'scan': return { kind };
     case 'tag': return { kind, tagging };
     case 'archive_music': return { kind, archive_music: toMusicArchiveOptions(form.musicArchive, available, form.directory) };
-    case 'group_albums': return { kind, group_albums: toGroupAlbumsOptions(form.groupAlbums) };
-    case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums, available) };
   }
 }
 
@@ -212,10 +181,8 @@ export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defau
   if (!isGraceValid(form.graceSeconds)) throw new Error('Invalid write grace period');
   const quietSeconds = isQuietValid(form.watchQuietSeconds) ? form.watchQuietSeconds : DEFAULT_WATCH_QUIET_SECONDS;
   if (form.watch && !isQuietValid(form.watchQuietSeconds)) throw new Error('Invalid watch quiet period');
-  const disabledUnconfigured = [
-    ...NEW_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind)),
-    ...form.savedDisabled.filter((kind) => !NEW_ACTION_KINDS.some((candidate) => candidate === kind)),
-  ];
+  const disabledUnconfigured: SourceActionKind[] = SOURCE_ACTION_KINDS.filter((kind) => !form.rules[kind].enabled && !hasRule(form, kind));
+  if (form.duplicatesDisabled) disabledUnconfigured.push('find_duplicates');
   function serializeRule(kind: EditableSourceAction, saved?: SourceRule): SourceRule {
     const rule = form.rules[kind];
     const schedules = rule.schedules.map(({ id, time, timezone }) => {
@@ -241,7 +208,7 @@ export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defau
   }
   const actions = [
     ...form.savedRules.map((saved) => saved.action.kind === 'find_duplicates' ? saved : serializeRule(saved.action.kind, saved)),
-    ...NEW_ACTION_KINDS.filter((kind) => hasRule(form, kind) && !form.savedRules.some(({ action }) => action.kind === kind))
+    ...SOURCE_ACTION_KINDS.filter((kind) => hasRule(form, kind) && !form.savedRules.some(({ action }) => action.kind === kind))
       .map((kind) => serializeRule(kind)),
   ];
   return {

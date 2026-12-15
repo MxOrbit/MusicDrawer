@@ -75,6 +75,22 @@ impl Evidence {
             .find(|entry| entry.path == path)
             .map(|entry| &entry.stamp.file)
     }
+
+    pub(crate) fn shared_for_archive(&self, root: &Path) -> Result<BTreeSet<String>> {
+        let (parent, name) = self.audio.parts()?;
+        let dir = reopen(root, parent, &self.audio.ancestors)?
+            .context("archive loser directory changed")?;
+        let names = self
+            .lyrics
+            .entries()
+            .iter()
+            .map(|entry| entry.parts().map(|(_, name)| name))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(shared_lyrics(&dir, &names, &BTreeSet::from([name]))?
+            .into_iter()
+            .map(|name| relative_path(parent, name))
+            .collect())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +221,17 @@ impl Stamp {
 
     fn after_rename(&self, other: &Self) -> bool {
         self.file == other.file && self.born == other.born
+    }
+
+    fn same_file_at(&self, dir: &PinnedDirectory, name: &str, entry: &Stat) -> bool {
+        FileIdentity::of(entry).is_some_and(|file| {
+            // A missing birth time cannot disprove a match on the same inode.
+            self.file.same_file(&file)
+                && self
+                    .born
+                    .zip(birth(dir, name.as_ref(), entry))
+                    .is_none_or(|(saved, observed)| saved == observed)
+        })
     }
 }
 
@@ -579,23 +606,65 @@ pub fn prepare(
     if selection.preview()?.token != token {
         return Ok(None);
     }
-    let audio_count = selection.audio.len();
-    Ok(Some(Intent {
-        version: 2,
-        entries: selection
-            .audio
-            .into_iter()
-            .chain(selection.lyrics)
-            .collect(),
-        keepers: selection.keepers,
-        keeper_lyrics: Some(selection.keeper_lyrics),
-        audio_count,
-        cursor: 0,
-        deleted_audio: Vec::new(),
-        stage: new_stage(),
-        phase: Phase::Planned,
-        stop_reason: None,
-    }))
+    Ok(Some(Intent::from_selection(
+        selection,
+        BTreeSet::new(),
+        false,
+    )))
+}
+
+/// Prepare removal for an archive selection that already froze exact
+/// participants and the original set of shared lyrics.
+pub(crate) fn prepare_archive(
+    root: &Path,
+    loser: &Evidence,
+    winner: &Evidence,
+    protected_lyrics: &BTreeSet<String>,
+) -> Result<Option<Intent>> {
+    let Some(mut selection) = selection(
+        root,
+        std::slice::from_ref(loser),
+        std::slice::from_ref(winner),
+    )?
+    else {
+        return Ok(None);
+    };
+    selection
+        .lyrics
+        .retain(|entry| !protected_lyrics.contains(&entry.path));
+    Ok(Some(Intent::from_selection(
+        selection,
+        protected_lyrics.clone(),
+        true,
+    )))
+}
+
+impl Intent {
+    fn from_selection(
+        selection: Selection,
+        protected_lyrics: BTreeSet<String>,
+        checkpoint_unlink: bool,
+    ) -> Self {
+        let audio_count = selection.audio.len();
+        Self {
+            version: 2,
+            entries: selection
+                .audio
+                .into_iter()
+                .chain(selection.lyrics)
+                .collect(),
+            keepers: selection.keepers,
+            keeper_lyrics: Some(selection.keeper_lyrics),
+            audio_count,
+            cursor: 0,
+            deleted_audio: Vec::new(),
+            stage: new_stage(),
+            phase: Phase::Planned,
+            stop_reason: None,
+            protected_lyrics,
+            checkpoint_unlink,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -612,6 +681,10 @@ pub struct Intent {
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    protected_lyrics: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checkpoint_unlink: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -624,6 +697,8 @@ enum Phase {
     Staged {
         workspace: WorkspaceId,
         stamp: Stamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<StagedAction>,
     },
     Removed {
         workspace: WorkspaceId,
@@ -632,6 +707,13 @@ enum Phase {
     Stopped {
         workspace: WorkspaceId,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StagedAction {
+    Unlink,
+    Restore { reason: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +732,10 @@ impl WorkspaceId {
 }
 
 impl Intent {
+    pub(crate) fn stop_archive(&mut self, reason: &str) {
+        self.stop_reason.get_or_insert_with(|| reason.to_owned());
+    }
+
     pub(crate) fn stop_for_locked_keeper(&mut self, locked: &LockedOperands, queued: bool) -> bool {
         if queued && self.cursor == 0 && !matches!(self.phase, Phase::Staged { .. }) {
             return false;
@@ -795,7 +881,7 @@ impl Intent {
     }
 
     fn lyrics_changed(&self, dir: &PinnedDirectory, audio: &Entry) -> Result<bool> {
-        let (_, name) = audio.parts()?;
+        let (parent, name) = audio.parts()?;
         let mut selected = BTreeSet::new();
         for entry in &self.entries[self.cursor..self.audio_count] {
             if entry.ancestors == audio.ancestors {
@@ -807,7 +893,11 @@ impl Intent {
         for lyric in self.paired_lyrics(audio) {
             planned.insert(lyric.parts()?.1);
         }
-        let names = current.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        let names = current
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !self.protected_lyrics.contains(&relative_path(parent, name)))
+            .collect::<BTreeSet<_>>();
         let candidates = names.union(&planned).copied().collect::<Vec<_>>();
         let shared = shared_lyrics(dir, &candidates, &selected)?;
         Ok(!planned.is_disjoint(&shared)
@@ -820,13 +910,27 @@ impl Intent {
         &self.deleted_audio
     }
 
+    pub(crate) fn plans_path(&self, path: &str) -> bool {
+        self.entries.iter().any(|entry| entry.path == path)
+    }
+
+    pub(crate) fn archive_lyric_counts(&self) -> (usize, usize) {
+        (
+            self.entries.len() - self.audio_count,
+            self.removed_entry_count().saturating_sub(self.audio_count),
+        )
+    }
+
+    fn removed_entry_count(&self) -> usize {
+        self.cursor + usize::from(matches!(self.phase, Phase::Removed { .. }))
+    }
+
     /// A staged entry has not been unlinked. Earlier cursor entries and a
     /// current `Removed` checkpoint have durable proof of physical deletion.
     pub(crate) fn removed_path(&self, path: &str) -> bool {
-        let removed = self.cursor + usize::from(matches!(self.phase, Phase::Removed { .. }));
         self.entries
             .iter()
-            .take(removed)
+            .take(self.removed_entry_count())
             .any(|entry| entry.path == path)
     }
 
@@ -990,15 +1094,32 @@ fn rollback(
 /// Execute one recoverable transition. Set `verify_content` on the first call
 /// of each execution or recovery run, and store every returned checkpoint.
 pub fn advance(root: &Path, intent: &Intent, verify_content: bool) -> Result<Step> {
-    advance_with(root, intent, verify_content, |dir, name, stage| {
-        fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)
-    })
+    advance_with(
+        root,
+        intent,
+        verify_content,
+        intent.checkpoint_unlink,
+        stage_entry,
+    )
+}
+
+pub(crate) fn advance_archive(root: &Path, intent: &Intent) -> Result<Step> {
+    advance_with(root, intent, true, true, stage_entry)
+}
+
+fn stage_entry(
+    dir: &PinnedDirectory,
+    name: &str,
+    stage: &PinnedDirectory,
+) -> rustix::io::Result<()> {
+    fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)
 }
 
 fn advance_with(
     root: &Path,
     intent: &Intent,
     verify_content: bool,
+    checkpoint_unlink: bool,
     stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
 ) -> Result<Step> {
     ensure!(
@@ -1083,7 +1204,7 @@ fn advance_with(
         }
         // A recovery starting at cleanup still verifies every remaining file
         // before a new round of removals.
-        if stop {
+        if stop || intent.stop_reason.is_some() {
             return Ok(Step::Conflict(intent.stop_reason.clone()));
         }
         if intent.cursor + 1 == intent.entries.len() {
@@ -1122,6 +1243,7 @@ fn advance_with(
         if let Some(reason) = invalid(false, verify_content)? {
             return Ok(Step::Conflict(Some(reason)));
         }
+        crate::application::queue::check_cancelled()?;
         match fs::mkdirat(&dir, stage_name, PRIVATE) {
             Ok(()) => {}
             Err(Errno::EXIST) => {
@@ -1160,26 +1282,59 @@ fn advance_with(
         ));
     };
     let slot = stat(&stage, SLOT)?;
-    if let Phase::Staged { ref stamp, .. } = intent.phase {
-        if slot.is_none() {
-            if visible.is_none() {
-                fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
-                return Ok(intent.removed(id, invalid(true, verify_content)?));
+    if let Phase::Staged { stamp, action, .. } = &intent.phase {
+        if let Some(StagedAction::Restore { reason }) = action {
+            if slot.is_none() {
+                fs::fsync(&stage).context("sync the workspace after restoring the staged file")?;
+                fs::fsync(&dir)
+                    .context("sync the original parent after restoring the staged file")?;
+                return Ok(intent.stopped(id, reason.clone()));
             }
-            // A rollback can restore the original and stop before returning.
-            return Ok(
-                if Stamp::at(&dir, name)?.is_some_and(|visible| stamp.after_rename(&visible)) {
-                    intent.stopped(
+            if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) {
+                return Ok(Step::Pending(
+                    "cannot verify the staged entry for restoration".into(),
+                ));
+            }
+            return rollback(root, intent, entry, &dir, &stage, reason.clone());
+        }
+        if slot.is_none() {
+            let unlinking = matches!(action, Some(StagedAction::Unlink));
+            let stop = if let Some(visible) = &visible {
+                let restored = if unlinking {
+                    stamp.same_file_at(&dir, name, visible)
+                } else {
+                    Stamp::at(&dir, name)?.is_some_and(|visible| stamp.after_rename(&visible))
+                };
+                if restored {
+                    return Ok(intent.stopped(
                         id,
                         format!(
                             "recovery found the staged entry at its original path {:?} and the staging slot empty",
                             entry.path
                         ),
-                    )
-                } else {
-                    Step::Pending("the staged slot is empty and the original path is occupied by an unverified entry".into())
-                },
-            );
+                    ));
+                }
+                if !unlinking {
+                    return Ok(Step::Pending(
+                        "the staging slot is empty and the original path is occupied by an unverified entry".into(),
+                    ));
+                }
+                // While this checkpoint is current, an unlink is the only
+                // action that can empty the slot. Restoring has its own proof.
+                Some(format!(
+                    "the original path {:?} has a replacement",
+                    entry.path
+                ))
+            } else {
+                if intent.checkpoint_unlink && !unlinking {
+                    return Ok(Step::Pending(
+                        "the empty staging slot has no verified unlink receipt".into(),
+                    ));
+                }
+                invalid(true, verify_content)?
+            };
+            fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
+            return Ok(intent.removed(id, stop));
         }
         if visible.is_some() {
             return Ok(Step::Pending(
@@ -1191,20 +1346,23 @@ fn advance_with(
                 "the staged entry no longer matches its saved identity".into(),
             ));
         }
+        let restore = |reason| {
+            if matches!(action, Some(StagedAction::Unlink)) {
+                return Ok(intent.checkpoint(Phase::Staged {
+                    workspace: id,
+                    stamp: stamp.clone(),
+                    action: Some(StagedAction::Restore { reason }),
+                }));
+            }
+            rollback(root, intent, entry, &dir, &stage, reason)
+        };
         let verified =
             !verify_content || stamp.hash_at(&stage, SLOT)?.as_deref() == Some(&entry.digest);
         if !verified {
-            return rollback(
-                root,
-                intent,
-                entry,
-                &dir,
-                &stage,
-                "staged file contents changed".into(),
-            );
+            return restore("staged file contents changed".into());
         }
         if let Some(reason) = invalid(true, verify_content)? {
-            return rollback(root, intent, entry, &dir, &stage, reason);
+            return restore(reason);
         }
         // Check the private slot and current public location immediately
         // before unlink. The only unlinks of files are inside this workspace.
@@ -1222,22 +1380,26 @@ fn advance_with(
             ));
         };
         let Some(_guards) = intent.guard_removal(root, entry, pinned)? else {
-            return rollback(
-                root,
-                intent,
-                entry,
-                &dir,
-                &stage,
-                "retained audio or paired lyrics changed during deletion".into(),
-            );
+            return restore("retained audio or paired lyrics changed during deletion".into());
         };
         if let Some(reason) = invalid(true, false)? {
-            return rollback(root, intent, entry, &dir, &stage, reason);
+            return restore(reason);
         }
         if Stamp::at(&stage, SLOT)?.as_ref() != Some(stamp) || stat(&dir, name)?.is_some() {
             return Ok(Step::Pending(
                 "staged file or original path changed while acquiring deletion lock".into(),
             ));
+        }
+        crate::application::queue::check_cancelled()?;
+        if checkpoint_unlink && action.is_none() {
+            let mut next = intent.clone();
+            next.checkpoint_unlink = true;
+            next.phase = Phase::Staged {
+                workspace: id,
+                stamp: stamp.clone(),
+                action: Some(StagedAction::Unlink),
+            };
+            return Ok(Step::Checkpoint(Box::new(next)));
         }
         fs::unlinkat(&stage, SLOT, AtFlags::empty()).context("unlink staged duplicate entry")?;
         fs::fsync(&stage).context("sync the deletion workspace after unlink")?;
@@ -1268,6 +1430,7 @@ fn advance_with(
                 "the original parent or deletion workspace changed before staging".into(),
             ));
         }
+        crate::application::queue::check_cancelled()?;
         match stage_file(&dir, name, &stage) {
             Ok(()) => {}
             Err(error @ Errno::EXIST) => {
@@ -1331,6 +1494,7 @@ fn advance_with(
             return Ok(intent.checkpoint(Phase::Staged {
                 workspace: id,
                 stamp: staged,
+                action: None,
             }));
         }
     }

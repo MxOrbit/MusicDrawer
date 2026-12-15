@@ -8,11 +8,6 @@ fn blocked(directory: &str, detail: impl std::fmt::Display) -> anyhow::Error {
 }
 
 #[derive(Deserialize)]
-struct ArchivedAlbum {
-    companions: CompanionWork,
-}
-
-#[derive(Deserialize)]
 struct JournalOwner {
     token: Option<String>,
     job: Option<String>,
@@ -31,14 +26,6 @@ fn claims(kind: &str, payload: &str) -> Result<BTreeSet<PathBuf>> {
         SHEETS | GROUP | OUTPUTS => serde_json::from_str::<Work>(payload)?.files,
         "managed_link_retarget" => return Ok(BTreeSet::new()),
         INPUTS => serde_json::from_str::<GroupInputs>(payload)?.snapshot.files,
-        "archive_albums" => {
-            let work: ArchivedAlbum = serde_json::from_str(payload)?;
-            return Ok(work
-                .companions
-                .pending_paths()
-                .map(normalized_path)
-                .collect());
-        }
         _ => anyhow::bail!("Unknown pending album operation {kind:?}"),
     };
     Ok(files
@@ -49,16 +36,6 @@ fn claims(kind: &str, payload: &str) -> Result<BTreeSet<PathBuf>> {
 }
 
 impl Application {
-    pub(in crate::application) async fn check_archive_handover(
-        &self,
-        source: &str,
-        target: &str,
-        token: Option<&str>,
-    ) -> Result<()> {
-        self.check_pending_claims(source, target, "archive_albums", token)
-            .await
-    }
-
     pub(super) async fn check_pending_claims(
         &self,
         source: &str,

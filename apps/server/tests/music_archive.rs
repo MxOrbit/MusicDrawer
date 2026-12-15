@@ -1,19 +1,27 @@
 #[path = "music_archive/albums.rs"]
 mod albums;
+#[path = "music_archive/deletion_preview.rs"]
+mod deletion_preview;
 #[path = "music_archive/dependencies.rs"]
 mod dependencies;
+#[path = "music_archive/disposition.rs"]
+mod disposition;
 #[path = "console_refactor/fixture.rs"]
 mod fixture;
 #[path = "music_archive/incremental.rs"]
 mod incremental;
 #[path = "music_archive/media.rs"]
 mod media;
+#[path = "music_archive/metadata.rs"]
+mod metadata;
 #[path = "music_archive/occupants.rs"]
 mod occupants;
 #[path = "music_archive/receipts.rs"]
 mod receipts;
 #[path = "music_archive/routing.rs"]
 mod routing;
+#[path = "music_archive/selection.rs"]
+mod selection;
 
 use std::fs;
 

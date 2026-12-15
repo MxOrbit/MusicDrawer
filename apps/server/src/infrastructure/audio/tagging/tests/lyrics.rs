@@ -46,6 +46,97 @@ fn timed(language: [u8; 3], text: &str) -> Result<Frame<'static>> {
 }
 
 #[test]
+fn archive_assembly_replays_tags_and_preserves_other_embedded_languages() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let output = root.join("winner.wav");
+    let source = root.join("source.wav");
+    write_wav(&output)?;
+    write_wav(&source)?;
+    let english = plain(*b"eng", "Short lyric");
+    let chinese = plain(*b"zho", "歌词");
+    let mut winner = Id3v2Tag::default();
+    winner.insert(english.clone());
+    winner.insert(chinese.clone());
+    winner.save_to_path(&output, WriteOptions::default())?;
+    let timed_english = timed(*b"eng", "Timed lyric")?;
+    let mut donor = Id3v2Tag::default();
+    donor.insert(timed_english.clone());
+    donor.save_to_path(&source, WriteOptions::default())?;
+    let original = disk::read(&source)?;
+
+    let file = File::open(&output)?;
+    let identity = FileIdentity::from_file(&file)?;
+    let local = archive::read(&root, "winner.wav", &identity)?;
+    let input = archive::read(
+        &root,
+        "source.wav",
+        &FileIdentity::from_file(&File::open(&source)?)?,
+    )?;
+    let (_, group) = input.lyrics[0].analyze();
+    let group = group.context("missing lyric group")?;
+    let patch = archive::Patch {
+        tags: TagPatch {
+            set: EditableTags {
+                artist: Some("Selected artist".into()),
+                ..Default::default()
+            },
+            clear: Vec::new(),
+        },
+        lyrics: vec![archive::LyricChange {
+            selected: input.lyrics[0].clone(),
+            replaced: local
+                .lyrics
+                .into_iter()
+                .filter(|lyric| lyric.analyze().1.as_ref() == Some(&group))
+                .collect(),
+            language: group.language,
+            kind: group.kind,
+        }],
+        ..Default::default()
+    };
+    let planned = archive::plan(&root, "winner.wav", &identity, change_time(&file)?, &patch)?;
+    let staged = checkpoint(&root, &checkpoint(&root, &planned)?)?;
+    let preflight = archive::advance(&root, &staged, false, &|| {
+        Err(crate::infrastructure::discovery::ReadChanged.into())
+    });
+    assert!(
+        preflight
+            .unwrap_err()
+            .is::<crate::infrastructure::discovery::ReadChanged>()
+    );
+    assert_eq!(FileIdentity::from_file(&File::open(&output)?)?, identity);
+    let (parent, name) = open_parent(&root, "winner.wav")?;
+    let temp_name = format!(".musicdrawer-{}.tmp", staged.token);
+    fs::renameat_with(
+        &parent,
+        temp_name.as_str(),
+        &parent,
+        name,
+        RenameFlags::EXCHANGE,
+    )?;
+
+    let Step::Done(item) = archive::advance(&root, &staged, true, &|| {
+        anyhow::bail!("replay called the pre-publication check")
+    })?
+    else {
+        anyhow::bail!("missing reconciled archive tag result");
+    };
+    assert_eq!(item.status, ItemStatus::Updated);
+    assert_eq!(
+        item.media.unwrap().artist.as_deref(),
+        Some("Selected artist")
+    );
+    let after = read_id3(&File::open(&output)?, FileType::Wav)?;
+    assert!((&after).into_iter().any(|frame| frame == &chinese));
+    assert!((&after).into_iter().any(|frame| frame == &timed_english));
+    assert!(!(&after).into_iter().any(|frame| frame == &english));
+    assert!(!root.join(temp_name).exists());
+    assert_eq!(disk::read(&source)?, original);
+    Ok(())
+}
+
+#[test]
 fn valid_native_tracks_survive_empty_peers_and_matching_timed_copies_count_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

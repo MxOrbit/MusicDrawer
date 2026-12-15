@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result};
-use futures_util::{StreamExt, stream};
+use futures_util::{FutureExt, StreamExt, stream};
 use tokio::task::spawn_blocking;
 
 use super::{Evidence, Input, MusicRun, NamingMember};
@@ -16,7 +16,8 @@ use crate::{
         inventory::Publish,
         jobs::{Job, JobItem, TagSelection},
         organization::{
-            MusicArchiveOptions, MusicBranch, ReleaseIdentity, album_root_for, music_releases,
+            MusicArchiveOptions, MusicBranch, ReleaseIdentity, UnitStrategy, album_root_for,
+            music_releases,
         },
     },
     infrastructure::{discovery, filesystem::FileIdentity},
@@ -28,6 +29,19 @@ impl Application {
             .archive_music
             .as_ref()
             .context("Missing archive rules")?;
+        if !options.keeps_disposition_outside(&job.directory) {
+            let error = anyhow::anyhow!(
+                "The folder for other copies overlaps an archive source or destination"
+            );
+            self.fail_job(
+                job,
+                "archive_disposition_directory",
+                FileErrorStage::Plan,
+                &error,
+            )
+            .await?;
+            return Ok(());
+        }
         let mut evidence = self
             .store
             .music_evidence(&job.id)
@@ -79,6 +93,8 @@ impl Application {
             self.inspect_music_inputs(job, options, &paths).await?
         };
         let mut inputs = inputs;
+        self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
+            .await?;
         let mut hints = self.unsettled_releases(job, &paths, &inputs).await?;
         for (path, proof) in &evidence {
             queue::check_cancelled()?;
@@ -101,6 +117,7 @@ impl Application {
             queue::check_cancelled()?;
             self.store.seal_job_inputs(&job.id).await?;
         }
+        run.freeze_selections(self, job).boxed().await?;
         self.dispatch_paths(job, Some(&run), |sender| async move {
             for path in paths {
                 if sender.send(path).await.is_err() {
@@ -111,6 +128,93 @@ impl Application {
         })
         .await?;
         self.telemetry.flush_usage(&job.id).await;
+        Ok(())
+    }
+
+    async fn resolve_comparison_inputs(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        paths: &[String],
+        inputs: &mut BTreeMap<String, Arc<Input>>,
+    ) -> Result<()> {
+        if [MusicBranch::Album, MusicBranch::Track]
+            .into_iter()
+            .all(|branch| {
+                options
+                    .unit_selection(branch)
+                    .is_none_or(|selection| selection.strategy == UnitStrategy::Independent)
+            })
+            || !self.store.archive_selections(&job.id).await?.is_empty()
+        {
+            return Ok(());
+        }
+        let mut pending = Vec::new();
+        for path in paths.iter().filter(|path| !inputs.contains_key(*path)) {
+            if !self.store.has_input_item(&job.id, path).await?
+                && self.store.file_intent(&job.id, path).await?.is_none()
+                && (job.origin.is_none() || !self.store.deferred_file(&job.id, path).await?)
+            {
+                pending.push(path.clone());
+            }
+        }
+        let start = std::time::Instant::now();
+        let timeout = self.queue.file_busy_timeout;
+        while !pending.is_empty() {
+            queue::check_cancelled()?;
+            // Excluded or missing entries can be terminal immediately.
+            let mut retry = Vec::new();
+            for path in pending {
+                match self.resolve_job_path(job, &path).await {
+                    Ok(Err(issue)) => {
+                        let item = crate::application::changed_input_with(path.clone(), issue);
+                        self.put_input_item(&job.id, &path, item).await?;
+                    }
+                    Err(error) if error.is::<crate::application::sources::AlreadySeen>() => {}
+                    Err(error) if !error.is::<Deferred>() => return Err(error),
+                    _ => retry.push(path),
+                }
+            }
+            if retry.is_empty() {
+                break;
+            }
+            inputs.extend(self.inspect_music_inputs(job, options, &retry).await?);
+            pending = Vec::new();
+            for path in retry {
+                if !inputs.contains_key(&path) && !self.store.has_input_item(&job.id, &path).await?
+                {
+                    pending.push(path);
+                }
+            }
+            if pending.is_empty() {
+                break;
+            }
+            if !timeout.is_zero() && start.elapsed() >= timeout {
+                // There is no release or audio evidence for at least one
+                // input. Preserve the matching branch until the user can
+                // compare a complete set.
+                for (path, input) in inputs.iter() {
+                    if input
+                        .branch
+                        .and_then(|branch| options.unit_selection(branch))
+                        .is_some_and(|selection| selection.strategy != UnitStrategy::Independent)
+                    {
+                        pending.push(path.clone());
+                    }
+                }
+                for path in pending {
+                    let item = JobItem::failed(path.clone(), "external_busy").with_file_error(
+                        FileErrorStage::Read,
+                        "An archive candidate could not be read before the file wait expired"
+                            .into(),
+                    );
+                    self.put_input_item(&job.id, &path, item).await?;
+                    inputs.remove(&path);
+                }
+                break;
+            }
+            queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(200))).await?;
+        }
         Ok(())
     }
 
@@ -218,6 +322,14 @@ impl Application {
         identity: FileIdentity,
         report: bool,
     ) -> Result<Option<Input>> {
+        if options.is_disposition_path(&path) {
+            if report {
+                let mut item = JobItem::failed(path, "archive_disposition_directory");
+                item.status = crate::domain::jobs::ItemStatus::Skipped;
+                self.put_input_item(&job.id, original, item).await?;
+            }
+            return Ok(None);
+        }
         let root = self.root.clone();
         let key = self.inventory_root_key()?;
         let (before, cached) = self.store.inventory_read(key, &path).await?;
@@ -286,7 +398,7 @@ impl Application {
         let mut registered = false;
         let mut slot = 0;
         let mut release = None;
-        if branch == Some(MusicBranch::Album)
+        if branch.is_some()
             && let Ok(tracks) = music_releases(tags)
         {
             let mut track = tracks.first();

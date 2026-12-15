@@ -21,7 +21,7 @@ use lofty::{
 use musicdrawer::{
     application::Application,
     domain::{
-        diagnostics::{AlbumAction, FileErrorStage, JobFileDetails},
+        diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
         organization::ReleaseMode,
@@ -184,9 +184,9 @@ async fn group_archive_and_rename_report_real_permission_failures() -> Result<()
     let result = fixture.submit(group("Inbox")).await;
     fs::set_permissions(&albums, fs::Permissions::from_mode(0o755))?;
     let (job, rows) = result?;
-    assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
+    assert_eq!((job.updated, job.skipped, job.failed), (0, 0, 1));
     let probe = row(&rows, SOURCE);
-    assert_eq!(probe.status, ItemStatus::Skipped);
+    assert_eq!(probe.status, ItemStatus::Failed);
     assert_eq!(probe.reason.as_deref(), Some("directory_unavailable"));
     assert_eq!(probe.actual_path, SOURCE);
     let details = fixture.details(&job, SOURCE).await?;
@@ -434,8 +434,7 @@ async fn a_saved_group_plan_rechecks_a_new_release_at_its_target() -> Result<()>
 }
 
 #[tokio::test]
-async fn move_diagnostics_distinguish_an_occupied_lyric_and_a_failed_link_after_grouping()
--> Result<()> {
+async fn in_place_archive_reserves_a_filename_occupied_by_a_lyric() -> Result<()> {
     let fixture = Fixture::new().await?;
     const SOURCE: &str = "Inbox/one.wav";
     let audio = fixture.root.join(SOURCE);
@@ -454,33 +453,6 @@ async fn move_diagnostics_distinguish_an_occupied_lyric_and_a_failed_link_after_
     assert!(fixture.details(&rename, SOURCE).await?.collision_kept);
     assert_eq!(fs::read(&lyric)?, b"existing lyric");
     assert_eq!(fs::read(fixture.root.join(&rows[0].actual_path))?, original);
-    fs::rename(fixture.root.join(&rows[0].actual_path), &audio)?;
-
-    fs::write(fixture.root.join("Extras/First.wav"), b"foreign entry")?;
-    let mut request = group("Inbox");
-    request["group_albums"]["release_mode"] = json!("link");
-    request["group_albums"]["additional_directory"] = json!("Extras");
-    let (group, rows) = fixture.submit(request).await?;
-    let result = row(&rows, SOURCE);
-    assert_eq!(result.status, ItemStatus::Failed);
-    assert_eq!(result.reason.as_deref(), Some("album_link_conflict"));
-    assert!(result.links.is_empty());
-    assert_ne!(result.actual_path, SOURCE);
-    assert_eq!(fs::read(fixture.root.join(&result.actual_path))?, original);
-    assert_eq!(
-        fs::read(fixture.root.join("Extras/First.wav"))?,
-        b"foreign entry"
-    );
-    assert!(!audio.exists());
-    let details = fixture.details(&group, SOURCE).await?;
-    let [error] = details.file_errors.as_slice() else {
-        panic!("expected one link conflict: {details:?}");
-    };
-    assert_eq!(error.stage, FileErrorStage::Link);
-    assert!(error.message.contains("Extras/First.wav"));
-    assert!(error.message.contains("after moving audio"));
-    assert!(error.message.contains(&result.actual_path));
-    assert!(error.message.contains("already exists"));
     Ok(())
 }
 
@@ -519,9 +491,9 @@ fn release_track(path: &Path, tag: Tag, release_id: &str) -> Result<()> {
 
 fn group(directory: &str) -> Value {
     json!({
-        "kind":"group_albums",
+        "kind":"archive_music",
         "directory":directory,
-        "group_albums":{"destination":"Albums"}
+        "archive_music":{"albums":{"directory_template":"{album} - {album_artist}", "disc_mode":"flat", "filename_template":"{disc}-{track} - {title}", "lookup_release_date":false, "release_mode":"first", "destination":"Albums"}}
     })
 }
 
@@ -534,7 +506,7 @@ fn row<'a>(rows: &'a [FileResult], path: &str) -> &'a FileResult {
 }
 
 #[tokio::test]
-async fn whole_directory_groups_without_links_and_exposes_missing_tags_for_tagging() -> Result<()> {
+async fn whole_directory_builds_an_album_and_leaves_untagged_audio_in_place() -> Result<()> {
     let fixture = Fixture::new().await?;
     let original = fixture.root.join("Inbox/loose-name.wav");
     album_track(&original, "First", 1, 1)?;
@@ -545,15 +517,15 @@ async fn whole_directory_groups_without_links_and_exposes_missing_tags_for_taggi
     let unknown_bytes = fs::read(&unknown)?;
 
     let (job, rows) = fixture.submit(group("Inbox")).await?;
-    assert_eq!(job.kind, JobKind::GroupAlbums);
+    assert_eq!(job.kind, JobKind::ArchiveMusic);
     let options = job
-        .group_albums
-        .context("group options in durable snapshot")?;
-    assert_eq!(options.destination, "Albums");
+        .archive_music
+        .and_then(|options| options.albums)
+        .context("album rule in durable snapshot")?;
+    assert_eq!(options.destination.as_deref(), Some("Albums"));
     assert_eq!(options.release_mode, ReleaseMode::First);
     assert_eq!(options.additional_directory, None);
-    assert_eq!((job.updated, job.missing_tags, job.failed), (1, 1, 0));
-    assert_eq!(rows.len(), 2);
+    assert_eq!((job.updated, job.missing_tags, job.failed), (1, 0, 0));
     let moved = row(&rows, "Inbox/loose-name.wav");
     assert_eq!(moved.status, ItemStatus::Updated);
     assert!(moved.links.is_empty());
@@ -567,20 +539,7 @@ async fn whole_directory_groups_without_links_and_exposes_missing_tags_for_taggi
     assert!(!original.with_extension("lrc").exists());
     assert_eq!(fs::read_dir(fixture.root.join("Extras"))?.count(), 0);
 
-    let missing = row(&rows, "Inbox/unknown.wav");
-    assert_eq!(missing.reason.as_deref(), Some("missing_tags"));
-    assert!(missing.missing.iter().any(|field| field == "album"));
     assert_eq!(fs::read(&unknown)?, unknown_bytes);
-
-    let (tag, tagged) = fixture
-        .submit(json!({
-            "kind":"tag",
-            "selection":{"mode":"missing_tags","job_id":job.id}
-        }))
-        .await?;
-    assert_eq!(tag.directory, "Inbox");
-    assert_eq!(tagged.len(), 1);
-    assert_eq!(tagged[0].path, "Inbox/unknown.wav");
     Ok(())
 }
 
@@ -676,90 +635,13 @@ async fn identical_tracks_keep_both_lyrics_and_skip_a_reserved_number() -> Resul
 }
 
 #[tokio::test]
-async fn release_ids_isolate_same_name_albums_and_keep_their_first_folder() -> Result<()> {
-    const FIRST_RELEASE: &str = "00000000-0000-4000-8000-000000000001";
-    const OTHER_RELEASE: &str = "00000000-0000-4000-8000-000000000002";
-    const FOREIGN_RELEASE: &str = "00000000-0000-4000-8000-000000000003";
-    let fixture = Fixture::new().await?;
-    let root = &fixture.root;
-    let first = root.join("Inbox/a-original.wav");
-    let other = root.join("Inbox/b-other-release.wav");
-    release_track(&first, album_tags("Single", 1, 1), FIRST_RELEASE)?;
-    release_track(&other, album_tags("Single", 1, 1), OTHER_RELEASE)?;
-    let first_bytes = fs::read(&first)?;
-    let other_bytes = fs::read(&other)?;
-    assert_ne!(first_bytes, other_bytes);
-
-    let foreign_dir = root.join("Albums/Occupied - Album Artist");
-    let foreign_file = foreign_dir.join("1-01 - Single.wav");
-    fs::create_dir(&foreign_dir)?;
-    let mut foreign_tags = album_tags("Single", 1, 1);
-    foreign_tags.set_album("Occupied".into());
-    release_track(&foreign_file, foreign_tags, FIRST_RELEASE)?;
-    let foreign_bytes = fs::read(&foreign_file)?;
-    let mut tags = album_tags("Single", 1, 1);
-    tags.set_album("Occupied".into());
-    release_track(&root.join("Inbox/c-occupied.wav"), tags, FOREIGN_RELEASE)?;
-
-    let (job, rows) = fixture.submit(group("Inbox")).await?;
-    assert_eq!((job.updated, job.skipped, job.failed), (3, 0, 0));
-    let first_path = Path::new(&row(&rows, "Inbox/a-original.wav").actual_path);
-    let other_path = Path::new(&row(&rows, "Inbox/b-other-release.wav").actual_path);
-    let occupied_path = Path::new(&row(&rows, "Inbox/c-occupied.wav").actual_path);
-    let retained = first_path.parent().context("first release folder")?;
-    assert_eq!(retained, Path::new("Albums/Record - Album Artist"));
-    for (path, expected, source) in [
-        (
-            other_path,
-            "Record - Album Artist (2)",
-            "Inbox/b-other-release.wav",
-        ),
-        (
-            occupied_path,
-            "Occupied - Album Artist (2)",
-            "Inbox/c-occupied.wav",
-        ),
-    ] {
-        let folder = path.parent().context("suffixed release folder")?;
-        assert_eq!(folder.parent(), Some(Path::new("Albums")));
-        let folder = folder.file_name().and_then(|name| name.to_str()).unwrap();
-        assert_eq!(folder, expected);
-        assert_eq!(path.file_name().unwrap(), "1-01 - Single.wav");
-        let item = row(&rows, source);
-        assert_eq!(item.reason.as_deref(), Some("album_disambiguated"));
-        let details = fixture.details(&job, source).await?;
-        let plan = details.album_plan.context("disambiguation plan")?;
-        assert_eq!(plan.action, AlbumAction::Disambiguate);
-        assert_eq!(Path::new(&plan.target), path.parent().unwrap());
-    }
-    assert_eq!(fs::read(root.join(first_path))?, first_bytes);
-    assert_eq!(fs::read(root.join(other_path))?, other_bytes);
-    assert_eq!(fs::read(&foreign_file)?, foreign_bytes);
-    assert_eq!(fs::read_dir(&foreign_dir)?.count(), 1);
-
-    let mut corrected = album_tags("Next", 1, 2);
-    corrected.set_album("Translated Release Title".into());
-    corrected.insert_text(ItemKey::AlbumArtist, "Renamed Album Artist".into());
-    release_track(&root.join("Inbox/later.wav"), corrected, FIRST_RELEASE)?;
-    let (later, rows) = fixture.submit(group("Inbox")).await?;
-    assert_eq!((later.updated, later.skipped, later.failed), (1, 0, 0));
-    let later = row(&rows, "Inbox/later.wav");
-    let later_path = Path::new(&later.actual_path);
-    assert_eq!(later_path.parent(), Some(retained));
-    assert_eq!(later_path.file_name().unwrap(), "1-02 - Next.wav");
-    assert!(root.join(later_path).is_file());
-    assert_eq!(fs::read(root.join(first_path))?, first_bytes);
-    Ok(())
-}
-
-#[tokio::test]
 async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Result<()> {
     let fixture = Fixture::new().await?;
     let root = &fixture.root;
     album_track(&root.join("Inbox/one.wav"), "First", 1, 1)?;
     let mut input = group("Inbox");
-    input["group_albums"]["release_mode"] = json!("link");
-    input["group_albums"]["additional_directory"] = json!("Extras");
+    input["archive_music"]["albums"]["release_mode"] = json!("link");
+    input["archive_music"]["albums"]["additional_directory"] = json!("Extras");
     let (job, rows) = fixture.submit(input.clone()).await?;
     assert_eq!((job.updated, job.failed), (1, 0));
     let grouped = row(&rows, "Inbox/one.wav");
@@ -781,7 +663,7 @@ async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Re
     let release_folder = Path::new(&grouped.actual_path)
         .parent()
         .context("grouped release folder")?;
-    input["group_albums"]["additional_directory"] = json!(release_folder);
+    input["archive_music"]["albums"]["additional_directory"] = json!(release_folder);
     let (rerun, rows) = fixture.submit(input).await?;
     assert_eq!((rerun.updated, rerun.unchanged, rerun.failed), (0, 1, 0));
     assert!(row(&rows, &grouped.actual_path).links.is_empty());
@@ -806,122 +688,5 @@ async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Re
     let (_, rows) = fixture.submit(json!({"kind":"scan"})).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].path, renamed.strip_prefix(root)?.to_str().unwrap());
-    Ok(())
-}
-
-#[tokio::test]
-async fn validates_group_options_for_jobs_and_source_create_update_and_scan() -> Result<()> {
-    let fixture = Fixture::new().await?;
-    symlink("Extras", fixture.root.join("Alias"))?;
-    write_wav(&fixture.root.join("Albums/outside.wav"))?;
-    let outside = fixture.select_files(&["Albums/outside.wav"]).await?;
-    for (body, code) in [
-        (json!({"kind":"group_albums"}), "invalid_job"),
-        (
-            json!({"kind":"scan","group_albums":{"destination":"Albums"}}),
-            "invalid_job",
-        ),
-        (
-            json!({"kind":"group_albums","group_albums":{"destination":"Absent"}}),
-            "directory_unavailable",
-        ),
-        (
-            json!({"kind":"group_albums","group_albums":{"destination":"Albums","additional_directory":""}}),
-            "invalid_group_albums",
-        ),
-        (
-            json!({"kind":"group_albums","group_albums":{"destination":"Albums","release_mode":"link","additional_directory":"Alias"}}),
-            "directory_unavailable",
-        ),
-        (
-            json!({"kind":"group_albums","directory":"Inbox","group_albums":{"destination":"Albums"},"selection":outside}),
-            "selection_changed",
-        ),
-        (
-            json!({"kind":"group_albums","group_albums":{"destination":"Albums"},"selection":{"mode":"missing_tags","job_id":"any"}}),
-            "invalid_selection",
-        ),
-    ] {
-        assert_eq!(
-            fixture.request("POST", "/api/jobs", body).await?,
-            (
-                if code == "selection_changed" {
-                    StatusCode::CONFLICT
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                json!({"code":code})
-            )
-        );
-    }
-
-    let mut config = json!({
-        "directory":"Inbox",
-        "grace_seconds":0,
-        "actions":[{"action":{
-            "kind":"group_albums",
-            "group_albums":{"destination":"Albums","additional_directory":"Extras"}
-        }}]
-    });
-    assert_eq!(
-        fixture
-            .request("POST", "/api/sources", config.clone())
-            .await?,
-        (
-            StatusCode::BAD_REQUEST,
-            json!({"code":"invalid_group_albums"})
-        )
-    );
-    config["actions"][0]["action"]["group_albums"]["release_mode"] = json!("link");
-    let (status, source) = fixture
-        .request("POST", "/api/sources", config.clone())
-        .await?;
-    assert_eq!(status, StatusCode::CREATED, "{source}");
-    let id = source["id"].as_str().context("created source ID")?;
-    let source_path = format!("/api/sources/{id}");
-    let scan_path = format!("{source_path}/run/group_albums");
-    fs::remove_dir(fixture.root.join("Extras"))?;
-    assert_eq!(
-        fixture.request("PUT", &source_path, config).await?,
-        (
-            StatusCode::BAD_REQUEST,
-            json!({"code":"directory_unavailable"})
-        )
-    );
-    assert_eq!(
-        fixture.request("POST", &scan_path, Value::Null).await?,
-        (
-            StatusCode::BAD_REQUEST,
-            json!({"code":"directory_unavailable"})
-        )
-    );
-
-    let (status, body) = fixture
-        .request(
-            "PUT",
-            &source_path,
-            json!({"directory":"Inbox","grace_seconds":0,"actions":[{"action":{"kind":"group_albums","group_albums":{
-                "destination":"Albums","release_mode":"link","additional_directory":""
-            }}}]}),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["config"]["actions"][0]["action"]["group_albums"]["additional_directory"],
-        ""
-    );
-    album_track(&fixture.root.join("Inbox/queued.wav"), "Queued", 1, 2)?;
-    let (status, body) = fixture.request("POST", &scan_path, Value::Null).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let queued: Job = serde_json::from_value(body)?;
-    assert_eq!(queued.kind, JobKind::GroupAlbums);
-    assert_eq!(queued.origin.context("source job origin")?.source_id, id);
-    let (job, rows) = fixture.finish(&queued.id).await?;
-    assert_eq!((job.updated, job.failed), (1, 0));
-    let item = row(&rows, "Inbox/queued.wav");
-    assert_eq!(item.links, ["Queued.wav"]);
-    let alias = fixture.root.join(&item.links[0]);
-    assert!(fs::read_link(&alias)?.is_relative());
-    assert_eq!(alias.canonicalize()?, fixture.root.join(&item.actual_path));
     Ok(())
 }

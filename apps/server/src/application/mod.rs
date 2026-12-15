@@ -1,7 +1,7 @@
 mod activity;
+mod album_naming;
 mod album_planning;
 mod albums;
-mod archive_albums;
 mod companions;
 pub(crate) mod diagnostics;
 mod duplicates;
@@ -174,9 +174,6 @@ impl Application {
         if job.kind == JobKind::FindDuplicates {
             return self.find_duplicates(job).boxed().await;
         }
-        if job.kind == JobKind::ArchiveAlbums {
-            return self.run_album_archive(job).boxed().await;
-        }
         if job.kind == JobKind::ArchiveMusic {
             self.run_music_archive(job).boxed().await?;
         } else if job.kind == JobKind::Refine {
@@ -196,7 +193,7 @@ impl Application {
         {
             return Ok(());
         }
-        if matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic) {
+        if job.kind == JobKind::ArchiveMusic {
             self.finish_track_sidecars(job).boxed().await?;
         }
         self.store
@@ -378,7 +375,6 @@ impl Application {
         match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
-            JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
             JobKind::ArchiveMusic => {
                 archive_run
                     .context("music archive scope missing")?
@@ -387,11 +383,6 @@ impl Application {
                     .await
             }
             JobKind::Tag => self.tag(job, original, path, &identity).boxed().await,
-            JobKind::GroupAlbums => {
-                self.group_albums(job, original, path, identity)
-                    .boxed()
-                    .await
-            }
             JobKind::Scan => anyhow::bail!("library scan requires verified directory coverage"),
         }
     }
@@ -492,17 +483,7 @@ impl Operation {
             JobKind::Scan | JobKind::FindDuplicates => {
                 Err(serde::de::Error::custom("scans have no file intents"))
             }
-            JobKind::ArchiveAlbums => {
-                #[derive(serde::Deserialize)]
-                struct SavedLinks {
-                    album_links: Box<albums::LinkWork>,
-                }
-                let links: SavedLinks = serde_json::from_str(payload)?;
-                Ok(Self::Links {
-                    album_links: links.album_links,
-                })
-            }
-            JobKind::GroupAlbums | JobKind::ArchiveMusic => decode(payload, Self::Group),
+            JobKind::ArchiveMusic => decode(payload, Self::Group),
             JobKind::Tag | JobKind::Refine => serde_json::from_str(payload).map(Self::Tag),
         }
     }
@@ -522,10 +503,8 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         directory,
         tagging: TaggingOptions::default(),
         duplicates: None,
-        archive_albums: None,
         archive_music: None,
         selected_count: None,
-        group_albums: None,
         selection: None,
         origin: None,
         trigger: JobTrigger::Manual,

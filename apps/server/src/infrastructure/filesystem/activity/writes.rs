@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Result, ensure};
 use rustix::io::Errno;
 
-use super::{EntryStamp, FileIdentity, Scope, entry_stamp, observe_scope, open_parent, stat};
+use super::{EntryStamp, FileIdentity, entry_stamp, open_parent, stat};
 use rustix::fs::Stat;
 
 pub(crate) struct OwnChange {
@@ -89,38 +89,6 @@ impl WriteEvidence {
             created_directories: Vec::new(),
             effect: WriteEffect::Moves(moves),
         })
-    }
-
-    pub(crate) fn album_move(root: &Path, source: &str, target: &str) -> Result<Self> {
-        let mut evidence = Self::track_move(root, vec![(source.to_owned(), target.to_owned())])?;
-        let observed = observe_scope(root, Scope::Album(source), false)?;
-        ensure!(!observed.changing, "album changed during move observation");
-        let WriteEffect::Moves(moves) = &mut evidence.effect else {
-            unreachable!()
-        };
-        for (path, before) in observed.entries {
-            if path == Path::new(source) {
-                ensure!(
-                    before == moves[0].before,
-                    "album replaced during move observation"
-                );
-                continue;
-            }
-            let relative = path.strip_prefix(source)?;
-            moves.push(MoveEvidence {
-                target: Path::new(target)
-                    .join(relative)
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("non-Unicode album activity path"))?,
-                source: path
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("non-Unicode album activity path"))?,
-                before,
-            });
-        }
-        Ok(evidence)
     }
 
     pub(crate) fn replacement(root: &Path, path: &str) -> Result<Self> {

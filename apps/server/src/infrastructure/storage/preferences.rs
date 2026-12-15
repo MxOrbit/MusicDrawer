@@ -25,11 +25,6 @@ const ALBUM_MATCH_MODE: &str = "album_match_mode";
 fn online_options(job: &Job) -> Option<(&[Catalog], MatchMode)> {
     match job.kind {
         JobKind::Tag => Some((&job.tagging.catalogs, job.tagging.match_mode)),
-        JobKind::ArchiveAlbums => job
-            .archive_albums
-            .as_ref()
-            .filter(|options| options.lookup_enabled())
-            .map(|options| (options.catalogs.as_slice(), options.match_mode)),
         JobKind::ArchiveMusic => job
             .archive_music
             .as_ref()
@@ -76,17 +71,6 @@ pub(super) fn keyed_updates<'a>(job: &'a Job, preferences: &PreferenceUpdate) ->
             MatchMode::Relaxed => "relaxed",
         };
         updates.push((key, Some(value)));
-    }
-    if let Some(options) = &job.archive_albums {
-        remember_template(
-            &mut updates,
-            preferences.directory_template,
-            [
-                (ALBUM_DIRECTORY, Some(&options.directory_template)),
-                (ALBUM_CUSTOM_DIRECTORY, None),
-                (ALBUM_FALLBACK_DIRECTORY, None),
-            ],
-        );
     }
     if let Some(options) = &job.archive_music {
         if let Some(rule) = &options.albums {
@@ -255,7 +239,6 @@ mod tests {
         domain::{
             inventory::{InventoryObservation, ObservationChange},
             media::Media,
-            organization::ArchiveAlbumsOptions,
         },
     };
 
@@ -500,17 +483,16 @@ mod tests {
         store
             .create_scoped_with_preferences(&tag_job()?, "root", remember_sources(true))
             .await?;
-        let mut job = queued(JobKind::ArchiveAlbums, String::new())?;
-        job.archive_albums = Some(ArchiveAlbumsOptions {
-            destination: "Library".into(),
-            directory_template: "{date}/{album}".into(),
-            lookup_release_date: true,
-            catalogs: vec![Catalog::Musicbrainz, Catalog::Netease],
-            prefer_cache: true,
-            match_mode: MatchMode::Relaxed,
-            update_cue: false,
-            attachment_policy: Default::default(),
-        });
+        let mut job = queued(JobKind::ArchiveMusic, String::new())?;
+        job.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "albums": {
+                "destination": "Library",
+                "directory_template": "{date}/{album}",
+                "custom_directory": true,
+                "catalogs": ["musicbrainz", "netease"],
+                "match_mode": "relaxed"
+            }
+        }))?);
         let Pool::Sqlite(pool) = &store.pool else {
             unreachable!();
         };
@@ -527,7 +509,7 @@ mod tests {
                 "root",
                 PreferenceUpdate {
                     sources: Some(true),
-                    directory_template: Some(true),
+                    album_directory_template: Some(true),
                     remember_match_mode: true,
                     ..Default::default()
                 },

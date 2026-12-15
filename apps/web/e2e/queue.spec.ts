@@ -7,7 +7,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await page.setViewportSize(layout === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: layout === 'desktop' ? 'light' : 'dark' });
     const tag = makeJob({ id: 'tag-wait', kind: 'tag', status: 'running', directory: 'Incoming' });
-    const archive = makeJob({ id: 'archive', kind: 'archive_albums', status: 'queued', directory: 'Incoming' });
+    const archive = makeJob({ id: 'archive', kind: 'archive_music', status: 'queued', directory: 'Incoming' });
     const scan = makeJob({ id: 'scan', status: 'queued', directory: 'Albums', trigger_count: 2, trigger: 'automatic' });
     let released = false;
     let requests = 0;
@@ -34,7 +34,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await page.goto('/jobs/scan');
     const main = page.getByRole('main');
     await expect(main.getByText(text('queue.combinedTriggers', { count: 2 }))).toBeVisible();
-    await expect(main.getByRole('link', { name: `${text('jobKind.archive_albums')} #archive` })).toBeVisible();
+    await expect(main.getByRole('link', { name: `${text('jobKind.archive_music')} #archive` })).toBeVisible();
     await expect(main.getByRole('link', { name: `${text('jobKind.tag')} #tag-wait` })).toBeVisible();
     await expect(main.getByRole('link', { name: text('directoryPicker.root') })).toHaveAttribute('href', '/?dir=');
     await expect(main.getByText('/Incoming/track.lrc', { exact: true })).toBeVisible();

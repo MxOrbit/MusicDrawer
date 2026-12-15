@@ -1,10 +1,10 @@
-import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Anchor, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, Source, SourceConfig } from '../../api/types';
-import { toMusicArchiveForm, usesBestAttachment } from '../musicArchive/options';
+import { archiveDecisionRisks, toMusicArchiveForm } from '../musicArchive/options';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
 import { useQueue } from '../queue/QueueProvider';
@@ -13,7 +13,7 @@ import { TriggerChip } from '../queue/TriggerChip';
 import { errorLabel } from '../jobs/labels';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { FolderScope } from './FolderScope';
-import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, isLegacyArchiveKind, sourceActionKinds } from './form';
+import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, isEditableSourceAction, SOURCE_ACTION_KINDS } from './form';
 import { RuleStatus } from './RuleStatus';
 import { SourceFormModal } from './SourceFormModal';
 import { SourceArchiveSummary } from './SourceArchiveSummary';
@@ -125,11 +125,11 @@ export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
 }
 
 function FolderTriggers({ config }: { config: SourceConfig }) {
-  const enabledRules = config.actions?.filter((rule) => rule.action.kind !== 'find_duplicates' && (rule.enabled ?? true)) ?? [];
+  const enabledRules = config.actions?.filter((rule) => isEditableSourceAction(rule.action.kind) && (rule.enabled ?? true)) ?? [];
   return (
     <Group gap="xs">
       <RuleStatus
-        enabled={sourceActionKinds(config.actions).some((kind) => isActionEnabled(config, kind))}
+        enabled={SOURCE_ACTION_KINDS.some((kind) => isActionEnabled(config, kind))}
         scheduleCount={enabledRules.reduce((count, rule) => count + (rule.schedules?.length ?? 0), 0)}
         watch={Boolean(config.watch) && isActionEnabled(config, 'scan')}
         onDiscovery={enabledRules.some((rule) => rule.on_discovery)}
@@ -152,6 +152,9 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
   const runError = runRule.error ?? run.error;
   const { directory, watch, watch_quiet_seconds, grace_seconds, actions } = source.config;
   const folder = sourceFolderLabel(t, directory);
+  const archiveAction = actions?.find(({ action }) => action.kind === 'archive_music')?.action;
+  const archiveRisks = archiveAction?.kind === 'archive_music'
+    ? archiveDecisionRisks(toMusicArchiveForm(archiveAction.archive_music)) : undefined;
 
   return (
     <Stack gap="md">
@@ -179,22 +182,17 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
         <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
       ) : null}
       <AutomaticDecisionNotice
-        attachments={actions?.some(({ action }) => (
-          (action.kind === 'archive_albums' && action.archive_albums.attachment_policy !== 'keep_all')
-          || (action.kind === 'group_albums' && action.group_albums.attachment_policy !== 'keep_all')
-          || (action.kind === 'archive_music' && usesBestAttachment(toMusicArchiveForm(action.archive_music)))
-        ))}
+        {...archiveRisks}
         tags={actions?.some(({ action, enabled }) => (enabled ?? true) && action.kind === 'tag' && action.tagging.overwrite)}
       />
       <ul className={classes.list} aria-label={t('sources.fact.action')}>
-        {sourceActionKinds(actions).map((kind) => {
+        {SOURCE_ACTION_KINDS.map((kind) => {
           const rule = actions?.find(({ action }) => action.kind === kind);
           const enabled = isActionEnabled(source.config, kind);
           return (
             <li key={kind} className={classes.ruleSummary}>
               <Group gap="xs">
                 <Text size="sm" fw={500}>{sourceActionLabel(t, kind)}</Text>
-                {isLegacyArchiveKind(kind) ? <Badge color="gray" variant="outline">{t('musicArchive.automationLegacy')}</Badge> : null}
                 <RuleStatus
                   kind={kind}
                   enabled={enabled}
@@ -202,7 +200,7 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
                   watch={kind === 'scan' && watch ? true : undefined}
                   onDiscovery={rule?.on_discovery}
                 />
-                {rule && (kind === 'archive_music' || isLegacyArchiveKind(kind)) ? (
+                {rule && kind === 'archive_music' ? (
                   <Button
                     variant="default"
                     size="compact-sm"

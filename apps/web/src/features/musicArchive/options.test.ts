@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  archiveTargets, defaultMusicArchiveForm, effectiveConflict, effectiveReleaseMode, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
-  toMusicArchiveForm, toMusicArchiveOptions, usesBestAttachment,
+  archiveDecisionRisks, archiveTargets, defaultMusicArchiveForm, dispositionDirectoryError, effectiveConflict, effectiveReleaseMode,
+  examplePath, isMusicArchiveFormValid, needsCatalogs, preview, toMusicArchiveForm, toMusicArchiveOptions, updateArchiveForm, usesBestAttachment,
 } from './options';
 
 describe('music archive rules', () => {
@@ -152,5 +152,56 @@ describe('music archive rules', () => {
     expect(examplePath(tracks)).toBe('/Shelf {album}/Loose/Mira Lane/take03.flac');
     tracks.skipMissingName = true;
     expect(preview(tracks).skipped).toBe(true);
+  });
+
+  it('drops hidden dispositions and album metadata preferences after branch changes', () => {
+    const form = toMusicArchiveForm({
+      albums: {
+        destination: '', directory_template: '{album}', merge_albums: false,
+        unit_selection: { strategy: 'merge', disposition: 'delete' },
+        unify_album_metadata: true, album_metadata_preference: 'online', match_mode: 'relaxed',
+      },
+      tracks: { destination: '', unit_selection: { strategy: 'best', disposition: 'delete' } },
+    });
+    expect(toMusicArchiveOptions(form).albums).toMatchObject({
+      merge_albums: false, unify_album_metadata: true, album_metadata_preference: 'online', lookup_release_date: true,
+      match_mode: 'strict', unit_selection: { strategy: 'merge', disposition: 'delete' },
+    });
+    const offline = updateArchiveForm(form, { ...form, albums: { ...form.albums, lookup: false } });
+    expect(offline.albums.albumMetadataPreference).toBe('target');
+    expect(toMusicArchiveOptions(offline).albums).not.toHaveProperty('catalogs');
+    const changed = updateArchiveForm(form, {
+      ...form, albums: { ...form.albums, output: 'link' }, tracks: { ...form.tracks, layout: 'keep' },
+    });
+    expect(changed.albums.unitSelection).toEqual({ strategy: 'independent', disposition: 'keep', directory: null });
+    expect(changed.tracks.unitSelection).toEqual(changed.albums.unitSelection);
+    expect(changed.albums.unifyAlbumMetadata).toBe(false);
+    expect(changed.albums.albumMetadataPreference).toBe('target');
+    expect(archiveDecisionRisks(changed)).toMatchObject({ archiveDelete: false, archiveUnify: false });
+    expect(toMusicArchiveOptions(changed).albums).not.toHaveProperty('unify_album_metadata');
+    expect(toMusicArchiveOptions(changed).tracks).toEqual({ destination: null, filename_template: null, include_album_tracks: false });
+  });
+
+  it('checks the other-copies folder against both rules and the additional output', () => {
+    const form = toMusicArchiveForm({
+      albums: { destination: 'Out/Albums', additional_directory: 'Extra links' },
+      tracks: { destination: 'Out/Tracks', unit_selection: { strategy: 'best', disposition: 'move_to_directory' } },
+    });
+    const { tracks } = form;
+    const error = (folder: string, source = 'Inbox/Sub') => {
+      tracks.unitSelection.directory = folder;
+      return dispositionDirectoryError(form, tracks, source);
+    };
+    expect(error('')).toBe('directoryRequired');
+    expect(error('Inbox/Sub')).toBe('directorySource');
+    expect(error('INBOX')).toBe('directorySource');
+    expect(error('Inbox/Sub/Other')).toBeNull();
+    expect(error('Inbox/Sub/Other', '')).toBeNull();
+    expect(error('Out')).toBe('directoryOutput');
+    expect(error('out/TRACKS/Other')).toBe('directoryOutput');
+    expect(error('Ｅxtra links/Other')).toBe('directoryOutput');
+    expect(error('Out/Tracks-old')).toBeNull();
+    form.albums.enabled = false;
+    expect(error('Extra links/Other')).toBeNull();
   });
 });

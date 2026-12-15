@@ -7,20 +7,33 @@ interface AutomaticDecisionNoticeProps {
   recommendations?: boolean;
   attachments?: boolean;
   tags?: boolean;
+  archiveSelection?: boolean;
+  archiveMerge?: boolean;
+  archiveLink?: boolean;
+  archiveUnify?: boolean;
+  archiveDelete?: boolean;
 }
 
-export function AutomaticDecisionNotice({ recommendations, attachments, tags }: AutomaticDecisionNoticeProps) {
+export function AutomaticDecisionNotice({
+  recommendations, attachments, tags, archiveSelection, archiveMerge, archiveLink, archiveUnify, archiveDelete,
+}: AutomaticDecisionNoticeProps) {
   const { t } = useTranslation();
-  if (!recommendations && !attachments && !tags) return null;
+  if (!recommendations && !attachments && !tags && !archiveSelection && !archiveMerge && !archiveLink && !archiveUnify && !archiveDelete) return null;
 
   return (
-    <Group gap="xs" align="flex-start" wrap="nowrap" role="note" aria-label={t('automaticDecision.warning')} className={classes.notice}>
+    <Group gap="xs" align="flex-start" wrap="nowrap" role="note" aria-label={t('automaticDecision.warning')}
+      className={classes.notice} data-severity={attachments || archiveDelete ? 'destructive' : undefined}>
       <IconAlertTriangle size={16} className={classes.icon} aria-hidden />
       <Text size="sm" className={classes.text}>
         <strong>{t('automaticDecision.warning')}</strong>
         {recommendations ? ` ${t('automaticDecision.recommendations')}` : null}
+        {archiveSelection ? ` ${t('musicArchive.selection.risk.choose')}` : null}
+        {archiveMerge ? ` ${t('musicArchive.selection.risk.merge')}` : null}
+        {archiveLink ? ` ${t('musicArchive.selection.risk.link')}` : null}
         {attachments ? ` ${t('automaticDecision.attachments')}` : null}
         {tags ? ` ${t('automaticDecision.tags')}` : null}
+        {archiveUnify ? ` ${t('musicArchive.selection.risk.unify')}` : null}
+        {archiveDelete ? <> <strong>{t('musicArchive.selection.risk.delete')}</strong></> : null}
       </Text>
     </Group>
   );

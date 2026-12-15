@@ -44,8 +44,6 @@
     "folderScope": "Pasta inteira, incluindo subpastas",
     "selectedScope": "Somente arquivos selecionados",
     "selectedHint": "As outras faixas do mesmo álbum ficam onde estão.",
-    "mixed": "Arquivar faixas misturadas",
-    "automationLegacy": "Regra antiga",
     "automationRun": "Executar agora · {{action}}",
     "automationDiscoveryScope": "Arquivos recém-descobertos sempre usam o escopo Banco de dados.",
     "albums": "Por álbum",
@@ -77,6 +75,13 @@
     "affectedLinkCount_one": "{{count, number}} link gerenciado e verificado será removido.",
     "affectedLinkCount_many": "{{count, number}} links gerenciados e verificados serão removidos.",
     "affectedLinkCount_other": "{{count, number}} links gerenciados e verificados serão removidos.",
+    "deletionPreview": {
+      "title": "Exclusão durante o arquivamento",
+      "prepared": "Verificados na preparação",
+      "removed": "Remoção confirmada",
+      "exclusive_lyrics": "Arquivos de letras exclusivos",
+      "managed_links": "Links gerenciados e verificados"
+    },
     "folder": "Estrutura de pastas",
     "keepFolder": "Manter a pasta atual",
     "keepName": "Manter o nome de arquivo original",
@@ -127,14 +132,79 @@
     },
     "scopeTargets": "Pastas de destino: {{directories}}.",
     "scopeExtras": "Organizar também as outras músicas nas pastas de destino",
-    "automationRunScope": "Execuções manuais e agendadas usam este escopo: {{mode}}."
+    "automationRunScope": "Execuções manuais e agendadas usam este escopo: {{mode}}.",
+    "selection": {
+      "strategyLabel": "Como tratar faixas duplicadas",
+      "strategy": {
+        "independent": "Arquivar cada cópia",
+        "best": "Manter a melhor cópia completa",
+        "merge": "Combinar o melhor áudio, as melhores tags e os melhores anexos"
+      },
+      "dispositionLabel": "Outras cópias verificadas",
+      "disposition": {
+        "keep": "Manter no local atual",
+        "standard_path": "Reservar o caminho padrão para a melhor cópia",
+        "move_to_directory": "Mover para uma pasta",
+        "delete": "Excluir permanentemente"
+      },
+      "standardPathHint": "Somente as cópias elegíveis que ocupam o caminho padrão são renomeadas para dar lugar à melhor cópia.",
+      "directory": "Pasta para outras cópias",
+      "chooseDirectory": "Escolher pasta para outras cópias",
+      "directoryHint": "Esta pasta e suas subpastas ficam fora deste arquivamento.",
+      "directoryRequired": "Escolha uma pasta dentro da raiz de músicas.",
+      "directorySource": "Escolha uma subpasta da pasta de origem ou uma pasta externa a ela.",
+      "directoryOutput": "Escolha uma pasta que não se sobreponha a nenhuma pasta de saída.",
+      "unify": "Unificar metadados do álbum",
+      "unifyHint": "Padroniza as tags e a capa do álbum nos arquivos que esta regra pode atualizar.",
+      "preferenceLabel": "Em caso de conflito nos metadados do álbum",
+      "preference": {
+        "target": "Preferir o destino",
+        "source": "Preferir a origem",
+        "online": "Preferir catálogos online (correspondência estrita)"
+      },
+      "useOnline": "Usar fontes online para os metadados do álbum",
+      "strictOnline": "Os metadados online exigem uma correspondência estrita da edição, na ordem dos catálogos.",
+      "risk": {
+        "choose": "A avaliação da qualidade pode favorecer a cópia errada, especialmente após uma transcodificação.",
+        "merge": "A combinação pode substituir tags, capas e letras das faixas na saída.",
+        "link": "Os links podem apontar para outra gravação de origem.",
+        "unify": "A unificação pode sobrescrever as tags e a capa existentes do álbum.",
+        "delete": "Após publicar e verificar a melhor cópia, o MusicDrawer exclui permanentemente as outras cópias verificadas, os arquivos de letras usados apenas por essas cópias e seus links gerenciados e verificados."
+      },
+      "lookupForNamingAndMetadata": "Busca o artista do álbum ou a data de lançamento que faltam para nomear as pastas. Se você preferir os catálogos online, uma correspondência estrita da edição também pode fornecer tags de álbum para a saída.",
+      "lookupForMetadata": "Se você preferir os catálogos online, uma correspondência estrita da edição pode fornecer tags de álbum para a saída."
+    },
+    "comparison": {
+      "title": "Comparação de faixas",
+      "winner": "Fonte de áudio selecionada",
+      "quality": "Motivo da seleção",
+      "candidates": "Outras cópias verificadas",
+      "contributions": "Tags e anexos usados",
+      "albumLookup": "Cada consulta abrange o álbum inteiro. A comparação mostra o que foi usado na saída.",
+      "fingerprintFallback": "Não foi possível obter a impressão digital de áudio de algumas cópias. Nessas cópias, só foram verificadas correspondências de conteúdo de arquivo ou áudio decodificado idênticos.",
+      "review": "Ver outras cópias",
+      "rejected": "Candidatos descartados",
+      "rejectedReason": {
+        "unverified_release": "Não foi possível verificar a edição",
+        "unverified_audio": "Não foi possível verificar o áudio",
+        "different_release": "Edição diferente",
+        "track_identity": "A identidade da faixa não corresponde",
+        "fingerprint_unavailable": "Impressões digitais de áudio indisponíveis",
+        "different_audio": "O áudio não corresponde"
+      },
+      "unapplied": "Diferenças mantidas na saída com links",
+      "unappliedDifference": {
+        "tags": "Diferenças nas tags",
+        "lyrics": "Diferenças nas letras",
+        "cover": "Diferenças na capa"
+      },
+      "detailsUnavailable": "Detalhes indisponíveis"
+    }
   },
   "jobKind": {
     "scan": "Verificar biblioteca",
     "find_duplicates": "Encontrar duplicatas",
     "tag": "Preencher tags",
-    "group_albums": "Agrupar em álbuns",
-    "archive_albums": "Arquivar álbuns",
     "archive_music": "Arquivamento de músicas",
     "refine": "Editar tags manualmente"
   },
@@ -153,8 +223,6 @@
     "skipped": "Ignorado",
     "failed": "Falhou",
     "read": "Lido",
-    "moved": "Movido",
-    "grouped": "Agrupado",
     "deleted": "Excluído"
   },
   "reasons": {
@@ -205,21 +273,10 @@
     "album_link_unsupported": "O sistema de arquivos não permite atualizar links de álbuns com segurança",
     "album_copy_conflict": "O caminho da cópia do álbum já está ocupado",
     "album_copy_failed": "Não foi possível criar a cópia do álbum",
-    "group_failed": "Não foi possível agrupar",
-    "group_unverified": "Não foi possível verificar o agrupamento",
-    "album_partial_selection": "A seleção não inclui todos os arquivos do álbum",
-    "album_incomplete_metadata": "As tags do álbum estão incompletas",
-    "album_mixed_releases": "A pasta contém mais de uma edição",
     "album_disambiguated": "Nome da pasta do álbum ajustado",
     "album_joined": "Adicionado a um álbum existente",
-    "album_merge_required": "Ignorado porque seria preciso combinar o conteúdo da pasta do álbum",
     "album_dependency_cycle": "Ignorado porque as movimentações dos álbuns dependem umas das outras",
-    "album_archive_unsafe": "A pasta contém arquivos ou links desconhecidos ou não pode ser movida com segurança",
     "album_archive_conflict": "Conflito ao arquivar o álbum",
-    "album_archive_unsupported": "O sistema de arquivos não permite mover pastas de álbuns com segurança",
-    "album_archive_pending": "Não foi possível verificar o arquivamento. O sistema tentará novamente após reiniciar",
-    "album_archive_failed": "Não foi possível arquivar o álbum",
-    "album_date_conflict": "As datas de lançamento do álbum não coincidem, o álbum inteiro foi ignorado",
     "refinement_changed": "O arquivo mudou depois de ser aberto no editor",
     "duplicate_deleted": "Excluído por ser uma duplicata",
     "fingerprint_unavailable": "As impressões digitais de áudio não estão disponíveis neste servidor",
@@ -241,7 +298,14 @@
     "archive_mapping_unverified": "Não foi possível verificar a correspondência de arquivamento",
     "archive_mapping_different": "O candidato a arquivamento tem conteúdo diferente",
     "archive_already_mapped": "Já associado a uma música arquivada",
-    "archive_unknown_target": "Há músicas no destino sem correspondência verificada"
+    "archive_unknown_target": "Há músicas no destino sem correspondência verificada",
+    "archive_other_copy": "Outra cópia mantida no local atual",
+    "archive_copy_moved": "Outra cópia movida",
+    "archive_copy_deleted": "Outra cópia excluída permanentemente",
+    "archive_selection_changed": "Uma cópia foi alterada após a comparação",
+    "archive_fingerprint_unavailable": "Impressões digitais de áudio indisponíveis",
+    "archive_disposition_directory": "A pasta para outras cópias entra em conflito com este arquivamento",
+    "archive_units_combined": "Conteúdo da faixa combinado"
   },
   "errors": {
     "directory_unavailable": "A pasta está indisponível.",
@@ -254,7 +318,6 @@
     "duplicate_group_not_found": "Este grupo de duplicatas não existe mais.",
     "fingerprint_unavailable": "A comparação por áudio semelhante não está disponível neste servidor. Faça uma busca apenas por correspondências exatas.",
     "invalid_job": "As opções da tarefa são inválidas.",
-    "invalid_group_albums": "As opções de agrupamento são inválidas. Confira a pasta de álbuns e a pasta de links.",
     "invalid_source": "As configurações da origem são inválidas.",
     "invalid_schedule": "O agendamento é inválido. Confira o horário e o fuso horário.",
     "source_not_found": "Não foi possível encontrar esta origem. Ela pode ter sido excluída.",
@@ -292,9 +355,7 @@
     "kindDescription": {
       "find_duplicates": "Encontra cópias da mesma gravação na pasta e nas subpastas. Depois, você revisa cada grupo e escolhe o que excluir. A busca não exclui nada.",
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
-      "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes.",
-      "group_albums": "Agrupa as faixas em pastas usando apenas as tags de álbum existentes. Os arquivos de letras e legendas associados acompanham as faixas.",
-      "archive_albums": "Arquiva pastas que contêm uma edição completa. As tags do álbum definem o nome da pasta de destino."
+      "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes."
     },
     "directory": "Pasta",
     "sourceDirectory": "Pasta de origem",
@@ -302,9 +363,7 @@
     "submit": {
       "scan": "Iniciar verificação",
       "find_duplicates": "Buscar duplicatas",
-      "tag": "Começar a preencher tags",
-      "group_albums": "Começar a agrupar",
-      "archive_albums": "Começar a arquivar álbuns"
+      "tag": "Começar a preencher tags"
     },
     "failed": "Não foi possível iniciar a tarefa.",
     "failedWithDetail": "Não foi possível iniciar a tarefa ({{detail}})."
@@ -380,12 +439,7 @@
     "folder": "Pasta",
     "destination": "Destino",
     "archiveFoldersNone": "Nenhuma. Os arquivos vão direto para o destino",
-    "otherReleases": "Outras edições",
-    "otherReleasesFirst": "Só no primeiro álbum",
-    "otherReleasesLinked": "Com links para o arquivo movido",
-    "otherReleasesCopied": "Copiadas como arquivos separados",
     "additionalFolder": "Pasta de links",
-    "albumFolders": "Pastas de álbuns",
     "failureReason": "A tarefa falhou",
     "matching": "Correspondência",
     "matchingStrict": "Somente correspondências exatas",
@@ -522,40 +576,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "Pasta de álbuns",
-    "destinationHint": "Use uma pasta existente. As faixas vão para pastas de álbuns dentro dela. Escolha a pasta raiz de músicas para agrupar diretamente nela.",
-    "chooseDestination": "Escolher pasta de álbuns…",
-    "destinationPickerTitle": "Escolher a pasta de álbuns",
     "releaseMode": "Quando uma música tem várias tags de álbum",
-    "releaseModes": {
-      "first": "Só no primeiro álbum",
-      "link": "Criar links simbólicos",
-      "copy": "Copiar arquivos"
-    },
-    "releaseModeDescriptions": {
-      "first": "O original vai para o primeiro álbum. Os demais álbuns não recebem nada.",
-      "link": "O original vai para o primeiro álbum. Cada um dos demais recebe um link simbólico relativo para ele.",
-      "copy": "O original vai para o primeiro álbum. Cada um dos demais recebe uma cópia própria."
-    },
-    "releaseModeNotes": {
-      "link": "O reprodutor de mídia precisa aceitar links simbólicos. Excluir o áudio original ou movê-lo com outro aplicativo pode quebrar os links. Os arquivos de letras e legendas associados ficam junto do áudio original.",
-      "copy": "Copiar o áudio e seus arquivos de letras e legendas associados ocupa espaço extra no disco. Cada cópia de áudio mantém as tags originais. Edições posteriores afetam apenas a cópia editada."
-    },
     "additionalEnable": "Criar também um link de cada faixa em mais uma pasta",
     "additionalEnableHint": "Além dos links nos outros álbuns, cada faixa ganha um link nesta pasta.",
     "additional": "Também criar links para as faixas em",
-    "additionalHint": "Começa como a raiz de músicas.",
     "chooseAdditional": "Escolher pasta para os links…",
     "additionalPickerTitle": "Escolher a pasta para os links das faixas"
   },
   "albumPlanning": {
-    "groupPolicy": "As faixas podem ser adicionadas a uma pasta existente da mesma edição. Se outra edição já usar o nome, o nome da nova pasta tenta incluir o artista do álbum, uma data de lançamento mais precisa e, por fim, um número.",
-    "archivePolicy": "O modelo define o nome de destino. Álbuns da mesma edição são mesclados. Se outra edição usar o mesmo nome, o sistema tenta acrescentar o artista do álbum, uma data de lançamento mais precisa e, por fim, um número.",
-    "mixedTitle": "Pastas com várias edições",
-    "mixedDirectories": "Pastas mistas {{value}}",
-    "mixedTracks": "Faixas afetadas {{value}}",
-    "groupMixedTracks": "Agrupar estas faixas por álbum",
-    "noAvailableTracks": "Nenhuma faixa afetada está disponível para agrupamento.",
     "decision": "Decisão sobre a pasta do álbum",
     "source": "Pasta de origem do álbum",
     "proposed": "Pasta de álbum proposta",
@@ -572,24 +600,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "Pasta de destino",
-    "destinationHint": "Use uma pasta existente. Escolha a pasta raiz de músicas para arquivar diretamente nela.",
-    "chooseDestination": "Escolher destino…",
-    "pickerTitle": "Escolher a pasta de destino",
-    "layout": "Nome da pasta do álbum",
-    "layouts": {
-      "artist_album": "Artista do álbum / Álbum",
-      "artist_album_date": "Artista do álbum / Álbum (data)",
-      "album_date_artist": "Álbum (Data de lançamento) - Artista do álbum",
-      "album": "Só o álbum (data de lançamento)",
-      "custom": "Personalizado"
-    },
     "layoutDescriptions": {
       "artist_album": "Uma pasta por artista do álbum, com uma subpasta por álbum. Se não for possível confirmar o artista do álbum, é usado Various Artists.",
       "artist_album_date": "Uma pasta por artista do álbum. Se não for possível confirmar o artista do álbum, é usado Various Artists. Uma data de lançamento confiável aparece depois do nome do álbum.",
       "album_date_artist": "As pastas de álbum vão direto para o destino. Se faltar a data ou o artista do álbum, os parênteses ou o separador correspondentes são omitidos.",
-      "album": "As pastas de álbum vão direto para o destino. Se houver data de lançamento, ela vem depois do nome do álbum.",
-      "custom": "Monte o caminho da pasta com as tags {album_artist}, {album} e {date}."
+      "album": "As pastas de álbum vão direto para o destino. Se houver data de lançamento, ela vem depois do nome do álbum."
     },
     "lookupReleaseDate": "Buscar informações do álbum on-line",
     "lookupReleaseDateHint": "Busca o artista do álbum ou a data de lançamento quando o modelo da pasta precisa do dado e as tags locais não são suficientes. Essas informações servem apenas para nomear pastas.",
@@ -598,22 +613,7 @@
       "relaxed": "Aceita pequenas diferenças nos títulos, nomes alternativos de artistas e listas de faixas incompletas. Se faltarem indícios ou for difícil distinguir as edições, passa para a próxima fonte."
     },
     "catalogOrder": "As fontes são consultadas nesta ordem até encontrar as informações necessárias do álbum.",
-    "rememberSources": "Lembrar fontes e ordem para arquivamento e marcação",
-    "dateHint": "Se não for possível encontrar uma data de lançamento confiável, a data e os parênteses são omitidos.",
-    "offlineDateHint": "Só é usada uma data de lançamento confiável das tags locais. Se não houver, a data e os parênteses são omitidos.",
-    "folderTemplate": "Modelo de pasta do álbum",
-    "rememberFolderTemplate": "Lembrar modelo de pasta do álbum",
-    "example": "Exemplo de pasta de destino · {{path}}",
-    "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
-    "errors": {
-      "empty": "Digite um modelo.",
-      "unknownField": "Campo desconhecido: {{field}}. Use {album_artist}, {album} ou {date}.",
-      "unbalanced": "Coloque o nome do campo entre chaves.",
-      "pathSeparator": "Separe os nomes das pastas usando apenas /.",
-      "unsafeCharacter": "O nome não pode conter : * ? \" < > | nem caracteres de controle.",
-      "invalidFolder": "Cada pasta precisa de um nome. Remova os trechos vazios ou formados apenas por pontos.",
-      "tooLong": "O nome da pasta pode ter no máximo 255 bytes."
-    }
+    "rememberSources": "Lembrar fontes e ordem para arquivamento e marcação"
   },
   "automaticDecision": {
     "warning": "A seleção automática pode errar.",
@@ -896,7 +896,6 @@
     "reconciling": "Verificando uma operação anterior ({{count, number}})",
     "processedFiles": "Arquivos processados",
     "processedAlbums": "Álbuns processados",
-    "archiveAlbumCountHint": "Pastas de álbuns de origem com processamento concluído, incluindo os álbuns ignorados.",
     "groupAlbumCountHint": "Pastas físicas de álbuns verificadas no destino, sem duplicatas.",
     "networkRequests": "Requisições de rede",
     "cacheHits": "Acertos de cache",
@@ -1033,8 +1032,6 @@
     "scan": "Verificar arquivos",
     "find_duplicates": "Encontrar duplicatas",
     "tag": "Etiquetar a partir de fontes",
-    "group_albums": "Agrupar em álbuns",
-    "archive_albums": "Arquivar álbuns",
     "archive_music": "Arquivar músicas",
     "refine": "Editar tags"
   },
@@ -1091,7 +1088,7 @@
     "copies": "Cópias",
     "albumSources": "Fontes consultadas para o álbum",
     "lookupUsageHint": "A contagem inclui a atividade dos serviços auxiliares usados na consulta ao catálogo.",
-    "albumLookupHint": "Cada consulta é feita para o álbum inteiro. Os campos escolhidos são usados para nomear a pasta.",
+    "albumLookupHint": "A consulta abrange o álbum inteiro. Ela pode fornecer dados para os nomes das pastas e, se os catálogos online forem preferidos, tags de álbum de uma edição com correspondência estrita.",
     "contributedFields": "Campos fornecidos: {{fields}}",
     "writtenFields": "Campos gravados: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
@@ -1192,12 +1189,10 @@
       "best": "As imagens são comparadas pela possibilidade de abertura, quantidade de pixels e tamanho do arquivo. Para os demais anexos, vence o maior arquivo. Em caso de empate, o arquivo de destino é mantido.",
       "keep_all": "Acrescenta um número quando os conteúdos diferem. Apenas uma cópia de anexos com conteúdo comprovadamente idêntico é mantida."
     },
-    "audioPolicy": "Faixas com o mesmo nome são mantidas com nomes numerados, mesmo com conteúdo idêntico. Os arquivos de letras e legendas associados recebem o mesmo número.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "As duas faixas foram mantidas. A busca de duplicatas pode verificar se são a mesma gravação.",
     "findDuplicatesHere": "Buscar duplicatas nesta pasta de destino…",
     "partialHint": "As faixas processadas ficam no destino. Consulte os caminhos e detalhes abaixo para ver o que falta.",
-    "partialArchiveHint": "As faixas processadas ficam no destino. Para tentar concluir as operações pendentes, execute o arquivamento de álbuns na pasta de origem com o mesmo destino e modelo de pasta.",
     "attachments": "Anexos",
     "attachmentSource": "Caminho de origem",
     "attachmentTarget": "Caminho de destino",

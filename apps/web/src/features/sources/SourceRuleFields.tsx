@@ -1,7 +1,5 @@
 import { Alert, Button, Checkbox, Group, Loader, Select, Stack } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
-import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
 import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
 import { useCatalogs } from '../refinement/queries';
 import { TaggingFields } from '../tagging/TaggingFields';
@@ -52,8 +50,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
         {supportsDiscovery(kind) ? (
           <Checkbox
             label={t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}
-            description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription')
-              : kind === 'archive_music' ? t('musicArchive.automationDiscoveryScope') : undefined}
+            description={t(kind === 'tag' ? 'folderAutomation.tagOnDiscoveryDescription' : 'musicArchive.automationDiscoveryScope')}
             checked={rule.onDiscovery}
             disabled={!rule.enabled}
             onChange={(event) => updateRule(kind, { onDiscovery: event.currentTarget.checked })}
@@ -96,13 +93,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
       ) : null}
       {kind === 'archive_music' ? (
         <MusicArchiveFields value={form.musicArchive} sourceDirectory={form.directory}
-          onChange={(musicArchive) => updateOptions({ musicArchive })} showErrors={showErrors} showDecisionNotice={false} />
-      ) : null}
-      {kind === 'group_albums' ? (
-        <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showDecisionNotice={false} />
-      ) : null}
-      {kind === 'archive_albums' ? (
-        <ArchiveAlbumsFields value={form.archiveAlbums} onChange={(archiveAlbums) => updateOptions({ archiveAlbums })} showErrors={showErrors} showDecisionNotice={false} />
+          onChange={(musicArchive) => updateOptions({ musicArchive })} showErrors={showErrors} />
       ) : null}
     </Stack>
   );

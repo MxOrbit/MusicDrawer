@@ -112,31 +112,6 @@
   font-size: var(--mantine-font-size-sm);
 }
 
-.mixedAlbums {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border: 1px solid var(--md-rule);
-  border-radius: var(--mantine-radius-md);
-}
-
-.mixedAction {
-  max-width: 100%;
-  height: auto;
-  min-height: 32px;
-  padding-block: 4px;
-}
-
-.mixedActionLabel {
-  height: auto;
-  white-space: normal;
-  text-align: start;
-  overflow-wrap: anywhere;
-}
-
 .empty {
   margin: var(--mantine-spacing-md) 0;
   padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);

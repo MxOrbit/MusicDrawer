@@ -63,6 +63,10 @@
   background: var(--md-surface);
 }
 
+.footer > [role='note'] {
+  flex: 0 0 100%;
+}
+
 .pathInput {
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);

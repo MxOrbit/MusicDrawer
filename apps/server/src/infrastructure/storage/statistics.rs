@@ -382,7 +382,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             sqlx::query(
                 "INSERT INTO job_processed_albums (job_id, directory)
-                 SELECT id, $2 FROM jobs WHERE id = $1 AND kind IN ('group_albums', 'archive_music')
+                 SELECT id, $2 FROM jobs WHERE id = $1 AND kind = 'archive_music'
                  ON CONFLICT (job_id, directory) DO NOTHING",
             )
             .bind(id)
@@ -508,19 +508,18 @@ impl Store {
             let running_ms = row.try_get::<Option<i64>, _>("running_ms")?.unwrap_or(0)
                 + running_since.map_or(0, |since| elapsed_ms(now, since));
             let kind: &str = row.try_get("kind")?;
-            let processed_albums =
-                if matches!(kind, "archive_albums" | "group_albums" | "archive_music") {
-                    Some(
-                        sqlx::query_scalar(
-                            "SELECT COUNT(*) FROM job_processed_albums WHERE job_id = $1",
-                        )
-                        .bind(id)
-                        .fetch_one(&mut *tx)
-                        .await?,
+            let processed_albums = if kind == "archive_music" {
+                Some(
+                    sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM job_processed_albums WHERE job_id = $1",
                     )
-                } else {
-                    None
-                };
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?,
+                )
+            } else {
+                None
+            };
             // A recovery that runs after the music moved reports its folder
             // once, even if it fixed several attachments. A timed-out recovery
             // shares the busy reason with ordinary tracks.
@@ -950,7 +949,7 @@ mod tests {
         };
         sqlx::raw_sql(
             "INSERT INTO jobs (id, kind, directory, created_at, status) VALUES
-                ('group', 'group_albums', 'Inbox', 1, 'running'),
+                ('group', 'archive_music', 'Inbox', 1, 'running'),
                 ('tag', 'tag', 'Inbox', 2, 'running')",
         )
         .execute(pool)

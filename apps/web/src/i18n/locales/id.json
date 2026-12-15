@@ -44,8 +44,6 @@
     "folderScope": "Seluruh folder, termasuk subfolder",
     "selectedScope": "Hanya berkas yang dipilih",
     "selectedHint": "Trek lain dalam album yang sama tetap di lokasi semula.",
-    "mixed": "Arsipkan trek campuran",
-    "automationLegacy": "Aturan lama",
     "automationRun": "Jalankan sekarang · {{action}}",
     "automationDiscoveryScope": "Berkas yang baru ditemukan selalu menggunakan cakupan Basis data.",
     "albums": "Berdasarkan album",
@@ -76,6 +74,13 @@
     "attachmentSkipped": "Dilewati",
     "affectedLinkCount_one": "{{count, number}} tautan terkelola yang telah diverifikasi akan dihapus.",
     "affectedLinkCount_other": "{{count, number}} tautan terkelola yang telah diverifikasi akan dihapus.",
+    "deletionPreview": {
+      "title": "Penghapusan saat pengarsipan",
+      "prepared": "Diverifikasi saat persiapan",
+      "removed": "Dipastikan terhapus",
+      "exclusive_lyrics": "Berkas lirik khusus salinan ini",
+      "managed_links": "Tautan terkelola yang terverifikasi"
+    },
     "folder": "Susunan folder",
     "keepFolder": "Pertahankan folder saat ini",
     "keepName": "Pertahankan nama berkas asli",
@@ -126,14 +131,79 @@
     },
     "scopeTargets": "Folder tujuan: {{directories}}.",
     "scopeExtras": "Tata juga musik lain di folder tujuan",
-    "automationRunScope": "Proses manual dan terjadwal menggunakan cakupan ini: {{mode}}."
+    "automationRunScope": "Proses manual dan terjadwal menggunakan cakupan ini: {{mode}}.",
+    "selection": {
+      "strategyLabel": "Penanganan trek duplikat",
+      "strategy": {
+        "independent": "Arsipkan setiap salinan",
+        "best": "Simpan salinan lengkap terbaik",
+        "merge": "Gabungkan audio, tag, dan lampiran terbaik"
+      },
+      "dispositionLabel": "Salinan lain yang terverifikasi",
+      "disposition": {
+        "keep": "Simpan di lokasi semula",
+        "standard_path": "Berikan jalur standar kepada salinan terbaik",
+        "move_to_directory": "Pindahkan ke folder",
+        "delete": "Hapus permanen"
+      },
+      "standardPathHint": "Hanya salinan yang memenuhi syarat dan menempati jalur standar yang diganti namanya untuk memberi tempat bagi salinan terbaik.",
+      "directory": "Folder untuk salinan lain",
+      "chooseDirectory": "Pilih folder untuk salinan lain",
+      "directoryHint": "Folder ini dan subfoldernya dikecualikan dari pengarsipan ini.",
+      "directoryRequired": "Pilih folder di bawah folder akar musik.",
+      "directorySource": "Pilih subfolder di bawah folder sumber atau folder di luarnya.",
+      "directoryOutput": "Pilih folder yang tidak bertumpang tindih dengan folder keluaran.",
+      "unify": "Seragamkan metadata album",
+      "unifyHint": "Samakan tag dan sampul album di berkas yang dapat diperbarui aturan ini.",
+      "preferenceLabel": "Jika metadata album bertentangan",
+      "preference": {
+        "target": "Utamakan tujuan",
+        "source": "Utamakan sumber",
+        "online": "Utamakan katalog daring (pencocokan ketat)"
+      },
+      "useOnline": "Gunakan sumber daring untuk metadata album",
+      "strictOnline": "Metadata daring memerlukan kecocokan edisi yang ketat sesuai urutan katalog.",
+      "risk": {
+        "choose": "Penilaian kualitas dapat mengutamakan salinan yang keliru, terutama setelah transkode.",
+        "merge": "Penggabungan dapat mengganti tag trek, sampul, dan lirik di keluaran.",
+        "link": "Tautan dapat mengarah ke rekaman sumber yang berbeda.",
+        "unify": "Penyeragaman dapat menimpa tag dan sampul album yang ada.",
+        "delete": "Setelah menerbitkan dan memeriksa salinan terbaik, MusicDrawer menghapus permanen salinan lain yang terverifikasi, berkas lirik yang hanya digunakan oleh salinan tersebut, dan tautan terkelola yang telah diverifikasi."
+      },
+      "lookupForNamingAndMetadata": "Mencari artis album atau tanggal rilis yang belum diketahui untuk nama folder. Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat juga dapat menyediakan tag album untuk keluaran.",
+      "lookupForMetadata": "Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat dapat menyediakan tag album untuk keluaran."
+    },
+    "comparison": {
+      "title": "Perbandingan trek",
+      "winner": "Sumber audio terpilih",
+      "quality": "Alasan pemilihan",
+      "candidates": "Salinan lain yang terverifikasi",
+      "contributions": "Tag dan lampiran yang digunakan",
+      "albumLookup": "Setiap pencarian mencakup seluruh album. Perbandingan menunjukkan apa yang dipakai dalam keluaran.",
+      "fingerprintFallback": "Sidik jari audio tidak tersedia untuk beberapa salinan. Salinan tersebut hanya diperiksa untuk kesamaan isi berkas atau audio yang telah didekode.",
+      "review": "Tinjau salinan lain",
+      "rejected": "Kandidat yang dikecualikan",
+      "rejectedReason": {
+        "unverified_release": "Edisi tidak dapat diverifikasi",
+        "unverified_audio": "Audio tidak dapat diverifikasi",
+        "different_release": "Edisi berbeda",
+        "track_identity": "Identitas trek tidak cocok",
+        "fingerprint_unavailable": "Sidik jari audio tidak tersedia",
+        "different_audio": "Audio tidak cocok"
+      },
+      "unapplied": "Perbedaan yang dipertahankan saat membuat tautan",
+      "unappliedDifference": {
+        "tags": "Perbedaan tag",
+        "lyrics": "Perbedaan lirik",
+        "cover": "Perbedaan sampul"
+      },
+      "detailsUnavailable": "Detail tidak tersedia"
+    }
   },
   "jobKind": {
     "scan": "Pemindaian pustaka",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag pada file",
-    "group_albums": "Kelompokkan ke dalam album",
-    "archive_albums": "Arsipkan album",
     "archive_music": "Pengarsipan musik",
     "refine": "Pengeditan tag manual"
   },
@@ -152,8 +222,6 @@
     "skipped": "Dilewati",
     "failed": "Gagal",
     "read": "Dibaca",
-    "moved": "Dipindahkan",
-    "grouped": "Dikelompokkan",
     "deleted": "Dihapus"
   },
   "reasons": {
@@ -204,21 +272,10 @@
     "album_link_unsupported": "Sistem file tidak dapat memperbarui tautan album dengan aman",
     "album_copy_conflict": "Jalur untuk salinan album sudah digunakan",
     "album_copy_failed": "Salinan album tidak dapat dibuat",
-    "group_failed": "Pengelompokan gagal",
-    "group_unverified": "Pengelompokan tidak dapat diverifikasi",
-    "album_partial_selection": "Tidak semua file album dipilih",
-    "album_incomplete_metadata": "Tag album belum lengkap",
-    "album_mixed_releases": "Folder berisi lebih dari satu rilisan",
     "album_disambiguated": "Nama folder album disesuaikan",
     "album_joined": "Ditambahkan ke album yang sudah ada",
-    "album_merge_required": "Dilewati karena isi folder album perlu digabungkan",
     "album_dependency_cycle": "Dilewati karena pemindahan album saling bergantung",
-    "album_archive_unsafe": "Folder berisi file atau tautan yang tidak dikenali, atau tidak aman dipindahkan",
     "album_archive_conflict": "Konflik saat mengarsipkan album",
-    "album_archive_unsupported": "Sistem file tidak dapat memindahkan folder album dengan aman",
-    "album_archive_pending": "Pengarsipan tidak dapat diverifikasi dan akan dicoba lagi setelah server dimulai ulang",
-    "album_archive_failed": "Pengarsipan album gagal",
-    "album_date_conflict": "Tanggal rilis album tidak konsisten, seluruh album dilewati",
     "refinement_changed": "File berubah setelah dibuka di editor",
     "duplicate_deleted": "Dihapus karena merupakan duplikat",
     "fingerprint_unavailable": "Sidik jari audio tidak tersedia di server ini",
@@ -240,7 +297,14 @@
     "archive_mapping_unverified": "Kecocokan arsip tidak dapat diverifikasi",
     "archive_mapping_different": "Isi kandidat arsip berbeda",
     "archive_already_mapped": "Sudah cocok dengan musik yang diarsipkan",
-    "archive_unknown_target": "Tujuan berisi musik tanpa kecocokan arsip yang terverifikasi"
+    "archive_unknown_target": "Tujuan berisi musik tanpa kecocokan arsip yang terverifikasi",
+    "archive_other_copy": "Salinan lain tetap di lokasi semula",
+    "archive_copy_moved": "Salinan lain dipindahkan",
+    "archive_copy_deleted": "Salinan lain dihapus permanen",
+    "archive_selection_changed": "Salinan berubah setelah perbandingan",
+    "archive_fingerprint_unavailable": "Sidik jari audio tidak tersedia",
+    "archive_disposition_directory": "Folder untuk salinan lain bertentangan dengan pengarsipan ini",
+    "archive_units_combined": "Isi trek digabungkan"
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -253,7 +317,6 @@
     "duplicate_group_not_found": "Grup duplikat ini sudah tidak ada.",
     "fingerprint_unavailable": "Pencocokan audio serupa tidak tersedia di server ini. Gunakan pemindaian ketat.",
     "invalid_job": "Opsi tugas ini tidak valid.",
-    "invalid_group_albums": "Opsi pengelompokan album ini tidak valid. Periksa folder album dan folder tautan.",
     "invalid_source": "Pengaturan sumber ini tidak valid.",
     "invalid_schedule": "Jadwal tidak valid. Periksa waktu dan zona waktu.",
     "source_not_found": "Sumber ini tidak ditemukan. Sumber mungkin sudah dihapus.",
@@ -291,9 +354,7 @@
     "kindDescription": {
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
-      "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi.",
-      "group_albums": "Mengelompokkan trek ke folder hanya dengan tag album yang sudah ada. Berkas lirik dan takarir terkait ikut dipindahkan bersama trek.",
-      "archive_albums": "Mengarsipkan folder yang berisi satu rilisan lengkap. Tag album menentukan nama folder tujuan."
+      "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi."
     },
     "directory": "Folder",
     "sourceDirectory": "Folder sumber",
@@ -301,9 +362,7 @@
     "submit": {
       "scan": "Mulai pemindaian",
       "find_duplicates": "Mulai pindai duplikat",
-      "tag": "Mulai beri tag",
-      "group_albums": "Mulai pengelompokan",
-      "archive_albums": "Mulai arsipkan album"
+      "tag": "Mulai beri tag"
     },
     "failed": "Tugas tidak dapat dimulai.",
     "failedWithDetail": "Tugas tidak dapat dimulai ({{detail}})."
@@ -379,12 +438,7 @@
     "folder": "Folder",
     "destination": "Tujuan",
     "archiveFoldersNone": "Tanpa subfolder, file langsung masuk ke folder tujuan",
-    "otherReleases": "Rilisan lain",
-    "otherReleasesFirst": "Hanya di album pertama",
-    "otherReleasesLinked": "Ditautkan ke file yang dipindahkan",
-    "otherReleasesCopied": "Disalin sebagai file terpisah",
     "additionalFolder": "Folder tautan",
-    "albumFolders": "Folder album",
     "failureReason": "Tugas gagal",
     "matching": "Pencocokan",
     "matchingStrict": "Hanya kecocokan ketat",
@@ -511,40 +565,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "Folder album",
-    "destinationHint": "Gunakan folder yang sudah ada. Trek dipindahkan ke subfolder masing-masing album. Untuk membuat subfolder album langsung di folder induk musik, pilih folder tersebut.",
-    "chooseDestination": "Pilih folder album…",
-    "destinationPickerTitle": "Pilih folder album",
     "releaseMode": "Jika satu lagu punya beberapa tag album",
-    "releaseModes": {
-      "first": "Hanya di album pertama",
-      "link": "Buat tautan simbolis",
-      "copy": "Salin file"
-    },
-    "releaseModeDescriptions": {
-      "first": "File asli masuk ke album pertama. Album lainnya tidak mendapat apa-apa.",
-      "link": "File asli masuk ke album pertama. Setiap album lainnya mendapat tautan simbolis relatif ke file itu.",
-      "copy": "File asli masuk ke album pertama. Setiap album lainnya mendapat salinannya sendiri."
-    },
-    "releaseModeNotes": {
-      "link": "Pemutar media harus mendukung tautan simbolis. Tautan bisa rusak jika audio asli dihapus atau dipindahkan dengan aplikasi lain. Berkas lirik dan takarir terkait tetap bersama audio asli.",
-      "copy": "Menyalin audio dan berkas lirik serta takarir terkait membutuhkan ruang disk tambahan. Setiap salinan audio mempertahankan tag asli. Perubahan berikutnya hanya berlaku pada salinan yang diedit."
-    },
     "additionalEnable": "Tautkan juga setiap trek ke satu folder lagi",
     "additionalEnableHint": "Selain tautan di album lain, setiap trek mendapat satu tautan di folder ini.",
     "additional": "Tautkan juga trek ini ke folder berikut",
-    "additionalHint": "Awalnya folder induk musik.",
     "chooseAdditional": "Pilih folder tautan…",
     "additionalPickerTitle": "Pilih folder tempat tautan trek dibuat"
   },
   "albumPlanning": {
-    "groupPolicy": "Trek dapat ditambahkan ke folder yang sudah ada untuk rilisan yang sama. Jika nama itu dipakai rilisan lain, nama folder baru akan mencoba menambahkan artis album, tanggal rilis yang lebih tepat, lalu nomor.",
-    "archivePolicy": "Templat menentukan nama tujuan. Album dari rilisan yang sama digabungkan. Jika rilisan lain memakai nama yang sama, nama artis album, tanggal rilis yang lebih tepat, lalu nomor akan dicoba secara berurutan.",
-    "mixedTitle": "Folder dengan beberapa rilisan",
-    "mixedDirectories": "Folder campuran {{value}}",
-    "mixedTracks": "Trek terdampak {{value}}",
-    "groupMixedTracks": "Kelompokkan trek ini menurut album",
-    "noAvailableTracks": "Tidak ada trek terdampak yang tersedia untuk dikelompokkan.",
     "decision": "Keputusan folder album",
     "source": "Folder album sumber",
     "proposed": "Folder album usulan",
@@ -561,24 +589,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "Folder tujuan",
-    "destinationHint": "Gunakan folder yang sudah ada. Untuk mengarsipkan langsung ke folder induk musik, pilih folder tersebut.",
-    "chooseDestination": "Pilih tujuan…",
-    "pickerTitle": "Pilih folder tujuan",
-    "layout": "Nama folder album",
-    "layouts": {
-      "artist_album": "Artis album / Album",
-      "artist_album_date": "Artis album / Album (Tanggal)",
-      "album_date_artist": "Album (Tanggal rilis) - Artis album",
-      "album": "Album saja (tanggal rilis)",
-      "custom": "Kustom"
-    },
     "layoutDescriptions": {
       "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap album. Jika artis album tidak dapat dikonfirmasi, digunakan Various Artists.",
       "artist_album_date": "Satu folder untuk setiap artis album. Jika artis album tidak dapat dikonfirmasi, digunakan Various Artists. Tanggal rilis yang tepercaya ditambahkan setelah nama album.",
       "album_date_artist": "Folder album langsung masuk ke folder tujuan. Jika tanggal atau artis album tidak ada, tanda kurung atau pemisah yang terkait dihilangkan.",
-      "album": "Folder album langsung masuk ke folder tujuan. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album.",
-      "custom": "Buat jalur folder dari tag album {album_artist}, {album}, dan {date}."
+      "album": "Folder album langsung masuk ke folder tujuan. Jika ada tanggal rilis, tanggal itu ditambahkan setelah nama album."
     },
     "lookupReleaseDate": "Cari informasi album secara daring",
     "lookupReleaseDateHint": "Mencari artis album atau tanggal rilis ketika templat folder membutuhkannya dan tag lokal tidak dapat menyediakannya. Informasi ini hanya digunakan untuk nama folder.",
@@ -587,22 +602,7 @@
       "relaxed": "Mengizinkan sedikit perbedaan judul, nama lain artis, dan daftar trek yang tidak lengkap. Jika buktinya kurang atau edisinya sulit dibedakan, lanjut ke sumber berikutnya."
     },
     "catalogOrder": "Sumber diperiksa dalam urutan ini sampai informasi album yang diperlukan ditemukan.",
-    "rememberSources": "Ingat sumber dan urutan untuk pengarsipan dan penandaan",
-    "dateHint": "Jika tanggal rilis yang tepercaya tidak ditemukan, tanggal dan tanda kurung dihilangkan.",
-    "offlineDateHint": "Hanya tanggal rilis yang tepercaya dari tag lokal yang digunakan. Jika tidak ada, tanggal dan tanda kurung dihilangkan.",
-    "folderTemplate": "Templat folder album",
-    "rememberFolderTemplate": "Ingat templat folder album",
-    "example": "Contoh folder tujuan · {{path}}",
-    "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
-    "errors": {
-      "empty": "Masukkan templat.",
-      "unknownField": "Kolom {{field}} tidak dikenal. Gunakan {album_artist}, {album}, atau {date}.",
-      "unbalanced": "Nama kolom harus diapit kurung kurawal.",
-      "pathSeparator": "Gunakan hanya / untuk memisahkan nama folder.",
-      "unsafeCharacter": "Nama tidak boleh memuat : * ? \" < > | atau karakter kontrol.",
-      "invalidFolder": "Setiap folder harus memiliki nama. Hapus bagian yang kosong atau hanya berisi titik.",
-      "tooLong": "Panjang nama folder paling banyak 255 byte."
-    }
+    "rememberSources": "Ingat sumber dan urutan untuk pengarsipan dan penandaan"
   },
   "automaticDecision": {
     "warning": "Pilihan otomatis bisa keliru.",
@@ -879,7 +879,6 @@
     "reconciling": "Memeriksa operasi sebelumnya ({{count, number}})",
     "processedFiles": "File diproses",
     "processedAlbums": "Album diproses",
-    "archiveAlbumCountHint": "Folder album sumber yang selesai diproses, termasuk album yang dilewati.",
     "groupAlbumCountHint": "Folder album fisik yang terverifikasi di tujuan. Setiap folder dihitung sekali.",
     "networkRequests": "Permintaan jaringan",
     "cacheHits": "Temuan di cache",
@@ -1006,8 +1005,6 @@
     "scan": "Pindai file",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag dari sumber",
-    "group_albums": "Kelompokkan ke album",
-    "archive_albums": "Arsipkan album",
     "archive_music": "Arsipkan musik",
     "refine": "Edit tag"
   },
@@ -1064,7 +1061,7 @@
     "copies": "Salinan",
     "albumSources": "Sumber pencarian album",
     "lookupUsageHint": "Jumlah ini mencakup aktivitas layanan pendukung yang dipakai untuk mencari di katalog.",
-    "albumLookupHint": "Setiap pencarian mencakup seluruh album. Kolom yang dipilih digunakan untuk menamai folder.",
+    "albumLookupHint": "Pencarian mencakup seluruh album. Hasilnya dapat dipakai untuk nama folder dan, jika katalog daring diutamakan, untuk memperoleh tag album dari edisi yang cocok secara ketat.",
     "contributedFields": "Kolom dari sumber: {{fields}}",
     "writtenFields": "Kolom yang ditulis: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
@@ -1164,12 +1161,10 @@
       "best": "Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
       "keep_all": "Menambahkan nomor ketika isinya berbeda. Lampiran yang isinya terbukti identik disimpan satu salinan saja."
     },
-    "audioPolicy": "Trek bernama sama tetap disimpan dengan nama bernomor meski isinya identik. Berkas lirik dan takarir terkait diberi nomor yang sama.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Kedua trek dipertahankan. Pencarian duplikat dapat memeriksa apakah keduanya merupakan rekaman yang sama.",
     "findDuplicatesHere": "Cari duplikat di folder tujuan ini…",
     "partialHint": "Trek yang sudah diproses tetap di tujuan. Lihat jalur dan detail di bawah untuk pekerjaan yang belum selesai.",
-    "partialArchiveHint": "Trek yang sudah diproses tetap di tujuan. Untuk mencoba lagi pekerjaan yang belum selesai, jalankan pengarsipan album dari folder sumber dengan tujuan dan templat folder yang sama.",
     "attachments": "Lampiran",
     "attachmentSource": "Jalur sumber",
     "attachmentTarget": "Jalur tujuan",

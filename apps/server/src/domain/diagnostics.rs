@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{refinement::Catalog, stats::Provider, tagging::TagField};
+use super::{
+    duplicates::DuplicateEvidence, quality::AudioQualityReason, refinement::Catalog,
+    stats::Provider, tagging::TagField,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct JobFileDetails {
@@ -24,6 +27,64 @@ pub struct JobFileDetails {
     pub partial_album: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub units_combined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_selection: Option<ArchiveSelectionReport>,
+    /// Verified deletion checkpoints for this losing copy or for the copies this file won against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archive_deletion_previews: Vec<ArchiveDeletionPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveDeletionPreview {
+    /// Physical path of the losing audio at preparation.
+    pub path: String,
+    /// Exact associated paths verified before this deletion could start.
+    pub prepared: ArchiveDeletionCounts,
+    /// Associated entries whose removal has been confirmed by the saved work.
+    pub removed: ArchiveDeletionCounts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveDeletionCounts {
+    pub exclusive_lyrics: usize,
+    /// Managed audio and lyric symlinks.
+    pub managed_links: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveSelectionReport {
+    pub winner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<AudioQualityReason>,
+    pub candidates: Vec<ArchiveSelectionPeer>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fingerprint_unavailable: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contributions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<ArchiveSelectionRejection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unapplied: Vec<ArchiveSelectionDifference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveSelectionPeer {
+    pub path: String,
+    pub evidence: DuplicateEvidence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveSelectionRejection {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveSelectionDifference {
+    pub path: String,
+    pub difference: String,
 }
 
 impl JobFileDetails {
@@ -41,8 +102,15 @@ impl JobFileDetails {
                 .then_some(reason)
         })
         .chain(self.merged.then_some("album_merged"))
+        .chain(self.units_combined.then_some("archive_units_combined"))
         .chain(self.collision_kept.then_some("album_collision_kept"))
         .chain(self.partial_album.then_some("album_partial"))
+        .chain(
+            self.archive_selection
+                .as_ref()
+                .is_some_and(|selection| selection.fingerprint_unavailable)
+                .then_some("archive_fingerprint_unavailable"),
+        )
     }
 }
 

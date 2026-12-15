@@ -239,27 +239,6 @@ pub(super) fn lookup_component(
     lookup().with_context(|| format!("Probe destination component {proposed:?} in {parent:?}"))
 }
 
-pub(super) fn exact_component(
-    directory: &PinnedDirectory,
-    parent: &str,
-    proposed: &str,
-) -> Result<Option<Stat>> {
-    match lookup_component(directory, parent, proposed)? {
-        Component::Missing => Ok(None),
-        Component::Found(name, stat) if name == proposed => Ok(Some(stat)),
-        Component::Found(name, _) => Err(anyhow!(
-            "Destination component {proposed:?} matches on-disk entry {name:?}"
-        )
-        .context(Rejected(OCCUPIED, "Normalized destination is occupied"))),
-        Component::Occupied(path) => Err(anyhow!("Destination spelling is occupied by {path:?}")
-            .context(Rejected(OCCUPIED, "Destination is occupied"))),
-        Component::Ambiguous(paths) => {
-            Err(anyhow!("Destination spellings are ambiguous: {paths:?}")
-                .context(Rejected(OCCUPIED, "Normalized destination is occupied")))
-        }
-    }
-}
-
 /// The literal destination must be an accessible directory. Resolve generated
 /// path components inside it using their normalized on-disk names.
 pub(crate) fn probe_destination(

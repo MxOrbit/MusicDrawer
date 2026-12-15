@@ -44,8 +44,6 @@
     "folderScope": "Tout le dossier, sous-dossiers compris",
     "selectedScope": "Fichiers sélectionnés uniquement",
     "selectedHint": "Les autres pistes du même album restent à leur emplacement actuel.",
-    "mixed": "Archiver une sélection de pistes variées",
-    "automationLegacy": "Règle héritée",
     "automationRun": "Exécuter maintenant · {{action}}",
     "automationDiscoveryScope": "La découverte de fichiers utilise toujours le périmètre Base de données.",
     "albums": "Par album",
@@ -77,6 +75,13 @@
     "affectedLinkCount_one": "{{count, number}} lien géré et vérifié sera supprimé.",
     "affectedLinkCount_many": "{{count, number}} liens gérés et vérifiés seront supprimés.",
     "affectedLinkCount_other": "{{count, number}} liens gérés et vérifiés seront supprimés.",
+    "deletionPreview": {
+      "title": "Suppression lors de l’archivage",
+      "prepared": "Vérifiés à la préparation",
+      "removed": "Suppression confirmée",
+      "exclusive_lyrics": "Fichiers de paroles exclusifs",
+      "managed_links": "Liens gérés et vérifiés"
+    },
     "folder": "Structure des dossiers",
     "keepFolder": "Conserver le dossier actuel",
     "keepName": "Conserver le nom de fichier d’origine",
@@ -127,14 +132,79 @@
     },
     "scopeTargets": "Dossiers de destination : {{directories}}.",
     "scopeExtras": "Organiser aussi les autres morceaux des dossiers de destination",
-    "automationRunScope": "Les exécutions manuelles et planifiées utilisent ce périmètre : {{mode}}."
+    "automationRunScope": "Les exécutions manuelles et planifiées utilisent ce périmètre : {{mode}}.",
+    "selection": {
+      "strategyLabel": "Traitement des pistes en double",
+      "strategy": {
+        "independent": "Archiver chaque copie",
+        "best": "Garder la meilleure copie complète",
+        "merge": "Fusionner les meilleurs éléments audio, tags et pièces jointes"
+      },
+      "dispositionLabel": "Autres copies vérifiées",
+      "disposition": {
+        "keep": "Conserver sur place",
+        "standard_path": "Réserver le chemin standard à la meilleure copie",
+        "move_to_directory": "Déplacer vers un dossier",
+        "delete": "Supprimer définitivement"
+      },
+      "standardPathHint": "Seules les copies admissibles qui occupent le chemin standard sont renommées pour faire place à la meilleure copie.",
+      "directory": "Dossier pour les autres copies",
+      "chooseDirectory": "Choisir le dossier des autres copies",
+      "directoryHint": "Ce dossier et ses sous-dossiers sont exclus de cet archivage.",
+      "directoryRequired": "Choisissez un dossier sous le dossier racine de musique.",
+      "directorySource": "Choisissez un sous-dossier du dossier source ou un dossier situé en dehors de celui-ci.",
+      "directoryOutput": "Choisissez un dossier qui ne chevauche aucun dossier de sortie.",
+      "unify": "Uniformiser les métadonnées de l’album",
+      "unifyHint": "Harmoniser les tags et la pochette de l’album dans les fichiers que cette règle peut modifier.",
+      "preferenceLabel": "En cas de conflit entre les métadonnées de l’album",
+      "preference": {
+        "target": "Préférer la destination",
+        "source": "Préférer la source",
+        "online": "Préférer les catalogues en ligne (correspondance stricte)"
+      },
+      "useOnline": "Utiliser des sources en ligne pour les métadonnées de l’album",
+      "strictOnline": "Les métadonnées en ligne exigent une correspondance stricte de l’édition, selon l’ordre des catalogues.",
+      "risk": {
+        "choose": "L’évaluation de la qualité peut privilégier la mauvaise copie, notamment après un transcodage.",
+        "merge": "La fusion peut remplacer les tags, les pochettes et les paroles des pistes dans le résultat.",
+        "link": "Les liens peuvent pointer vers un autre enregistrement source.",
+        "unify": "L’uniformisation peut écraser les tags et la pochette existants de l’album.",
+        "delete": "Après la publication et la vérification de la meilleure copie, MusicDrawer supprime définitivement les autres copies vérifiées, les fichiers de paroles utilisés uniquement par ces copies et leurs liens gérés qui ont été vérifiés."
+      },
+      "lookupForNamingAndMetadata": "Cherche l’artiste de l’album ou la date de parution qui manque pour nommer les dossiers. Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut aussi fournir les tags d’album du résultat.",
+      "lookupForMetadata": "Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut fournir les tags d’album du résultat."
+    },
+    "comparison": {
+      "title": "Comparaison des pistes",
+      "winner": "Source audio sélectionnée",
+      "quality": "Motif de la sélection",
+      "candidates": "Autres copies vérifiées",
+      "contributions": "Tags et pièces jointes utilisés",
+      "albumLookup": "Chaque recherche porte sur l’album entier. La comparaison indique ce qui a été utilisé dans le résultat.",
+      "fingerprintFallback": "Les empreintes audio de certaines copies n’étaient pas disponibles. Pour ces copies, seuls les fichiers ou les flux audio décodés identiques ont été retenus.",
+      "review": "Examiner les autres copies",
+      "rejected": "Candidats écartés",
+      "rejectedReason": {
+        "unverified_release": "Impossible de vérifier l’édition",
+        "unverified_audio": "Impossible de vérifier l’audio",
+        "different_release": "Édition différente",
+        "track_identity": "L’identité de la piste ne correspond pas",
+        "fingerprint_unavailable": "Empreintes audio indisponibles",
+        "different_audio": "L’audio ne correspond pas"
+      },
+      "unapplied": "Différences conservées lors de la création de liens",
+      "unappliedDifference": {
+        "tags": "Différences de tags",
+        "lyrics": "Différences de paroles",
+        "cover": "Différences de pochette"
+      },
+      "detailsUnavailable": "Détails indisponibles"
+    }
   },
   "jobKind": {
     "scan": "Analyse de la bibliothèque",
     "find_duplicates": "Rechercher les doublons",
     "tag": "Renseigner les tags",
-    "group_albums": "Regrouper par album",
-    "archive_albums": "Archiver les albums",
     "archive_music": "Archivage de la musique",
     "refine": "Modification manuelle des tags"
   },
@@ -153,8 +223,6 @@
     "skipped": "Ignoré",
     "failed": "Échec",
     "read": "Lu",
-    "moved": "Déplacé",
-    "grouped": "Regroupé",
     "deleted": "Supprimé"
   },
   "reasons": {
@@ -205,21 +273,10 @@
     "album_link_unsupported": "Le système de fichiers ne permet pas de mettre à jour les liens d’album en toute sécurité",
     "album_copy_conflict": "Le chemin de la copie d’album est déjà occupé",
     "album_copy_failed": "Impossible de créer la copie d’album",
-    "group_failed": "Échec du regroupement",
-    "group_unverified": "Impossible de vérifier le regroupement",
-    "album_partial_selection": "Certains fichiers de l’album n’ont pas été sélectionnés",
-    "album_incomplete_metadata": "Les tags de l’album sont incomplets",
-    "album_mixed_releases": "Le dossier contient plusieurs éditions",
     "album_disambiguated": "Nom du dossier d’album ajusté",
     "album_joined": "Ajout à un album existant",
-    "album_merge_required": "Ignoré car le dossier d’album doit être fusionné",
     "album_dependency_cycle": "Ignoré car les déplacements d’albums dépendent les uns des autres",
-    "album_archive_unsafe": "Le dossier contient des fichiers ou des liens inconnus, ou ne peut pas être déplacé en toute sécurité",
     "album_archive_conflict": "Conflit lors de l’archivage de l’album",
-    "album_archive_unsupported": "Le système de fichiers ne permet pas de déplacer les dossiers d’album en toute sécurité",
-    "album_archive_pending": "Impossible de vérifier l’archivage. Une nouvelle tentative aura lieu après un redémarrage",
-    "album_archive_failed": "Échec de l’archivage de l’album",
-    "album_date_conflict": "Les dates de sortie de l’album ne concordent pas, l’album entier a été ignoré",
     "refinement_changed": "Le fichier a changé depuis son ouverture dans l’éditeur",
     "duplicate_deleted": "Supprimé en tant que doublon",
     "fingerprint_unavailable": "Les empreintes audio sont indisponibles sur ce serveur",
@@ -241,7 +298,14 @@
     "archive_mapping_unverified": "Impossible de vérifier la correspondance d’archivage",
     "archive_mapping_different": "Le contenu du candidat à l’archivage diffère",
     "archive_already_mapped": "Correspondance déjà établie avec un morceau archivé",
-    "archive_unknown_target": "La destination contient des morceaux sans correspondance vérifiée"
+    "archive_unknown_target": "La destination contient des morceaux sans correspondance vérifiée",
+    "archive_other_copy": "Autre copie conservée sur place",
+    "archive_copy_moved": "Autre copie déplacée",
+    "archive_copy_deleted": "Autre copie supprimée définitivement",
+    "archive_selection_changed": "Une copie a changé après la comparaison",
+    "archive_fingerprint_unavailable": "Empreintes audio indisponibles",
+    "archive_disposition_directory": "Le dossier des autres copies est en conflit avec cet archivage",
+    "archive_units_combined": "Contenu de la piste fusionné"
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -254,7 +318,6 @@
     "duplicate_group_not_found": "Ce groupe de doublons n’existe plus.",
     "fingerprint_unavailable": "La recherche par similarité audio est indisponible sur ce serveur. Lancez une recherche stricte.",
     "invalid_job": "Les options de cette tâche ne sont pas valides.",
-    "invalid_group_albums": "Les options de regroupement ne sont pas valides. Vérifiez le dossier des albums et le dossier des liens.",
     "invalid_source": "Les paramètres de cette source ne sont pas valides.",
     "invalid_schedule": "La planification n’est pas valide. Vérifiez l’heure et le fuseau horaire.",
     "source_not_found": "Cette source est introuvable. Elle a peut-être été supprimée.",
@@ -292,9 +355,7 @@
     "kindDescription": {
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
-      "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés.",
-      "group_albums": "Regroupe les pistes dans des dossiers en utilisant uniquement leurs tags d’album existants. Les fichiers de paroles et de sous-titres associés suivent leurs pistes.",
-      "archive_albums": "Archive les dossiers qui contiennent une édition complète. Les tags de l’album déterminent le nom du dossier de destination."
+      "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés."
     },
     "directory": "Dossier",
     "sourceDirectory": "Dossier source",
@@ -302,9 +363,7 @@
     "submit": {
       "scan": "Lancer l’analyse",
       "find_duplicates": "Rechercher les doublons",
-      "tag": "Lancer l’ajout de tags",
-      "group_albums": "Lancer le regroupement",
-      "archive_albums": "Lancer l’archivage des albums"
+      "tag": "Lancer l’ajout de tags"
     },
     "failed": "Impossible de lancer la tâche.",
     "failedWithDetail": "Impossible de lancer la tâche ({{detail}})."
@@ -380,12 +439,7 @@
     "folder": "Dossier",
     "destination": "Destination",
     "archiveFoldersNone": "Aucun, les fichiers vont directement dans la destination",
-    "otherReleases": "Autres éditions",
-    "otherReleasesFirst": "Premier album uniquement",
-    "otherReleasesLinked": "Liens vers le fichier déplacé",
-    "otherReleasesCopied": "Copiées en fichiers distincts",
     "additionalFolder": "Dossier des liens",
-    "albumFolders": "Dossiers d’album",
     "failureReason": "Échec de la tâche",
     "matching": "Correspondances",
     "matchingStrict": "Correspondances strictes uniquement",
@@ -522,40 +576,14 @@
     }
   },
   "groupAlbums": {
-    "destination": "Dossier des albums",
-    "destinationHint": "Choisissez un dossier existant. Les pistes seront déplacées dans ses sous-dossiers d’album. Pour regrouper les albums directement à la racine, choisissez le dossier racine de la musique.",
-    "chooseDestination": "Choisir le dossier des albums…",
-    "destinationPickerTitle": "Choisir le dossier des albums",
     "releaseMode": "Quand un titre porte plusieurs tags d’album",
-    "releaseModes": {
-      "first": "Premier album uniquement",
-      "link": "Créer des liens symboliques",
-      "copy": "Copier les fichiers"
-    },
-    "releaseModeDescriptions": {
-      "first": "L’original va dans le premier album. Les autres albums ne reçoivent rien.",
-      "link": "L’original va dans le premier album. Chacun des autres reçoit un lien symbolique relatif vers lui.",
-      "copy": "L’original va dans le premier album. Chacun des autres reçoit sa propre copie."
-    },
-    "releaseModeNotes": {
-      "link": "Le lecteur multimédia doit prendre en charge les liens symboliques. Supprimer le fichier audio d’origine ou le déplacer avec une autre application peut rompre les liens. Les fichiers de paroles et de sous-titres associés restent à côté du fichier audio d’origine.",
-      "copy": "Copier l’audio et les fichiers de paroles et de sous-titres associés prend de la place sur le disque. Chaque copie audio conserve les tags d’origine. Les changements ultérieurs s’appliquent uniquement à la copie modifiée."
-    },
     "additionalEnable": "Créer aussi un lien vers chaque piste dans un dossier de plus",
     "additionalEnableHint": "En plus des liens dans les autres albums, chaque piste reçoit un lien dans ce dossier.",
     "additional": "Créer aussi des liens vers ces pistes dans",
-    "additionalHint": "Au départ, la racine de la musique.",
     "chooseAdditional": "Choisir le dossier des liens…",
     "additionalPickerTitle": "Choisir le dossier où créer les liens vers les pistes"
   },
   "albumPlanning": {
-    "groupPolicy": "Les pistes peuvent rejoindre un dossier contenant la même édition. Si une autre édition utilise déjà ce nom, le nouveau dossier peut recevoir le nom de l’artiste de l’album, une date de sortie plus précise, puis un numéro.",
-    "archivePolicy": "Le modèle détermine le nom de destination. Les albums d’une même édition sont fusionnés. Si une autre édition utilise déjà ce nom, on essaie d’ajouter l’artiste de l’album, une date de sortie plus précise, puis un numéro.",
-    "mixedTitle": "Dossiers contenant plusieurs éditions",
-    "mixedDirectories": "Dossiers mixtes {{value}}",
-    "mixedTracks": "Pistes concernées {{value}}",
-    "groupMixedTracks": "Regrouper ces pistes par album",
-    "noAvailableTracks": "Aucune des pistes concernées ne peut être regroupée.",
     "decision": "Décision sur le dossier de l’album",
     "source": "Dossier source de l’album",
     "proposed": "Dossier d’album proposé",
@@ -572,24 +600,11 @@
     }
   },
   "archiveAlbums": {
-    "destination": "Dossier de destination",
-    "destinationHint": "Choisissez un dossier existant. Pour archiver directement à la racine, choisissez le dossier racine de la musique.",
-    "chooseDestination": "Choisir la destination…",
-    "pickerTitle": "Choisir le dossier de destination",
-    "layout": "Nom du dossier d’album",
-    "layouts": {
-      "artist_album": "Artiste de l’album / Album",
-      "artist_album_date": "Artiste de l’album / Album (date)",
-      "album_date_artist": "Album (Date de sortie) - Artiste de l’album",
-      "album": "Album uniquement (date de sortie)",
-      "custom": "Personnalisé"
-    },
     "layoutDescriptions": {
       "artist_album": "Un dossier par artiste de l’album, avec un sous-dossier par album. Si l’artiste de l’album ne peut pas être confirmé, Various Artists est utilisé.",
       "artist_album_date": "Un dossier par artiste de l’album. Si l’artiste de l’album ne peut pas être confirmé, Various Artists est utilisé. Une date de sortie fiable est ajoutée après le titre de l’album.",
       "album_date_artist": "Les dossiers d’album vont directement dans le dossier de destination. Si la date ou l’artiste de l’album manque, les parenthèses ou le séparateur correspondants sont omis.",
-      "album": "Les dossiers d’album vont directement dans le dossier de destination. Si la date de sortie existe, elle suit le nom de l’album.",
-      "custom": "Composez le chemin du dossier avec les tags d’album {album_artist}, {album} et {date}."
+      "album": "Les dossiers d’album vont directement dans le dossier de destination. Si la date de sortie existe, elle suit le nom de l’album."
     },
     "lookupReleaseDate": "Rechercher les informations de l’album en ligne",
     "lookupReleaseDateHint": "Recherche l’artiste de l’album ou la date de sortie si le modèle de dossier en a besoin et que les tags locaux ne suffisent pas. Ces informations servent uniquement à nommer les dossiers.",
@@ -598,22 +613,7 @@
       "relaxed": "Accepte de légères différences dans les titres, les alias d’artistes et les listes de pistes incomplètes. Si les indices sont insuffisants ou si les éditions sont difficiles à départager, passe à la source suivante."
     },
     "catalogOrder": "Les sources sont consultées dans cet ordre jusqu’à ce que les informations nécessaires sur l’album soient trouvées.",
-    "rememberSources": "Mémoriser les sources et leur ordre pour l’archivage et le tagging",
-    "dateHint": "Si aucune date de sortie fiable n’est trouvée, la date et les parenthèses sont omises.",
-    "offlineDateHint": "Seule une date de sortie fiable issue des tags locaux est utilisée. Si elle manque, la date et les parenthèses sont omises.",
-    "folderTemplate": "Modèle de chemin du dossier d’album",
-    "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier d’album",
-    "example": "Exemple de dossier de destination · {{path}}",
-    "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
-    "errors": {
-      "empty": "Saisissez un modèle.",
-      "unknownField": "Champ inconnu : {{field}}. Utilisez {album_artist}, {album} ou {date}.",
-      "unbalanced": "Les accolades doivent entourer un nom de champ.",
-      "pathSeparator": "Séparez les noms de dossiers uniquement par /.",
-      "unsafeCharacter": "Un nom ne peut contenir aucun des caractères suivants : : * ? \" < > |. Les caractères de contrôle sont également interdits.",
-      "invalidFolder": "Chaque dossier doit avoir un nom. Supprimez les segments vides ou composés uniquement de points.",
-      "tooLong": "Un nom de dossier est limité à 255 octets."
-    }
+    "rememberSources": "Mémoriser les sources et leur ordre pour l’archivage et le tagging"
   },
   "automaticDecision": {
     "warning": "La sélection automatique peut se tromper.",
@@ -896,7 +896,6 @@
     "reconciling": "Vérification d’une opération précédente ({{count, number}})",
     "processedFiles": "Fichiers traités",
     "processedAlbums": "Albums traités",
-    "archiveAlbumCountHint": "Dossiers d’albums source dont le traitement est terminé, y compris les albums ignorés.",
     "groupAlbumCountHint": "Dossiers d’albums physiques vérifiés en sortie, comptés une seule fois chacun.",
     "networkRequests": "Requêtes réseau",
     "cacheHits": "Résultats trouvés en cache",
@@ -1033,8 +1032,6 @@
     "scan": "Analyser les fichiers",
     "find_duplicates": "Trouver les doublons",
     "tag": "Taguer depuis les sources",
-    "group_albums": "Regrouper en albums",
-    "archive_albums": "Archiver les albums",
     "archive_music": "Archiver la musique",
     "refine": "Modifier les tags"
   },
@@ -1091,7 +1088,7 @@
     "copies": "Copies",
     "albumSources": "Sources consultées pour l’album",
     "lookupUsageHint": "Les chiffres incluent l’activité des services auxiliaires utilisés pour consulter le catalogue.",
-    "albumLookupHint": "Chaque recherche porte sur l’album entier. Les champs retenus servent à nommer le dossier.",
+    "albumLookupHint": "La recherche porte sur l’album entier. Elle peut fournir les données pour les noms de dossier et, si les catalogues en ligne sont préférés, les tags d’album d’une édition strictement correspondante.",
     "contributedFields": "Champs fournis : {{fields}}",
     "writtenFields": "Champs écrits : {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
@@ -1192,12 +1189,10 @@
       "best": "Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
       "keep_all": "Ajoute un numéro si les contenus diffèrent. Une seule copie est conservée lorsque les contenus des pièces jointes sont confirmés identiques."
     },
-    "audioPolicy": "Les pistes portant le même nom sont conservées sous des noms numérotés, même si leur contenu est identique. Les fichiers de paroles et de sous-titres associés reçoivent le même numéro.",
     "reasonCount": "{{reason}} ({{value}})",
     "collisionHint": "Les deux titres ont été conservés. La recherche de doublons permet de vérifier s’il s’agit du même enregistrement.",
     "findDuplicatesHere": "Rechercher les doublons dans ce dossier de destination…",
     "partialHint": "Les titres traités restent à destination. Consultez les chemins et les détails ci-dessous pour les opérations inachevées.",
-    "partialArchiveHint": "Les titres traités restent à destination. Pour réessayer les opérations inachevées, relancez l’archivage des albums depuis le dossier source avec la même destination et le même modèle de dossier.",
     "attachments": "Pièces jointes",
     "attachmentSource": "Chemin source",
     "attachmentTarget": "Chemin de destination",

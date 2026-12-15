@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
 use super::{
-    AlbumDestination, Deferred, FolderPlan, MovedFile, error_message, planning::annotate_secondary,
+    AlbumDestination, AssemblyReplacement, Deferred, FolderPlan, MovedFile, error_message,
+    planning::annotate_secondary,
 };
 use crate::{
     application::{Application, queue, root_key},
@@ -22,7 +23,7 @@ use crate::{
         filesystem::{
             self, FileIdentity,
             activity::{MoveBusy, entry_stamp},
-            links::{self, Intent, Preparation, Receipt, Step},
+            links::{self, Intent, Preparation, Receipt, Step, Target},
         },
         storage::ManagedLink,
     },
@@ -41,6 +42,8 @@ struct LinkTask {
     anchor: Option<String>,
     previous: Option<ManagedLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<AlbumDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lyric: Option<LyricLink>,
@@ -49,11 +52,12 @@ struct LinkTask {
 }
 
 impl LinkTask {
-    fn existing(row: ManagedLink, lyric: Option<LyricLink>) -> Self {
+    fn existing(row: ManagedLink, lyric: Option<LyricLink>, replaced: Option<Target>) -> Self {
         Self {
             path: row.link_path.clone(),
             anchor: None,
             previous: Some(row),
+            replaced,
             destination: None,
             lyric,
             companions: Vec::new(),
@@ -73,6 +77,8 @@ pub(in crate::application) struct LinkWork {
     source_path: Option<String>,
     root_key: String,
     identity: FileIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<AssemblyReplacement>,
     output_version: Option<String>,
     remaining: Vec<LinkTask>,
     current: Option<Intent>,
@@ -157,7 +163,11 @@ fn prepare(
                     task.path
                 )));
             };
-            let owns_target = if row.target_path == target {
+            let owns_target = if let Some(before) = &task.replaced
+                && row.target_path == source
+            {
+                links::owns_replaced_target(&receipt, before)?
+            } else if row.target_path == target {
                 links::owns_target(root, &receipt)?
             } else {
                 links::owns_relocated_target(root, &receipt, target, identity)?
@@ -309,6 +319,8 @@ impl Application {
             link_output,
             source: scope_source,
             lyric_moves,
+            replacement,
+            mut replaced_targets,
         } = moved;
         let album_folders = primary
             .into_iter()
@@ -321,22 +333,32 @@ impl Application {
             .root_key(&job.id)
             .await?
             .unwrap_or(root_key(&self.root)?);
-        if !item.actual_path.is_empty() && source_path != item.actual_path {
+        let replaced_audio = replaced_targets.remove(&item.actual_path);
+        if !item.actual_path.is_empty()
+            && (source_path != item.actual_path || replaced_audio.is_some())
+        {
             for row in self.store.managed_links(&root, &source_path).await? {
-                tasks.insert(row.link_path.clone(), LinkTask::existing(row, None));
+                tasks.insert(
+                    row.link_path.clone(),
+                    LinkTask::existing(row, None, replaced_audio.clone()),
+                );
             }
-            for (source, target, identity) in lyric_moves {
-                let lyric = LyricLink {
-                    source,
-                    target,
-                    identity,
-                };
-                for row in self.store.managed_links(&root, &lyric.source).await? {
-                    tasks.insert(
-                        row.link_path.clone(),
-                        LinkTask::existing(row, Some(lyric.clone())),
-                    );
-                }
+        }
+        for (source, target, identity) in lyric_moves {
+            let replaced = replaced_targets.remove(&target);
+            if source == target && replaced.is_none() {
+                continue;
+            }
+            let lyric = LyricLink {
+                source,
+                target,
+                identity,
+            };
+            for row in self.store.managed_links(&root, &lyric.source).await? {
+                tasks.insert(
+                    row.link_path.clone(),
+                    LinkTask::existing(row, Some(lyric.clone()), replaced.clone()),
+                );
             }
         }
         if matches!(item.status, ItemStatus::Updated | ItemStatus::Unchanged) {
@@ -360,6 +382,7 @@ impl Application {
                         path: request.path.clone(),
                         anchor: Some(request.anchor.clone()),
                         previous,
+                        replaced: None,
                         destination: Some(request),
                         lyric: None,
                         companions,
@@ -373,7 +396,7 @@ impl Application {
                     &job.id,
                     &item,
                     &source_path,
-                    &identity,
+                    (&identity, replacement.as_ref()),
                     version.as_deref(),
                     false,
                 )
@@ -388,6 +411,7 @@ impl Application {
             root_key: root,
             item,
             identity,
+            replacement,
             output_version: version,
             remaining,
             current: None,
@@ -435,17 +459,7 @@ impl Application {
         );
         let path = work.item.path.clone();
         let target = work.item.actual_path.clone();
-        // Legacy directory/merge workers already reserve both trees under
-        // the album root. Reserving the audio again as a track would wait
-        // on the same worker forever. Only the outside aliases need leases.
-        let paths = if job.kind == JobKind::ArchiveAlbums {
-            work.remaining
-                .iter()
-                .flat_map(LinkTask::affected_paths)
-                .collect()
-        } else {
-            work.affected_paths()
-        };
+        let paths = work.affected_paths();
         let scope: Vec<_> = paths.iter().map(String::as_str).collect();
         let _lease = self.queue.reserve(&job.id, &path, &scope)?;
         self.continue_links(job, work).await.or_else(|error| {
@@ -485,6 +499,7 @@ impl Application {
             let mut identity = identity.clone();
             if published_only
                 && task.anchor.is_none()
+                && task.replaced.is_none()
                 && let Some(receipt) = task.previous.as_ref().and_then(ManagedLink::proven_receipt)
             {
                 let root = self.root.clone();
@@ -644,6 +659,7 @@ impl Application {
                                         &work.item.path,
                                         &target,
                                         link,
+                                        receipt.target_identity(),
                                         folder,
                                         destination.album_rule,
                                     ).boxed().await?;
@@ -747,7 +763,7 @@ impl Application {
             &job.id,
             &work.item,
             work.source_path(),
-            &work.identity,
+            (&work.identity, work.replacement.as_ref()),
             work.output_version.as_deref(),
             false,
         )
@@ -813,7 +829,7 @@ impl Application {
             &job.id,
             &item,
             work.source_path(),
-            &work.identity,
+            (&work.identity, work.replacement.as_ref()),
             work.output_version.as_deref(),
             true,
         )
@@ -822,6 +838,7 @@ impl Application {
 
     async fn pause_links(&self, job: &Job, work: &LinkWork) -> Result<()> {
         if work.source_path() != work.item.actual_path
+            || work.replacement.is_some()
             || !work.item.links.is_empty()
             || work.item.details.as_ref().is_some_and(|details| {
                 details
@@ -834,7 +851,7 @@ impl Application {
                 &job.id,
                 &work.item,
                 work.source_path(),
-                &work.identity,
+                (&work.identity, work.replacement.as_ref()),
                 work.output_version.as_deref(),
                 true,
             )
@@ -875,6 +892,7 @@ impl Application {
                 path,
                 anchor: Some(request.anchor.clone()),
                 previous,
+                replaced: None,
                 destination: None,
                 lyric: Some(lyric.clone()),
                 companions: vec![],
@@ -912,6 +930,32 @@ fn joined(parent: &str, filename: &str) -> String {
     } else {
         format!("{parent}/{filename}")
     }
+}
+
+pub(super) fn capture_assembly_targets(
+    root: &Path,
+    moved: &mut MovedFile,
+    in_place: bool,
+) -> Result<BTreeMap<String, Target>> {
+    let audio = &moved.item.actual_path;
+    if in_place {
+        moved.lyric_moves = matching_lyrics(root, audio, &moved.identity)?
+            .into_iter()
+            .map(|lyric| (lyric.source, lyric.target, lyric.identity))
+            .collect();
+    }
+    let mut before = BTreeMap::new();
+    before.insert(
+        audio.clone(),
+        links::observe_target(root, audio, &moved.identity)?,
+    );
+    for (_, target, identity) in &moved.lyric_moves {
+        before.insert(
+            target.clone(),
+            links::observe_target(root, target, identity)?,
+        );
+    }
+    Ok(before)
 }
 
 fn matching_lyrics(root: &Path, audio: &str, expected: &FileIdentity) -> Result<Vec<LyricLink>> {

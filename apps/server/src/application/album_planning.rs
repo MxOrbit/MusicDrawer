@@ -11,10 +11,7 @@ use tokio::task::spawn_blocking;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{
-    Application, albums::read_album_media, archive_albums::order::AlbumOrder,
-    diagnostics::error_message, queue::Deferred,
-};
+use super::{Application, albums::read_album_media, diagnostics::error_message, queue::Deferred};
 use crate::{
     domain::{
         diagnostics::{AlbumAction, AlbumCause, AlbumPlan, FileError, FileErrorStage},
@@ -55,9 +52,6 @@ struct NamingEvidence {
     release: ReleaseIdentity,
     proposed: String,
     attempt: usize,
-    witness: Option<String>,
-    #[serde(default)]
-    template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     container: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,24 +186,6 @@ impl FolderPlan {
             && self.container_identity == other.container_identity
     }
 
-    pub fn needs_merge(&self) -> bool {
-        self.existing.is_some() && self.source.as_ref() != Some(&self.target)
-    }
-
-    pub fn merge_notice(&self, retained: &[String]) -> AlbumPlan {
-        AlbumPlan {
-            source: self.source.clone().expect("archive has a source"),
-            proposed: self.proposed.clone(),
-            target: self.target.clone(),
-            action: AlbumAction::Merge,
-            cause: self
-                .adjustment
-                .or(self.existing)
-                .unwrap_or(AlbumCause::RetainedEntries),
-            retained: retained.to_vec(),
-        }
-    }
-
     pub fn annotate(&self, item: &mut JobItem) {
         self.annotate_output(item, None);
     }
@@ -265,16 +241,12 @@ struct FolderRequest<'a> {
     proposed: &'a str,
     release: &'a ReleaseIdentity,
     reserved: &'a [FolderPlan],
-    archive: Option<ArchiveSource<'a>>,
     music: Option<&'a MusicFolder>,
 }
 
 impl FolderRequest<'_> {
     fn source(&self) -> Option<&str> {
-        self.archive
-            .as_ref()
-            .map(|source| source.path)
-            .or_else(|| self.music.map(|music| music.source.as_str()))
+        self.music.map(|music| music.source.as_str())
     }
 
     fn container(&self) -> Option<&str> {
@@ -389,34 +361,6 @@ impl FolderRequest<'_> {
     }
 }
 
-pub(super) struct ArchiveSource<'a> {
-    pub path: &'a str,
-    pub template: &'a str,
-    pub order: &'a AlbumOrder,
-    pub registration: Option<AlbumDirectory>,
-    pub witness: String,
-}
-
-impl ArchiveSource<'_> {
-    pub fn confirmed_naming(&self, release: &ReleaseIdentity) -> Result<Option<ReleaseIdentity>> {
-        let Some(prior) = self
-            .registration
-            .as_ref()
-            .map(evidence)
-            .transpose()?
-            .flatten()
-        else {
-            return Ok(None);
-        };
-        let witnessed = prior.witness.as_ref() == Some(&self.witness);
-        let same_id = release.key().starts_with("mb:") && release.key() == prior.release.key();
-        if (same_id || witnessed) && release.same_release(&prior.release) {
-            return Ok(Some(prior.release));
-        }
-        Ok(None)
-    }
-}
-
 struct ObservedFolder {
     path: String,
     existing: Option<AlbumCause>,
@@ -461,7 +405,6 @@ impl Application {
             proposed,
             release,
             reserved,
-            archive: None,
             music: None,
         })
         .await
@@ -484,26 +427,7 @@ impl Application {
             proposed,
             release,
             reserved,
-            archive: None,
             music: Some(&music),
-        })
-        .await
-    }
-
-    pub(super) async fn archive_folder(
-        &self,
-        destination: &str,
-        proposed: &str,
-        release: &ReleaseIdentity,
-        source: ArchiveSource<'_>,
-    ) -> Result<FolderPlan> {
-        self.choose_folder(FolderRequest {
-            destination,
-            proposed,
-            release,
-            reserved: &[],
-            archive: Some(source),
-            music: None,
         })
         .await
     }
@@ -896,42 +820,14 @@ impl Application {
         let destination = request.destination;
         let proposed = request.proposed;
         let release = request.release;
-        let archive = request.archive.as_ref();
         let suffix = Path::new(proposed)
             .strip_prefix(destination)?
             .to_str()
             .context("Invalid album path")?;
-        if archive.is_none()
-            && let Some((folder, attempt)) = self.registered_folder(request, suffix).await?
-        {
+        if let Some((folder, attempt)) = self.registered_folder(request, suffix).await? {
             return Ok((folder, attempt, None));
         }
-        let source = archive.map(|source| source.path);
-        let prior = archive
-            .and_then(|source| source.registration.as_ref())
-            .map(evidence)
-            .transpose()?
-            .flatten();
-        // A vacated lower number is not a reason to rename a settled album.
-        // The stored proposal applies only to the exact same template and
-        // destination, and must still render the current on-disk path.
-        let mut attempt = match (archive, prior) {
-            (Some(source), Some(previous))
-                if previous.proposed == proposed
-                    && previous.template.as_deref() == Some(source.template)
-                    && previous.attempt > 0
-                    && source.registration.as_ref().is_some_and(|row| {
-                        row.destination == destination && row.directory == source.path
-                    })
-                    && release.same_release(&previous.release)
-                    && album_candidate(suffix, release, previous.attempt).is_some_and(|name| {
-                        Path::new(destination).join(name) == Path::new(source.path)
-                    }) =>
-            {
-                previous.attempt
-            }
-            _ => 0,
-        };
+        let mut attempt = 0;
         let folder = loop {
             let name = album_candidate(suffix, release, attempt)
                 .context("Album directory name is too long")?;
@@ -940,23 +836,6 @@ impl Application {
             } else {
                 format!("{destination}/{name}")
             };
-            if source == Some(candidate.as_str()) {
-                break ObservedFolder {
-                    path: candidate,
-                    existing: None,
-                    registration: None,
-                    physical: false,
-                    disc: None,
-                    aliases: Vec::new(),
-                    multi_disc: false,
-                    observed_discs: BTreeSet::new(),
-                };
-            }
-            if let Some(archive) = archive
-                && let Some(wait) = archive.order.dependency(archive.path, proposed, &candidate)
-            {
-                return Err(wait.into());
-            }
             let occupied = if request.reserves(&candidate) {
                 AlbumCause::DifferentRelease
             } else {
@@ -992,18 +871,11 @@ impl Application {
             destination,
             release,
             proposed,
-            archive,
             music,
             ..
         } = request;
         let root = self.inventory_root_key()?;
         let mut previous = Vec::new();
-        if let Some(row) = archive
-            .as_ref()
-            .and_then(|source| source.registration.as_ref())
-        {
-            previous.push(row.clone());
-        }
         if let Some(row) = &folder.registration {
             previous.push(row.clone());
         }
@@ -1011,13 +883,12 @@ impl Application {
         // Check the old registration independently of the template target.
         // A successful move or merge can supersede it if verified. If it
         // cannot be verified, preserve it and report the reason.
-        if (archive.is_some() || music.is_some())
+        if music.is_some()
             && let Some(row) = self
                 .store
                 .album_by_container(root, destination, &release.key(), container.as_deref())
                 .await?
             && !previous.contains(&row)
-            && (music.is_some() || source.as_deref() != Some(folder.path.as_str()))
         {
             match self
                 .observe_folder(destination, &row.directory, release, None, &[])
@@ -1051,8 +922,6 @@ impl Application {
             release: release.clone(),
             proposed: proposed.to_owned(),
             attempt,
-            witness: archive.as_ref().map(|source| source.witness.clone()),
-            template: archive.as_ref().map(|source| source.template.to_owned()),
             original_container: primary_container
                 .filter(|origin| Some(origin) != container.as_ref()),
             container: container.clone(),
@@ -1066,7 +935,7 @@ impl Application {
         if let Some(row) = &folder.registration
             && let Some(old) = evidence(row)?
         {
-            if archive.is_none() && music.is_none() {
+            if music.is_none() {
                 naming = old;
             } else {
                 if naming.container.is_some() && naming.original_container.is_none() {

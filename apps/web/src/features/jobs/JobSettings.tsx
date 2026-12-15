@@ -1,19 +1,12 @@
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { DEFAULT_ALBUM_FOLDER_TEMPLATE, archiveCatalogs, needsCatalogs, supportsAlbumLookup, toArchiveAlbumsForm } from '../albumArchive/options';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
 import classes from './JobSettings.module.css';
 import { JobOriginText } from './JobRunStatus';
 import { jobScopeLabel, selectedTagFieldLabel } from './labels';
-
-const RELEASE_MODE_LABELS = {
-  first: 'detail.otherReleasesFirst',
-  link: 'detail.otherReleasesLinked',
-  copy: 'detail.otherReleasesCopied',
-} as const;
 
 /** The settings the job was submitted with. */
 export function JobSettings({ job }: { job: Job }) {
@@ -22,15 +15,7 @@ export function JobSettings({ job }: { job: Job }) {
   const batch = job.watch_batch;
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
-  const albumFolders = job.kind === 'archive_albums' && job.archive_albums ? toArchiveAlbumsForm(job.archive_albums) : null;
-  const albumLookup = albumFolders !== null && needsCatalogs(albumFolders) ? albumFolders : null;
-  const fileOptions = job.kind === 'group_albums' ? job.group_albums
-    : job.kind === 'archive_music' ? job.archive_music
-    : job.kind === 'archive_albums' ? job.archive_albums : undefined;
-  const albumOptions = job.kind === 'group_albums' ? job.group_albums
-    : job.kind === 'archive_albums' ? job.archive_albums : undefined;
-  const preferCache = job.kind === 'tag' ? tagging.prefer_cache ?? true
-    : albumLookup?.preferCache;
+  const archive = job.kind === 'archive_music' ? job.archive_music : null;
 
   return (
   <dl className={classes.facts}>
@@ -52,75 +37,15 @@ export function JobSettings({ job }: { job: Job }) {
         })}</dd>
       </div>
     ) : null}
-    {job.kind === 'archive_music' && job.archive_music ? (
-      <MusicArchiveSettings options={job.archive_music} sourceDirectory={job.selected_count == null ? job.directory : undefined}
-        discovery={job.origin?.trigger === 'discovery'} />
-    ) : null}
-    {job.kind === 'group_albums' && job.group_albums ? (
+    {archive ? (
       <>
+        <MusicArchiveSettings options={archive} sourceDirectory={job.selected_count == null ? job.directory : undefined}
+          discovery={job.origin?.trigger === 'discovery'} />
         <div>
-          <dt>{t('detail.destination')}</dt>
-          <dd className={classes.path}>
-            {job.group_albums.destination === '' ? t('directoryPicker.root') : `/${job.group_albums.destination}`}
-          </dd>
+          <dt>{t('fileOrganization.updateCue')}</dt>
+          <dd>{t(archive.update_cue === false ? 'fileOrganization.cueOff' : 'fileOrganization.cueOn')}</dd>
         </div>
-        <div>
-          <dt>{t('detail.otherReleases')}</dt>
-          <dd>{t(RELEASE_MODE_LABELS[job.group_albums.release_mode ?? 'first'])}</dd>
-        </div>
-        {job.group_albums.additional_directory === null || job.group_albums.additional_directory === undefined ? null : (
-          <div>
-            <dt>{t('detail.additionalFolder')}</dt>
-            <dd className={classes.path}>
-              {job.group_albums.additional_directory === ''
-                ? t('directoryPicker.root')
-                : `/${job.group_albums.additional_directory}`}
-            </dd>
-          </div>
-        )}
       </>
-    ) : null}
-    {job.kind === 'archive_albums' && job.archive_albums ? (
-      <>
-        <div>
-          <dt>{t('detail.destination')}</dt>
-          <dd className={classes.path}>
-            {job.archive_albums.destination === '' ? t('directoryPicker.root') : `/${job.archive_albums.destination}`}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('detail.albumFolders')}</dt>
-          <dd className={classes.path}>{job.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE}</dd>
-        </div>
-        {albumFolders !== null && supportsAlbumLookup(albumFolders) ? (
-          <div>
-            <dt>{t('archiveAlbums.lookupReleaseDate')}</dt>
-            <dd>
-              {albumLookup !== null
-                ? formatList.format(archiveCatalogs(albumLookup).map((catalog) => catalogName(t, catalog)))
-                : t('folderAutomation.disabled')}
-            </dd>
-          </div>
-        ) : null}
-        {albumLookup === null ? null : (
-          <div>
-            <dt>{t('detail.matchMode')}</dt>
-            <dd>{t(`tagging.matchModes.${albumLookup.matchMode}`)}</dd>
-          </div>
-        )}
-      </>
-    ) : null}
-    {fileOptions ? (
-      <div>
-        <dt>{t('fileOrganization.updateCue')}</dt>
-        <dd>{t(fileOptions.update_cue === false ? 'fileOrganization.cueOff' : 'fileOrganization.cueOn')}</dd>
-      </div>
-    ) : null}
-    {albumOptions ? (
-      <div>
-        <dt>{t('fileOrganization.attachmentPolicy')}</dt>
-        <dd>{t(`fileOrganization.policy.${albumOptions.attachment_policy ?? 'best'}`)}</dd>
-      </div>
     ) : null}
     {job.kind === 'find_duplicates' ? (
       <div>
@@ -146,14 +71,12 @@ export function JobSettings({ job }: { job: Job }) {
           <dt>{t('detail.existingTags')}</dt>
           <dd>{tagging.overwrite ? t('detail.overwritten') : t('detail.fillMissing')}</dd>
         </div>
+        <div>
+          <dt>{t('sourceCache.prefer')}</dt>
+          <dd>{t(tagging.prefer_cache === false ? 'sourceCache.bypassed' : 'sourceCache.enabled')}</dd>
+        </div>
       </>
     ) : null}
-    {preferCache === undefined ? null : (
-      <div>
-        <dt>{t('sourceCache.prefer')}</dt>
-        <dd>{t(preferCache ? 'sourceCache.enabled' : 'sourceCache.bypassed')}</dd>
-      </div>
-    )}
   </dl>
   );
 }

@@ -794,7 +794,23 @@ pub(crate) fn prepare(
             destination_anchor,
             proposed_target,
             expected,
+            false,
         )? {
+            Decision::Move(intent) => Plan::Ready(Box::new(Intent(intent))),
+            Decision::Done(item) => Plan::Done(item),
+        },
+    )
+}
+
+pub(crate) fn prepare_displacement(
+    root: &Path,
+    path: &str,
+    media: &Media,
+    expected: &FileIdentity,
+) -> Result<Plan> {
+    let (parent, _) = split_path(path).context("invalid archive loser path")?;
+    Ok(
+        match archive::prepare_merge(root, path, media, parent, path, expected, true)? {
             Decision::Move(intent) => Plan::Ready(Box::new(Intent(intent))),
             Decision::Done(item) => Plan::Done(item),
         },
@@ -894,7 +910,7 @@ pub(super) fn plan_move(
     target: Option<&PinnedDirectory>,
     mut audio: FileMove,
     max_name: usize,
-    destination_anchor: &str,
+    (destination_anchor, displace): (&str, bool),
 ) -> Result<Decision<super::Intent>> {
     let done = |status, reason, error: Option<anyhow::Error>| {
         let mut row = item(path, path, status, reason, media);
@@ -922,7 +938,10 @@ pub(super) fn plan_move(
         .max()
         .unwrap_or_default();
     let max_name = max_name.min(MAX_COMPONENT_BYTES).saturating_sub(extra);
-    if same_directory && names::is_candidate(&audio.source, &audio.destination, max_name) {
+    if !displace
+        && same_directory
+        && names::is_candidate(&audio.source, &audio.destination, max_name)
+    {
         return done(ItemStatus::Unchanged, None, None);
     }
 
@@ -930,7 +949,8 @@ pub(super) fn plan_move(
     let proposed = &audio.destination;
     let mut renamed = false;
     if let Some((target, names)) = target.zip(target_names.as_ref()) {
-        let mut index = 1;
+        let first = if displace { 2 } else { 1 };
+        let mut index = first;
         loop {
             let Some(candidate) = numbered(proposed, index, max_name) else {
                 return done(ItemStatus::Skipped, Some("invalid_filename"), None);
@@ -963,7 +983,7 @@ pub(super) fn plan_move(
             }
             // Each rejected normalized stem must be held by an entry. Native
             // equivalences can be broader, so retain a bounded search.
-            if index > names.len().max(1) {
+            if index > names.len().max(first) {
                 return done(
                     ItemStatus::Skipped,
                     Some("destination_exists"),

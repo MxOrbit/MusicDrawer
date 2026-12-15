@@ -6,8 +6,8 @@ use tokio::task::spawn_blocking;
 
 use super::{Application, Job, queue, strict};
 use crate::application::{
-    albums::{GroupSource, PublishedPrimary, mapping_error},
-    archive_albums::NamingMember,
+    album_naming::NamingMember,
+    albums::{AssemblyReplacement, GroupSource, PublishedPrimary, mapping_error},
 };
 use crate::{
     domain::{
@@ -406,7 +406,7 @@ impl Application {
         job: &Job,
         item: &JobItem,
         source: &str,
-        identity: &FileIdentity,
+        (identity, replacement): (&FileIdentity, Option<&AssemblyReplacement>),
         frozen: &GroupSource,
         receipt: &PublishedPrimary,
     ) -> Result<()> {
@@ -421,6 +421,50 @@ impl Application {
             || self.store.has_input_item(&job.id, &item.path).await?
         {
             return Ok(());
+        }
+        let proof = serde_json::to_string(&Proof {
+            source: Endpoint {
+                changed: receipt.changed,
+                companions: receipt.companions.clone(),
+            },
+            destination: None,
+            album: false,
+        })?;
+        if let Some(replacement) = replacement {
+            let (output, observation) = self
+                .observe_archive_replacement(&job.id, item, source, replacement)
+                .await?;
+            let (file, identity, version) = match &observation.change {
+                ObservationChange::MoveAndWrite {
+                    prior,
+                    identity,
+                    version,
+                    ..
+                } => (Some(prior), identity, version),
+                ObservationChange::Write {
+                    identity, version, ..
+                }
+                | ObservationChange::Read {
+                    identity, version, ..
+                } => (observation.expected.as_ref(), identity, version),
+                _ => unreachable!("archive replacement observation"),
+            };
+            anyhow::ensure!(
+                identity == &receipt.identity && version == &receipt.version,
+                discovery::ReadChanged
+            );
+            let file = file.ok_or(discovery::ReadChanged)?;
+            return self
+                .store
+                .complete_inventory_assembly(
+                    &job.id,
+                    item,
+                    (source, &replacement.original, &output),
+                    &observation,
+                    true,
+                    Some((&scope_key(job, options)?, &file.id, &proof)),
+                )
+                .await;
         }
         if item.actual_path == source {
             return self
@@ -457,14 +501,6 @@ impl Application {
         if !receipt.matches(&observed) || receipt.identity != frozen.identity {
             return Ok(());
         }
-        let proof = serde_json::to_string(&Proof {
-            source: Endpoint {
-                changed: receipt.changed,
-                companions: receipt.companions.clone(),
-            },
-            destination: None,
-            album: false,
-        })?;
         let observation = InventoryObservation {
             path: target.clone(),
             expected,

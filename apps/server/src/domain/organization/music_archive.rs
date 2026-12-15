@@ -69,6 +69,12 @@ pub struct AlbumRule {
     pub skip_missing_filename: bool,
     #[serde(default = "enabled")]
     pub merge_albums: bool,
+    #[serde(default)]
+    pub unit_selection: UnitSelection,
+    #[serde(default)]
+    pub unify_album_metadata: bool,
+    #[serde(default)]
+    pub album_metadata_preference: MetadataPreference,
     #[serde(default = "link")]
     pub release_mode: ReleaseMode,
     #[serde(default)]
@@ -108,6 +114,74 @@ pub struct TrackRule {
     pub skip_missing_filename: bool,
     #[serde(default)]
     pub include_album_tracks: bool,
+    #[serde(default)]
+    pub unit_selection: UnitSelection,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitStrategy {
+    #[default]
+    Independent,
+    Best,
+    Merge,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoserDisposition {
+    StandardPath,
+    MoveToDirectory,
+    #[default]
+    Keep,
+    Delete,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnitSelection {
+    #[serde(default)]
+    pub strategy: UnitStrategy,
+    #[serde(default)]
+    pub disposition: LoserDisposition,
+    #[serde(default)]
+    pub directory: Option<String>,
+}
+
+impl UnitSelection {
+    fn normalize(&mut self, output: ArchiveOutput, organizes: bool) {
+        if !organizes || (output == ArchiveOutput::Link && self.strategy == UnitStrategy::Merge) {
+            self.strategy = UnitStrategy::Independent;
+        }
+        if self.strategy == UnitStrategy::Independent || output != ArchiveOutput::Move {
+            self.disposition = LoserDisposition::Keep;
+        }
+        if self.disposition != LoserDisposition::MoveToDirectory {
+            self.directory = None;
+        }
+    }
+
+    pub(crate) fn move_directory(&self) -> Option<&str> {
+        self.directory
+            .as_deref()
+            .filter(|_| self.disposition == LoserDisposition::MoveToDirectory)
+    }
+
+    fn valid(&self) -> bool {
+        self.disposition != LoserDisposition::MoveToDirectory
+            || self.move_directory().is_some_and(|directory| {
+                !directory.is_empty() && albums::valid_directory(directory)
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataPreference {
+    #[default]
+    Target,
+    Source,
+    Online,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -198,6 +272,9 @@ impl Default for AlbumRule {
             custom_filename: false,
             skip_missing_filename: false,
             merge_albums: true,
+            unit_selection: UnitSelection::default(),
+            unify_album_metadata: false,
+            album_metadata_preference: MetadataPreference::default(),
             release_mode: ReleaseMode::Link,
             additional_directory: None,
             attachment_policy: AttachmentPolicy::Best,
@@ -222,6 +299,7 @@ impl Default for TrackRule {
             custom_filename: false,
             skip_missing_filename: false,
             include_album_tracks: false,
+            unit_selection: UnitSelection::default(),
         }
     }
 }
@@ -245,6 +323,54 @@ impl MusicArchiveOptions {
             .chain(self.tracks.iter().filter_map(|r| r.destination.as_deref()))
     }
 
+    pub(crate) fn disposition_directories(&self) -> impl Iterator<Item = &str> {
+        self.albums
+            .iter()
+            .filter_map(|rule| rule.unit_selection.move_directory())
+            .chain(
+                self.tracks
+                    .iter()
+                    .filter_map(|rule| rule.unit_selection.move_directory()),
+            )
+    }
+
+    pub(crate) fn keeps_disposition_outside(&self, source: &str) -> bool {
+        use crate::domain::admission::normalized_path;
+
+        let source = normalized_path(source);
+        self.disposition_directories().all(|folder| {
+            let folder = normalized_path(folder);
+            !source.starts_with(&folder)
+                && self
+                    .destinations()
+                    .chain(
+                        self.albums
+                            .iter()
+                            .filter_map(AlbumRule::effective_additional_directory),
+                    )
+                    .all(|destination| {
+                        let target = normalized_path(destination);
+                        !target.starts_with(&folder)
+                            && (destination.is_empty() || !folder.starts_with(target))
+                    })
+        })
+    }
+
+    pub(crate) fn is_disposition_path(&self, path: &str) -> bool {
+        use crate::domain::admission::normalized_path;
+
+        let path = normalized_path(path);
+        self.disposition_directories()
+            .any(|folder| path.starts_with(normalized_path(folder)))
+    }
+
+    pub(crate) fn unit_selection(&self, branch: MusicBranch) -> Option<&UnitSelection> {
+        match branch {
+            MusicBranch::Album => self.albums.as_ref().map(|rule| &rule.unit_selection),
+            MusicBranch::Track => self.tracks.as_ref().map(|rule| &rule.unit_selection),
+        }
+    }
+
     pub fn branch(&self, media: &Media, tags: &AlbumTags) -> Option<MusicBranch> {
         let has_album =
             tag(&media.album).is_some() || tags.albums.iter().any(|title| !title.trim().is_empty());
@@ -263,6 +389,18 @@ impl MusicArchiveOptions {
         }
         if let Some(rule) = &mut self.albums {
             rule.output = rule.output.for_destination(rule.destination.as_deref());
+            rule.unit_selection
+                .normalize(rule.output, rule.destination.is_some());
+            rule.unify_album_metadata &= rule.unit_selection.strategy == UnitStrategy::Merge;
+            if !rule.unify_album_metadata
+                || (rule.album_metadata_preference == MetadataPreference::Online
+                    && !rule.lookup_release_date)
+            {
+                rule.album_metadata_preference = MetadataPreference::Target;
+            }
+            if rule.album_metadata_preference == MetadataPreference::Online {
+                rule.match_mode = MatchMode::Strict;
+            }
             rule.conflict = rule.output.effective_conflict(rule.conflict);
             rule.release_mode = rule.effective_release_mode();
             if rule.destination.is_none() {
@@ -304,6 +442,8 @@ impl MusicArchiveOptions {
         }
         if let Some(rule) = &mut self.tracks {
             rule.output = rule.output.for_destination(rule.destination.as_deref());
+            rule.unit_selection
+                .normalize(rule.output, rule.destination.is_some());
             rule.conflict = rule.output.effective_conflict(rule.conflict);
             if rule.destination.is_none() {
                 rule.custom_directory = false;
@@ -368,7 +508,7 @@ impl AlbumRule {
     }
 
     fn valid(&self) -> bool {
-        if !valid_filename(self.filename_template.as_deref()) {
+        if !valid_filename(self.filename_template.as_deref()) || !self.unit_selection.valid() {
             return false;
         }
         let Some(destination) = &self.destination else {
@@ -390,15 +530,17 @@ impl AlbumRule {
     pub fn lookup_enabled(&self) -> bool {
         self.lookup_release_date
             && self.destination.is_some()
-            && [
-                Some(self.directory_template.as_str()),
-                self.fallback_directory
-                    .as_deref()
-                    .filter(|_| self.custom_directory),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|template| template.contains("{date}") || template.contains("{album_artist}"))
+            && (self.unify_album_metadata
+                && self.album_metadata_preference == MetadataPreference::Online
+                || [
+                    Some(self.directory_template.as_str()),
+                    self.fallback_directory
+                        .as_deref()
+                        .filter(|_| self.custom_directory),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|template| template.contains("{date}") || template.contains("{album_artist}")))
     }
 
     pub fn directory(&self, release: &ReleaseIdentity) -> Result<String, ArchiveReleaseTrackError> {
@@ -476,7 +618,7 @@ impl AlbumRule {
 
 impl TrackRule {
     fn valid(&self) -> bool {
-        if !valid_filename(self.filename_template.as_deref()) {
+        if !valid_filename(self.filename_template.as_deref()) || !self.unit_selection.valid() {
             return false;
         }
         let Some(destination) = &self.destination else {
@@ -1110,5 +1252,60 @@ mod tests {
         rule.destination = None;
         assert_eq!(render(&rule, &song()).unwrap().path, "in/One _ Two.mp3");
         assert!(matches!(render(&rule, &Media::default()), Err(Missing(_))));
+    }
+
+    #[test]
+    fn unit_selection_clears_disallowed_disposition_and_metadata() {
+        let mut selection = options(json!({
+            "albums": {
+                "destination": "Albums",
+                "output": "link",
+                "unit_selection": {"strategy":"merge", "disposition":"delete"},
+                "unify_album_metadata": true,
+                "album_metadata_preference": "online"
+            },
+            "tracks": {
+                "destination": "Singles",
+                "output": "copy",
+                "unit_selection": {"strategy":"best", "disposition":"move_to_directory", "directory":"Holding"}
+            }
+        }));
+        selection.normalize();
+        let album = selection.albums.as_ref().unwrap();
+        assert_eq!(album.unit_selection, UnitSelection::default());
+        assert!(!album.unify_album_metadata);
+        assert_eq!(album.album_metadata_preference, MetadataPreference::Target);
+        assert_eq!(
+            selection.tracks.as_ref().unwrap().unit_selection,
+            UnitSelection {
+                strategy: UnitStrategy::Best,
+                ..UnitSelection::default()
+            }
+        );
+        assert_eq!(
+            selection.target_directories().collect::<Vec<_>>(),
+            ["Albums", "Singles"]
+        );
+    }
+
+    #[test]
+    fn only_effective_move_aside_directory_is_reserved_and_excluded() {
+        let mut selection = options(json!({
+            "albums": {
+                "destination": "Albums",
+                "unit_selection": {"strategy":"best", "disposition":"move_to_directory", "directory":"Inbox/Holding"}
+            }
+        }));
+        selection.normalize();
+        assert!(valid_music_archive_options(&selection));
+        assert!(selection.keeps_disposition_outside("Inbox"));
+        assert!(selection.is_disposition_path("Inbox/Holding/Track.flac"));
+        assert_eq!(
+            selection.target_directories().collect::<Vec<_>>(),
+            ["Albums", "Inbox/Holding"]
+        );
+        assert!(!selection.keeps_disposition_outside("inbox/holding"));
+        selection.albums.as_mut().unwrap().unit_selection.directory = Some("ALBUMS/holding".into());
+        assert!(!selection.keeps_disposition_outside("Inbox"));
     }
 }

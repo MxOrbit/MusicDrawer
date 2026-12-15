@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, SegmentedControl, Text } from '@mantine/core';
-import { IconArrowLeft, IconFolderPlus, IconInfoCircle, IconTag } from '@tabler/icons-react';
+import { IconArrowLeft, IconInfoCircle, IconTag } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
@@ -91,8 +91,6 @@ function JobResults({ job }: { job: Job }) {
   const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])
     && !state.search && state.conditions.length === 0 && !state.selectedOnly
     && (job.kind !== 'find_duplicates' || duplicatesView === 'files');
-  const mixedTracks = reasonCounts?.album_mixed_releases ?? 0;
-  const mixedDirectories = reasonCounts?.album_mixed_directories ?? 0;
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
 
   // New results arrive with the job's revision, even when no count changes.
@@ -108,7 +106,10 @@ function JobResults({ job }: { job: Job }) {
     if (filterReset > 0) reasonRef.current?.focus();
   }, [filterReset]);
 
-  const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'group_albums' || job.kind === 'archive_albums' || job.kind === 'archive_music');
+  const completedWithMissing = job.kind === 'archive_music' && job.status === 'completed' && (missingTags ?? 0) > 0;
+  const reviewCopies = job.kind === 'archive_music'
+    ? (['archive_other_copy', 'archive_copy_moved'] as const).find((reason) => (reasonCounts?.[reason] ?? 0) > 0)
+    : undefined;
 
   return (
     <div className={classes.page}>
@@ -145,28 +146,16 @@ function JobResults({ job }: { job: Job }) {
       <JobFailureAlert job={job} />
       <JobQueueDetails jobId={job.id} />
 
-      {job.kind === 'archive_albums' && !active && mixedTracks > 0 && mixedDirectories > 0 ? (
-        <section className={classes.mixedAlbums} aria-label={t('albumPlanning.mixedTitle')}>
-          <div>
-            <Text component="h3" size="sm" fw={600}>{t('albumPlanning.mixedTitle')}</Text>
-            <Text size="sm" c="dimmed">
-              {t('albumPlanning.mixedDirectories', { value: format.number(mixedDirectories) })}
-              {' · '}
-              {t('albumPlanning.mixedTracks', { value: format.number(mixedTracks) })}
-            </Text>
-          </div>
-          <Button
-            variant="light"
-            size="compact-sm"
-            leftSection={<IconFolderPlus size={14} aria-hidden />}
-            classNames={{ root: classes.mixedAction, label: classes.mixedActionLabel }}
-            onClick={() => open({ mode: 'action', kind: 'archive_music', target: { kind: 'mixed_albums', jobId: job.id } })}
-          >
-            {t('musicArchive.mixed')}
+      {reviewCopies && state.reason !== reviewCopies ? (
+        <div className={classes.notice}>
+          <Button size="compact-sm" variant="light" onClick={() => {
+            setFilterReset((previous) => previous + 1);
+            update({ outcomes: 'all', reason: reviewCopies, search: '', conditions: [], selectedOnly: false });
+          }}>
+            {t('musicArchive.comparison.review')}
           </Button>
-        </section>
+        </div>
       ) : null}
-
       {busyTimeouts > 0 && !showingBusy ? (
         <div className={classes.notice}>
           <Button size="compact-sm" variant="light" onClick={() => {
@@ -212,7 +201,7 @@ function JobResults({ job }: { job: Job }) {
               onShowAll={() => update({ outcomes: 'all', reason: '' })}
               onReason={(reason) => {
                 const includeNormal = job.kind === 'archive_music' && state.outcomes === null
-                  && (reason === 'missing_tags' || reason === 'filename_preserved');
+                  && (reason === 'missing_tags' || reason === 'filename_preserved' || reason === 'archive_fingerprint_unavailable');
                 update(includeNormal ? { reason, outcomes: 'all' } : { reason });
               }}
             />

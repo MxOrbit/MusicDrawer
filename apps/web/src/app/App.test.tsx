@@ -225,49 +225,10 @@ describe('library', () => {
 describe('job results', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('opens Music Archive for every affected track of a historical mixed result without changing filters or the existing selection', async () => {
-    const user = userEvent.setup();
-    const tracks = Array.from({ length: 520 }, (_, index) => makeJobFile(index + 1, {}, { reason: 'album_mixed_releases', missing: [] }));
-    const other = makeJobFile(521, {}, { status: 'updated', reason: 'album_disambiguated', missing: [] });
-    const store = new ViewStore(null);
-    const view = jobView('job-1');
-    store.update(view, {
-      search: 'track-0521', conditions: [{ field: 'artist', value: 'Artist' }], reason: 'album_disambiguated', outcomes: ['updated'],
-      selected: [other.file_id!], selectedOnly: true,
-    });
-    const initialView = store.read(view);
-    const { created, selectionRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_albums', skipped: tracks.length, updated: 1 })],
-      items: { 'job-1': [...tracks, other] },
-      reasonCounts: { 'job-1': { album_mixed_directories: 19 } },
-    }, store);
-
-    const summary = await screen.findByRole('region', { name: 'Folders with mixed releases' });
-    expect(summary).toHaveTextContent('Mixed folders 19 · Affected tracks 520');
-    const shortcut = within(summary).getByRole('button', { name: 'Archive mixed tracks' });
-    await user.click(shortcut);
-    expect(await within(inspector()).findByText('520 selected files')).toBeInTheDocument();
-    expect(fullSelectionRequests(selectionRequests)).toEqual([{
-      jobId: 'job-1', query: { q: '', conditions: [], reason: 'album_mixed_releases', outcomes: ['skipped'] }, selectedIds: undefined,
-    }]);
-    expect(created).toEqual([]);
-    await user.click(within(inspector()).getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument();
-    expect(store.read(view)).toEqual(initialView);
-    expect(created).toEqual([]);
-
-    await user.click(shortcut);
-    await user.click(await within(inspector()).findByRole('button', { name: 'Start archiving' }));
-    await waitFor(() => expect(created).toMatchObject([{
-      kind: 'archive_music', directory: '', selection: { mode: 'files', ids: tracks.map((track) => track.file_id) },
-    }]));
-  });
-
   it.each([
-    ['group_albums', 'album_joined', 'Added to an existing album', 'updated'],
-    ['archive_albums', 'album_disambiguated', 'Album folder name adjusted', 'updated'],
-    ['archive_albums', 'album_merge_required', 'Skipped because the album folder needs a merge', 'skipped'],
-    ['archive_albums', 'album_dependency_cycle', 'Skipped because album moves depend on each other', 'skipped'],
+    ['archive_music', 'album_joined', 'Added to an existing album', 'updated'],
+    ['archive_music', 'album_disambiguated', 'Album folder name adjusted', 'updated'],
+    ['archive_music', 'album_dependency_cycle', 'Skipped because album moves depend on each other', 'skipped'],
     ['tag', 'lyrics_unverified', 'Lyrics or subtitles could not be verified. Existing content was kept.', 'skipped'],
   ] as const)('filters %s by %s using the normal result filter', async (kind, reason, label, status) => {
     const user = userEvent.setup();
@@ -285,10 +246,10 @@ describe('job results', () => {
     expect(within(results).getByText(label, { ignore: 'option' })).toBeInTheDocument();
   });
 
-  it('finds the same grouped result by either reason and shows each reason once in the row', async () => {
+  it('finds the same archive result by either reason and shows each reason once in the row', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'group_albums', updated: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', updated: 2 })],
       items: { 'job-1': [
         makeJobFile(1, {}, {
           status: 'updated', reason: 'album_joined', missing: [],
@@ -303,7 +264,7 @@ describe('job results', () => {
       await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
       expect(itemRequests.at(-1)?.query.reason).toBe(reason);
       const row = within((await screen.findByRole('button', { name: 'View track-0001.flac' })).closest('[data-variant]') as HTMLElement);
-      expect(row.getByText('Grouped')).toBeInTheDocument();
+      expect(row.getByText('Updated')).toBeInTheDocument();
       const primary = row.getByText('Added to an existing album');
       const secondary = row.getByText('Album folder name adjusted');
       expect(primary.nextElementSibling).toBe(secondary);
@@ -1204,7 +1165,7 @@ describe('queue, resume and history', () => {
     const user = userEvent.setup();
     const libraryScan = makeJob({ id: 'library', kind: 'scan', directory: 'Music & Audio', status: 'queued' });
     const first = makeJob({ id: 'tags', kind: 'tag', directory: 'Inbox', status: 'running' });
-    const middle = makeJob({ id: 'archive', kind: 'archive_albums', directory: 'Inbox', status: 'queued' });
+    const middle = makeJob({ id: 'archive', kind: 'archive_music', directory: 'Inbox', status: 'queued' });
     const extra = makeJob({ id: 'organize', kind: 'archive_music', directory: 'Music & Audio', status: 'running' });
     const independent = makeJob({ id: 'podcasts', kind: 'tag', directory: 'Podcasts', status: 'running' });
 
@@ -1237,11 +1198,11 @@ describe('queue, resume and history', () => {
     expect(expand).toHaveAttribute('aria-expanded', 'false');
     await user.click(expand);
     expect(expand).toHaveAttribute('aria-expanded', 'true');
-    expect(queueRow.getByRole('link', { name: /Archive albums #archive/i })).toHaveAttribute('href', '/jobs/archive');
+    expect(queueRow.getByRole('link', { name: /Music archive #archive/i })).toHaveAttribute('href', '/jobs/archive');
     expect(queueRow.getByRole('link', { name: /Music archive #organize/i })).toHaveAttribute('href', '/jobs/organize');
 
     expect(await main.findByText(/NetEase Cloud Music is rate limited.*waiting files \(3\)/i)).toBeInTheDocument();
-    expect(main.getByRole('link', { name: /Archive albums #archive/i })).toBeInTheDocument();
+    expect(main.getByRole('link', { name: /Music archive #archive/i })).toBeInTheDocument();
     expect(main.getByRole('link', { name: /Tag files #tags/i })).toBeInTheDocument();
     expect(main.getByText('Waiting for files to become available (2)')).toBeInTheDocument();
     expect(main.getByText('Waiting for the write grace period (1)')).toBeInTheDocument();
@@ -1249,10 +1210,10 @@ describe('queue, resume and history', () => {
     expect(main.getAllByRole('link', { name: '/Music & Audio' })[0]).toHaveAttribute('href', '/?dir=Music%20%26%20Audio');
     expect(sidebar.getByRole('link', { name: /Tag files.*Podcasts/ })).toBeInTheDocument();
 
-    await user.click(sidebar.getByRole('button', { name: 'Cancel Archive albums' }));
+    await user.click(within(sidebar.getByRole('link', { name: /Music archive.*Inbox/ }).closest('li')!).getByRole('button', { name: 'Cancel Music archive' }));
     expect(await main.findByText('Waiting for 1 other job')).toBeInTheDocument();
     expect(main.queryByText(/NetEase Cloud Music is rate limited/i)).not.toBeInTheDocument();
-    expect(main.queryByRole('link', { name: /Archive albums #archive/ })).not.toBeInTheDocument();
+    expect(main.queryByRole('link', { name: /Music archive #archive/ })).not.toBeInTheDocument();
     await user.click(sidebar.getByRole('button', { name: 'Cancel Music archive' }));
     await waitFor(() => expect(main.queryByText(/Waiting for \d other job/)).not.toBeInTheDocument());
     expect(main.getByText('Running', { exact: true })).toBeInTheDocument();
@@ -1445,6 +1406,8 @@ describe('queue, resume and history', () => {
     expect(within(active).getByRole('link', { name: 'Library scan' })).toHaveAttribute('href', '/jobs/job-c');
     const finished = screen.getByRole('table', { name: 'Finished' });
     expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
+    expect(within(screen.getByRole('combobox', { name: 'Job' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value))
+      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'refine']);
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
     expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);

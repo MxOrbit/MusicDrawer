@@ -158,10 +158,6 @@ impl ReleaseIdentity {
         self.artist.as_deref()
     }
 
-    pub(super) fn track_artist(&self) -> Option<&str> {
-        self.track_artist.as_deref()
-    }
-
     pub(super) fn mbid(&self) -> Option<Uuid> {
         self.release_id.as_deref().and_then(mbid)
     }

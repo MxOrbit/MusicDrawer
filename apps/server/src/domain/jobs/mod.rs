@@ -1,6 +1,6 @@
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
-use crate::domain::organization::{ArchiveAlbumsOptions, GroupAlbumsOptions, MusicArchiveOptions};
+use crate::domain::organization::MusicArchiveOptions;
 use crate::domain::refinement::Catalog;
 use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
@@ -13,15 +13,12 @@ pub enum JobKind {
     FindDuplicates,
     Tag,
     Refine,
-    ArchiveAlbums,
-    GroupAlbums,
     ArchiveMusic,
 }
 
 #[derive(Default)]
 pub(crate) struct PreferenceUpdate {
     pub sources: Option<bool>,
-    pub directory_template: Option<bool>,
     pub album_directory_template: Option<bool>,
     pub album_filename_template: Option<bool>,
     pub track_directory_template: Option<bool>,
@@ -141,12 +138,8 @@ pub struct Job {
     pub tagging: TaggingOptions,
     #[serde(default)]
     pub duplicates: Option<crate::domain::duplicates::DuplicateOptions>,
-    #[serde(default)]
-    pub archive_albums: Option<ArchiveAlbumsOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_music: Option<MusicArchiveOptions>,
-    #[serde(default)]
-    pub group_albums: Option<GroupAlbumsOptions>,
     #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
     pub trigger: JobTrigger,

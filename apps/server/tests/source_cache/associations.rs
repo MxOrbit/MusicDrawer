@@ -346,11 +346,11 @@ async fn strict_archive_cache_bypass_does_not_name_album_with_a_previous_relaxed
     let bytes = fs::read(library.root.join(WEAK_PATH))?;
     let (job, rows) = library
         .run(json!({
-            "kind":"archive_albums","directory":"Inbox",
-            "archive_albums":{
+            "kind":"archive_music","directory":"Inbox",
+            "archive_music":{"albums":{
                 "destination":"Saved","directory_template":"{album} ({date})",
                 "lookup_release_date":true,"catalogs":["musicbrainz"],"prefer_cache":false
-            }
+            }}
         }))
         .await?;
     let [row] = rows.as_slice() else {

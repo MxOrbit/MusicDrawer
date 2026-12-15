@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -333,12 +335,21 @@ where
             identity,
             version,
             media,
+        }
+        | Observed::MoveAndWrite {
+            source,
+            prior,
+            identity,
+            version,
+            media,
         } => {
             ensure!(
                 valid_path(source) && source != path,
                 "invalid inventory move"
             );
-            if current.is_some_and(|file| file.identity == *identity) || prior.identity != *identity
+            let preserves_identity = matches!(observation.change, Observed::Move { .. });
+            if current.is_some_and(|file| file.identity == *identity)
+                || preserves_identity != (prior.identity == *identity)
             {
                 return Ok(Publish::Stale);
             }
@@ -498,7 +509,7 @@ const RECORD_COLUMNS: &str =
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
      i.status, i.outcome, i.reason, i.missing, i.archive_missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
-     CASE WHEN i.kind IN ('archive_albums', 'group_albums', 'archive_music') THEN
+     CASE WHEN i.kind = 'archive_music' THEN
          (SELECT details FROM job_file_details WHERE result_id = i.id)
      END AS album_details,
      CASE WHEN i.reason = 'duplicate_deleted' THEN
@@ -547,7 +558,7 @@ macro_rules! list_scope {
             } else if let Some(
                 reason @ ("album_joined" | "album_disambiguated" | "album_merged"
                 | "album_collision_kept" | "album_partial" | "fingerprint_unavailable_for_file"
-                | "lyrics_unverified"),
+                | "lyrics_unverified" | "archive_fingerprint_unavailable" | "archive_units_combined"),
             ) = filter.reason.as_deref() {
                 $query.push(" AND (i.reason = ").push_bind(reason)
                     .push(" OR EXISTS (SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = ")
@@ -666,6 +677,28 @@ macro_rules! list_scope {
 }
 
 impl Store {
+    pub(crate) async fn selected_archive_paths(
+        &self,
+        job_id: &str,
+        root_key: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let paths: Vec<(String, String)> = sqlx::query_as(
+                "SELECT i.path, f.path FROM job_inventory_inputs i
+                 JOIN inventory_files f ON f.id = i.file_id
+                 WHERE i.job_id = $1 AND f.root_key = $2
+                   AND f.availability IN ('available', 'unreadable')",
+            )
+            .bind(job_id)
+            .bind(root_key)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(paths.into_iter().collect())
+        })
+    }
+
     /// Fetch the cache for one bounded page of a destination's actual audio.
     /// The caller verifies every hit against the open file before using it.
     pub(crate) async fn album_media_cache(
@@ -1482,13 +1515,6 @@ impl Store {
                             (i.path = f.path OR i.inventory_source = f.path OR i.inventory_target = f.path)
                       )
                       AND NOT EXISTS (
-                          SELECT 1 FROM jobs j JOIN archive_album_groups a ON a.job_id = j.id
-                          WHERE j.root_key = f.root_key AND a.intent IS NOT NULL AND (
-                              substr(f.path, 1, length(a.inventory_source) + 1) = a.inventory_source || '/'
-                              OR substr(f.path, 1, length(a.inventory_target) + 1) = a.inventory_target || '/'
-                          )
-                      )
-                      AND NOT EXISTS (
                           SELECT 1 FROM jobs j JOIN job_path_identities i ON i.job_id = j.id
                           WHERE j.root_key = f.root_key AND i.path = f.path
                       )
@@ -1520,7 +1546,9 @@ where
         return Ok(true);
     }
     match &observation.change {
-        ObservationChange::Move { source, .. } => inventory_path_pending(tx, root, source).await,
+        ObservationChange::Move { source, .. } | ObservationChange::MoveAndWrite { source, .. } => {
+            inventory_path_pending(tx, root, source).await
+        }
         _ => Ok(false),
     }
 }
@@ -1548,13 +1576,6 @@ where
             SELECT 1 FROM album_copy_proofs c JOIN jobs j ON j.id = c.job_id
              JOIN file_intents i ON i.job_id = c.job_id AND i.path = c.path
              WHERE j.root_key = $1 AND c.target = $2 AND i.inventory_source IS NOT NULL
-            UNION ALL
-            SELECT 1 FROM archive_album_groups a JOIN jobs j ON j.id = a.job_id
-             WHERE j.root_key = $1 AND a.intent IS NOT NULL
-               AND (a.inventory_source IS NOT NULL OR a.inventory_target IS NOT NULL)
-             AND (a.inventory_source = $2 OR a.inventory_target = $2
-                  OR substr($2, 1, length(a.inventory_source) + 1) = a.inventory_source || '/'
-                  OR substr($2, 1, length(a.inventory_target) + 1) = a.inventory_target || '/')
          )",
     )
     .bind(root)
@@ -1617,70 +1638,6 @@ impl Store {
 
 impl Store {
     pub async fn clear_file_inventory_scope(&self, job_id: &str, key: &str) -> Result<()> {
-        self.clear_inventory_scope(
-            job_id,
-            key,
-            "UPDATE file_intents SET inventory_source = NULL, inventory_target = NULL
-             WHERE job_id = $1 AND path = $2",
-        )
-        .await
-    }
-
-    pub async fn mark_archive_inventory_scope(
-        &self,
-        job_id: &str,
-        key: &str,
-        source: &str,
-        target: &str,
-    ) -> Result<()> {
-        ensure!(
-            valid_path(source) && valid_path(target),
-            "invalid album inventory scope"
-        );
-        begin_write!(&self.pool, pool, tx, {
-            let pg = matches!(&self.pool, Pool::Postgres(_));
-            let root: String = sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
-                .bind(job_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            lock_inventory_root!(tx, pg, &root);
-            let written = sqlx::query(
-                "UPDATE archive_album_groups SET inventory_source = $3, inventory_target = $4
-                 WHERE job_id = $1 AND album_root = $2 AND intent IS NOT NULL
-                   AND (inventory_source IS NULL OR inventory_source = $3)
-                   AND (inventory_target IS NULL OR inventory_target = $4)",
-            )
-            .bind(job_id)
-            .bind(key)
-            .bind(source)
-            .bind(target)
-            .execute(&mut *tx)
-            .await?;
-            ensure!(
-                written.rows_affected() == 1,
-                "missing or changed album inventory scope"
-            );
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    pub async fn clear_archive_inventory_scope(&self, job_id: &str, key: &str) -> Result<()> {
-        self.clear_inventory_scope(
-            job_id,
-            key,
-            "UPDATE archive_album_groups SET inventory_source = NULL, inventory_target = NULL
-             WHERE job_id = $1 AND album_root = $2",
-        )
-        .await
-    }
-
-    async fn clear_inventory_scope(
-        &self,
-        job_id: &str,
-        key: &str,
-        query: &'static str,
-    ) -> Result<()> {
         begin_write!(&self.pool, pool, tx, {
             let pg = matches!(&self.pool, Pool::Postgres(_));
             let root: Option<String> = sqlx::query_scalar(
@@ -1691,11 +1648,14 @@ impl Store {
             .await?;
             if let Some(root) = root {
                 lock_inventory_root!(tx, pg, &root);
-                sqlx::query(query)
-                    .bind(job_id)
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE file_intents SET inventory_source = NULL, inventory_target = NULL
+                     WHERE job_id = $1 AND path = $2",
+                )
+                .bind(job_id)
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
             }
             tx.commit().await?;
             Ok(())

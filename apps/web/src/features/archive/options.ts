@@ -1,6 +1,9 @@
 /** Every tag the server accepts in a folder or file name template. */
 export const ARCHIVE_FIELDS = ['artist', 'album_artist', 'album', 'date', 'disc', 'track', 'title'] as const;
 
+/** Every tag the server accepts in an album folder template. */
+export const ALBUM_FOLDER_FIELDS = ['album_artist', 'album', 'date'] as const;
+
 /** The longest name, in bytes, the server accepts for one folder. */
 const MAX_FOLDER_NAME_BYTES = 255;
 

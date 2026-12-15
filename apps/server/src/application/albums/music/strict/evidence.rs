@@ -63,7 +63,7 @@ fn guard(root: &Path, path: &str, expected: Option<&FileIdentity>) -> Result<Fil
     }
 }
 
-fn digest(guard: &FileGuard) -> Result<Digest> {
+pub(in crate::application::albums::music) fn digest(guard: &FileGuard) -> Result<Digest> {
     let size = guard.file().metadata()?.len();
     let mut hasher = blake3::Hasher::new();
     let mut reader = guard.file().take(size.saturating_add(1));

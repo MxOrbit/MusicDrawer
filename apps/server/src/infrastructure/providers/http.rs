@@ -335,7 +335,6 @@ impl Http {
         service: Service<'_>,
         form: Option<&str>,
     ) -> Result<Option<Vec<u8>>> {
-        telemetry::admit_lookup(service.provider()).await;
         cache::confirm_association();
         self.hydrate_cooldowns().await?;
         let mut admission = HttpAdmission::start().await;

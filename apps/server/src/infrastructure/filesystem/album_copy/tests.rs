@@ -83,6 +83,76 @@ impl Fixture {
     }
 }
 
+#[test]
+fn archive_assembly_replaces_only_the_proven_copy_of_a_lyric() -> Result<()> {
+    use crate::infrastructure::filesystem::{lyrics::archive as assembly, open_parent};
+
+    let fixture = Fixture::new()?;
+    let root = &fixture.root;
+    fs::create_dir(root.join("Donor"))?;
+    fs::write(root.join("Donor/Song.wav"), b"donor audio")?;
+    let selected = b"[00:01.00]first line\n[00:02.00]second line";
+    fs::write(root.join("Donor/Song.lrc"), selected)?;
+    let (source, _) = assembly::observe(root, SOURCE)?;
+    let (donor, _) = assembly::observe(root, "Donor/Song.wav")?;
+    let mut saved = None;
+    let copy_identity = verified(
+        fixture.recorded(context(None, &mut |proof| {
+            saved = Some(proof.clone());
+            Ok(())
+        }))?,
+        true,
+    );
+    let proof = saved.context("missing fixture copy proof")?;
+    let mut work = assembly::WriteLyric::prepare(
+        root,
+        TARGET,
+        ".lrc",
+        &donor[0],
+        Some(&source[0]),
+        Some(&proof),
+    )?;
+    let parent = open_parent(root, TARGET)?.0;
+    let ancestors = parent.ancestors;
+    assert!(!work.advance(root, TARGET, &copy_identity, &ancestors, false, &|| Ok(()))?);
+    let mut work: assembly::WriteLyric = serde_json::from_str(&serde_json::to_string(&work)?)?;
+    let prior = fs::read(root.join(LYRIC_TARGET))?;
+    let rejected = work.advance(root, TARGET, &copy_identity, &ancestors, false, &|| {
+        Err(discovery::ReadChanged.into())
+    });
+    assert!(rejected.unwrap_err().is::<discovery::ReadChanged>());
+    assert_eq!(fs::read(root.join(LYRIC_TARGET))?, prior);
+    assert!(!work.advance(root, TARGET, &copy_identity, &ancestors, false, &|| Ok(()))?);
+    let mut work: assembly::WriteLyric = serde_json::from_str(&serde_json::to_string(&work)?)?;
+    assert!(
+        work.advance(root, TARGET, &copy_identity, &ancestors, true, &|| {
+            anyhow::bail!("replay called the pre-publication check")
+        })?
+    );
+    work.receipt()?.verify(root, TARGET)?;
+    assert_eq!(fs::read(root.join(LYRIC_TARGET))?, selected);
+    assert_eq!(fs::read(root.join(LYRIC_SOURCE))?, b"[00:01.00]test lyric");
+    assert_eq!(fs::read(root.join("Donor/Song.lrc"))?, selected);
+
+    let foreign = root.join(TARGET_DIR).join("foreign.lrc");
+    let source_bytes = fs::read(root.join(LYRIC_SOURCE))?;
+    fs::write(&foreign, &source_bytes)?;
+    fs::rename(&foreign, root.join(LYRIC_TARGET))?;
+    assert!(
+        assembly::WriteLyric::prepare(
+            root,
+            TARGET,
+            ".lrc",
+            &donor[0],
+            Some(&source[0]),
+            Some(&proof),
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(root.join(LYRIC_TARGET))?, source_bytes);
+    Ok(())
+}
+
 fn context<'a>(
     previous: Option<&'a CopyProof>,
     save: &'a mut dyn FnMut(&CopyProof) -> Result<()>,

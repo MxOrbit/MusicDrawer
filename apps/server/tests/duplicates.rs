@@ -1406,9 +1406,9 @@ async fn previews_and_deletes_only_verified_audio_and_lyric_aliases_after_histor
     f.wav(ORIGINAL, 17)?;
     write_tags(&f.root.join(ORIGINAL), "With alias")?;
     let grouped = f.submit(json!({
-        "kind":"group_albums",
+        "kind":"archive_music",
         "directory":"Inbox",
-        "group_albums":{"destination":"Grouped","release_mode":"link","additional_directory":"Links"}
+        "archive_music":{"albums":{"directory_template":"{album}", "lookup_release_date":false, "destination":"Grouped","release_mode":"link","additional_directory":"Links"}}
     })).await?;
     let (status, body) = f
         .request("GET", &format!("/api/jobs/{}/items", grouped.id), None)

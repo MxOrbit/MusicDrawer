@@ -70,8 +70,8 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
   const recorded = Object.entries(reasonCounts ?? {})
-    // The mixed-directory aggregate counts folders, and tag_no_data already has an outcome chip.
-    .filter(([code, count]) => code !== 'album_mixed_directories' && code !== 'tag_no_data' && count > 0)
+    // Tagging already has an outcome chip for results with no data.
+    .filter(([code, count]) => code !== 'tag_no_data' && count > 0)
     .map(([code]) => code);
   const offeredReasons = job.kind === 'scan'
     ? hasBusyTimeouts ? ['file_busy_timeout'] : []

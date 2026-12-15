@@ -20,7 +20,7 @@ use musicdrawer::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, TagSelection, WatchBatch,
         },
         media::Media,
-        organization::{ArchiveAlbumsOptions, AttachmentPolicy, GroupAlbumsOptions, ReleaseMode},
+        organization::MusicArchiveOptions,
         refinement::Catalog,
         sources::{
             DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, SourceRule,
@@ -73,13 +73,11 @@ fn job(id: &str, created_at: i64) -> Job {
     Job {
         id: id.into(),
         created_at,
-        kind: JobKind::GroupAlbums,
+        kind: JobKind::Tag,
         directory: "live/现场".into(),
         tagging: TaggingOptions::default(),
         selection: None,
         selected_count: None,
-        group_albums: None,
-        archive_albums: None,
         archive_music: None,
         duplicates: None,
         origin: None,
@@ -232,7 +230,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     fixture
         .execute(
             "INSERT INTO jobs (id, kind, directory, created_at, status)
-             VALUES ('legacy-observability', 'archive_albums', 'Album', 1, 'running'),
+             VALUES ('legacy-observability', 'archive_music', 'Album', 1, 'running'),
                     ('finished-observability', 'tag', 'Album', 1, 'completed');
              UPDATE jobs SET selection = '{\"mode\":\"paths\",\"paths\":[\"a.wav\",\"b.wav\"]}'
              WHERE id = 'finished-observability';
@@ -1462,38 +1460,6 @@ async fn track_rule_archive_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
-async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
-    let mut group = job("group'一", 80);
-    group.kind = JobKind::GroupAlbums;
-    group.group_albums = Some(GroupAlbumsOptions {
-        destination: "Albums/现场's Records".into(),
-        release_mode: ReleaseMode::Link,
-        additional_directory: Some("Compilations/精选".into()),
-        update_cue: false,
-        attachment_policy: AttachmentPolicy::KeepAll,
-    });
-    group.selection = Some(TagSelection::Paths {
-        paths: vec!["现场'录音.flac".into(), "b.flac".into()],
-    });
-    store.create_scoped(&group, "group-root").await?;
-    group.selected_count = Some(2);
-
-    let reopened = Store::connect(url).await?;
-    assert_eq!(reopened.get(&group.id).await?, Some(group.clone()));
-    assert_eq!(reopened.pending_ids().await?, [group.id.as_str()]);
-    assert_eq!(
-        reopened.root_key(&group.id).await?.as_deref(),
-        Some("group-root")
-    );
-    group.selection = None;
-    assert_eq!(reopened.snapshot(&group.id).await?, Some(group.clone()));
-    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&group));
-    reopened
-        .set_status(&group.id, JobStatus::Completed, None)
-        .await?;
-    Ok(())
-}
-
 async fn music_archive_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let root = "music-archive-root";
     let mut archive = job("unified-archive", 80);
@@ -1726,246 +1692,6 @@ async fn music_archive_contract(url: &str, store: &Store, fixture: &mut Fixture)
         .execute("DELETE FROM jobs WHERE id = 'unified-archive'")
         .await?;
     assert!(reopened.music_evidence(&archive.id).await?.is_empty());
-    Ok(())
-}
-
-async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
-    let root = "album-archive-root";
-    let mut archive = job("album-archive'一", 81);
-    archive.kind = JobKind::ArchiveAlbums;
-    archive.archive_albums = Some(ArchiveAlbumsOptions {
-        destination: "Archive/现场's Records".into(),
-        directory_template: "{date}/{album}".into(),
-        lookup_release_date: false,
-        catalogs: vec![Catalog::Netease, Catalog::Musicbrainz],
-        prefer_cache: false,
-        match_mode: MatchMode::Relaxed,
-        update_cue: false,
-        attachment_policy: AttachmentPolicy::KeepAll,
-    });
-    archive.selection = Some(TagSelection::Paths {
-        paths: vec!["root.flac".into(), "Album/CD1/a.flac".into()],
-    });
-    let id = archive.id.as_str();
-    store.create_scoped(&archive, root).await?;
-    archive.selected_count = Some(2);
-    let reopened = Store::connect(url).await?;
-    assert_eq!(reopened.get(id).await?, Some(archive.clone()));
-    assert_eq!(reopened.pending_ids().await?, [archive.id.as_str()]);
-    archive.selection = None;
-    assert_eq!(reopened.snapshot(id).await?, Some(archive.clone()));
-    assert_eq!(reopened.list_job_page(0, 1).await?.first(), Some(&archive));
-    assert!(!reopened.archive_inputs_sealed(id).await?);
-    assert!(store.seal_archive_inputs("unrelated-job").await.is_err());
-
-    let (left, right) = tokio::join!(
-        async {
-            store
-                .add_archive_inputs(
-                    id,
-                    &[
-                        candidate("Album", "Album/CD2/é.flac"),
-                        candidate("", "root.flac"),
-                        candidate("Album", "Album/CD1/a.flac"),
-                    ],
-                )
-                .await
-        },
-        async {
-            reopened
-                .add_archive_inputs(
-                    id,
-                    &[
-                        candidate("现场'02", "现场'02/現場.flac"),
-                        candidate("Album", "Album/CD1/a.flac"),
-                    ],
-                )
-                .await
-        },
-    );
-    left?;
-    right?;
-    assert_eq!(reopened.next_archive_group(id, None).await?, None);
-    assert!(
-        reopened
-            .save_archive_group_intent(id, "", "unsealed")
-            .await
-            .is_err()
-    );
-    store.seal_archive_inputs(id).await?;
-    reopened.seal_archive_inputs(id).await?;
-    assert!(reopened.archive_inputs_sealed(id).await?);
-    assert!(
-        store
-            .add_archive_inputs(id, &[candidate("new", "new/song.flac")])
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        reopened.next_archive_group(id, None).await?.as_deref(),
-        Some("")
-    );
-    assert_eq!(
-        reopened.next_archive_group(id, Some("")).await?.as_deref(),
-        Some("Album")
-    );
-    assert_eq!(
-        reopened
-            .next_archive_group(id, Some("Album"))
-            .await?
-            .as_deref(),
-        Some("现场'02")
-    );
-    assert_eq!(
-        reopened.next_archive_group(id, Some("现场'02")).await?,
-        None
-    );
-    assert_eq!(
-        reopened.archive_group_paths(id, "Album").await?,
-        ["Album/CD1/a.flac", "Album/CD2/é.flac"]
-    );
-    store
-        .save_archive_group_intent(id, "Album", "planned")
-        .await?;
-    store
-        .save_archive_group_intent(id, "Album", "renamed")
-        .await?;
-    assert!(
-        !store
-            .inventory_path_pending(root, "Album/CD1/a.flac")
-            .await?
-    );
-    store
-        .mark_archive_inventory_scope(id, "Album", "Album", "Library/Album")
-        .await?;
-    assert!(
-        store
-            .inventory_path_pending(root, "Album/CD1/a.flac")
-            .await?
-    );
-    assert!(
-        store
-            .inventory_path_pending(root, "Library/Album/CD2/a.flac")
-            .await?
-    );
-    assert!(
-        !store
-            .inventory_path_pending(root, "Album Other/a.flac")
-            .await?
-    );
-    store.clear_archive_inventory_scope(id, "Album").await?;
-    assert!(
-        !store
-            .inventory_path_pending(root, "Album/CD1/a.flac")
-            .await?
-    );
-    store
-        .mark_archive_inventory_scope(id, "Album", "Album", "Library/Album")
-        .await?;
-    store
-        .save_archive_group_intent(id, "", "root group")
-        .await?;
-    store
-        .save_intent(id, "Album", "distinct alias intent")
-        .await?;
-
-    let restarted = Store::connect(url).await?;
-    assert_eq!(
-        restarted
-            .archive_group_intent(id, "Album")
-            .await?
-            .as_deref(),
-        Some("renamed")
-    );
-    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
-    store.set_status(id, JobStatus::Running, None).await?;
-    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
-    assert!(store.request_cancel(id).await?);
-    store.set_status(id, JobStatus::Cancelled, None).await?;
-    assert_eq!(
-        restarted.next_archive_repair("other-root", None).await?,
-        None
-    );
-    assert_eq!(
-        restarted.next_archive_repair(root, None).await?,
-        Some((id.into(), "Album".into(), "renamed".into()))
-    );
-    assert_eq!(
-        restarted.next_archive_repair(root, Some((id, ""))).await?,
-        Some((id.into(), "Album".into(), "renamed".into()))
-    );
-    assert_eq!(
-        restarted
-            .next_archive_repair(root, Some((id, "Album")))
-            .await?,
-        None
-    );
-
-    let path = "Album/CD1/a.flac";
-    let mut pending = JobItem::failed(path.into(), "album_archive_pending");
-    pending.actual_path = "Archive/Album/CD1/a.flac".into();
-    store.put_item(id, &pending).await?;
-    assert!(!restarted.has_final_archive_item(id, path).await?);
-    pending.reason = Some("album_link_pending".into());
-    store.put_item(id, &pending).await?;
-    assert!(restarted.has_final_archive_item(id, path).await?);
-    assert!(
-        !restarted
-            .has_final_archive_item(id, &pending.actual_path)
-            .await?
-    );
-    pending.reason = None;
-    pending.status = ItemStatus::Updated;
-    store.put_item(id, &pending).await?;
-    assert!(restarted.has_final_archive_item(id, path).await?);
-
-    restarted.finish_archive_group(id, "Album").await?;
-    restarted.finish_archive_group(id, "Album").await?;
-    assert!(store.archive_group_paths(id, "Album").await?.is_empty());
-    assert_eq!(store.archive_group_intent(id, "Album").await?, None);
-    assert!(
-        store
-            .save_archive_group_intent(id, "Album", "late")
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        store.next_intent(id, None).await?,
-        Some(("Album".into(), "distinct alias intent".into()))
-    );
-    assert_eq!(
-        restarted.file_intent(id, "Album").await?.as_deref(),
-        Some("distinct alias intent")
-    );
-    assert_eq!(restarted.file_intent(id, "album").await?, None);
-    assert_eq!(restarted.file_intent("unrelated-job", "Album").await?, None);
-    assert_eq!(store.archive_group_paths(id, "").await?, ["root.flac"]);
-    store.finish_archive_group(id, "").await?;
-    store.finish_archive_group(id, "现场'02").await?;
-    assert_eq!(restarted.next_archive_group(id, None).await?, None);
-    assert_eq!(restarted.next_archive_repair(root, None).await?, None);
-    assert!(restarted.archive_inputs_sealed(id).await?);
-
-    let mut raced = archive;
-    raced.id = "archive-seal-race".into();
-    raced.status = JobStatus::Completed;
-    store.create_scoped(&raced, root).await?;
-    let (added, sealed) = tokio::join!(
-        async {
-            store
-                .add_archive_inputs(&raced.id, &[candidate("", "raced.flac")])
-                .await
-        },
-        reopened.seal_archive_inputs(&raced.id),
-    );
-    sealed?;
-    assert_eq!(
-        restarted
-            .next_archive_group(&raced.id, None)
-            .await?
-            .is_some(),
-        added.is_ok()
-    );
     Ok(())
 }
 
@@ -3338,97 +3064,6 @@ async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> R
     Ok(())
 }
 
-async fn archive_statistics_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
-    use musicdrawer::application::telemetry::Telemetry;
-
-    let mut archive = job("archive-observability", 0);
-    archive.kind = JobKind::ArchiveAlbums;
-    let id = archive.id.as_str();
-    store.create(&archive).await?;
-    store
-        .add_archive_inputs(
-            id,
-            &[
-                ("Current".into(), "Original/track.flac".into()),
-                ("Current".into(), "Original/peer.flac".into()),
-                ("No claims".into(), "No claims/track.flac".into()),
-                ("Pending".into(), "Pending/track.flac".into()),
-                ("Cycle".into(), "Cycle/track.flac".into()),
-                ("".into(), "root.flac".into()),
-            ],
-        )
-        .await?;
-    store.seal_archive_inputs(id).await?;
-    store
-        .save_archive_group_intent(id, "Current", "saved")
-        .await?;
-    for original in ["Original/track.flac", "Original/peer.flac"] {
-        let mut moved = item(original);
-        moved.actual_path = original.replace("Original", "Archived");
-        moved.status = ItemStatus::Updated;
-        moved.reason = None;
-        moved.missing.clear();
-        store.put_item(id, &moved).await?;
-    }
-
-    let (block, unblock) = match fixture {
-        Fixture::Sqlite(_) => (
-            "CREATE TRIGGER block_archive_retirement BEFORE DELETE ON archive_album_groups
-             WHEN OLD.job_id = 'archive-observability'
-             BEGIN SELECT RAISE(ABORT, 'archive retirement blocked'); END;",
-            "DROP TRIGGER block_archive_retirement",
-        ),
-        Fixture::Postgres(_) => (
-            "CREATE FUNCTION block_archive_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN RAISE EXCEPTION 'archive retirement blocked'; END;
-             $$;
-             CREATE TRIGGER block_archive_retirement BEFORE DELETE ON archive_album_groups
-             FOR EACH ROW WHEN (OLD.job_id = 'archive-observability')
-             EXECUTE FUNCTION block_archive_retirement();",
-            "DROP TRIGGER block_archive_retirement ON archive_album_groups;
-             DROP FUNCTION block_archive_retirement()",
-        ),
-    };
-    let metrics = Telemetry::new(store.clone());
-    fixture.execute(block).await?;
-    let retired = store.finish_archive_group(id, "Current").await;
-    fixture.execute(unblock).await?;
-    assert!(format!("{:#}", retired.unwrap_err()).contains("archive retirement blocked"));
-    assert_eq!(
-        metrics.snapshot(id).await?.unwrap().processed_albums,
-        Some(0)
-    );
-    assert_eq!(
-        store.archive_group_intent(id, "Current").await?.as_deref(),
-        Some("saved")
-    );
-
-    tokio::try_join!(
-        store.finish_archive_group(id, "Current"),
-        store.finish_archive_group(id, "Current"),
-    )?;
-    store.finish_archive_group(id, "No claims").await?;
-    store
-        .put_item(
-            id,
-            &JobItem::failed("Pending/track.flac".into(), "album_archive_pending"),
-        )
-        .await?;
-    store.finish_archive_group(id, "Pending").await?;
-    let mut cycle = item("Cycle/track.flac");
-    cycle.reason = Some("album_dependency_cycle".into());
-    store.put_item(id, &cycle).await?;
-    store.finish_archive_group(id, "Cycle").await?;
-    store.put_item(id, &item("root.flac")).await?;
-    store.finish_archive_group(id, "").await?;
-    let stats = metrics.snapshot(id).await?.unwrap();
-    assert!(stats.usage_complete);
-    assert_eq!(stats.processed_albums, Some(2));
-    assert_eq!(stats.processed_files, 5);
-    assert_eq!(stats.totals.missing_tags, 2);
-    Ok(())
-}
-
 fn source(id: &str, root_key: &str, directory: &str) -> Source {
     Source {
         id: id.into(),
@@ -3436,14 +3071,13 @@ fn source(id: &str, root_key: &str, directory: &str) -> Source {
             directory: directory.into(),
             watch: true,
             actions: vec![SourceRule {
-                action: SourceAction::GroupAlbums {
-                    group_albums: GroupAlbumsOptions {
-                        destination: "Sorted".into(),
-                        release_mode: ReleaseMode::First,
-                        additional_directory: None,
-                        update_cue: true,
-                        attachment_policy: AttachmentPolicy::KeepAll,
-                    },
+                action: SourceAction::ArchiveMusic {
+                    archive_music: Box::new(
+                        serde_json::from_value(serde_json::json!({
+                            "albums":{"destination":"Library","lookup_release_date":false}
+                        }))
+                        .unwrap(),
+                    ),
                 },
                 enabled: true,
                 schedules: vec![DailySchedule {
@@ -3711,7 +3345,10 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
         Some(tagged.id)
     );
     worker.id = "alias-move".into();
-    worker.kind = JobKind::GroupAlbums;
+    worker.kind = JobKind::ArchiveMusic;
+    worker.archive_music = Some(serde_json::from_str(
+        r#"{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}"#,
+    )?);
     store.create_scoped(&worker, &linked.root_key).await?;
     assert_eq!(
         store
@@ -4232,9 +3869,7 @@ async fn storage_contract() -> Result<()> {
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
     track_rule_archive_contract(url, &store).await?;
-    group_albums_contract(url, &store).await?;
     music_archive_contract(url, &store, &mut fixture).await?;
-    archive_albums_contract(url, &store).await?;
     duplicate_contract(url, &store, &mut fixture).await?;
     managed_links_contract(url, &store).await?;
     verified_album_directory_contract(url, &store).await?;
@@ -4248,7 +3883,6 @@ async fn storage_contract() -> Result<()> {
     link_repair_contract(url, &store).await?;
     queue_contract(url, &store).await?;
     move_receipt_contract(url, &store).await?;
-    archive_statistics_contract(&store, &mut fixture).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
     statistics::contract(url, &store).await?;
     job_failure_contract(url, &store).await?;
@@ -4311,11 +3945,11 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
     let tagging = request(&app, "POST", "/api/jobs", json!({"kind":"tag", "directory":"Inbox",
         "remember_sources":true, "tagging":{"catalogs":["musicbrainz"],"fields":["title"],"match_mode":"relaxed"}
     }), StatusCode::ACCEPTED).await?;
-    let archive = request(&app, "POST", "/api/jobs", json!({"kind":"archive_albums", "directory":"Inbox",
-        "archive_albums":{"destination":"Library", "directory_template":"{album_artist}/{album}"}
+    let archive = request(&app, "POST", "/api/jobs", json!({"kind":"archive_music", "directory":"Inbox",
+        "archive_music":{"albums":{"destination":"Library", "directory_template":"{album_artist}/{album}"}}
     }), StatusCode::ACCEPTED).await?;
     assert_eq!(tagging["tagging"]["match_mode"], "relaxed");
-    assert_eq!(archive["archive_albums"]["match_mode"], "strict");
+    assert_eq!(archive["archive_music"]["albums"]["match_mode"], "strict");
     assert_eq!(
         request(
             &app,
@@ -4408,8 +4042,6 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_album_directory_template":false}),
         json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_track_filename_template":true}),
         json!({"kind":"archive_music","archive_music":{"albums":{"destination":null}},"remember_sources":true}),
-        json!({"kind":"rename","archive_music":{"tracks":{}}}),
-        json!({"kind":"archive_tracks","archive":{"destination":"Library"}}),
     ] {
         request(&app, "POST", "/api/jobs", invalid, StatusCode::BAD_REQUEST).await?;
     }
@@ -4542,7 +4174,7 @@ async fn album_work_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         store
             .save_album_work(
                 root,
-                "group_albums",
+                "music_companions",
                 first_source,
                 first_target,
                 None,
@@ -4571,7 +4203,13 @@ async fn album_work_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     );
     assert!(
         store
-            .finish_album_work(root, "group_albums", first_source, first_target, "other")
+            .finish_album_work(
+                root,
+                "music_companions",
+                first_source,
+                first_target,
+                "other"
+            )
             .await?
     );
     assert!(
@@ -4606,7 +4244,13 @@ async fn album_work_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     );
     assert!(
         store
-            .finish_album_work(root, "group_albums", first_source, first_target, "pending")
+            .finish_album_work(
+                root,
+                "music_companions",
+                first_source,
+                first_target,
+                "pending"
+            )
             .await?
     );
 
@@ -4851,7 +4495,8 @@ async fn album_result_contract(store: &Store) -> Result<()> {
     let root = "album-result-root";
     let id = "album-result-job";
     let archive = Job {
-        kind: JobKind::ArchiveAlbums,
+        kind: JobKind::ArchiveMusic,
+        archive_music: Some(MusicArchiveOptions::default()),
         ..job(id, 1)
     };
     store.create_scoped(&archive, root).await?;

@@ -90,6 +90,18 @@ impl Removal {
 }
 
 pub fn advance_remove(root: &Path, removal: &Removal) -> Result<RemovalStep> {
+    run_remove(root, removal, false)
+}
+
+/// Acknowledge an already-unlinked alias or restore its verified private slot.
+pub(crate) fn reconcile_remove(root: &Path, removal: &Removal) -> Result<RemovalStep> {
+    run_remove(root, removal, true)
+}
+
+fn run_remove(root: &Path, removal: &Removal, published_only: bool) -> Result<RemovalStep> {
+    if published_only && removal.stage.is_none() {
+        return Ok(RemovalStep::Changed);
+    }
     let receipt = removal.receipt();
     let (parent, name) = receipt_parts(root, receipt)?;
     let (target_parent, _) = split_path(receipt.target_path()).context("Invalid link target")?;
@@ -119,7 +131,12 @@ pub fn advance_remove(root: &Path, removal: &Removal) -> Result<RemovalStep> {
         directory: &directory,
         temp: removal.staging_name(),
     };
-    run.advance().with_context(|| {
+    let step = if published_only {
+        run.reconcile()
+    } else {
+        run.advance()
+    };
+    step.with_context(|| {
         format!(
             "Remove managed link {:?} using {:?}",
             removal.link_path(),
@@ -138,6 +155,33 @@ struct RemovalRun<'a> {
 }
 
 impl RemovalRun<'_> {
+    fn reconcile(&self) -> Result<RemovalStep> {
+        let proof = self.removal.stage.as_deref().expect("saved removal stage");
+        let visible = observe(self.directory, self.name)?;
+        let result = if visible == Entry::Absent && proof.quarantined.is_some() {
+            RemovalStep::Removed
+        } else {
+            RemovalStep::Changed
+        };
+        let Some(stage) = self.open_stage(proof)? else {
+            return Ok(result);
+        };
+        let slot = observe(&stage, SLOT)?;
+        if slot == Entry::Absent {
+            return self.finish(&stage, proof, result);
+        }
+        ensure!(
+            visible == Entry::Absent
+                && slot.moved(&self.removal.receipt.link)
+                && proof
+                    .quarantined
+                    .as_ref()
+                    .is_none_or(|expected| slot.exact(expected)),
+            "Cannot restore the managed link using its saved identity"
+        );
+        self.restore(&stage, proof)
+    }
+
     fn target_absent(&self) -> Result<bool> {
         let target = &self.removal.receipt.target;
         let Some(parent) = target.open(self.root)? else {

@@ -144,7 +144,16 @@ where
             PRIMARY KEY (root_key, target_key)
         );
         CREATE INDEX IF NOT EXISTS archive_outputs_by_source
-            ON archive_outputs (root_key, request_key)",
+            ON archive_outputs (root_key, request_key);
+        CREATE TABLE IF NOT EXISTS archive_disposition_work (
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            root_key TEXT NOT NULL,
+            winner_key TEXT NOT NULL,
+            winner TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            recovering BOOLEAN NOT NULL,
+            PRIMARY KEY (job_id, winner_key)
+        )",
     )
     .execute(&mut **tx)
     .await

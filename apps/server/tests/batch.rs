@@ -283,14 +283,11 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         b"shared lyrics".len()
     );
     for body in [
-        json!({"kind":"rename"}),
-        json!({"kind":"archive_tracks","archive":{"destination":"Inbox/Library"}}),
         json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"not-present"}}}),
         json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"../"}}}),
         json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"","directory_template":"{bad}"}}}),
         json!({"kind":"archive_music","archive_music":{"tracks":{"destination":""}},"selection":missing}),
-        json!({"kind":"archive_music","archive_music":{"tracks":{}},"options":{}}),
-        json!({"kind":"tag","archive":{"destination":""}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{}},"unexpected_option":{}}),
     ] {
         assert_eq!(
             request(&app, "POST", "/api/jobs", body).await?.0,

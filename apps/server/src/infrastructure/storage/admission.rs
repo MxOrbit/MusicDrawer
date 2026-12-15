@@ -147,15 +147,14 @@ impl DiscFolders {
 }
 
 fn moves_files(job: &Job) -> bool {
-    matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveAlbums)
-        || (job.kind == JobKind::ArchiveMusic
-            && job.archive_music.as_ref().is_some_and(|options| {
-                options.albums.as_ref().is_some_and(|rule| {
-                    rule.destination.is_none() || rule.output == ArchiveOutput::Move
-                }) || options.tracks.as_ref().is_some_and(|rule| {
-                    rule.destination.is_none() || rule.output == ArchiveOutput::Move
-                })
-            }))
+    job.kind == JobKind::ArchiveMusic
+        && job.archive_music.as_ref().is_some_and(|options| {
+            options.albums.as_ref().is_some_and(|rule| {
+                rule.destination.is_none() || rule.output == ArchiveOutput::Move
+            }) || options.tracks.as_ref().is_some_and(|rule| {
+                rule.destination.is_none() || rule.output == ArchiveOutput::Move
+            })
+        })
 }
 
 fn updates_aliases(job: &Job) -> bool {
@@ -171,17 +170,13 @@ fn extra_paths(
 ) -> Vec<String> {
     let mut extra = Vec::new();
     for path in &relocated {
-        if job.kind == JobKind::ArchiveAlbums {
-            extra.push(album_root_for(path));
-        } else {
-            extra.push(path.clone());
-            extra.push(
-                Path::new(path)
-                    .with_extension("lrc")
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
+        extra.push(path.clone());
+        extra.push(
+            Path::new(path)
+                .with_extension("lrc")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     if let Some(aliases) = aliases.filter(|_| updates_aliases(job)) {
         let moves = moves_files(job);
@@ -191,8 +186,7 @@ fn extra_paths(
             .as_ref()
             .and_then(|options| options.albums.as_ref())
             .filter(|rule| rule.output == ArchiveOutput::Move && rule.destination.is_some());
-        let ordinary = matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveAlbums)
-            || album_move.is_some();
+        let ordinary = album_move.is_some();
         let shared = |path: &Path| {
             let cue = path.extension().is_some_and(|ext| ext == "cue");
             (sheets && cue) || (ordinary && attachments::ordinary(&path.to_string_lossy()))
@@ -207,10 +201,6 @@ fn extra_paths(
             }
         }
         for path in selected.unwrap_or_default().iter().chain(&relocated) {
-            if job.kind == JobKind::ArchiveAlbums {
-                directories.push(normalized_path(&album_root_for(path)));
-                continue;
-            }
             if let Some(links) = aliases.targets.get(&normalized_path(path)) {
                 extra.extend_from_slice(links);
             }
@@ -225,8 +215,7 @@ fn extra_paths(
         directories.dedup();
         for directory in directories {
             for (target, links) in aliases.within(&directory) {
-                if job.kind == JobKind::ArchiveAlbums
-                    || is_music(target)
+                if is_music(target)
                     || (moves && (is_lyric(&target.to_string_lossy()) || shared(target)))
                 {
                     extra.extend_from_slice(links);
@@ -531,7 +520,7 @@ impl Store {
                     "SELECT root_key, target_path, link_path FROM managed_links
                      WHERE root_key IN (SELECT root_key FROM jobs
                          WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND kind IN ('group_albums', 'archive_albums', 'archive_music', 'tag', 'refine'))",
+                           AND kind IN ('archive_music', 'tag', 'refine'))",
                 )
                 .fetch_all(&mut *tx)
                 .await?;

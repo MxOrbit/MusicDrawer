@@ -7,10 +7,10 @@ export function jobScopeLabel(t: TFunction, job: Job): string {
   return job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
 }
 
-/** Album jobs can also have a folder result for recovered attachments. */
+/** Music archiving can also have a folder result for recovered attachments. */
 export function progressLabel(t: TFunction, job: Job, sidebar = false): string {
   const count = processedCount(job);
-  if (job.kind === 'archive_albums' || job.kind === 'group_albums' || job.kind === 'archive_music') {
+  if (job.kind === 'archive_music') {
     return t('detail.resultCount', { count });
   }
   return t(sidebar ? 'queue.processed' : 'detail.processedSoFar', { count });
@@ -47,8 +47,41 @@ const SCAN_REASONS = ['read_failed', 'discovery_failed', 'source_file_changed'];
 
 const DUPLICATE_REASONS = ['duplicate_deleted', 'fingerprint_unavailable_for_file', 'duplicate_link_skipped', 'file_busy', ...SCAN_REASONS];
 
-const TRACK_ARCHIVE_REASONS = [
+const ARCHIVE_REASONS = [
+  'album_assignment_ambiguous',
   'album_track_excluded',
+  'non_album_track_excluded',
+  'album_metadata_ambiguous',
+  'album_dependency_cycle',
+  'album_joined',
+  'album_merged',
+  'album_collision_kept',
+  'album_partial',
+  'album_disambiguated',
+  'album_attachments_recovered',
+  'album_attachment_failed',
+  'album_link_conflict',
+  'album_link_failed',
+  'album_link_pending',
+  'album_link_unsupported',
+  'album_copy_conflict',
+  'album_copy_failed',
+  'album_archive_conflict',
+  'archive_peer_changed',
+  'archive_mapping_ambiguous',
+  'archive_mapping_unverified',
+  'archive_mapping_different',
+  'archive_already_mapped',
+  'archive_unknown_target',
+  'archive_other_copy',
+  'archive_copy_moved',
+  'archive_copy_deleted',
+  'archive_disposition_directory',
+  'archive_units_combined',
+  'archive_selection_changed',
+  'archive_fingerprint_unavailable',
+  'directory_unavailable',
+  'filename_preserved',
   'missing_tags',
   'destination_exists',
   'cross_device',
@@ -56,68 +89,6 @@ const TRACK_ARCHIVE_REASONS = [
   'archive_incomplete',
   'archive_failed',
   'archive_unverified',
-  'lyrics_conflict',
-  'source_missing',
-  'invalid_filename',
-  'invalid_path',
-  'not_regular_file',
-  ...SCAN_REASONS,
-];
-
-const ALBUM_LINK_REASONS = [
-  'album_link_conflict',
-  'album_link_failed',
-  'album_link_pending',
-  'album_link_unsupported',
-];
-
-const ALBUM_COPY_REASONS = [
-  'album_copy_conflict',
-  'album_copy_failed',
-];
-
-export const ALBUM_ORGANIZATION_REASONS = [
-  'album_merged', 'album_collision_kept', 'album_partial', 'album_disambiguated',
-  'album_attachments_recovered', 'album_attachment_failed',
-] as const;
-
-const ARCHIVE_ALBUMS_REASONS = [
-  ...ALBUM_LINK_REASONS,
-  'directory_unavailable',
-  'album_partial_selection',
-  'album_incomplete_metadata',
-  'missing_tags',
-  'album_mixed_releases',
-  ...ALBUM_ORGANIZATION_REASONS,
-  'album_dependency_cycle',
-  'album_date_conflict',
-  'album_metadata_ambiguous',
-  'album_archive_unsafe',
-  'destination_exists',
-  'cross_device',
-  'album_archive_conflict',
-  'album_archive_unsupported',
-  'album_archive_pending',
-  'album_archive_failed',
-  'invalid_filename',
-  ...SCAN_REASONS,
-];
-
-const GROUP_ALBUMS_REASONS = [
-  ...ALBUM_ORGANIZATION_REASONS,
-  'album_joined',
-  'directory_unavailable',
-  'missing_tags',
-  'album_metadata_ambiguous',
-  'destination_exists',
-  'cross_device',
-  'group_failed',
-  'group_unverified',
-  ...ALBUM_LINK_REASONS,
-  ...ALBUM_COPY_REASONS,
-  'archive_conflict',
-  'archive_incomplete',
-  'archive_failed',
   'lyrics_conflict',
   'source_missing',
   'invalid_filename',
@@ -157,21 +128,14 @@ const REFINE_REASONS = [
   ...SCAN_REASONS,
 ];
 
-const REASONS_BY_KIND: Record<JobKind, string[]> = {
+const REASONS_BY_KIND: Partial<Record<JobKind, string[]>> = {
   scan: ['file_busy', ...SCAN_REASONS],
   find_duplicates: DUPLICATE_REASONS,
   tag: TAG_REASONS,
-  group_albums: GROUP_ALBUMS_REASONS,
-  archive_albums: ARCHIVE_ALBUMS_REASONS,
-  archive_music: [...new Set([
-    'album_assignment_ambiguous', 'filename_preserved', 'non_album_track_excluded', 'archive_peer_changed',
-    'archive_mapping_ambiguous', 'archive_mapping_unverified', 'archive_mapping_different',
-    'archive_already_mapped', 'archive_unknown_target',
-    ...TRACK_ARCHIVE_REASONS, ...GROUP_ALBUMS_REASONS, ...ARCHIVE_ALBUMS_REASONS,
-  ])],
+  archive_music: ARCHIVE_REASONS,
   refine: REFINE_REASONS,
 };
 
 export function filterReasonsFor(kind: JobKind): string[] {
-  return [...REASONS_BY_KIND[kind], 'file_busy_timeout'];
+  return [...(REASONS_BY_KIND[kind] ?? []), 'file_busy_timeout'];
 }

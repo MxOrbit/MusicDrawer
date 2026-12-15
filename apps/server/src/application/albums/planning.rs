@@ -4,15 +4,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
-use super::{Application, Deferred, FileIdentity, GroupPlan, error_message};
+use super::{Application, Deferred, FileIdentity, GroupPlan};
 use crate::{
-    application::album_planning::{
-        FolderPlan, LinkFolderTemplate, MusicFolder, UnreadableAudio, disc_templates,
-    },
+    application::album_planning::{FolderPlan, LinkFolderTemplate, MusicFolder, disc_templates},
     domain::{
-        diagnostics::FileErrorStage,
-        jobs::{Job, JobItem},
-        organization::{AlbumPlacement, AlbumRule, ReleaseIdentity},
+        jobs::JobItem,
+        organization::{AlbumRule, ReleaseIdentity},
     },
     infrastructure::{
         filesystem::{
@@ -242,41 +239,6 @@ impl Application {
             }),
         })
     }
-
-    pub(super) async fn plan_album_destination(
-        &self,
-        anchor: &str,
-        placement: AlbumPlacement,
-        reserved: &[FolderPlan],
-    ) -> Result<AlbumDestination> {
-        let (path, folder) = if let Some(release) = placement.release {
-            let (proposed, name) = placement
-                .path
-                .rsplit_once('/')
-                .context("missing release folder")?;
-            let plan = self
-                .group_folder(anchor, proposed, &release, reserved)
-                .await?;
-            (
-                format!("{}/{name}", plan.target),
-                Some(AlbumFolder {
-                    proposed: proposed.to_owned(),
-                    release,
-                    plan,
-                    music: None,
-                }),
-            )
-        } else {
-            (placement.path, None)
-        };
-        Ok(AlbumDestination {
-            path,
-            anchor: anchor.to_owned(),
-            album_rule: false,
-            proposed_output: None,
-            folder,
-        })
-    }
 }
 
 fn identical_audio(
@@ -318,24 +280,6 @@ impl GroupPlan {
         }
         Ok(true)
     }
-}
-
-pub(super) fn group_placement_failure(
-    job: &Job,
-    mut item: JobItem,
-    error: anyhow::Error,
-    secondary: Option<FileErrorStage>,
-) -> JobItem {
-    let stage = match secondary {
-        Some(stage) if error.is::<UnreadableAudio>() => stage,
-        _ => {
-            item.reason = Some("directory_unavailable".into());
-            FileErrorStage::Plan
-        }
-    };
-    let detail = error_message(&error);
-    tracing::warn!(job=%job.id, path=%item.path, ?stage, %detail, "could not choose album folder");
-    item.with_file_error(stage, detail)
 }
 
 pub(super) fn replan() -> Deferred {

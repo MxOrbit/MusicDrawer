@@ -105,6 +105,12 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .execute(&mut *tx)
         .await
         .context("initializing music archive scope mappings")?;
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/sqlite/0009_archive_selection.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .context("initializing music archive selections")?;
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

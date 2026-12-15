@@ -217,6 +217,14 @@ pub enum ObservationChange {
         version: String,
         media: Media,
     },
+    /// A verified move followed by an application-owned inode replacement.
+    MoveAndWrite {
+        source: String,
+        prior: FileVersion,
+        identity: String,
+        version: String,
+        media: Media,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

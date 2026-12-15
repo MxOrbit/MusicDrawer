@@ -18,6 +18,7 @@ use crate::infrastructure::audio::is_music;
 
 mod removal;
 pub(crate) use removal::preflight_remove;
+pub(crate) use removal::reconcile_remove;
 pub use removal::{Removal, RemovalStep, advance_remove, prepare_remove};
 
 const SLOT: &str = "link";
@@ -103,7 +104,7 @@ impl Receipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Target {
+pub(crate) struct Target {
     path: String,
     ancestors: Vec<DirectoryId>,
     identity: FileIdentity,
@@ -541,6 +542,25 @@ pub fn owns_relocated_target(
         "Cannot verify a relocated link target without a recorded birth time"
     );
     original.birth_matches(moved.born)
+}
+
+/// Capture the target before a verified archive exchange displaces its inode.
+pub(crate) fn observe_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Target> {
+    open_target(root, path, expected)?
+}
+
+/// Match a prior alias receipt against the target observed before exchange.
+pub(crate) fn owns_replaced_target(receipt: &Receipt, before: &Target) -> Result<bool> {
+    let original = &receipt.target;
+    if !original.identity.same_file(&before.identity)
+        || (original.path == before.path && original.ancestors != before.ancestors)
+        || (original.born.is_none()
+            && original.identity != before.identity
+            && !cfg!(target_vendor = "apple"))
+    {
+        return Ok(false);
+    }
+    original.birth_matches(before.born)
 }
 
 pub(crate) fn lyric_target(lyric: &str, audio: &str, target: &str) -> Option<String> {

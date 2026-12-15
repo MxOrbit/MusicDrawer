@@ -257,11 +257,7 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
             "invalid_source",
         ),
         (
-            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","archive":{}}}]}),
-            "invalid_source",
-        ),
-        (
-            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","options":{}}}]}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","unexpected_option":{}}}]}),
             "invalid_source",
         ),
         (
@@ -315,38 +311,6 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     let source = create_source(&primary, json!({"directory":"Inbox"})).await?;
     let id = source["id"].as_str().unwrap();
     let path = format!("/api/sources/{id}");
-    for action in [
-        json!({
-            "kind":"rename",
-            "options":{"album_template":"{title}","loose_template":"{title}"}
-        }),
-        json!({"kind":"archive_tracks","archive":{"destination":"Destination"}}),
-    ] {
-        let kind = action["kind"].as_str().unwrap();
-        assert_eq!(
-            request(
-                &primary,
-                "PUT",
-                &path,
-                json!({"directory":"Inbox","actions":[{"action":action}]}),
-            )
-            .await?,
-            (StatusCode::BAD_REQUEST, json!({"code":"invalid_source"}))
-        );
-        assert_eq!(
-            request(&primary, "POST", &format!("{path}/run/{kind}"), Value::Null).await?,
-            (
-                StatusCode::BAD_REQUEST,
-                json!({"code":"source_action_unavailable"})
-            )
-        );
-        let mut input = action.clone();
-        input["directory"] = json!("Inbox");
-        assert_eq!(
-            request(&primary, "POST", "/api/jobs", input).await?,
-            (StatusCode::BAD_REQUEST, json!({"code":"invalid_job"}))
-        );
-    }
     assert_eq!(
         request(&primary, "PUT", &path, json!({"directory":"Destination"})).await?,
         (
@@ -1798,7 +1762,8 @@ async fn source_archive_rereads_frozen_audio_and_lyrics_and_rejects_replacement(
 }
 
 #[tokio::test]
-async fn source_and_album_capture_report_discovery_errors_with_their_operations() -> Result<()> {
+async fn manual_and_automated_archive_report_discovery_errors_with_their_operations() -> Result<()>
+{
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let album = root.join("Inbox/Denied");
@@ -1828,9 +1793,9 @@ async fn source_and_album_capture_report_discovery_errors_with_their_operations(
         let source_id = source["id"].as_str().context("missing source ID")?;
         let source_archive = format!("/api/sources/{source_id}/run/archive_music");
         let archive = json!({
-            "kind": "archive_albums",
+            "kind": "archive_music",
             "directory": "Inbox",
-            "archive_albums": {"destination":"Library", "directory_template":"{album}"}
+            "archive_music":{"albums":{"destination":"Library", "directory_template":"{album}"}}
         });
         for (url, payload) in [(&*source_archive, Value::Null), ("/api/jobs", archive)] {
             let (status, body) = request(&app, "POST", url, payload).await?;

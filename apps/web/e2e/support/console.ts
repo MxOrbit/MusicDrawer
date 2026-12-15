@@ -1,4 +1,5 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import type { ConsoleJobKind } from '../../src/api/types';
 import { jobStatus, type ApiJob } from './jobs.ts';
 import { text } from './text.ts';
 
@@ -27,7 +28,7 @@ export async function openFolderInTree(page: Page, directory: string) {
 }
 
 /** Opens the "Run" menu of the library page and starts an action panel for the current folder. */
-export async function openRunPanel(page: Page, kind: string) {
+export async function openRunPanel(page: Page, kind: ConsoleJobKind) {
   await page.getByRole('button', { name: text('library.run'), exact: true }).click();
   const label = kind === 'archive_music' ? text('musicArchive.title') : text(`jobKind.${kind}`);
   await page.getByRole('menuitem', { name: label, exact: true }).click();
@@ -36,7 +37,7 @@ export async function openRunPanel(page: Page, kind: string) {
   return panel;
 }
 
-export async function submitAction(panel: Locator, kind: string) {
+export async function submitAction(panel: Locator, kind: ConsoleJobKind) {
   const label = kind === 'archive_music' ? text('musicArchive.submit') : text(`newJob.submit.${kind}`);
   await panel.getByRole('button', { name: label, exact: true }).click();
 }
@@ -58,7 +59,7 @@ export function jobIdFromUrl(page: Page): string {
  * Runs a job from the Run menu of a folder and returns its ID. The shell announces the start and
  * adds the job to the queue. The test then opens the result page from the queue, as a user would.
  */
-export async function startFolderJob(page: Page, request: APIRequestContext, directory: string, kind: string, fill?: (panel: Locator) => Promise<void>): Promise<string> {
+export async function startFolderJob(page: Page, request: APIRequestContext, directory: string, kind: ConsoleJobKind, fill?: (panel: Locator) => Promise<void>): Promise<string> {
   await openLibrary(page, directory);
   const panel = await openRunPanel(page, kind);
   await fill?.(panel);
