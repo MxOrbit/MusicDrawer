@@ -15,7 +15,7 @@ use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
-use crate::domain::organization::{ArchiveOptions, ArchiveTarget, MAX_PATH_BYTES, archive_target};
+use crate::domain::organization::MAX_PATH_BYTES;
 use crate::infrastructure::audio::is_music;
 
 const ARCHIVE: Reasons = Reasons {
@@ -36,16 +36,6 @@ pub struct Intent {
 }
 
 impl Intent {
-    pub(super) fn from_rename(movement: &super::Intent) -> Result<Self> {
-        let (parent, _) = split_path(&movement.path).context("invalid rename source")?;
-        Ok(Self {
-            movement: movement.clone(),
-            anchor: parent.into(),
-            ancestors: movement.ancestors.clone(),
-            parent: parent.into(),
-        })
-    }
-
     pub fn source_path(&self) -> &str {
         self.movement.source_path()
     }
@@ -70,6 +60,7 @@ impl Intent {
         self.movement.activity_at(root, &self.parent)
     }
 
+    #[cfg(test)]
     pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
         if self.movement.merge.is_none() {
             return Ok(self.activity(root).is_ok());
@@ -162,27 +153,9 @@ fn paths_fit(root: &Path, parent: &str, movement: &super::Intent) -> bool {
         })
 }
 
-/// Computes the move and pins existing directory identities. Only apply creates directories.
-pub fn prepare(
-    root: &Path,
-    path: &str,
-    media: &Media,
-    options: &ArchiveOptions,
-    expected: &FileIdentity,
-) -> Result<Decision> {
-    prepare_move(
-        root,
-        path,
-        media,
-        &options.destination,
-        expected,
-        Purpose::Move,
-        || archive_target(path, media, options),
-    )
-}
-
 /// Plans a physical audio and lyric move to a pre-rendered root-relative path.
-pub fn prepare_target(
+#[cfg(test)]
+pub(super) fn prepare_target(
     root: &Path,
     path: &str,
     media: &Media,
@@ -195,9 +168,9 @@ pub fn prepare_target(
         path,
         media,
         destination_anchor,
+        target_path,
         expected,
         Purpose::Move,
-        || ArchiveTarget::Path(target_path.to_owned()),
     )
 }
 
@@ -214,13 +187,14 @@ pub(super) fn prepare_merge(
         path,
         media,
         destination_anchor,
+        target_path,
         expected,
         Purpose::Merge,
-        || ArchiveTarget::Path(target_path.to_owned()),
     )
 }
 
 enum Purpose {
+    #[cfg(test)]
     Move,
     Merge,
     Output,
@@ -237,9 +211,15 @@ pub(crate) fn output_path(
     expected: &FileIdentity,
 ) -> Result<Result<(String, bool), JobItem>> {
     Ok(
-        match prepare_move(root, path, media, anchor, expected, Purpose::Output, || {
-            ArchiveTarget::Path(proposed.to_owned())
-        })? {
+        match prepare_move(
+            root,
+            path,
+            media,
+            anchor,
+            proposed,
+            expected,
+            Purpose::Output,
+        )? {
             Decision::Move(intent) => {
                 let intent = merge_audio::Intent(intent);
                 Ok((intent.target_path(), intent.renamed()))
@@ -254,11 +234,15 @@ fn prepare_move(
     path: &str,
     media: &Media,
     destination_anchor: &str,
+    target_path: &str,
     expected: &FileIdentity,
     purpose: Purpose,
-    target: impl FnOnce() -> ArchiveTarget,
 ) -> Result<Decision> {
-    let merge = !matches!(purpose, Purpose::Move);
+    let merge = match purpose {
+        #[cfg(test)]
+        Purpose::Move => false,
+        Purpose::Merge | Purpose::Output => true,
+    };
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
     };
@@ -310,22 +294,13 @@ fn prepare_move(
     if !is_music(Path::new(source)) {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
     }
-    let target_path = match target() {
-        ArchiveTarget::Path(path) => path,
-        ArchiveTarget::Missing(missing) => {
-            let mut result = item(path, path, ItemStatus::Skipped, Some("missing_tags"), media);
-            result.missing = missing;
-            return Ok(Decision::Done(result));
-        }
-        ArchiveTarget::Skipped(reason) => return done(path, ItemStatus::Skipped, Some(reason)),
-    };
-    let Some((parent, name)) = split_path(&target_path) else {
+    let Some((parent, name)) = split_path(target_path) else {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
     };
     if !is_music(Path::new(name))
         || Path::new(name).extension() != Path::new(source).extension()
         || target_path.split('/').any(|part| part.len() > 255)
-        || root.join(&target_path).as_os_str().len() > MAX_PATH_BYTES
+        || root.join(target_path).as_os_str().len() > MAX_PATH_BYTES
     {
         return done(path, ItemStatus::Skipped, Some("invalid_filename"));
     }
@@ -446,7 +421,8 @@ fn prepare_move(
 }
 
 /// Reconciles the whole set before each rename, including after a partial move.
-pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
+#[cfg(test)]
+pub(super) fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
     ensure!(
         intent.movement.merge.is_none(),
         "Shared lyrics require a durable checkpoint"
@@ -454,7 +430,8 @@ pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
     apply_observed(root, intent, false, None)
 }
 
-pub(crate) fn apply_checkpointed(
+#[cfg(test)]
+pub(super) fn apply_checkpointed(
     root: &Path,
     intent: &Intent,
     evidence: Option<&mut activity::WriteEvidence>,

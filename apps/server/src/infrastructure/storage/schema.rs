@@ -197,10 +197,10 @@ mod tests {
         let mut conn = SqliteConnection::connect("sqlite::memory:").await?;
         sqlx::raw_sql(INITIAL).execute(&mut conn).await?;
         sqlx::raw_sql(
-            "INSERT INTO jobs (id, kind, directory, options, created_at, status) VALUES
-                ('z', 'tag', '', '{}', 5, 'queued'),
-                ('b', 'scan', '', '{}', 3, 'running'),
-                ('a', 'scan', '', '{}', 5, 'waiting_for_writes')",
+            "INSERT INTO jobs (id, kind, directory, created_at, status) VALUES
+                ('z', 'tag', '', 5, 'queued'),
+                ('b', 'scan', '', 3, 'running'),
+                ('a', 'scan', '', 5, 'waiting_for_writes')",
         )
         .execute(&mut conn)
         .await?;

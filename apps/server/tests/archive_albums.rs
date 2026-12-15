@@ -306,14 +306,14 @@ async fn enqueue_selected_archive(
     flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
     let earlier_request = if other_folder {
         json!({
-            "kind":"archive_tracks","directory":"Inbox","selection":selection,
-            "archive":{"destination":"Extras","directory_template":"Relocated",
-                       "filename_template":"{title}","include_album_tracks":true}
+            "kind":"archive_music","directory":"Inbox","selection":selection,
+            "archive_music":{"tracks":{"destination":"Extras","directory_template":"Relocated",
+                       "filename_template":"{title}","include_album_tracks":true}}
         })
     } else {
         json!({
-            "kind":"rename","directory":"Inbox","selection":selection,
-            "options":{"loose_template":"{title}","album_template":"{title}"}
+            "kind":"archive_music","directory":"Inbox","selection":selection,
+            "archive_music":{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}
         })
     };
     let (status, body) = f.request("POST", "/api/jobs", earlier_request).await?;

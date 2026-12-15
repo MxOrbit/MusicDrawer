@@ -280,7 +280,9 @@ fn tag_request() -> Value {
 }
 
 fn rename_request() -> Value {
-    json!({"kind":"rename","directory":"Inbox","options":{"album_template":"{title}","loose_template":"{title}"}})
+    json!({"kind":"archive_music","directory":"Inbox",
+        "archive_music":{"tracks":{"filename_template":"{title}","include_album_tracks":true}}
+    })
 }
 
 #[tokio::test]

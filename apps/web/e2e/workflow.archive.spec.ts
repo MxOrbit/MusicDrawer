@@ -42,6 +42,24 @@ test('copies album tracks while moving loose tracks in the same keyboard-submitt
   await chooseArchiveDestination(tracks, page, tracksTo);
   await useOfflineAlbumRule(albums);
   await expect(albums.getByRole('combobox', { name: text('musicArchive.outputConflict'), exact: true })).toHaveValue('skip');
+  const scope = panel.getByRole('radiogroup', { name: text('musicArchive.scopeLabel'), exact: true });
+  const scan = scope.getByRole('radio', { name: text('musicArchive.scopeMode.scan'), exact: true });
+  const extras = panel.getByRole('checkbox', { name: text('musicArchive.scopeExtras'), exact: true });
+  await expect(scan).toBeChecked();
+  await expect(extras).not.toBeChecked();
+  await expect(scope).toHaveAccessibleDescription(new RegExp(`/${albumsTo}.*/${tracksTo}`));
+  await scan.focus();
+  await page.keyboard.press('Tab');
+  await expect(extras).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(extras).toBeChecked();
+  await page.keyboard.press('Shift+Tab');
+  await expect(scan).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(scope.getByRole('radio', { name: text('musicArchive.scopeMode.database'), exact: true })).toBeChecked();
+  await expect(extras).toHaveCount(0);
+  await page.keyboard.press('ArrowLeft');
+  await expect(scope.getByRole('radio', { name: text('musicArchive.scopeMode.full'), exact: true })).toBeChecked();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   const before = await knownJobIds(request);
@@ -52,7 +70,9 @@ test('copies album tracks while moving loose tracks in the same keyboard-submitt
     page.waitForRequest(entry => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
     panel.getByRole('button', { name: text('musicArchive.submit'), exact: true }).press('Enter'),
   ]);
+  expect(submission.postDataJSON().archive_music).not.toHaveProperty('include_target_extras');
   expect(submission.postDataJSON()).toMatchObject({ archive_music: {
+    mode: 'full',
     albums: { destination: albumsTo, output: 'copy', conflict: 'skip', release_mode: 'copy' },
     tracks: { destination: tracksTo, include_album_tracks: false },
   } });
@@ -132,15 +152,6 @@ test('archives album and loose tracks together and preserves lyrics and occupied
   const panel = await openRunPanel(page, 'archive_music');
   const albums = archiveRule(panel, 'albums');
   const tracks = archiveRule(panel, 'tracks');
-  const disclosure = albums.getByText(text('musicArchive.targetPeers'), { exact: true });
-  await expect(disclosure).toBeVisible();
-  await openArchiveSection(albums, 'advanced');
-  const merge = albums.getByRole('checkbox', { name: text('musicArchive.merge'), exact: true });
-  await merge.uncheck();
-  await expect(disclosure).toBeHidden();
-  await merge.check();
-  await expect(disclosure).toBeVisible();
-
   await openArchiveSection(tracks, 'edit');
   await expect(tracks.getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await expect(tracks.getByText(new RegExp(`^${text('musicArchive.trackScope')}`))).toBeVisible();
@@ -206,7 +217,7 @@ test('archives only the selected files and tags them from their new folders', as
   await expect(panel.getByText(text('musicArchive.selectedHint'), { exact: true })).toBeVisible();
   const albums = archiveRule(panel, 'albums');
   const tracks = archiveRule(panel, 'tracks');
-  await expect(albums.getByText(text('musicArchive.targetPeers'), { exact: true })).toBeHidden();
+  await expect(panel.getByRole('radiogroup', { name: text('musicArchive.scopeLabel'), exact: true })).toHaveCount(0);
   await albums.getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
   await tracks.getByRole('combobox', { name: text('musicArchive.trackRange'), exact: true }).selectOption('all');
   await chooseArchiveDestination(tracks, page, destination);
@@ -217,6 +228,8 @@ test('archives only the selected files and tags them from their new folders', as
   ]);
   const body = submission.postDataJSON();
   expectIdSelection(body);
+  expect(body.archive_music).not.toHaveProperty('mode');
+  expect(body.archive_music).not.toHaveProperty('include_target_extras');
   expect(body).toMatchObject({ archive_music: { albums: null, tracks: { destination, include_album_tracks: true } } });
   const archiveJobId = await newJobSince(request, before, 'archive_music');
   await expectJobCounts(request, archiveJobId, { updated: 2 });

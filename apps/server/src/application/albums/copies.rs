@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
 use super::{
-    AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, error_message, move_busy,
-    planning::annotate_secondary,
+    AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, GroupSource,
+    PublishedPrimary, error_message, mapping_error, move_busy, planning::annotate_secondary,
 };
 use crate::{
     application::queue::check_cancelled,
@@ -23,6 +24,14 @@ use crate::{
     },
 };
 
+#[derive(Serialize, Deserialize)]
+struct SavedCopy {
+    #[serde(flatten)]
+    copy: CopyProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication: Option<PublishedPrimary>,
+}
+
 pub(super) enum CopyProgress {
     Finished,
     AwaitingResume,
@@ -31,12 +40,14 @@ pub(super) enum CopyProgress {
 impl Application {
     /// A plan names possible destinations. Only a durable staging proof
     /// establishes that this input actually started publishing a copy.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn copy_releases(
         &self,
         job: &Job,
         item: &mut JobItem,
         identity: &FileIdentity,
         original_source: &str,
+        scope_source: Option<&GroupSource>,
         destinations: Vec<AlbumDestination>,
         folders: &[FolderPlan],
     ) -> Result<CopyProgress> {
@@ -44,7 +55,7 @@ impl Application {
         let key = self.inventory_root_key()?;
         let published_only = job.status.is_terminal();
         let mut failure = None;
-        for destination in destinations {
+        for (index, destination) in destinations.into_iter().enumerate() {
             if !published_only {
                 check_cancelled()?;
             }
@@ -55,13 +66,16 @@ impl Application {
             let activity = self.activity.clone();
             let input = identity.clone();
             let target = path.clone();
-            let mut proof = self
+            let checkpoint = self
                 .store
                 .copy_proof(&job.id, &item.path, &target)
                 .await?
                 .as_deref()
-                .map(serde_json::from_str::<CopyProof>)
+                .map(serde_json::from_str::<SavedCopy>)
                 .transpose()?;
+            let (mut proof, publication) = checkpoint
+                .map(|checkpoint| (Some(checkpoint.copy), checkpoint.publication))
+                .unwrap_or_default();
             if published_only && proof.is_none() {
                 if job.kind == crate::domain::jobs::JobKind::ArchiveMusic {
                     // Keep the remaining release slots available to an explicit
@@ -74,6 +88,8 @@ impl Application {
                 return Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into());
             }
             let independent = destination.proposed_output.is_some();
+            let capture_mapping =
+                job.archive_music.is_some() && job.selection.is_none() && scope_source.is_some();
             if proof.is_none()
                 && let Some(proposed) = &destination.proposed_output
                 && let Some(record) = self.store.archive_output(key, &path).await?
@@ -112,6 +128,7 @@ impl Application {
             if !published_only {
                 check_cancelled()?;
             }
+            let previous = known_copy.clone();
             let store = self.store.clone();
             let job_id = job.id.clone();
             let input_path = item.path.clone();
@@ -234,6 +251,37 @@ impl Application {
                         let (media, observed) =
                             discovery::read_cached(&root, &target, &identity, cache.as_ref())
                                 .map_err(defer)?;
+                        let mapping = if capture_mapping && incomplete.is_none() {
+                            let mut publication = publication;
+                            if publication.is_none()
+                                && let Some(copy) = saved.as_ref().or(previous.as_ref())
+                            {
+                                match PublishedPrimary::observe(&root, &target, &identity) {
+                                    Ok(proof) if proof.matches(&observed) => {
+                                        let checkpoint = SavedCopy {
+                                            copy: copy.clone(),
+                                            publication: Some(proof.clone()),
+                                        };
+                                        let payload = serde_json::to_string(&checkpoint)?;
+                                        tokio::runtime::Handle::current()
+                                            .block_on(store.save_copy_proof(
+                                                &job_id,
+                                                &input_path,
+                                                &target,
+                                                &payload,
+                                            ))
+                                            .map_err(defer)?;
+                                        publication = Some(proof);
+                                    }
+                                    Ok(_) => (),
+                                    Err(error) if error.is::<discovery::ReadChanged>() => (),
+                                    Err(error) => return Err(defer(error)),
+                                }
+                            }
+                            publication.filter(|proof| proof.matches(&observed))
+                        } else {
+                            None
+                        };
                         let observation = InventoryObservation {
                             path: target,
                             expected,
@@ -243,7 +291,13 @@ impl Application {
                                 media,
                             },
                         };
-                        anyhow::Ok(Ok(Some((changed, observation, incomplete, paused))))
+                        anyhow::Ok(Ok(Some((
+                            changed,
+                            observation,
+                            incomplete,
+                            paused,
+                            mapping,
+                        ))))
                     })
                     .await?
                 }
@@ -256,7 +310,7 @@ impl Application {
                     progress = CopyProgress::AwaitingResume;
                     continue;
                 }
-                Ok(Ok(Some((changed, observation, incomplete, paused)))) => {
+                Ok(Ok(Some((changed, observation, incomplete, paused, mapping)))) => {
                     if let Some(proof) = &paused {
                         self.store
                             .save_copy_proof(
@@ -268,13 +322,27 @@ impl Application {
                             .await?;
                     }
                     let own_version = incomplete.is_none() && (changed || published_only);
-                    self.store
+                    let output = self
+                        .store
                         .record_album_output(key, &observation, own_version)
                         .await
                         .with_context(|| format!("Record verified album copy {path:?}"))
                         .map_err(|error| {
                             Deferred::reconciliation(FileErrorStage::Copy, error_message(&error))
                         })?;
+                    if let (Some(frozen), Some(proof)) = (scope_source, mapping.as_ref()) {
+                        self.record_music_output(
+                            job,
+                            &item.path,
+                            &item.actual_path,
+                            frozen,
+                            format!("copy-{index}"),
+                            &path,
+                            Some((proof, output)),
+                        )
+                        .await
+                        .map_err(|error| mapping_error(FileErrorStage::Copy, &path, error))?;
+                    }
                     if changed || published_only {
                         item.status = ItemStatus::Updated;
                     }
@@ -297,12 +365,16 @@ impl Application {
                                 };
                             if published_only {
                                 proof.seal_verified();
+                                let checkpoint = SavedCopy {
+                                    copy: proof.clone(),
+                                    publication: mapping.clone(),
+                                };
                                 self.store
                                     .save_copy_proof(
                                         &job.id,
                                         &item.path,
                                         &path,
-                                        &serde_json::to_string(&proof)?,
+                                        &serde_json::to_string(&checkpoint)?,
                                     )
                                     .await?;
                             }

@@ -86,7 +86,15 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
   const [includeWeak, setIncludeWeak] = useState(false);
   const tagging = useTaggingOptions(action === 'tag');
   const archiving = action === 'archive_music';
-  const archive = useMusicArchiveForm(archiving);
+  const sourceDirectory = target.kind === 'folder' ? directory : undefined;
+  const archive = useMusicArchiveForm(archiving, sourceDirectory);
+  function chooseSource(nextDirectory: string) {
+    if (archiving && directory !== nextDirectory && archive.form.includeTargetExtras) {
+      archive.setForm({ ...archive.form, includeTargetExtras: false });
+    }
+    setDirectory(nextDirectory);
+  }
+
   const noRule = !archive.form.albums.enabled && !archive.form.tracks.enabled;
   const emptySelection = target.kind === 'files' && target.scope.ids.length === 0;
   const createJob = useCreateJob(onCreated);
@@ -162,7 +170,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
           {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
             <MusicArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember}
-              explicitSelection={target.kind === 'files'} />
+              sourceDirectory={sourceDirectory} />
           ))}
           {archiving && attempted && !archive.valid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
 
@@ -187,7 +195,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
           {t(archiving ? 'musicArchive.submit' : `newJob.submit.${action}`)}
         </Button>
       </div>
-      <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />
+      <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={chooseSource} />
     </form>
   );
 }

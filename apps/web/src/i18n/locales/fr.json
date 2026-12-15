@@ -44,12 +44,10 @@
     "folderScope": "Tout le dossier, sous-dossiers compris",
     "selectedScope": "Fichiers sélectionnés uniquement",
     "selectedHint": "Les autres pistes du même album restent à leur emplacement actuel.",
-    "targetPeers": "Les pistes de la même édition déjà présentes dans le dossier de destination peuvent aussi être déplacées ou renommées.",
     "mixed": "Archiver une sélection de pistes variées",
     "automationLegacy": "Règle héritée",
     "automationRun": "Exécuter maintenant · {{action}}",
-    "automationDiscoveryScope": "La découverte de nouveaux fichiers déclenche l’archivage.",
-    "automationManualScope": "Les exécutions manuelles vérifient l’ensemble du dossier, à l’exception des sous-dossiers gérés séparément.",
+    "automationDiscoveryScope": "La découverte de fichiers utilise toujours le périmètre Base de données.",
     "albums": "Par album",
     "tracks": "Par piste",
     "albumScope": "Pistes avec un tag d’album",
@@ -115,14 +113,26 @@
     "keptName": "Nom de fichier d’origine conservé en raison de tags manquants",
     "onlyUnchanged": "Aucun fichier n’a été modifié. Le filtre par défaut masque les résultats sans changement.",
     "albumExcluded": "Piste sans tag d’album exclue",
-    "invalidOptions": "Vérifiez les règles d’archivage, les modèles et les destinations."
+    "invalidOptions": "Vérifiez les règles d’archivage, les modèles et les destinations.",
+    "scopeLabel": "Périmètre d’archivage",
+    "scopeMode": {
+      "full": "Complet",
+      "database": "Base de données",
+      "scan": "Analyse"
+    },
+    "scopeHelp": {
+      "full": "Replanifie toute la musique des dossiers source et de destination.",
+      "database": "Traite les changements connus à partir de la base de données de la bibliothèque.",
+      "scan": "Analyse"
+    },
+    "scopeTargets": "Dossiers de destination : {{directories}}.",
+    "scopeExtras": "Organiser aussi les autres morceaux des dossiers de destination",
+    "automationRunScope": "Les exécutions manuelles et planifiées utilisent ce périmètre : {{mode}}."
   },
   "jobKind": {
     "scan": "Analyse de la bibliothèque",
     "find_duplicates": "Rechercher les doublons",
-    "rename": "Renommer les fichiers",
     "tag": "Renseigner les tags",
-    "archive_tracks": "Archiver les pistes isolées",
     "group_albums": "Regrouper par album",
     "archive_albums": "Archiver les albums",
     "archive_music": "Archivage de la musique",
@@ -157,10 +167,6 @@
     "cross_device": "La destination se trouve sur un autre système de fichiers",
     "read_failed": "Impossible de lire le fichier",
     "music_root_changed": "Le dossier racine de la musique a changé",
-    "rename_unverified": "Impossible de vérifier le renommage",
-    "rename_failed": "Échec du renommage",
-    "rename_conflict": "Conflit de renommage",
-    "rename_incomplete": "Renommage interrompu",
     "lyrics_conflict": "Conflit de fichiers de paroles ou de sous-titres",
     "lyrics_unverified": "Les paroles ou les sous-titres n’ont pas pu être vérifiés. Le contenu existant a été conservé.",
     "source_changed": "La vérification du fichier a échoué",
@@ -230,7 +236,12 @@
     "album_attachments_recovered": "Pièces jointes restantes de l’album récupérées",
     "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album",
     "album_info_complete": "Les informations locales de l’album suffisent pour le modèle de dossier",
-    "album_lookup_disabled": "La recherche d’albums en ligne était désactivée"
+    "album_lookup_disabled": "La recherche d’albums en ligne était désactivée",
+    "archive_mapping_ambiguous": "Plusieurs correspondances d’archivage sont possibles",
+    "archive_mapping_unverified": "Impossible de vérifier la correspondance d’archivage",
+    "archive_mapping_different": "Le contenu du candidat à l’archivage diffère",
+    "archive_already_mapped": "Correspondance déjà établie avec un morceau archivé",
+    "archive_unknown_target": "La destination contient des morceaux sans correspondance vérifiée"
   },
   "errors": {
     "directory_unavailable": "Ce dossier est indisponible.",
@@ -281,9 +292,7 @@
     "kindDescription": {
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
-      "rename": "Renomme sur place les fichiers audio et les fichiers de paroles et de sous-titres associés à partir des tags existants, y compris dans les sous-dossiers.",
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés.",
-      "archive_tracks": "Par défaut, seules les pistes sans tag d’album sont archivées. Chaque piste est déplacée avec ses fichiers de paroles et de sous-titres associés dans un dossier défini par ses tags.",
       "group_albums": "Regroupe les pistes dans des dossiers en utilisant uniquement leurs tags d’album existants. Les fichiers de paroles et de sous-titres associés suivent leurs pistes.",
       "archive_albums": "Archive les dossiers qui contiennent une édition complète. Les tags de l’album déterminent le nom du dossier de destination."
     },
@@ -293,9 +302,7 @@
     "submit": {
       "scan": "Lancer l’analyse",
       "find_duplicates": "Rechercher les doublons",
-      "rename": "Lancer le renommage",
       "tag": "Lancer l’ajout de tags",
-      "archive_tracks": "Lancer l’archivage",
       "group_albums": "Lancer le regroupement",
       "archive_albums": "Lancer l’archivage des albums"
     },
@@ -303,20 +310,8 @@
     "failedWithDetail": "Impossible de lancer la tâche ({{detail}})."
   },
   "templates": {
-    "hint": "Un fichier est ignoré s’il lui manque un tag utilisé dans son modèle.",
-    "album": "Fichiers avec un tag d’album",
-    "loose": "Fichiers sans tag d’album",
     "insertField": "Insérer {{field}}",
-    "reset": "Rétablir les valeurs par défaut",
-    "example": "Avec les modèles par défaut, track01.flac devient « 01 - Automatic.flac » s’il contient des tags d’album.",
-    "fieldsLabel": "Champs",
-    "errors": {
-      "empty": "Saisissez un modèle.",
-      "noField": "Utilisez au moins un champ, par exemple {title}.",
-      "unknownField": "Champ inconnu : {{field}}.",
-      "unbalanced": "Les accolades doivent entourer un nom de champ.",
-      "pathSeparator": "Un nom de fichier ne peut contenir ni / ni \\."
-    }
+    "fieldsLabel": "Champs"
   },
   "directoryPicker": {
     "title": "Choisir un dossier",
@@ -384,13 +379,7 @@
     "startedBy": "Déclenchement",
     "folder": "Dossier",
     "destination": "Destination",
-    "archiveFolders": "Sous-dossiers",
     "archiveFoldersNone": "Aucun, les fichiers vont directement dans la destination",
-    "archiveNames": "Noms de fichiers",
-    "archiveNamesKept": "Conservés",
-    "albumTracks": "Pistes d’album",
-    "albumTracksIncluded": "Incluses",
-    "albumTracksLeftOut": "Laissées en place",
     "otherReleases": "Autres éditions",
     "otherReleasesFirst": "Premier album uniquement",
     "otherReleasesLinked": "Liens vers le fichier déplacé",
@@ -398,8 +387,6 @@
     "additionalFolder": "Dossier des liens",
     "albumFolders": "Dossiers d’album",
     "failureReason": "Échec de la tâche",
-    "withAlbum": "Avec album",
-    "withoutAlbum": "Sans album",
     "matching": "Correspondances",
     "matchingStrict": "Correspondances strictes uniquement",
     "matchingWeak": "Correspondances strictes et par similarité",
@@ -513,31 +500,17 @@
   },
   "archive": {
     "destination": "Dossier de destination",
-    "destinationHint": "Choisissez un dossier existant. Pour archiver directement à la racine, choisissez le dossier racine de la musique.",
     "chooseDestination": "Choisir la destination…",
     "pickerTitle": "Choisir le dossier de destination",
-    "layout": "Sous-dossiers de destination",
     "layouts": {
       "artist": "Un dossier par artiste",
-      "custom": "Dossiers personnalisés",
       "none": "Aucun sous-dossier"
-    },
-    "layoutDescriptions": {
-      "artist": "Chaque piste va dans un dossier au nom de son artiste.",
-      "custom": "Composez le chemin du dossier à partir des tags, par exemple {artist}/{album}.",
-      "none": "Toutes les pistes vont directement dans le dossier de destination."
     },
     "folderTemplate": "Modèle de chemin du dossier",
     "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier",
-    "renameFiles": "Renommer les fichiers lors de l’archivage",
-    "renameFilesDescription": "Si cette option est désactivée, chaque fichier garde son nom.",
     "filenameTemplate": "Modèle de nom de fichier",
     "rememberFilenameTemplate": "Mémoriser le modèle de nom de fichier",
-    "includeAlbumTracks": "Archiver aussi les pistes avec un tag d’album",
-    "includeAlbumTracksDescription": "Si cette option est désactivée, les pistes avec un tag d’album restent en place.",
-    "example": "Exemple : track01.flac est déplacé vers {{path}}.",
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
-    "reset": "Rétablir les valeurs par défaut",
     "errors": {
       "empty": "Saisissez un modèle.",
       "unknownField": "Champ inconnu : {{field}}.",
@@ -1059,9 +1032,7 @@
   "actionTitle": {
     "scan": "Analyser les fichiers",
     "find_duplicates": "Trouver les doublons",
-    "rename": "Renommer les fichiers",
     "tag": "Taguer depuis les sources",
-    "archive_tracks": "Archiver les pistes isolées",
     "group_albums": "Regrouper en albums",
     "archive_albums": "Archiver les albums",
     "archive_music": "Archiver la musique",

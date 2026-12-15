@@ -44,12 +44,10 @@
     "folderScope": "Ganzer Ordner einschließlich Unterordner",
     "selectedScope": "Nur ausgewählte Dateien",
     "selectedHint": "Andere Titel desselben Albums bleiben am bisherigen Ort.",
-    "targetPeers": "Bereits vorhandene Titel derselben Veröffentlichung können im Zielordner ebenfalls verschoben oder umbenannt werden.",
     "mixed": "Gemischte Titelauswahl archivieren",
     "automationLegacy": "Ältere Regel",
     "automationRun": "Jetzt ausführen · {{action}}",
-    "automationDiscoveryScope": "Neu entdeckte Dateien lösen die Archivierung aus.",
-    "automationManualScope": "Manuelle Läufe prüfen den gesamten Ordner mit Ausnahme separat verwalteter Unterordner.",
+    "automationDiscoveryScope": "Beim Entdecken neuer Dateien gilt immer der Umfang Datenbank.",
     "albums": "Nach Album",
     "tracks": "Nach Titel",
     "albumScope": "Titel mit Album-Tag",
@@ -114,14 +112,26 @@
     "keptName": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
     "onlyUnchanged": "Alle Dateien sind unverändert geblieben. Der Standardfilter blendet unveränderte Ergebnisse aus.",
     "albumExcluded": "Titel ohne Album-Tag ausgeschlossen",
-    "invalidOptions": "Prüfe die Archivregeln, Vorlagen und Zielordner."
+    "invalidOptions": "Prüfe die Archivregeln, Vorlagen und Zielordner.",
+    "scopeLabel": "Archivierungsumfang",
+    "scopeMode": {
+      "full": "Vollständig",
+      "database": "Datenbank",
+      "scan": "Scan"
+    },
+    "scopeHelp": {
+      "full": "Plant die gesamte Musik im Quellordner und in den Zielordnern neu.",
+      "database": "Verarbeitet bekannte Änderungen anhand der Bibliotheksdatenbank.",
+      "scan": "Scan"
+    },
+    "scopeTargets": "Zielordner: {{directories}}.",
+    "scopeExtras": "Auch andere Musik in den Zielordnern organisieren",
+    "automationRunScope": "Umfang für manuelle und geplante Läufe: {{mode}}."
   },
   "jobKind": {
     "scan": "Musiksammlung durchsuchen",
     "find_duplicates": "Duplikate suchen",
-    "rename": "Dateien umbenennen",
     "tag": "Tags schreiben",
-    "archive_tracks": "Einzeltitel archivieren",
     "group_albums": "In Alben gruppieren",
     "archive_albums": "Alben archivieren",
     "archive_music": "Musikarchivierung",
@@ -156,10 +166,6 @@
     "cross_device": "Das Ziel liegt auf einem anderen Dateisystem",
     "read_failed": "Datei konnte nicht gelesen werden",
     "music_root_changed": "Der Musik-Hauptordner wurde geändert",
-    "rename_unverified": "Umbenennung konnte nicht überprüft werden",
-    "rename_failed": "Umbenennen fehlgeschlagen",
-    "rename_conflict": "Konflikt beim Umbenennen",
-    "rename_incomplete": "Umbenennen nicht abgeschlossen",
     "lyrics_conflict": "Konflikt bei Liedtext- oder Untertiteldateien",
     "lyrics_unverified": "Liedtexte oder Untertitel konnten nicht geprüft werden. Die vorhandenen Inhalte wurden beibehalten.",
     "source_changed": "Dateiprüfung nicht bestanden",
@@ -229,7 +235,12 @@
     "album_attachments_recovered": "Übrige Albumdateien nachträglich verarbeitet",
     "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden",
     "album_info_complete": "Die lokalen Albumdaten reichen für die Ordnervorlage aus",
-    "album_lookup_disabled": "Die Online-Albumsuche war deaktiviert"
+    "album_lookup_disabled": "Die Online-Albumsuche war deaktiviert",
+    "archive_mapping_ambiguous": "Mehrere Archivzuordnungen sind möglich",
+    "archive_mapping_unverified": "Archivzuordnung konnte nicht bestätigt werden",
+    "archive_mapping_different": "Der Inhalt des Archivkandidaten weicht ab",
+    "archive_already_mapped": "Bereits archivierter Musik zugeordnet",
+    "archive_unknown_target": "Das Ziel enthält Musik ohne bestätigte Archivzuordnung"
   },
   "errors": {
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
@@ -280,9 +291,7 @@
     "kindDescription": {
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
-      "rename": "Benennt Audiodateien und die zugehörigen Liedtext- und Untertiteldateien anhand der vorhandenen Tags um. Die Dateien bleiben in ihren jeweiligen Ordnern und Unterordnern.",
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt.",
-      "archive_tracks": "Standardmäßig werden nur Titel ohne Album-Tag archiviert. Jeder Titel wird mit den zugehörigen Liedtext- und Untertiteldateien in einen anhand seiner Tags benannten Ordner verschoben.",
       "group_albums": "Gruppiert Titel ausschließlich anhand ihrer vorhandenen Album-Tags. Die zugehörigen Liedtext- und Untertiteldateien werden zusammen mit den Titeln verschoben.",
       "archive_albums": "Archiviert Ordner, die eine vollständige Veröffentlichung enthalten. Die Album-Tags bestimmen den Namen des Zielordners."
     },
@@ -292,9 +301,7 @@
     "submit": {
       "scan": "Scan starten",
       "find_duplicates": "Duplikatsuche starten",
-      "rename": "Umbenennen starten",
       "tag": "Tags schreiben",
-      "archive_tracks": "Archivierung starten",
       "group_albums": "Gruppieren starten",
       "archive_albums": "Albumarchivierung starten"
     },
@@ -302,20 +309,8 @@
     "failedWithDetail": "Der Auftrag konnte nicht gestartet werden ({{detail}})."
   },
   "templates": {
-    "hint": "Eine Datei wird übersprungen, wenn ein in der Vorlage verwendetes Tag fehlt.",
-    "album": "Dateien mit Album-Tag",
-    "loose": "Dateien ohne Album-Tag",
     "insertField": "{{field}} einfügen",
-    "reset": "Standard wiederherstellen",
-    "example": "Beispiel mit den Standardvorlagen: Aus track01.flac wird bei vorhandenem Album-Tag „01 - Automatic.flac“.",
-    "fieldsLabel": "Felder",
-    "errors": {
-      "empty": "Gib eine Vorlage ein.",
-      "noField": "Verwende mindestens ein Feld, etwa {title}.",
-      "unknownField": "Unbekanntes Feld {{field}}.",
-      "unbalanced": "Geschweifte Klammern müssen einen Feldnamen umschließen.",
-      "pathSeparator": "Ein Dateiname darf weder / noch \\ enthalten."
-    }
+    "fieldsLabel": "Felder"
   },
   "directoryPicker": {
     "title": "Ordner auswählen",
@@ -383,13 +378,7 @@
     "startedBy": "Ausgelöst durch",
     "folder": "Ordner",
     "destination": "Ziel",
-    "archiveFolders": "Unterordner",
     "archiveFoldersNone": "Keine, Dateien kommen direkt in den Zielordner",
-    "archiveNames": "Dateinamen",
-    "archiveNamesKept": "Beibehalten",
-    "albumTracks": "Albumtitel",
-    "albumTracksIncluded": "Einbezogen",
-    "albumTracksLeftOut": "Am bisherigen Ort belassen",
     "otherReleases": "Weitere Veröffentlichungen",
     "otherReleasesFirst": "Nur im ersten Album",
     "otherReleasesLinked": "Mit der verschobenen Datei verknüpft",
@@ -397,8 +386,6 @@
     "additionalFolder": "Ordner für Verknüpfungen",
     "albumFolders": "Albumordner",
     "failureReason": "Auftrag fehlgeschlagen",
-    "withAlbum": "Mit Album-Tag",
-    "withoutAlbum": "Ohne Album-Tag",
     "matching": "Abgleich",
     "matchingStrict": "Nur exakte Treffer",
     "matchingWeak": "Exakte und ähnliche Treffer",
@@ -502,31 +489,17 @@
   },
   "archive": {
     "destination": "Zielordner",
-    "destinationHint": "Wähle einen vorhandenen Ordner. Mit dem Musik-Hauptordner als Ziel archivierst du direkt im Hauptordner.",
     "chooseDestination": "Ziel auswählen…",
     "pickerTitle": "Zielordner auswählen",
-    "layout": "Unterordner im Zielordner",
     "layouts": {
       "artist": "Ein Ordner pro Interpret",
-      "custom": "Benutzerdefinierte Ordner",
       "none": "Keine Unterordner"
-    },
-    "layoutDescriptions": {
-      "artist": "Jeder Titel kommt in einen Ordner mit dem Namen seines Interpreten.",
-      "custom": "Erstelle den Ordnerpfad aus Tags, zum Beispiel {artist}/{album}.",
-      "none": "Alle Titel kommen direkt in den Zielordner."
     },
     "folderTemplate": "Ordnervorlage",
     "rememberFolderTemplate": "Ordnervorlage merken",
-    "renameFiles": "Dateien beim Archivieren umbenennen",
-    "renameFilesDescription": "Wenn diese Option aus ist, behält jede Datei ihren Namen.",
     "filenameTemplate": "Dateinamenvorlage",
     "rememberFilenameTemplate": "Dateinamenvorlage merken",
-    "includeAlbumTracks": "Auch Titel mit Album-Tag archivieren",
-    "includeAlbumTracksDescription": "Wenn diese Option aus ist, bleiben Titel mit Album-Tag an ihrem bisherigen Ort.",
-    "example": "Beispiel: track01.flac wird nach {{path}} verschoben.",
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
-    "reset": "Standard wiederherstellen",
     "errors": {
       "empty": "Gib eine Vorlage ein.",
       "unknownField": "Unbekanntes Feld {{field}}.",
@@ -1032,9 +1005,7 @@
   "actionTitle": {
     "scan": "Dateien scannen",
     "find_duplicates": "Duplikate suchen",
-    "rename": "Dateien umbenennen",
     "tag": "Aus Quellen taggen",
-    "archive_tracks": "Einzeltitel archivieren",
     "group_albums": "In Alben gruppieren",
     "archive_albums": "Alben archivieren",
     "archive_music": "Musik archivieren",

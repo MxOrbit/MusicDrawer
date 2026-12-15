@@ -1,16 +1,24 @@
 import { Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { affectsDestinationPeers, examplePath, pathErrors, type MusicArchiveForm, type Paths } from '../musicArchive/options';
+import { archiveTargets, examplePath, pathErrors, type MusicArchiveForm, type Paths } from '../musicArchive/options';
 import { OutputSummary } from '../musicArchive/OutputSummary';
 import classes from './SourcesPanel.module.css';
 
-export function SourceArchiveSummary({ form }: { form: MusicArchiveForm }) {
+export function SourceArchiveSummary({ form, sourceDirectory, onDiscovery }: {
+  form: MusicArchiveForm;
+  sourceDirectory: string;
+  onDiscovery?: boolean;
+}) {
   const { t } = useTranslation();
   const { albums, tracks } = form;
   if (!albums.enabled && !tracks.enabled) return <Text size="sm">{t('musicArchive.disabled')}</Text>;
 
   return (
     <Stack gap={4}>
+      <Text size="sm">{t('musicArchive.automationRunScope', { mode: t(`musicArchive.scopeMode.${form.mode}`) })}</Text>
+      {form.mode === 'scan' && form.includeTargetExtras && archiveTargets(form, sourceDirectory).length > 0
+        ? <Text size="xs">{t('musicArchive.scopeExtras')}</Text> : null}
+      {onDiscovery ? <Text size="xs">{t('musicArchive.automationDiscoveryScope')}</Text> : null}
       {albums.enabled ? (
         <div>
           <Text size="sm">
@@ -18,7 +26,6 @@ export function SourceArchiveSummary({ form }: { form: MusicArchiveForm }) {
           </Text>
           <OutputSummary rule={albums} />
           <ExamplePath rule={albums} />
-          {affectsDestinationPeers(albums) ? <Text size="xs">{t('musicArchive.targetPeers')}</Text> : null}
         </div>
       ) : null}
       {tracks.enabled ? (

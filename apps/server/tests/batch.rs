@@ -15,10 +15,11 @@ use musicdrawer::{
     application::Application,
     domain::{
         inventory::{JobFile, JobOutcome, JobOutcomeCount},
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger},
+        jobs::{ItemStatus, Job, JobItem, JobStatus},
+        stats::{JobStatistics, WorkWaitReason},
     },
     http::router,
-    infrastructure::{audio, filesystem, providers::Providers, storage::Store},
+    infrastructure::{filesystem, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -104,38 +105,15 @@ async fn library_ids(app: &Router, filter: Value) -> Result<Vec<String>> {
     Ok(serde_json::from_value(value["ids"].clone())?)
 }
 
-async fn running_with_frozen_input(root: &Path, url: &str, job: &Job, path: &str) -> Result<Store> {
-    let (key, ids) = tokio::task::spawn_blocking({
-        let root = root.to_owned();
-        let url = url.to_owned();
-        let path = path.to_owned();
-        move || {
-            // Stop discovery's worker before inserting the job that simulates
-            // an already-running task at the point of process loss.
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(async {
-                    let store = Store::connect(&url).await?;
-                    let app = router(
-                        Application::start(root.clone(), store.clone(), Providers::new()?),
-                        root.join("web"),
-                    );
-                    let scan = submit_job(&app, json!({"kind":"scan"})).await?;
-                    let ids = library_ids(&app, json!({"q":path})).await?;
-                    ensure!(ids.len() == 1, "expected a single frozen input for {path}");
-                    let key = store
-                        .root_key(&scan.id)
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("scan job missing a root scope"))?;
-                    Ok::<_, anyhow::Error>((key, ids))
-                })
-        }
-    })
-    .await??;
-    let store = Store::connect(url).await?;
-    store.create_inventory_job(job, &key, &ids).await?;
-    Ok(store)
+async fn in_place_archive(app: &Router) -> Result<Job> {
+    submit_job(
+        app,
+        json!({
+            "kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"tracks":{"destination":null,"filename_template":"{artist} - {title}"}}
+        }),
+    )
+    .await
 }
 
 #[tokio::test]
@@ -166,7 +144,8 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         ),
         root.join("web"),
     );
-    let body = json!({"kind":"archive_tracks", "directory":"Inbox", "archive":{"destination":"Inbox/Library"}});
+    let body = json!({"kind":"archive_music", "directory":"Inbox",
+        "archive_music":{"mode":"full","tracks":{"destination":"Inbox/Library"}}});
     let job = submit_job(&app, body.clone()).await?;
     assert_eq!(job.status, JobStatus::Completed);
     assert_eq!(
@@ -177,7 +156,7 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
             job.missing_tags,
             job.failed
         ),
-        (1, 1, 3, 1, 0)
+        (2, 1, 2, 1, 0)
     );
     assert!(!inbox.join("loose.wav").exists());
     assert!(!inbox.join("loose.lrc").exists());
@@ -211,8 +190,13 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         Some("album_track_excluded")
     );
     assert_eq!(
-        row("Inbox/occupied.wav").reason.as_deref(),
-        Some("destination_exists")
+        row("Inbox/occupied.wav").actual_path,
+        "Inbox/Library/Artist/occupied (2).wav"
+    );
+    assert!(
+        row("Inbox/occupied.wav")
+            .other_reasons
+            .contains(&"album_collision_kept".into())
     );
     assert_eq!(row("Inbox/unknown.wav").missing, ["artist"]);
     let (status, counts) = request(
@@ -225,12 +209,12 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         counts,
-        json!({"album_track_excluded":1,"destination_exists":1,"missing_tags":1})
+        json!({"album_track_excluded":1,"album_collision_kept":1,"missing_tags":1})
     );
     let rerun = submit_job(&app, body).await?;
     assert_eq!(
         (rerun.updated, rerun.unchanged, rerun.skipped, rerun.failed),
-        (0, 2, 3, 0)
+        (0, 3, 2, 0)
     );
 
     let missing = json!({"mode":"missing_tags","job_id":job.id});
@@ -255,11 +239,18 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     // A shared lyric stays with its unselected owner and travels as an independent copy.
     fs::write(inbox.join("album.mp3"), b"unselected sibling")?;
     fs::write(inbox.join("album.lrc"), b"shared lyrics")?;
-    let explicit = json!({"kind":"archive_tracks", "directory":"Inbox",
+    let explicit = json!({"kind":"archive_music", "directory":"Inbox",
         "selection":{"mode":"files","ids":album_ids},
-        "archive":{"destination":"Inbox/Library","directory_template":"{artist}/{album}",
-            "filename_template":"{title}", "include_album_tracks":true}});
+        "archive_music":{"mode":"full", "include_target_extras":true,
+            "tracks":{"destination":"Inbox/Library","directory_template":"{artist}/{album}",
+                "filename_template":"{title}", "include_album_tracks":true}}});
     let selected = submit_job(&app, explicit).await?;
+    let options = selected.archive_music.as_ref().unwrap();
+    assert_eq!(
+        options.mode,
+        musicdrawer::domain::organization::ArchiveMode::Scan
+    );
+    assert!(!options.include_target_extras);
     assert_eq!(
         (
             selected.updated,
@@ -292,11 +283,13 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         b"shared lyrics".len()
     );
     for body in [
-        json!({"kind":"archive_tracks"}),
-        json!({"kind":"archive_tracks","archive":{"destination":"not-present"}}),
-        json!({"kind":"archive_tracks","archive":{"destination":"../"}}),
-        json!({"kind":"archive_tracks","archive":{"destination":"","directory_template":"{bad}"}}),
-        json!({"kind":"archive_tracks","archive":{"destination":""},"selection":missing}),
+        json!({"kind":"rename"}),
+        json!({"kind":"archive_tracks","archive":{"destination":"Inbox/Library"}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"not-present"}}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"../"}}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"","directory_template":"{bad}"}}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":""}},"selection":missing}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{}},"options":{}}),
         json!({"kind":"tag","archive":{"destination":""}}),
     ] {
         assert_eq!(
@@ -309,7 +302,7 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         "POST",
         "/api/jobs",
         json!({
-            "kind":"archive_tracks","directory":"Inbox","archive":{"destination":""},
+            "kind":"archive_music","directory":"Inbox","archive_music":{"tracks":{"destination":""}},
             "selection":{"mode":"files","ids":outside_ids}
         }),
     )
@@ -327,6 +320,11 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     fs::create_dir(&inbox)?;
     write_wav(&inbox.join("01.wav"), Some("First"))?;
     fs::write(inbox.join("01.lrc"), b"paired lyrics")?;
+    fs::write(
+        inbox.join("sheet.cue"),
+        b"FILE \"01.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+    )?;
+    let original_identity = filesystem::identity(&root, "Inbox/01.wav")?;
     write_wav(&inbox.join("02.wav"), None)?;
     fs::write(inbox.join("03.mp3"), b"broken")?;
     write_wav(&inbox.join("04.wav"), Some("First"))?;
@@ -342,11 +340,11 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
         &app,
         "POST",
         "/api/jobs",
-        json!({"kind":"rename","directory":".."}),
+        json!({"kind":"archive_music","directory":"..","archive_music":{"tracks":{}}}),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let rename = submit(&app, "rename").await?;
+    let rename = in_place_archive(&app).await?;
     assert_eq!(rename.status, JobStatus::Completed);
     let event = app
         .clone()
@@ -372,14 +370,39 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
             rename.failed,
             rename.missing_tags
         ),
-        (1, 2, 1, 1)
+        (2, 1, 1, 1)
     );
-    assert!(inbox.join("Artist - First.wav").is_file());
+    let items = format!("/api/jobs/{}/items", rename.id);
+    let (_, value) = request(&app, "GET", &items, Value::Null).await?;
+    let rows: Vec<JobFile> = serde_json::from_value(value)?;
+    let path_for = |original| {
+        rows.iter()
+            .find(|row| row.result.path == original)
+            .unwrap()
+            .result
+            .actual_path
+            .as_str()
+    };
+    let paired = path_for("Inbox/01.wav");
+    let other = path_for("Inbox/04.wav");
+    let mut paths = [paired, other];
+    paths.sort_unstable();
     assert_eq!(
-        fs::read(inbox.join("Artist - First.lrc"))?,
+        paths,
+        ["Inbox/Artist - First (2).wav", "Inbox/Artist - First.wav"]
+    );
+    assert_eq!(filesystem::identity(&root, paired)?, original_identity);
+    assert_eq!(
+        fs::read(root.join(paired).with_extension("lrc"))?,
         b"paired lyrics"
     );
+    let right_name = Path::new(paired).file_name().unwrap().to_str().unwrap();
+    assert!(
+        fs::read_to_string(inbox.join("sheet.cue"))?
+            .contains(&format!("FILE \"{right_name}\" WAVE"))
+    );
     assert!(!inbox.join("01.wav").exists());
+    assert!(!inbox.join("04.wav").exists());
     let path = format!("/api/jobs/{}/items?reason=missing_tags", rename.id);
     let (_, value) = request(&app, "GET", &path, Value::Null).await?;
     let rows: Vec<JobFile> = serde_json::from_value(value)?;
@@ -389,168 +412,146 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     let scan = submit(&app, "scan").await?;
     assert_eq!(scan.status, JobStatus::Completed);
     assert_eq!((scan.unchanged, scan.failed), (3, 1));
-    let retry = submit(&app, "rename").await?;
+    let retry = in_place_archive(&app).await?;
     assert_eq!(
         (retry.updated, retry.unchanged, retry.skipped, retry.failed),
-        (0, 1, 2, 1)
+        (0, 2, 1, 1)
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn worker_recovers_submitted_jobs_after_reopening_the_database() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    let url = format!("sqlite://{}", root.join("test.db").display());
-    write_wav(&root.join("track.wav"), Some("Recovered"))?;
-    fs::write(root.join("track.lrc"), b"paired before interruption")?;
-    let job = Job {
-        id: "interrupted".into(),
-        kind: JobKind::Rename,
-        trigger: JobTrigger::Manual,
-        watch_batch: None,
-        trigger_count: 1,
-        can_resume: false,
-        revision: 0,
-        directory: String::new(),
-        options: Default::default(),
-        tagging: Default::default(),
-        archive: None,
-        origin: None,
-        duplicates: None,
-        archive_albums: None,
-        archive_music: None,
-        group_albums: None,
-        selection: None,
-        selected_count: None,
-        created_at: 1,
-        status: JobStatus::Running,
-        updated: 0,
-        unchanged: 0,
-        skipped: 0,
-        failed: 0,
-        missing_tags: 0,
-        reason: None,
-        failure: None,
-    };
-    let store = running_with_frozen_input(&root, &url, &job, "track.wav").await?;
-    let (tags, identity) = audio::read_with_identity(&root, "track.wav")?;
-    let filesystem::Decision::Move(intent) =
-        filesystem::prepare_checked(&root, "track.wav", &tags, &job.options, &identity)?
-    else {
-        anyhow::bail!("expected a rename");
-    };
-    store
-        .save_intent(&job.id, "track.wav", &serde_json::to_string(&intent)?)
-        .await?;
-    // Simulate process loss after the audio move and before the paired LRC move.
-    fs::rename(root.join("track.wav"), root.join("Artist - Recovered.wav"))?;
-    let wrong_mount = Job {
-        id: "different-mount".into(),
-        kind: JobKind::Rename,
-        ..job.clone()
-    };
-    store.create_scoped(&wrong_mount, "former-root").await?;
-    drop(store);
-    let store = Store::connect(&url).await?;
-    let app = router(
-        Application::start(root.clone(), store, Providers::new()?),
-        root.join("web"),
-    );
-    let finished = finish(&app, &job.id).await?;
-    assert_eq!(finished.status, JobStatus::Completed);
-    assert_eq!(
-        (finished.updated, finished.unchanged, finished.failed),
-        (1, 0, 0)
-    );
-    assert_eq!(
-        fs::read(root.join("Artist - Recovered.lrc"))?,
-        b"paired before interruption"
-    );
-    assert!(!root.join("track.lrc").exists());
-    let refused = finish(&app, &wrong_mount.id).await?;
-    assert_eq!(refused.status, JobStatus::Failed);
-    assert_eq!(refused.reason.as_deref(), Some("music_root_changed"));
-    assert_eq!(refused.updated, 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn interrupted_archive_recovers_the_lyrics_and_counts_the_move_once() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    let url = format!("sqlite://{}", root.join("jobs.db").display());
-    fs::create_dir(root.join("Archive"))?;
-    write_wav(&root.join("loose.wav"), Some("Loose"))?;
-    fs::write(root.join("loose.LRC"), b"[00:01.00]Recovered")?;
-    let archive = serde_json::from_value(json!({"destination":"Archive"}))?;
-    let (media, identity) = audio::read_with_identity(&root, "loose.wav")?;
-    let filesystem::Decision::Move(intent) =
-        filesystem::archive::prepare(&root, "loose.wav", &media, &archive, &identity)?
-    else {
-        anyhow::bail!("expected an archive move");
-    };
-    let job = Job {
-        id: "archive-recovery".into(),
-        kind: JobKind::ArchiveTracks,
-        trigger: JobTrigger::Manual,
-        watch_batch: None,
-        trigger_count: 1,
-        can_resume: false,
-        revision: 0,
-        directory: String::new(),
-        options: Default::default(),
-        tagging: Default::default(),
-        archive: Some(archive),
-        origin: None,
-        duplicates: None,
-        archive_albums: None,
-        archive_music: None,
-        group_albums: None,
-        selection: None,
-        selected_count: None,
-        created_at: 1,
-        status: JobStatus::Running,
-        updated: 0,
-        unchanged: 0,
-        skipped: 0,
-        failed: 0,
-        missing_tags: 0,
-        reason: None,
-        failure: None,
-    };
-    let store = running_with_frozen_input(&root, &url, &job, "loose.wav").await?;
-    store
-        .save_intent(&job.id, "loose.wav", &serde_json::to_string(&intent)?)
-        .await?;
-    fs::create_dir(root.join("Archive/Artist"))?;
-    fs::rename(
-        root.join("loose.wav"),
-        root.join("Archive/Artist/loose.wav"),
-    )?;
-    drop(store);
-    let store = Store::connect(&url).await?;
-    let app = router(
-        Application::start(root.clone(), store.clone(), Providers::new()?),
-        root.join("web"),
-    );
-    let completed = finish(&app, &job.id).await?;
-    assert_eq!(completed.status, JobStatus::Completed);
-    assert_eq!(
-        (
-            completed.updated,
-            completed.unchanged,
-            completed.skipped,
-            completed.failed
-        ),
-        (1, 0, 0, 0)
-    );
-    assert_eq!(
-        fs::read(root.join("Archive/Artist/loose.lrc"))?,
-        b"[00:01.00]Recovered"
-    );
-    assert!(!root.join("loose.LRC").exists());
-    assert_eq!(store.next_intent(&job.id, None).await?, None);
+async fn archive_replays_a_published_audio_and_lyric_pair_after_result_rollback() -> Result<()> {
+    for in_place in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let url = format!("sqlite://{}", root.join("jobs.db").display());
+        fs::create_dir(root.join("Inbox"))?;
+        fs::create_dir(root.join("Archive"))?;
+        let original = "Inbox/loose.wav";
+        write_wav(&root.join(original), Some("Loose"))?;
+        let original_id = filesystem::identity(&root, original)?;
+        fs::write(root.join("Inbox/loose.LRC"), b"[00:01.00]Recovered")?;
+        let (target, lyric, rule) = if in_place {
+            (
+                "Inbox/Artist - Loose.wav",
+                "Inbox/Artist - Loose.lrc",
+                json!({"destination":null,"filename_template":"{artist} - {title}"}),
+            )
+        } else {
+            (
+                "Archive/Artist/loose.wav",
+                "Archive/Artist/loose.lrc",
+                json!({"destination":"Archive"}),
+            )
+        };
+        let job = tokio::task::spawn_blocking({
+            let root = root.clone();
+            let url = url.clone();
+            move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        let store = Store::connect(&url).await?;
+                        let database = sqlx::SqlitePool::connect(&url).await?;
+                        sqlx::query(
+                            "CREATE TRIGGER fail_batch_ack BEFORE INSERT ON job_items
+                             WHEN NEW.path = 'Inbox/loose.wav'
+                             BEGIN SELECT RAISE(ABORT, 'injected batch result failure'); END",
+                        )
+                        .execute(&database)
+                        .await?;
+                        let app = router(
+                            Application::start(root.clone(), store.clone(), Providers::new()?),
+                            root.join("web"),
+                        );
+                        let (status, accepted) = request(
+                            &app,
+                            "POST",
+                            "/api/jobs",
+                            json!({
+                                "kind":"archive_music", "directory":"Inbox",
+                                "archive_music":{"tracks":rule}
+                            }),
+                        )
+                        .await?;
+                        assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+                        let job: Job = serde_json::from_value(accepted)?;
+                        tokio::time::timeout(Duration::from_secs(10), async {
+                            loop {
+                                let (status, stats) = request(
+                                    &app,
+                                    "GET",
+                                    &format!("/api/jobs/{}/stats", job.id),
+                                    Value::Null,
+                                )
+                                .await?;
+                                assert_eq!(status, StatusCode::OK, "{stats}");
+                                let stats: JobStatistics = serde_json::from_value(stats)?;
+                                if stats.work_waiting.iter().any(|wait| {
+                                    wait.reason == WorkWaitReason::Reconciling
+                                        && wait.paths.iter().any(|path| {
+                                            path.path == original
+                                                && path.diagnostic.as_ref().is_some_and(|error| {
+                                                    error
+                                                        .message
+                                                        .contains("injected batch result failure")
+                                                })
+                                        })
+                                }) {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            anyhow::Ok(())
+                        })
+                        .await??;
+                        assert!(root.join(target).is_file());
+                        assert!(root.join(lyric).is_file());
+                        assert!(store.file_intent(&job.id, original).await?.is_some());
+                        assert!(!root.join(original).exists());
+                        assert_eq!(store.snapshot(&job.id).await?.unwrap().updated, 0);
+                        anyhow::Ok(job)
+                    })
+            }
+        })
+        .await??;
+        let store = Store::connect(&url).await?;
+        let database = sqlx::SqlitePool::connect(&url).await?;
+        sqlx::query("DROP TRIGGER fail_batch_ack")
+            .execute(&database)
+            .await?;
+        let wrong_mount = Job {
+            id: "different-mount".into(),
+            status: JobStatus::Running,
+            ..job.clone()
+        };
+        store.create_scoped(&wrong_mount, "former-root").await?;
+        let app = router(
+            Application::start(root.clone(), store.clone(), Providers::new()?),
+            root.join("web"),
+        );
+        let completed = finish(&app, &job.id).await?;
+        assert_eq!(completed.status, JobStatus::Completed);
+        assert_eq!(
+            (
+                completed.updated,
+                completed.unchanged,
+                completed.skipped,
+                completed.failed
+            ),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(filesystem::identity(&root, target)?, original_id);
+        assert_eq!(fs::read(root.join(lyric))?, b"[00:01.00]Recovered");
+        assert!(!root.join("Inbox/loose.LRC").exists());
+        assert_eq!(store.next_intent(&job.id, None).await?, None);
+        let refused = finish(&app, &wrong_mount.id).await?;
+        assert_eq!(refused.status, JobStatus::Failed);
+        assert_eq!(refused.reason.as_deref(), Some("music_root_changed"));
+        assert_eq!(refused.updated, 0);
+    }
     Ok(())
 }
 
@@ -571,7 +572,7 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
         ),
         root.join("web"),
     );
-    let source = submit(&app, "rename").await?;
+    let source = in_place_archive(&app).await?;
     assert_eq!((source.missing_tags, source.failed), (1, 1));
     submit_job(&app, json!({"kind":"scan"})).await?;
     let outside_ids = library_ids(&app, json!({"q":"outside.wav"})).await?;
@@ -659,7 +660,7 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
         Application::start(root.clone(), store.clone(), Providers::new()?),
         root.join("web"),
     );
-    let job = submit(&app, "rename").await?;
+    let job = in_place_archive(&app).await?;
     assert_eq!(job.status, JobStatus::Completed);
     for (path, status, reason) in [
         ("Inbox/a.wav", ItemStatus::Skipped, Some("missing_tags")),

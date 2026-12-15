@@ -44,9 +44,8 @@ export const en = {
   jobKind: {
     scan: 'Library scan',
     find_duplicates: 'Find duplicates',
-    rename: 'Filename rename',
     tag: 'Tag files',
-    archive_tracks: 'Archive loose tracks',
+
     group_albums: 'Group into albums',
     archive_albums: 'Archive albums',
     archive_music: 'Music archive',
@@ -72,6 +71,11 @@ export const en = {
     deleted: 'Deleted',
   },
   reasons: {
+    archive_mapping_ambiguous: 'Several archive matches are possible',
+    archive_mapping_unverified: 'Archive match could not be verified',
+    archive_mapping_different: 'Archive candidate has different contents',
+    archive_already_mapped: 'Already matched to archived music',
+    archive_unknown_target: 'Destination contains music with no verified archive match',
     archive_peer_changed: 'The information used to match this track to the same release changed. The file was left in place.',
     album_assignment_ambiguous: musicArchive.ambiguous,
     filename_preserved: musicArchive.keptName,
@@ -84,10 +88,6 @@ export const en = {
     cross_device: 'Destination is on another filesystem',
     read_failed: 'Could not read file',
     music_root_changed: 'Music root changed',
-    rename_unverified: 'Rename could not be verified',
-    rename_failed: 'Rename failed',
-    rename_conflict: 'Rename conflict',
-    rename_incomplete: 'Rename did not finish',
     lyrics_conflict: 'Lyrics or subtitle file conflict',
     lyrics_unverified: 'Lyrics or subtitles could not be verified. Existing content was kept.',
     source_changed: 'File check failed',
@@ -207,10 +207,7 @@ export const en = {
       find_duplicates:
         'Finds copies of the same recording in the folder and its subfolders. You review each group and choose what to delete afterwards. Nothing is deleted by the scan.',
       scan: 'Reads existing tags, artwork and lyrics from the audio files in the folder and its subfolders. Nothing is changed.',
-      rename: 'Uses the existing tags to rename audio files and their associated lyrics and subtitle files in place, including in subfolders.',
       tag: 'Looks up each audio file in the folder and its subfolders online and writes the tags it finds. By default, only missing tags are filled in.',
-      archive_tracks:
-        'By default, archives only tracks with an empty album tag. Each track moves with its associated lyrics and subtitle files into a folder based on its tags.',
       group_albums:
         'Groups tracks into folders using only their existing album tags. Associated lyrics and subtitle files follow their tracks.',
       archive_albums:
@@ -222,9 +219,8 @@ export const en = {
     submit: {
       scan: 'Start scan',
       find_duplicates: 'Start duplicate scan',
-      rename: 'Start renaming',
       tag: 'Start tagging',
-      archive_tracks: 'Start archiving',
+
       group_albums: 'Start grouping',
       archive_albums: 'Start archiving albums',
     },
@@ -232,20 +228,8 @@ export const en = {
     failedWithDetail: 'The job could not be started ({{detail}}).',
   },
   templates: {
-    hint: 'A file is skipped when a field its template uses is missing from its tags.',
-    album: 'Files with album tags',
-    loose: 'Files without album tags',
     insertField: 'Insert {{field}}',
-    reset: 'Restore defaults',
-    example: 'Example with the default templates: track01.flac becomes “01 - Automatic.flac” when it has album tags.',
     fieldsLabel: 'Fields',
-    errors: {
-      empty: 'Enter a template.',
-      noField: 'Use at least one field such as {title}.',
-      unknownField: 'Unknown field {{field}}.',
-      unbalanced: 'Braces must surround a field name.',
-      pathSeparator: 'A file name cannot contain / or \\.',
-    },
   },
   directoryPicker: {
     title: 'Choose a folder',
@@ -313,13 +297,7 @@ export const en = {
     startedBy: 'Started by',
     folder: 'Folder',
     destination: 'Destination',
-    archiveFolders: 'Subfolders',
     archiveFoldersNone: 'None, files go directly into the destination',
-    archiveNames: 'File names',
-    archiveNamesKept: 'Kept as they are',
-    albumTracks: 'Album tracks',
-    albumTracksIncluded: 'Included',
-    albumTracksLeftOut: 'Left where they are',
     otherReleases: 'Other releases',
     otherReleasesLinked: 'Linked to the moved file',
     otherReleasesFirst: 'First album only',
@@ -330,8 +308,6 @@ export const en = {
     noCause: 'No cause was recorded for this job.',
     retrying: 'Latest error',
     retryingNote: 'The job retries unfinished work automatically.',
-    withAlbum: 'With album',
-    withoutAlbum: 'Without album',
     matching: 'Matching',
     matchingStrict: 'Strict matches only',
     matchingWeak: 'Strict and weak matches',
@@ -432,31 +408,17 @@ export const en = {
   },
   archive: {
     destination: 'Destination folder',
-    destinationHint: 'An existing folder. Choose the music root to archive into the root itself.',
     chooseDestination: 'Choose destination…',
     pickerTitle: 'Choose the destination folder',
-    layout: 'Subfolders in the destination',
     layouts: {
       artist: 'One folder per artist',
-      custom: 'Custom folders',
       none: 'No subfolders',
-    },
-    layoutDescriptions: {
-      artist: 'Each track goes into a folder named after its artist.',
-      custom: 'Build the folder path from tags, for example {artist}/{album}.',
-      none: 'All tracks go directly into the destination.',
     },
     folderTemplate: 'Folder template',
     rememberFolderTemplate: 'Remember folder template',
-    renameFiles: 'Rename files while archiving',
-    renameFilesDescription: 'When off, each file keeps its name.',
     filenameTemplate: 'File name template',
     rememberFilenameTemplate: 'Remember file name template',
-    includeAlbumTracks: 'Also archive tracks with an album tag',
-    includeAlbumTracksDescription: 'When off, tracks with an album tag stay where they are.',
-    example: 'Example: track01.flac is moved to {{path}}.',
     exampleUnavailable: 'Fix the template to see an example.',
-    reset: 'Restore defaults',
     errors: {
       empty: 'Enter a template.',
       unknownField: 'Unknown field {{field}}.',
@@ -998,9 +960,8 @@ export const en = {
   actionTitle: {
     scan: 'Scan files',
     find_duplicates: 'Find duplicates',
-    rename: 'Rename files',
     tag: 'Tag from sources',
-    archive_tracks: 'Archive loose tracks',
+
     group_albums: 'Group into albums',
     archive_albums: 'Archive albums',
     archive_music: 'Archive music',

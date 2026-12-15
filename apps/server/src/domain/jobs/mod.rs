@@ -1,8 +1,6 @@
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
-use crate::domain::organization::{
-    ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, MusicArchiveOptions,
-};
+use crate::domain::organization::{ArchiveAlbumsOptions, GroupAlbumsOptions, MusicArchiveOptions};
 use crate::domain::refinement::Catalog;
 use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
@@ -13,10 +11,8 @@ use utoipa::ToSchema;
 pub enum JobKind {
     Scan,
     FindDuplicates,
-    Rename,
     Tag,
     Refine,
-    ArchiveTracks,
     ArchiveAlbums,
     GroupAlbums,
     ArchiveMusic,
@@ -26,7 +22,6 @@ pub enum JobKind {
 pub(crate) struct PreferenceUpdate {
     pub sources: Option<bool>,
     pub directory_template: Option<bool>,
-    pub filename_template: Option<bool>,
     pub album_directory_template: Option<bool>,
     pub album_filename_template: Option<bool>,
     pub track_directory_template: Option<bool>,
@@ -138,37 +133,14 @@ pub enum ItemStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RenameOptions {
-    pub album_template: String,
-    pub loose_template: String,
-    /// Keep CUE file references in sync with final names. Defaults to true.
-    #[serde(default = "crate::domain::organization::update_cue_by_default")]
-    pub update_cue: bool,
-}
-
-impl Default for RenameOptions {
-    fn default() -> Self {
-        Self {
-            album_template: "{track} - {title}".into(),
-            loose_template: "{artist} - {title}".into(),
-            update_cue: true,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Job {
     pub id: String,
     pub kind: JobKind,
     pub directory: String,
-    pub options: RenameOptions,
     #[serde(default)]
     pub tagging: TaggingOptions,
     #[serde(default)]
     pub duplicates: Option<crate::domain::duplicates::DuplicateOptions>,
-    #[serde(default)]
-    pub archive: Option<ArchiveOptions>,
     #[serde(default)]
     pub archive_albums: Option<ArchiveAlbumsOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

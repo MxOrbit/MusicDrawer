@@ -11,12 +11,12 @@ const SOURCE_CACHE_SCHEMA: &str =
     include_str!("../../../migrations/postgres/0003_source_cache.sql");
 const JOB_OBSERVABILITY_SCHEMA: &str =
     include_str!("../../../migrations/postgres/0004_job_observability.sql");
-const ARCHIVE_MUSIC_SCHEMA: &str =
-    include_str!("../../../migrations/postgres/0005_archive_music.sql");
 const MUSIC_EVIDENCE_SCHEMA: &str =
     include_str!("../../../migrations/postgres/0006_job_music_evidence.sql");
 const SELECTION_COUNT_SCHEMA: &str =
     include_str!("../../../migrations/postgres/0007_job_selection_count.sql");
+const ARCHIVE_SCOPE_SCHEMA: &str =
+    include_str!("../../../migrations/postgres/0008_archive_scope.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 // Serialize claims and observed writes for the same music root. This lock is
@@ -93,18 +93,6 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     if !job_observability {
         super::schema::add_job_observability(&mut tx, JOB_OBSERVABILITY_SCHEMA).await?;
     }
-    let archive_music: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
-         WHERE conrelid = 'jobs'::regclass AND conname = 'jobs_archive_kind_check')",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if !archive_music {
-        sqlx::raw_sql(ARCHIVE_MUSIC_SCHEMA)
-            .execute(&mut *tx)
-            .await
-            .context("enabling music archive jobs")?;
-    }
     sqlx::raw_sql(MUSIC_EVIDENCE_SCHEMA)
         .execute(&mut *tx)
         .await
@@ -121,6 +109,10 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
             .await
             .context("recording explicit job selection sizes")?;
     }
+    sqlx::raw_sql(ARCHIVE_SCOPE_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing music archive scope mappings")?;
     tx.commit().await?;
     Ok(pool)
 }

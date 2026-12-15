@@ -1,10 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
-  defaultMusicArchiveForm, effectiveConflict, effectiveReleaseMode, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
+  archiveTargets, defaultMusicArchiveForm, effectiveConflict, effectiveReleaseMode, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
   toMusicArchiveForm, toMusicArchiveOptions, usesBestAttachment,
 } from './options';
 
 describe('music archive rules', () => {
+  it('uses distinct active music targets, including nested targets, for the scan opt-in', () => {
+    const form = defaultMusicArchiveForm();
+    form.includeTargetExtras = true;
+    Object.assign(form.albums, { destination: 'Inbox', additional: 'Alias shelf' });
+    form.tracks.destination = 'Inbox/Singles';
+    const options = () => toMusicArchiveOptions(form, undefined, 'Inbox');
+    expect(archiveTargets(form, 'Inbox')).toEqual(['Inbox/Singles']);
+    expect(options()).toMatchObject({ mode: 'scan', include_target_extras: true });
+    expect(toMusicArchiveOptions(toMusicArchiveForm(options()), undefined, 'Inbox')).toEqual(options());
+    form.albums.destination = 'Inbox/Singles';
+    expect(archiveTargets(form, 'Inbox')).toEqual(['Inbox/Singles']);
+    form.albums.enabled = false;
+    form.tracks.layout = 'keep';
+    expect(archiveTargets(form, 'Inbox')).toEqual([]);
+    expect(options()).not.toHaveProperty('include_target_extras');
+  });
+
   it('reads legacy move with its explicit release choice and normalizes settings independently by branch', () => {
     const form = toMusicArchiveForm({
       albums: { destination: 'Albums', release_mode: 'copy', additional_directory: 'Old aliases' },

@@ -4,6 +4,10 @@ mod watch;
 use std::{path::Path, thread, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use rustix::{
+    fs::{self, AtFlags, Dir, FileType},
+    io::Errno,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_blocking,
@@ -19,6 +23,9 @@ use crate::{
     domain::{
         diagnostics::FileErrorStage,
         jobs::{Job, JobItem, JobKind, JobTrigger},
+        organization::{
+            ArchiveAlbumsOptions, ArchiveMode, GroupAlbumsOptions, MusicArchiveOptions,
+        },
         sources::{
             JobOrigin, Source, SourceAction, SourceRule, SourceRunMode, SourceScope, Trigger,
             contains_path,
@@ -32,6 +39,69 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 256;
+
+/// Resolve directory components against the rooted entries. The final item
+/// may be a file or a missing path from a scan or an in-flight move.
+fn source_path_spelling(root: &Path, path: &str) -> Result<String> {
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    ensure!(
+        path.split('/').all(discovery::valid_segment),
+        "invalid source path"
+    );
+    let mut directory = filesystem::open_directory(root, "")?;
+    let mut spelling = String::new();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let stat = match fs::statat(&directory, part, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => stat,
+            Ok(_) | Err(Errno::NOENT) => {
+                spelling.push_str(part);
+                for part in parts {
+                    spelling.push('/');
+                    spelling.push_str(part);
+                }
+                return Ok(spelling);
+            }
+            Err(error) => return Err(error).context("inspect source directory"),
+        };
+        // A case-insensitive lookup can open a valid directory under an
+        // alternate spelling. Readdir and the opened identity decide which
+        // entry owns the name, including on case-sensitive volumes.
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        let mut actual = None;
+        for entry in Dir::read_from(&directory)? {
+            let entry = entry?;
+            let bytes = entry.file_name().to_bytes();
+            if matches!(bytes, b"." | b"..") {
+                continue;
+            }
+            if matches!(entry.file_type(), FileType::Directory | FileType::Unknown)
+                && let Ok(found) = fs::statat(&directory, entry.file_name(), flags)
+                && found.st_dev == stat.st_dev
+                && found.st_ino == stat.st_ino
+            {
+                actual = Some(entry.file_name().to_str()?.to_owned());
+                if bytes == part.as_bytes() {
+                    break;
+                }
+            }
+        }
+        let name = actual.context("source directory spelling changed during lookup")?;
+        spelling.push_str(&name);
+        if parts.peek().is_some() {
+            spelling.push('/');
+            directory = filesystem::open_directory(root, spelling.trim_end_matches('/'))?;
+            let pinned = fs::fstat(&directory)?;
+            ensure!(
+                pinned.st_dev == stat.st_dev && pinned.st_ino == stat.st_ino,
+                "source directory changed during lookup"
+            );
+        }
+    }
+    Ok(spelling)
+}
 
 #[derive(Debug)]
 pub(super) struct AlreadySeen;
@@ -55,13 +125,16 @@ fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Resul
         SourceAction::ArchiveAlbums { archive_albums } => {
             job.archive_albums = Some(archive_albums.clone())
         }
-        SourceAction::Scan => (),
+        SourceAction::Scan {} => (),
         SourceAction::GroupAlbums { group_albums } => job.group_albums = Some(group_albums.clone()),
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
-        SourceAction::Rename { options } => job.options = options.clone(),
-        SourceAction::ArchiveTracks { archive } => job.archive = Some(archive.clone()),
         SourceAction::ArchiveMusic { archive_music } => {
-            job.archive_music = Some(archive_music.as_ref().clone())
+            let mut options = archive_music.as_ref().clone();
+            if trigger == Trigger::Discovery {
+                options.mode = ArchiveMode::Database;
+                options.include_target_extras = false;
+            }
+            job.archive_music = Some(options);
         }
         SourceAction::FindDuplicates { duplicates } => job.duplicates = Some(duplicates.clone()),
     }
@@ -80,13 +153,95 @@ fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Resul
 
 fn rule_mode(rule: &SourceRule) -> SourceRunMode {
     match rule.action.kind() {
-        JobKind::FindDuplicates => SourceRunMode::WholeDirectory,
+        JobKind::ArchiveMusic | JobKind::FindDuplicates => SourceRunMode::WholeDirectory,
         JobKind::Tag if rule.scope == SourceScope::WholeDirectory => SourceRunMode::WholeDirectory,
         _ => SourceRunMode::Incremental,
     }
 }
 
 impl Application {
+    pub(crate) async fn normalize_directory_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a mut String>,
+    ) -> Result<()> {
+        let paths: Vec<_> = paths.into_iter().collect();
+        let requested: Vec<_> = paths.iter().map(|path| (**path).clone()).collect();
+        let root = self.root.clone();
+        let verified = spawn_blocking(move || {
+            requested
+                .into_iter()
+                .map(|path| {
+                    let original = filesystem::open_directory(&root, &path).ok()?;
+                    let spelling = source_path_spelling(&root, &path).ok()?;
+                    let resolved = filesystem::open_directory(&root, &spelling).ok()?;
+                    (original.ancestors == resolved.ancestors).then_some(spelling)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        for (path, spelling) in paths.into_iter().zip(verified) {
+            if let Some(spelling) = spelling {
+                *path = spelling;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn normalize_archive_paths(
+        &self,
+        directory: Option<&mut String>,
+        group: Option<&mut GroupAlbumsOptions>,
+        archive: Option<&mut ArchiveAlbumsOptions>,
+        music: Option<&mut MusicArchiveOptions>,
+    ) -> Result<()> {
+        let mut paths: Vec<_> = directory.into_iter().collect();
+        if let Some(group) = group {
+            paths.push(&mut group.destination);
+            paths.extend(group.additional_directory.iter_mut());
+        }
+        if let Some(archive) = archive {
+            paths.push(&mut archive.destination);
+        }
+        if let Some(music) = music {
+            if let Some(albums) = &mut music.albums {
+                paths.extend(albums.destination.iter_mut());
+                paths.extend(albums.additional_directory.iter_mut());
+            }
+            if let Some(tracks) = &mut music.tracks {
+                paths.extend(tracks.destination.iter_mut());
+            }
+        }
+        self.normalize_directory_paths(paths).await
+    }
+
+    pub(crate) async fn create_source(&self, source: &mut Source) -> Result<bool> {
+        let _writer = self.mutation.lock().await;
+        let existing = self.store.sources_for_root(&source.root_key).await?;
+        let root = self.root.clone();
+        let requested = source.config.directory.clone();
+        let canonical = spawn_blocking(move || -> Result<Option<String>> {
+            let directory = source_path_spelling(&root, &requested)?;
+            filesystem::open_directory(&root, &directory)?;
+            for existing in existing {
+                if directory == source_path_spelling(&root, &existing.config.directory)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(directory))
+        })
+        .await??;
+        let Some(directory) = canonical else {
+            return Ok(false);
+        };
+        source.config.directory = directory;
+        for rule in &mut source.config.actions {
+            if let SourceAction::ArchiveMusic { archive_music } = &mut rule.action {
+                archive_music.normalize_scope(&source.config.directory, false);
+            }
+        }
+        self.store.create_folder_automation(source).await
+    }
+
     pub(crate) async fn sources_changed(&self) {
         let (send, ack) = oneshot::channel();
         if self.reload_sources.send(send).await.is_ok() {
@@ -95,7 +250,7 @@ impl Application {
     }
 
     pub(crate) async fn scan_source(&self, source: &Source) -> Result<Job> {
-        self.start_source_sweep(source, &SourceAction::Scan, SourceRunMode::Incremental)
+        self.start_source_sweep(source, &SourceAction::Scan {}, SourceRunMode::Incremental)
             .await
     }
 
@@ -122,7 +277,17 @@ impl Application {
             root_key(&self.root)? == source.root_key,
             "music root changed"
         );
-        let job = source_job(source, action, Trigger::Manual)?;
+        let mut job = source_job(source, action, Trigger::Manual)?;
+        self.normalize_archive_paths(
+            Some(&mut job.directory),
+            job.group_albums.as_mut(),
+            job.archive_albums.as_mut(),
+            job.archive_music.as_mut(),
+        )
+        .await?;
+        if let Some(options) = &mut job.archive_music {
+            options.normalize_scope(&job.directory, false);
+        }
         if !self.store.start_automation(source, &job, mode).await? {
             return Err(super::SourceChanged.into());
         }
@@ -145,62 +310,87 @@ impl Application {
         let Some(origin) = &job.origin else {
             return Ok(Vec::new());
         };
-        Ok(self
-            .store
-            .sources_for_root(key)
-            .await?
-            .into_iter()
-            .filter(|source| {
-                source.id != origin.source_id
-                    && source.config.directory != job.directory
-                    && contains_path(&job.directory, &source.config.directory)
-            })
-            .map(|source| source.config.directory)
-            .collect())
+        let sources = self.store.sources_for_root(key).await?;
+        let root = self.root.clone();
+        let directory = job.directory.clone();
+        let owner = origin.source_id.clone();
+        spawn_blocking(move || {
+            let directory = source_path_spelling(&root, &directory)?;
+            let mut exclusions = Vec::new();
+            for source in sources.into_iter().filter(|s| s.id != owner) {
+                let path = source_path_spelling(&root, &source.config.directory)?;
+                if contains_path(&directory, &path) {
+                    exclusions.push(path);
+                }
+            }
+            Ok(exclusions)
+        })
+        .await?
     }
 
     pub(super) async fn source_path_owned(&self, job: &Job, path: &str) -> Result<bool> {
-        if job.origin.is_none() {
-            return Ok(true);
-        }
-        if !contains_path(&job.directory, path) {
-            return Ok(self.source_music_peer_allowed(job, path).await?
-                && self.store.frozen_file(&job.id, path).await?.is_some());
-        }
-        let key = self
-            .store
-            .root_key(&job.id)
-            .await?
-            .context("source job missing root")?;
-        let exclusions = self.source_exclusions(job, &key).await?;
-        Ok(!exclusions
-            .iter()
-            .any(|dir| contains_path(dir, path) || contains_path(path, dir)))
+        let (allowed, within_source) = self.source_path_scope(job, path).await?;
+        Ok(allowed && (within_source || self.store.frozen_file(&job.id, path).await?.is_some()))
     }
 
-    pub(super) async fn source_music_peer_allowed(&self, job: &Job, path: &str) -> Result<bool> {
-        if job.origin.is_none() {
-            return Ok(true);
-        }
-        if job.kind != JobKind::ArchiveMusic || job.selection.is_some() {
-            return Ok(false);
-        }
-        let target = job
-            .archive_music
-            .as_ref()
-            .and_then(|options| options.albums.as_ref())
-            .filter(|rule| {
-                rule.merge_albums && rule.output == crate::domain::organization::ArchiveOutput::Move
-            })
-            .and_then(|rule| rule.destination.as_deref());
-        if !target.is_some_and(|directory| contains_path(directory, path)) {
-            return Ok(false);
-        }
+    /// Check a candidate before the archive runner freezes it. Target roots
+    /// come from the saved rules, and other folder automations keep ownership
+    /// of their inputs even when an archive destination overlaps them.
+    pub(super) async fn source_archive_candidate_allowed(
+        &self,
+        job: &Job,
+        path: &str,
+    ) -> Result<bool> {
+        Ok(self.source_path_scope(job, path).await?.0)
+    }
+
+    async fn source_path_scope(&self, job: &Job, path: &str) -> Result<(bool, bool)> {
+        let Some(origin) = &job.origin else {
+            return Ok((true, true));
+        };
         let sources = self
             .store
             .sources_for_root(self.inventory_root_key()?)
             .await?;
-        Ok(crate::domain::sources::closest_source(&sources, path).is_none())
+        let destinations: Vec<String> = job
+            .archive_music
+            .iter()
+            .filter(|_| job.selection.is_none() && origin.trigger != Trigger::Discovery)
+            .flat_map(|options| options.destinations().map(str::to_owned))
+            .collect();
+        let root = self.root.clone();
+        let directory = job.directory.clone();
+        let path = path.to_owned();
+        let owner = origin.source_id.clone();
+        spawn_blocking(move || {
+            let directory = source_path_spelling(&root, &directory)?;
+            let path = source_path_spelling(&root, &path)?;
+            let within_source = contains_path(&directory, &path);
+            if !within_source {
+                let mut in_target = false;
+                for target in destinations {
+                    let target = source_path_spelling(&root, &target)?;
+                    if contains_path(&target, &path) {
+                        in_target = true;
+                        break;
+                    }
+                }
+                if !in_target {
+                    return Ok((false, false));
+                }
+            }
+            for source in sources.into_iter().filter(|s| s.id != owner) {
+                let other = source_path_spelling(&root, &source.config.directory)?;
+                if within_source && !contains_path(&directory, &other) {
+                    continue;
+                }
+                if contains_path(&other, &path) || contains_path(&path, &other) {
+                    return Ok((false, within_source));
+                }
+            }
+            Ok((true, within_source))
+        })
+        .await?
     }
 
     /// Verify an ordinary source claim against the file the caller just opened.
@@ -212,26 +402,6 @@ impl Application {
         observed: &FileObservation,
     ) -> Result<Option<bool>> {
         let Some(claim) = self.store.source_claim(&job.id, path).await? else {
-            if job.kind == JobKind::ArchiveMusic
-                && let Some((identity, version)) = self.store.frozen_file(&job.id, path).await?
-            {
-                let root = self.root.clone();
-                let path = path.to_owned();
-                let expected = observed.identity.clone();
-                let verified = spawn_blocking(move || -> Result<bool> {
-                    let scan = discovery::ScanRoot::open(&root)?;
-                    let discovery::ScanPath::Audio(stamp) = scan.exact(&path)? else {
-                        return Ok(false);
-                    };
-                    Ok(stamp.file_identity() == &expected
-                        && stamp.physical_identity() == identity
-                        && (!identity.ends_with(":-")
-                            || version.as_deref()
-                                == Some(serde_json::to_string(&expected)?.as_str())))
-                })
-                .await??;
-                return Ok(Some(verified));
-            }
             return Ok(None);
         };
         if claim.imported {
@@ -648,7 +818,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn music_automation_recovers_only_its_claims_and_guarded_album_peers() -> Result<()> {
+    async fn music_automation_recovers_only_its_frozen_inputs_and_respects_nested_sources()
+    -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let key = root_key(&root)?;
@@ -685,23 +856,16 @@ mod tests {
                 .start_automation(&source, &job, SourceRunMode::Incremental)
                 .await?
         );
-        let (version, _) = observe_source_file(&root, incoming)?;
-        store
-            .claim_source_page(&job, &key, &[(incoming.into(), version)])
-            .await?;
-        store.seal_automation(&job.id).await?;
-        assert!(store.automation_sealed(&job.id).await?);
-        assert!(!store.job_inputs_sealed(&job.id).await?);
         let scan = discovery::ScanRoot::open(&root)?;
-        let frozen = super::super::relocation::freeze_manual_input(&scan, peer.into()).unwrap();
-        store.freeze_manual_inputs(&job.id, &key, &[frozen]).await?;
-        assert_eq!(
-            store.unprocessed_source_paths(&job.id, None, 5).await?,
-            [incoming]
-        );
+        let frozen =
+            |path: &str| super::super::relocation::freeze_manual_input(&scan, path.into()).unwrap();
+        store
+            .freeze_manual_inputs(&job.id, &key, &[frozen(incoming), frozen(peer)])
+            .await?;
         store.seal_job_inputs(&job.id).await?;
-        let other = super::super::relocation::freeze_manual_input(&scan, unrelated.into()).unwrap();
-        store.freeze_manual_inputs(&job.id, &key, &[other]).await?;
+        store
+            .freeze_manual_inputs(&job.id, &key, &[frozen(unrelated)])
+            .await?;
         store
             .set_status(&job.id, JobStatus::Cancelled, None)
             .await?;
@@ -709,18 +873,24 @@ mod tests {
         let store = Store::connect(&url).await?;
         assert!(store.snapshot(&job.id).await?.unwrap().can_resume);
         assert_eq!(
-            store.unprocessed_source_paths(&job.id, None, 1).await?,
+            store.unfinished_job_input_paths(&job.id, None, 1).await?,
             [peer]
         );
         assert_eq!(
             store
-                .unprocessed_source_paths(&job.id, Some(peer), 5)
+                .unfinished_job_input_paths(&job.id, Some(peer), 5)
                 .await?,
             [incoming]
         );
-        assert!(store.source_version(&job.id, peer).await?.is_none());
+        for path in [incoming, peer, unrelated] {
+            assert!(store.source_version(&job.id, path).await?.is_none());
+        }
         let app = Application::start(root.clone(), store.clone(), Providers::new()?);
         assert!(app.source_path_owned(&job, peer).await?);
+        assert!(
+            app.source_archive_candidate_allowed(&job, unrelated)
+                .await?
+        );
         assert!(!app.source_path_owned(&job, unrelated).await?);
         assert!(app.resolve_job_path(&job, peer).await?.is_ok());
         std::fs::rename(root.join(unrelated), root.join(peer))?;
@@ -730,11 +900,13 @@ mod tests {
         neighbor.config.directory = "Albums/Record".into();
         assert!(store.create_folder_automation(&neighbor).await?);
         assert!(!app.source_path_owned(&job, peer).await?);
+        assert!(!app.source_archive_candidate_allowed(&job, peer).await?);
+        assert!(!app.source_archive_candidate_allowed(&job, "Albums").await?);
         Ok(())
     }
 
     #[tokio::test]
-    async fn legacy_exact_claim_pins_the_first_verified_object() -> Result<()> {
+    async fn exact_source_claim_pins_the_first_verified_object() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let path = "track.wav";
@@ -750,8 +922,8 @@ mod tests {
         assert!(store.create_folder_automation(&source).await?);
         let job = source_job(
             &source,
-            &SourceAction::Rename {
-                options: Default::default(),
+            &SourceAction::Tag {
+                tagging: Default::default(),
             },
             Trigger::Manual,
         )?;

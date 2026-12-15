@@ -103,8 +103,8 @@ async fn rename_and_archive_tracks_keep_language_suffixes_and_leave_live_lyrics(
     assert_eq!(lyrics_bytes(&indexed), Some(lyric_total));
 
     let rename = library.job(json!({
-        "kind": "rename", "directory": "Inbox",
-        "options": {"loose_template":"{title} - {artist}", "album_template":"{title} - {artist}"}
+        "kind": "archive_music", "directory": "Inbox",
+        "archive_music": {"tracks":{"filename_template":"{title} - {artist}", "include_album_tracks":true}}
     })).await?;
     assert_eq!((rename.updated, rename.skipped, rename.failed), (1, 0, 0));
     assert_eq!(library.file(RENAMED).await?.id, indexed.id);
@@ -113,9 +113,12 @@ async fn rename_and_archive_tracks_keep_language_suffixes_and_leave_live_lyrics(
     assert_sidecars(&library.path("Inbox/简单爱 - Performer"), SIDECARS)?;
     assert_eq!(fs::read(library.path(LIVE))?, LIVE_TEXT.as_bytes());
 
-    let request = json!({
-        "kind": "archive_tracks", "directory": "Inbox",
-        "archive": {"destination":"Tracks", "directory_template":"", "filename_template":"{title}", "include_album_tracks":true}
+    let mut request = json!({
+        "kind": "archive_music", "directory": "Inbox",
+        "archive_music": {"tracks":{
+            "destination":"Tracks", "directory_template":"", "filename_template":"{title}",
+            "include_album_tracks":true, "output":"copy", "conflict":"skip"
+        }}
     });
     let occupied = library.path("Tracks/简单爱.ko.VtT");
     let foreign = VTT.replace("한국어 자막", "기존 자막");
@@ -138,6 +141,7 @@ async fn rename_and_archive_tracks_keep_language_suffixes_and_leave_live_lyrics(
     assert_sidecars(&library.path("Inbox/简单爱 - Performer"), SIDECARS)?;
     fs::remove_file(occupied)?;
 
+    request["archive_music"]["tracks"]["output"] = json!("move");
     let archive = library.job(request).await?;
     assert_eq!(
         (archive.updated, archive.skipped, archive.failed),

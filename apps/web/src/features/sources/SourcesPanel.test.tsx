@@ -6,9 +6,7 @@ import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
 import { createFakeApi, makeSource } from '../../test/fakeApi';
-import { defaultMusicArchiveForm } from '../musicArchive/options';
 import { defaultTaggingOptions } from '../tagging/options';
-import { SourceArchiveSummary } from './SourceArchiveSummary';
 import { SourcesPanel } from './SourcesPanel';
 
 const actionNames = [
@@ -124,8 +122,6 @@ describe('folder automation', () => {
   it('saves CUE and attachment policies independently per organizing rule and restores them on edit', async () => {
     const schedules = [{ time: '04:30', timezone: 'Asia/Shanghai' }];
     const source = makeSource({ actions: [
-      { enabled: true, action: { kind: 'rename', options: { album_template: '{title}', loose_template: '{title}' } } },
-      { enabled: true, action: { kind: 'archive_tracks', archive: { destination: '' } } },
       { enabled: true, schedules, action: { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: 'Inbox' } } },
       { enabled: true, action: { kind: 'archive_albums', archive_albums: { destination: '', directory_template: '{album_artist}/{album}', lookup_release_date: false } } },
     ] });
@@ -146,7 +142,7 @@ describe('folder automation', () => {
 
     fireEvent.click(edit);
     const dialog = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    for (const action of ['Filename rename', 'Archive loose tracks', 'Group into albums', 'Archive albums']) {
+    for (const action of ['Group into albums', 'Archive albums']) {
       const fields = openFields(dialog, action);
       const cue = fields.getByLabelText(cueName, { exact: true });
       expect(cue).toBeChecked();
@@ -161,8 +157,6 @@ describe('folder automation', () => {
     fireEvent.click(within(dialog).getByText('Save settings', { exact: true }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(sourceRequests[0]).toMatchObject({ method: 'update', config: { actions: [
-      { action: { kind: 'rename', options: { update_cue: false } } },
-      { action: { kind: 'archive_tracks', archive: { update_cue: false } } },
       { schedules, action: { kind: 'group_albums', group_albums: { update_cue: false, release_mode: 'link', additional_directory: 'Inbox' } } },
       { action: { kind: 'archive_albums', archive_albums: { update_cue: false, attachment_policy: 'keep_all', lookup_release_date: false } } },
     ] } });
@@ -196,7 +190,7 @@ describe('folder automation', () => {
         expect(panel.getByRole('switch', { name: appI18n.t('musicArchive.tracks') })).toBeChecked();
       }
     }
-    for (const oldAction of ['Filename rename', 'Archive loose tracks', 'Group into albums', 'Archive albums']) {
+    for (const oldAction of ['Group into albums', 'Archive albums']) {
       expect(within(dialog).queryByRole('button', { name: new RegExp(`^${oldAction}(?: |$)`) })).not.toBeInTheDocument();
     }
     expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
@@ -384,9 +378,10 @@ describe('folder automation', () => {
     const { sourceRequests } = renderSources();
     const dialog = await clickAdd(user);
     const archive = await openRule(user, dialog, 'Archive music');
-    const peerNotice = appI18n.t('musicArchive.targetPeers');
-    expect(within(dialog).getAllByText(peerNotice, { exact: true })).toHaveLength(1);
-    expect(archive.getByText(peerNotice, { exact: true })).toBeVisible();
+    const full = appI18n.t('musicArchive.scopeMode.full');
+    expect(archive.getByRole('radio', { name: appI18n.t('musicArchive.scopeMode.scan') })).toBeChecked();
+    await user.click(archive.getByText(full, { exact: true }));
+    const runScope = appI18n.t('musicArchive.automationRunScope', { mode: full });
     expect(archive.getByText(appI18n.t('musicArchive.automationDiscoveryScope'), { exact: true })).toBeVisible();
     await user.click(archive.getByRole('button', { name: 'Add time' }));
     fireEvent.change(archive.getByLabelText('Time', { exact: true }), { target: { value: '04:30' } });
@@ -396,7 +391,7 @@ describe('folder automation', () => {
 
     const summary = within(within(dialog).getByRole('region', { name: 'Archive music' }));
     expect(summary.getByText(/Only tracks without an album tag/)).toBeVisible();
-    expect(summary.getByText(peerNotice, { exact: true })).toBeVisible();
+    expect(summary.getByText(runScope, { exact: true })).toBeVisible();
     const warning = within(dialog).getAllByRole('note', { name: appI18n.t('automaticDecision.warning') });
     expect(warning).toHaveLength(1);
     expect(warning[0]).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
@@ -404,36 +399,69 @@ describe('folder automation', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(sourceRequests).toMatchObject([{ method: 'create', config: { actions: [{
-      action: { kind: 'archive_music', archive_music: { albums: { destination: '' }, tracks: { destination: '', include_album_tracks: false }, update_cue: false } },
-      schedules: [{ time: '04:30' }], on_discovery: true, scope: 'incremental',
+      action: { kind: 'archive_music', archive_music: { mode: 'full', albums: { destination: '' }, tracks: { destination: '', include_album_tracks: false }, update_cue: false } },
+      schedules: [{ time: '04:30' }], on_discovery: true,
     }] } }]);
     await screen.findByRole('heading', { name: 'Music root' });
     const saved = detailRule('Archive music');
     expect(saved.getByText(/Daily at 04:30/)).toBeVisible();
     expect(saved.getByText(/Only tracks without an album tag/)).toBeVisible();
-    expect(saved.getByText(peerNotice, { exact: true })).toBeVisible();
+    expect(saved.getByText(runScope, { exact: true })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
     const again = await openRule(user, reopened, 'Archive music');
     expect(again.getByRole('switch', { name: appI18n.t('musicArchive.tracks') })).toBeChecked();
     expect(again.getByRole('checkbox', { name: appI18n.t('fileOrganization.updateCue') })).not.toBeChecked();
     expect(again.getByLabelText('Time', { exact: true })).toHaveValue('04:30');
+    expect(again.getByRole('radio', { name: full })).toBeChecked();
   });
 
-  it('limits the target-peer summary to moving and merging albums', () => {
-    const form = defaultMusicArchiveForm();
-    const fixture = createFakeApi({ jobs: [], items: {} });
-    const notice = appI18n.t('musicArchive.targetPeers');
-    const summary = (albums = form.albums) => (
-      <Providers api={fixture.api}><SourceArchiveSummary form={{ ...form, albums }} /></Providers>
-    );
-    const { rerender } = render(summary());
-    expect(screen.getByText(notice, { exact: true })).toBeVisible();
+  it('loads a saved opt-in and revokes it when a branch is disabled and restored', async () => {
+    const user = userEvent.setup();
+    const source = makeSource({ directory: 'Inbox', actions: [{
+      enabled: true, action: { kind: 'archive_music', archive_music: {
+        mode: 'scan', include_target_extras: true,
+        albums: { destination: 'Fav', lookup_release_date: false }, tracks: { destination: 'Outer' },
+      } },
+    }] });
+    const { sourceRequests } = renderSources({ sources: [source] }, `/automation?folder=${source.id}`);
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit folder automation' });
+    const archive = await openRule(user, dialog, 'Archive music');
+    const extras = () => archive.getByRole('checkbox', { name: appI18n.t('musicArchive.scopeExtras') });
+    expect(extras()).toBeChecked();
+    await user.click(archive.getByRole('checkbox', { name: appI18n.t('fileOrganization.updateCue') }));
+    expect(extras()).toBeChecked();
+    const albums = archive.getByRole('switch', { name: appI18n.t('musicArchive.albums') });
+    await user.click(albums);
+    expect(extras()).not.toBeChecked();
+    await user.click(extras());
+    await user.click(albums);
+    expect(extras()).not.toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(sourceRequests).toMatchObject([{ config: { actions: [{
+      action: { archive_music: { mode: 'scan', include_target_extras: false } },
+    }] } }]));
+  });
 
-    for (const override of [{ enabled: false }, { layout: 'keep' }, { merge: false }, { output: 'copy' }, { output: 'link' }] as const) {
-      rerender(summary({ ...form.albums, ...override }));
-      expect(screen.queryByText(notice, { exact: true })).not.toBeInTheDocument();
-    }
+  it('clears target extras when changing the automation source with the archive rule collapsed', async () => {
+    const user = userEvent.setup();
+    const { sourceRequests } = renderSources();
+    const dialog = await clickAdd(user);
+    const archive = await openRule(user, dialog, 'Archive music');
+    const tracks = within(archive.getByRole('group', { name: appI18n.t('musicArchive.tracks') }));
+    await user.click(tracks.getByRole('button', { name: appI18n.t('musicArchive.edit') }));
+    await user.click(tracks.getByRole('button', { name: appI18n.t('archive.chooseDestination') }));
+    const picker = within(await screen.findByRole('dialog', { name: appI18n.t('archive.pickerTitle') }));
+    await user.click(await picker.findByRole('button', { name: 'Open Inbox' }));
+    await user.click(await picker.findByRole('button', { name: 'Use Inbox' }));
+    await user.click(archive.getByRole('checkbox', { name: appI18n.t('musicArchive.scopeExtras') }));
+    await user.click(ruleHeader(dialog, 'Archive music'));
+    await chooseFolder(user, 'Inbox');
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(sourceRequests).toMatchObject([{ config: { directory: 'Inbox', actions: [{
+      action: { archive_music: { mode: 'scan', include_target_extras: false } },
+    }] } }]));
   });
 
   it('persists independent archive outputs and shows their risks in the collapsed editor and saved rule', async () => {
@@ -453,7 +481,6 @@ describe('folder automation', () => {
       expect(summary.getByText(appI18n.t('musicArchive.outputLink'), { exact: true })).toBeVisible();
       expect(summary.getByText(appI18n.t('musicArchive.copyRisk'))).toBeVisible();
       expect(summary.getByText(appI18n.t('musicArchive.linkRisk'))).toBeVisible();
-      expect(summary.queryByText(appI18n.t('musicArchive.targetPeers'))).not.toBeInTheDocument();
     }
 
     expectOutputs(within(within(dialog).getByRole('region', { name: 'Archive music' })));

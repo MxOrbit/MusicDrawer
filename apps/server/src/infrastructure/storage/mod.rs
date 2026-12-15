@@ -17,6 +17,7 @@ use crate::domain::{
 pub use admission::AdmissionEntry;
 pub use album_directories::AlbumDirectory;
 pub use archive_outputs::ArchiveOutputRecord;
+pub use archive_scope::ArchiveScopeTarget;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
 pub use source_cache::{SourceCacheEntry, SourceCacheKind};
@@ -241,17 +242,17 @@ macro_rules! insert_job_unchecked_barrier {
         let position = next_queue_position!($conn);
         sqlx::query(
             "INSERT INTO jobs (
-                id, kind, directory, options, created_at, status, reason, root_key,
-                tagging, selection, archive, origin, group_albums, archive_albums, duplicates,
+                id, kind, directory, archive_music, created_at, status, reason, root_key,
+                tagging, selection, origin, group_albums, archive_albums, duplicates,
                 trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count,
                 selected_count
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                       $16, $17, $18, $19, $20, $21)",
+                       $16, $17, $18, $19, $20)",
         )
         .bind(&job.id)
         .bind($crate::infrastructure::storage::kind_name(job.kind))
         .bind(&job.directory)
-        .bind($crate::infrastructure::storage::encode_options(job)?)
+        .bind($crate::infrastructure::storage::encode_archive_music(job)?)
         .bind(job.created_at)
         .bind($crate::infrastructure::storage::status_name(job.status))
         .bind(job.reason.as_deref())
@@ -259,12 +260,6 @@ macro_rules! insert_job_unchecked_barrier {
         .bind(serde_json::to_string(&job.tagging)?)
         .bind(
             job.selection
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-        )
-        .bind(
-            job.archive
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
@@ -329,6 +324,7 @@ mod album_directories;
 mod album_work;
 mod archive_albums;
 mod archive_outputs;
+mod archive_scope;
 mod duplicates;
 pub(crate) mod inventory;
 mod managed_links;
@@ -404,7 +400,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query(
-                "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums,
+                "SELECT id, kind, directory, archive_music, tagging, origin, group_albums, archive_albums,
                         duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
                         watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed,
@@ -432,7 +428,7 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums, duplicates,
+            "SELECT id, kind, directory, archive_music, tagging, origin, group_albums, archive_albums, duplicates,
                     CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
@@ -784,22 +780,18 @@ impl Store {
     }
 }
 
-fn encode_options(job: &Job) -> Result<String> {
-    if job.kind == JobKind::ArchiveMusic {
-        let Some(options) = &job.archive_music else {
-            bail!("missing music archive options");
-        };
-        return Ok(serde_json::to_string(options)?);
+fn encode_archive_music(job: &Job) -> Result<Option<String>> {
+    match (job.kind, job.archive_music.as_ref()) {
+        (JobKind::ArchiveMusic, Some(options)) => Ok(Some(serde_json::to_string(options)?)),
+        (JobKind::ArchiveMusic, None) => bail!("missing music archive options"),
+        _ => Ok(None),
     }
-    Ok(serde_json::to_string(&job.options)?)
 }
 
 fn kind_name(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Scan => "scan",
-        JobKind::Rename => "rename",
         JobKind::Tag => "tag",
-        JobKind::ArchiveTracks => "archive_tracks",
         JobKind::GroupAlbums => "group_albums",
         JobKind::ArchiveAlbums => "archive_albums",
         JobKind::ArchiveMusic => "archive_music",
@@ -877,30 +869,22 @@ where
     let archive_sealed: i64 = row.try_get("archive_inputs_sealed")?;
     let tagging: Option<&str> = row.try_get("tagging")?;
     let selection: Option<&str> = row.try_get("selection")?;
-    let archive: Option<&str> = row.try_get("archive")?;
+    let archive_music: Option<&str> = row.try_get("archive_music")?;
     let origin: Option<&str> = row.try_get("origin")?;
     let group_albums: Option<&str> = row.try_get("group_albums")?;
     let archive_albums: Option<&str> = row.try_get("archive_albums")?;
     let duplicates: Option<&str> = row.try_get("duplicates")?;
-    let payload = row.try_get("options")?;
-    let (options, archive_music) = if kind == JobKind::ArchiveMusic {
-        (Default::default(), Some(serde_json::from_str(payload)?))
-    } else {
-        (serde_json::from_str(payload)?, None)
-    };
     Ok(Job {
         id: row.try_get("id")?,
         kind,
         directory: row.try_get("directory")?,
-        options,
-        archive_music,
+        archive_music: archive_music.map(serde_json::from_str).transpose()?,
         tagging: tagging
             .map(serde_json::from_str)
             .transpose()?
             .unwrap_or_default(),
         selection: selection.map(serde_json::from_str).transpose()?,
         selected_count: row.try_get("selected_count")?,
-        archive: archive.map(serde_json::from_str).transpose()?,
         origin: origin.map(serde_json::from_str).transpose()?,
         group_albums: group_albums.map(serde_json::from_str).transpose()?,
         archive_albums: archive_albums.map(serde_json::from_str).transpose()?,

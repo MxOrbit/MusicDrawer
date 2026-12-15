@@ -37,7 +37,6 @@ import {
   type TaggingPreferences,
 } from '../api/types';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE, needsCatalogs, toArchiveAlbumsForm } from '../features/albumArchive/options';
-import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
@@ -60,12 +59,10 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     kind: 'scan',
     directory: '',
     tagging: defaultTaggingOptions(),
-    archive: null,
     archive_music: null,
     duplicates: null,
     group_albums: null,
     archive_albums: null,
-    options: { album_template: '{track} - {title}', loose_template: '{artist} - {title}' },
     origin: null,
     trigger: 'manual',
     watch_batch: null,
@@ -179,7 +176,7 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
         enabled: rule.enabled ?? true,
         schedules: (rule.schedules ?? []).map(({ time, timezone }) => ({ time, timezone: timezone ?? 'UTC' })),
         on_discovery: rule.on_discovery ?? false,
-        scope: rule.scope ?? 'incremental',
+        ...(rule.action.kind === 'archive_music' && rule.scope === undefined ? {} : { scope: rule.scope ?? 'incremental' }),
       })),
     },
   };
@@ -683,8 +680,6 @@ export function createFakeApi(state: FakeApiState) {
         kind: body.kind,
         directory: body.directory ?? '',
         tagging,
-        ...(body.options ? { options: body.options } : {}),
-        archive: body.archive ?? null,
         archive_music: body.archive_music ?? null,
         duplicates: body.duplicates ?? null,
         group_albums: body.group_albums ?? null,
@@ -708,14 +703,6 @@ export function createFakeApi(state: FakeApiState) {
       if (body.archive_albums && body.remember_directory_template != null) {
         archivePreferences.album_directory_template = body.remember_directory_template
           ? body.archive_albums.directory_template ?? DEFAULT_ALBUM_FOLDER_TEMPLATE : null;
-      }
-      if (body.archive && body.remember_directory_template != null) {
-        archivePreferences.track_directory_template = body.remember_directory_template
-          ? body.archive.directory_template ?? DEFAULT_ARCHIVE_FOLDER_TEMPLATE : null;
-      }
-      if (body.archive && body.remember_filename_template != null) {
-        archivePreferences.track_filename_template = body.remember_filename_template
-          ? body.archive.filename_template ?? null : null;
       }
       if (body.kind === 'archive_music' && body.archive_music) {
         const form = toMusicArchiveForm(body.archive_music);

@@ -69,11 +69,7 @@ impl Scope {
             JobKind::Scan | JobKind::FindDuplicates => Access::Read,
             JobKind::Refine if single_edit => Access::SingleEdit,
             JobKind::Tag | JobKind::Refine => Access::Tag,
-            JobKind::Rename
-            | JobKind::ArchiveTracks
-            | JobKind::ArchiveAlbums
-            | JobKind::ArchiveMusic
-            | JobKind::GroupAlbums => Access::Move,
+            JobKind::ArchiveAlbums | JobKind::ArchiveMusic | JobKind::GroupAlbums => Access::Move,
         };
         let mut scope = Self {
             access,
@@ -98,9 +94,6 @@ impl Scope {
                     }
                 }
             }
-        }
-        if let Some(options) = &job.archive {
-            scope.add_directory(&options.destination);
         }
         if let Some(options) = &job.archive_albums {
             scope.add_directory(&options.destination);
@@ -206,11 +199,10 @@ impl Scope {
 
 impl Job {
     pub(crate) fn uses_shared_sheets(&self) -> bool {
-        matches!(self.kind, JobKind::ArchiveTracks | JobKind::GroupAlbums)
+        self.kind == JobKind::GroupAlbums
             || self.archive_music.as_ref().is_some_and(|options| {
                 options.update_cue || options.target_directories().next().is_some()
             })
-            || (self.kind == JobKind::Rename && self.options.update_cue)
     }
 }
 
@@ -305,11 +297,17 @@ mod tests {
     }
 
     #[test]
-    fn selected_rename_waits_for_an_archive_target_that_can_contain_its_cue() -> Result<()> {
-        let mut archive = queued(JobKind::ArchiveTracks, "Previous".into())?;
-        archive.archive = Some(serde_json::from_str(r#"{"destination":"Record/CD2"}"#)?);
+    fn selected_in_place_archive_waits_for_a_target_that_can_contain_its_cue() -> Result<()> {
+        let mut archive = queued(JobKind::ArchiveMusic, "Previous".into())?;
+        archive.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"destination":"Record/CD2"}}"#,
+        )?);
         let earlier = Scope::for_job(&archive, false, None);
-        let mut rename = queued(JobKind::Rename, "Record".into())?;
+        let mut rename = queued(JobKind::ArchiveMusic, "Record".into())?;
+        let options = serde_json::from_str(
+            r#"{"tracks":{"destination":null,"filename_template":"{title}"}}"#,
+        )?;
+        rename.archive_music = Some(options);
         let selection = ["Record/a.wav".to_owned()];
         let later = Scope::for_job(&rename, false, Some(&selection));
         assert_eq!(
@@ -320,7 +318,7 @@ mod tests {
             earlier.conflict(&later),
             Some(("Record/CD2".into(), "Record".into()))
         );
-        rename.options.update_cue = false;
+        rename.archive_music.as_mut().unwrap().update_cue = false;
         assert!(
             Scope::for_job(&rename, false, Some(&selection))
                 .conflict(&earlier)
@@ -344,7 +342,7 @@ mod tests {
 
     #[test]
     fn two_large_selections_find_a_shared_lyric_without_expanding_to_the_library() -> Result<()> {
-        let job = queued(JobKind::ArchiveTracks, String::new())?;
+        let job = queued(JobKind::ArchiveMusic, String::new())?;
         let mut left = Vec::new();
         let mut right = Vec::new();
         for index in 0..6686 {

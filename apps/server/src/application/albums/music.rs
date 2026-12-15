@@ -1,7 +1,12 @@
 mod dependencies;
 mod groups;
 mod inputs;
+mod occupants;
+mod peers;
 mod plan;
+mod progress;
+mod scope;
+mod strict;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -33,6 +38,7 @@ use crate::{
 use groups::{Assignment, Edition};
 
 pub(in crate::application) struct MusicRun {
+    known: scope::Known,
     state: Arc<Mutex<State>>,
     evidence: BTreeMap<String, Evidence>,
 }
@@ -268,6 +274,13 @@ impl MusicRun {
             if edition
                 .members
                 .iter()
+                .any(|(name, candidate)| source(name) && !peers::complementary(candidate, input))
+            {
+                return Ok(false);
+            }
+            if edition
+                .members
+                .iter()
                 .any(|(name, _)| source(name) && state.pending.contains(name))
             {
                 return Ok(true);
@@ -340,6 +353,7 @@ impl MusicRun {
         };
         Self {
             state: Arc::new(Mutex::new(state)),
+            known: scope::Known::default(),
             evidence,
         }
     }
@@ -499,6 +513,14 @@ impl MusicRun {
         let path = &member.path;
         let mut item = match plan {
             Ok((primary, others, edition)) => {
+                if !occupants::permits(app, job, &self.known, &original, &input, &primary.path).await? {
+                    let failed = JobItem::failed(path.clone(), "archive_unknown_target")
+                        .with_file_error(FileErrorStage::Plan, format!(
+                            "An unverified file occupies the output for {:?}. Run a scan-based archive to check it.",
+                            primary.path
+                        ));
+                    return app.put_observed_item(&job.id, &original, member.file_id.as_deref(), failed).await;
+                }
                 let placement = Placement {
                     primary,
                     others,

@@ -1,5 +1,5 @@
 import type { Catalog } from '../../api/refinement';
-import type { RenameOptions, Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
+import type { Source, SourceAction, SourceActionKind, SourceConfig } from '../../api/types';
 import {
   DEFAULT_GROUP_ALBUMS_FORM,
   toGroupAlbumsForm,
@@ -14,8 +14,8 @@ import {
   toArchiveAlbumsOptions,
   type ArchiveAlbumsForm,
 } from '../albumArchive/options';
-import { DEFAULT_ARCHIVE_FORM, isArchiveFormValid, toArchiveForm, toArchiveOptions, type ArchiveForm } from '../archive/options';
 import {
+  archiveScopeOptions,
   defaultMusicArchiveForm,
   isMusicArchiveFormValid,
   needsCatalogs as needsMusicArchiveCatalogs,
@@ -23,14 +23,13 @@ import {
   toMusicArchiveOptions,
   type MusicArchiveForm,
 } from '../musicArchive/options';
-import { DEFAULT_RENAME_OPTIONS, validateTemplate } from '../organization/templates';
 import { defaultTaggingOptions, isTaggingValid, normalizeTagging, type TaggingOptions } from '../tagging/options';
 
 type SourceRule = NonNullable<SourceConfig['actions']>[number];
 type ScheduleScope = NonNullable<SourceRule['scope']>;
 export type EditableSourceAction = Exclude<SourceActionKind, 'find_duplicates'>;
 
-const LEGACY_ARCHIVE_KINDS = ['rename', 'archive_tracks', 'group_albums', 'archive_albums'] as const;
+const LEGACY_ARCHIVE_KINDS = ['group_albums', 'archive_albums'] as const;
 const NEW_ACTION_KINDS = ['scan', 'tag', 'archive_music'] as const;
 const SOURCE_ACTION_KINDS: readonly EditableSourceAction[] = [...NEW_ACTION_KINDS, ...LEGACY_ARCHIVE_KINDS];
 
@@ -69,8 +68,6 @@ export interface SourceForm {
   rules: Record<EditableSourceAction, RuleForm>;
   tagging: TaggingOptions | null;
   musicArchive: MusicArchiveForm;
-  rename: RenameOptions;
-  archive: ArchiveForm;
   groupAlbums: GroupAlbumsForm;
   archiveAlbums: ArchiveAlbumsForm;
   savedRules: readonly SourceRule[];
@@ -98,15 +95,11 @@ export function createSourceForm(): SourceForm {
       scan: rule,
       tag: rule,
       archive_music: rule,
-      rename: rule,
-      archive_tracks: rule,
       group_albums: rule,
       archive_albums: rule,
     },
     tagging: null,
     musicArchive: defaultMusicArchiveForm(),
-    rename: DEFAULT_RENAME_OPTIONS,
-    archive: DEFAULT_ARCHIVE_FORM,
     groupAlbums: DEFAULT_GROUP_ALBUMS_FORM,
     archiveAlbums: DEFAULT_ARCHIVE_ALBUMS_FORM,
     savedRules: [],
@@ -134,14 +127,12 @@ export function sourceToForm(source: Source): SourceForm {
       ...form.rules[action.kind],
       schedules: (rule.schedules ?? []).map(({ time, timezone }, id) => ({ id, time, timezone: timezone ?? 'UTC' })),
       onDiscovery: rule.on_discovery ?? false,
-      scope: rule.scope ?? form.rules[action.kind].scope,
+      scope: action.kind === 'archive_music' ? 'incremental' : rule.scope ?? form.rules[action.kind].scope,
     };
     switch (action.kind) {
       case 'scan': break;
       case 'tag': form.tagging = normalizeTagging(action.tagging); break;
       case 'archive_music': form.musicArchive = toMusicArchiveForm(action.archive_music); break;
-      case 'rename': form.rename = action.options; break;
-      case 'archive_tracks': form.archive = toArchiveForm(action.archive); break;
       case 'group_albums': form.groupAlbums = toGroupAlbumsForm(action.group_albums); break;
       case 'archive_albums': form.archiveAlbums = toArchiveAlbumsForm(action.archive_albums); break;
     }
@@ -191,8 +182,6 @@ function optionsValid(form: SourceForm, kind: EditableSourceAction, tagging: Tag
     case 'group_albums': return true;
     case 'tag': return isTaggingValid(tagging, available);
     case 'archive_music': return isMusicArchiveFormValid(form.musicArchive, available);
-    case 'rename': return validateTemplate(form.rename.album_template) === null && validateTemplate(form.rename.loose_template) === null;
-    case 'archive_tracks': return isArchiveFormValid(form.archive);
     case 'archive_albums': return isArchiveAlbumsFormValid(form.archiveAlbums, available);
   }
 }
@@ -213,9 +202,7 @@ function toAction(form: SourceForm, kind: EditableSourceAction, tagging: Tagging
   switch (kind) {
     case 'scan': return { kind };
     case 'tag': return { kind, tagging };
-    case 'archive_music': return { kind, archive_music: toMusicArchiveOptions(form.musicArchive, available) };
-    case 'rename': return { kind, options: form.rename };
-    case 'archive_tracks': return { kind, archive: toArchiveOptions(form.archive) };
+    case 'archive_music': return { kind, archive_music: toMusicArchiveOptions(form.musicArchive, available, form.directory) };
     case 'group_albums': return { kind, group_albums: toGroupAlbumsOptions(form.groupAlbums) };
     case 'archive_albums': return { kind, archive_albums: toArchiveAlbumsOptions(form.archiveAlbums, available) };
   }
@@ -237,13 +224,19 @@ export function toSourceConfig(form: SourceForm, tagging = form.tagging ?? defau
       return { time, timezone };
     });
     const onDiscovery = supportsDiscovery(kind) && rule.onDiscovery;
+    const { scope: savedScope, ...savedRule } = saved ?? {};
+    let action = saved && !rule.editedOptions ? saved.action : toAction(form, kind, tagging, available);
+    if (action.kind === 'archive_music' && saved && !rule.editedOptions) {
+      const { mode: _mode, include_target_extras: _extras, ...options } = action.archive_music;
+      action = { ...action, archive_music: { ...options, ...archiveScopeOptions(form.musicArchive, form.directory) } };
+    }
     return {
-      ...saved,
-      action: saved && !rule.editedOptions ? saved.action : toAction(form, kind, tagging, available),
+      ...savedRule,
+      action,
       enabled: rule.enabled,
       ...(saved === undefined || saved.schedules !== undefined || schedules.length > 0 ? { schedules } : {}),
       ...(saved === undefined || onDiscovery !== (saved.on_discovery ?? false) ? { on_discovery: onDiscovery } : {}),
-      ...(saved === undefined || rule.scope !== (saved.scope ?? 'incremental') ? { scope: rule.scope } : {}),
+      ...(kind === 'archive_music' ? {} : { scope: saved && rule.scope === (savedScope ?? 'incremental') ? savedScope : rule.scope }),
     };
   }
   const actions = [

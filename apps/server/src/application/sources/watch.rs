@@ -298,7 +298,7 @@ impl Application {
             .await?
             .filter(|source| source.config.watch_enabled())
         {
-            let mut job = source_job(&source, &SourceAction::Scan, Trigger::Watch)?;
+            let mut job = source_job(&source, &SourceAction::Scan {}, Trigger::Watch)?;
             job.status = JobStatus::WaitingForWrites;
             job.watch_batch = Some(WatchBatch {
                 first_event_at: window.first_at,
@@ -416,7 +416,7 @@ mod tests {
     };
 
     fn waiting_job(source: &Source, at: i64) -> Result<Job> {
-        let mut job = source_job(source, &SourceAction::Scan, Trigger::Watch)?;
+        let mut job = source_job(source, &SourceAction::Scan {}, Trigger::Watch)?;
         job.status = JobStatus::WaitingForWrites;
         job.origin.as_mut().unwrap().batch_id = Some(job.id.clone());
         job.watch_batch = Some(WatchBatch {
@@ -475,7 +475,7 @@ mod tests {
             .await?
             .unwrap();
         batch.observe(first_id.clone(), 10, start);
-        let writer = queued(JobKind::Rename, "album".into())?;
+        let writer = queued(JobKind::Tag, "album".into())?;
         store.create_scoped(&writer, &source.root_key).await?;
         let second = waiting_job(&source, 7_000)?;
         let second_id = store

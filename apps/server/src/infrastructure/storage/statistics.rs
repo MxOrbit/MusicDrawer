@@ -823,7 +823,7 @@ fn average(total: i64, samples: i64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::jobs::{JobStatus, RenameOptions};
+    use crate::domain::jobs::JobStatus;
 
     #[tokio::test]
     async fn resumed_timing_preserves_work_across_pause_queue_restart_and_late_close() -> Result<()>
@@ -836,11 +836,10 @@ mod tests {
         };
         let id = "paused";
         sqlx::query(
-            "INSERT INTO jobs (id, root_key, kind, directory, options, created_at, status, inputs_sealed)
-             VALUES ('paused', 'root', 'tag', '', $1, 60, 'running', TRUE),
-                    ('watch', 'root', 'scan', '', $1, 60, 'waiting_for_writes', FALSE)",
+            "INSERT INTO jobs (id, root_key, kind, directory, created_at, status, inputs_sealed)
+             VALUES ('paused', 'root', 'tag', '', 60, 'running', TRUE),
+                    ('watch', 'root', 'scan', '', 60, 'waiting_for_writes', FALSE)",
         )
-        .bind(serde_json::to_string(&RenameOptions::default())?)
         .execute(pool)
         .await?;
         sqlx::raw_sql(
@@ -950,9 +949,9 @@ mod tests {
             unreachable!();
         };
         sqlx::raw_sql(
-            "INSERT INTO jobs (id, kind, directory, options, created_at, status) VALUES
-                ('group', 'group_albums', 'Inbox', '{}', 1, 'running'),
-                ('tag', 'tag', 'Inbox', '{}', 2, 'running')",
+            "INSERT INTO jobs (id, kind, directory, created_at, status) VALUES
+                ('group', 'group_albums', 'Inbox', 1, 'running'),
+                ('tag', 'tag', 'Inbox', 2, 'running')",
         )
         .execute(pool)
         .await?;

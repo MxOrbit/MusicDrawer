@@ -15,7 +15,7 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
-const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine', 'rename', 'archive_tracks', 'group_albums', 'archive_albums'];
+const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine', 'group_albums', 'archive_albums'];
 const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
 const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
 

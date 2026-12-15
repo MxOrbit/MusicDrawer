@@ -734,17 +734,8 @@ export interface components {
             /** @description Keep CUE file references in sync with final paths. Defaults to true. */
             update_cue?: boolean;
         };
-        ArchiveOptions: {
-            /** @description An existing directory relative to the music root. Empty selects the root. */
-            destination: string;
-            /** @description Slash-separated template components. Empty places files directly in destination. */
-            directory_template?: string;
-            /** @description A single filename stem template. Omit to retain the original filename. */
-            filename_template?: string | null;
-            include_album_tracks?: boolean;
-            /** @description Keep CUE file references in sync with final paths. Defaults to true. */
-            update_cue?: boolean;
-        };
+        /** @enum {string} */
+        ArchiveMode: "full" | "database" | "scan";
         /** @enum {string} */
         ArchiveOutput: "move" | "copy" | "link";
         ArchivePreferences: {
@@ -806,18 +797,15 @@ export interface components {
         /** @enum {string} */
         Confidence: "manual" | "strict" | "relaxed";
         CreateJob: {
-            archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             directory?: string;
             duplicates?: null | components["schemas"]["DuplicateOptions"];
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
-            options?: components["schemas"]["RenameOptions"];
             remember_album_directory_template?: boolean | null;
             remember_album_filename_template?: boolean | null;
             remember_directory_template?: boolean | null;
-            remember_filename_template?: boolean | null;
             /**
              * @description For `tag` jobs and archive jobs with online album information enabled for the template.
              *     True remembers the chosen source order, false clears it and omission keeps it.
@@ -987,7 +975,6 @@ export interface components {
         /** @enum {string} */
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
         Job: {
-            archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             can_resume: boolean;
@@ -1006,7 +993,6 @@ export interface components {
             kind: components["schemas"]["JobKind"];
             /** Format: int64 */
             missing_tags: number;
-            options: components["schemas"]["RenameOptions"];
             origin?: null | components["schemas"]["JobOrigin"];
             reason?: string | null;
             /**
@@ -1051,7 +1037,7 @@ export interface components {
             sources: components["schemas"]["SourceLookup"][];
         };
         /** @enum {string} */
-        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums" | "archive_music";
+        JobKind: "scan" | "find_duplicates" | "tag" | "refine" | "archive_albums" | "group_albums" | "archive_music";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1162,6 +1148,8 @@ export interface components {
         };
         MusicArchiveOptions: {
             albums?: null | components["schemas"]["AlbumRule"];
+            include_target_extras?: boolean;
+            mode?: components["schemas"]["ArchiveMode"];
             tracks?: null | components["schemas"]["TrackRule"];
             update_cue?: boolean;
         };
@@ -1329,12 +1317,6 @@ export interface components {
             source: components["schemas"]["Catalog"];
             title: string;
         };
-        RenameOptions: {
-            album_template: string;
-            loose_template: string;
-            /** @description Keep CUE file references in sync with final names. Defaults to true. */
-            update_cue?: boolean;
-        };
         ResultTotals: {
             /** Format: int64 */
             failed: number;
@@ -1388,10 +1370,6 @@ export interface components {
             kind: "tag";
             tagging: components["schemas"]["TaggingOptions"];
         } | {
-            /** @enum {string} */
-            kind: "rename";
-            options: components["schemas"]["RenameOptions"];
-        } | {
             group_albums: components["schemas"]["GroupAlbumsOptions"];
             /** @enum {string} */
             kind: "group_albums";
@@ -1399,10 +1377,6 @@ export interface components {
             archive_albums: components["schemas"]["ArchiveAlbumsOptions"];
             /** @enum {string} */
             kind: "archive_albums";
-        } | {
-            archive: components["schemas"]["ArchiveOptions"];
-            /** @enum {string} */
-            kind: "archive_tracks";
         } | {
             archive_music: components["schemas"]["MusicArchiveOptions"];
             /** @enum {string} */

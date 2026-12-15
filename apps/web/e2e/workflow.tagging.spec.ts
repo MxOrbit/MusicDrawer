@@ -17,6 +17,18 @@ function single(name: string) {
   return found as (typeof SINGLES)[number];
 }
 
+function archiveInPlace(request: APIRequestContext, directory: string) {
+  return createJob(request, {
+    kind: 'archive_music',
+    directory,
+    archive_music: {
+      mode: 'full',
+      albums: { destination: null, filename_template: '{track} - {title}' },
+      tracks: { destination: null, filename_template: '{artist} - {title}' },
+    },
+  });
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test('tags only the files selected in the library', async ({ page, request }) => {
@@ -74,12 +86,12 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
   expect(tagged.get(single('Unlisted').file)?.media?.album ?? null).toBeNull();
 });
 
-test('tags every missing-tag file of a rename job from the job page', async ({ page, request }) => {
+test('tags every missing-tag file of an in-place archive job from the job page', async ({ page, request }) => {
   const jobs = (await (await request.get('/api/jobs')).json()) as ApiJob[];
-  const existing = jobs.find((job) => job.kind === 'rename' && job.directory === FIXTURE_DIRECTORY && job.status === 'completed');
-  const rename = existing ?? await createJob(request, { kind: 'rename', directory: FIXTURE_DIRECTORY });
-  await expectJobCounts(request, rename.id, { missing_tags: EXPECTED_RENAME.missingTags });
-  await openJob(page, rename.id);
+  const existing = jobs.find((job) => job.kind === 'archive_music' && job.directory === FIXTURE_DIRECTORY && job.status === 'completed');
+  const archive = existing ?? await archiveInPlace(request, FIXTURE_DIRECTORY);
+  await expectJobCounts(request, archive.id, { missing_tags: EXPECTED_RENAME.missingTags });
+  await openJob(page, archive.id);
 
   await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: EXPECTED_RENAME.missingTags }) }).click();
   const panel = inspector(page);
@@ -87,13 +99,13 @@ test('tags every missing-tag file of a rename job from the job page', async ({ p
   const before = await knownJobIds(request);
   await submitAction(panel, 'tag');
   const tagJobId = await newJobSince(request, before, 'tag');
-  expect(tagJobId).not.toBe(rename.id);
+  expect(tagJobId).not.toBe(archive.id);
   const queueLink = queueSection(page).getByRole('link').and(page.locator(`a[href="/jobs/${tagJobId}"]`));
   await expect(queueLink.getByText(text('actions.scope', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
   await expectJobCounts(request, tagJobId, {});
   expect((await jobStatus(request, tagJobId)).selected_count).toBe(EXPECTED_RENAME.missingTags);
 
-  const missing = await allItems(request, rename.id, { reason: 'missing_tags' });
+  const missing = await allItems(request, archive.id, { reason: 'missing_tags' });
   const processed = await allItems(request, tagJobId);
   expect(missing).toHaveLength(EXPECTED_RENAME.missingTags);
   expect(processed.map((item) => item.path).sort()).toEqual(missing.map((item) => item.actual_path).sort());
@@ -104,9 +116,9 @@ test('rejects a missing-tag follow-up after its last matching file has been remo
   const path = `${directory}/untagged.wav`;
   mkdirSync(musicPath(directory));
   writeFileSync(musicPath(path), wavFile());
-  const rename = await createJob(request, { kind: 'rename', directory });
-  await expectJobCounts(request, rename.id, { missing_tags: 1 });
-  await openJob(page, rename.id);
+  const archive = await archiveInPlace(request, directory);
+  await expectJobCounts(request, archive.id, { missing_tags: 1 });
+  await openJob(page, archive.id);
   await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: 1 }), exact: true }).click();
   const panel = inspector(page);
   await expect(panel.getByText(text('tagging.scopeMissing', { count: 1, folder: `/${directory}` }), { exact: true })).toBeVisible();
@@ -121,7 +133,7 @@ test('rejects a missing-tag follow-up after its last matching file has been remo
     page.waitForResponse(entry => entry.request().method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
     submitAction(panel, 'tag'),
   ]);
-  expect(response.request().postDataJSON()).toMatchObject({ selection: { mode: 'missing_tags', job_id: rename.id } });
+  expect(response.request().postDataJSON()).toMatchObject({ selection: { mode: 'missing_tags', job_id: archive.id } });
   expect(response.status()).toBe(409);
   expect(await response.json()).toEqual({ code: 'selection_changed' });
   await expect(panel.getByRole('alert')).toBeVisible();

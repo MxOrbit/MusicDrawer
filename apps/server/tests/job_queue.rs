@@ -6,8 +6,8 @@ use std::{fs, time::Duration};
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use fixture::{
-    DATE, Fixture, NEW_TITLE, QueueNode, RETRY_AFTER, Search, TITLE, eventually, lock_audio,
-    lock_directory, rename_options, rename_request, tag_request, tagging, tags,
+    DATE, Fixture, NEW_TITLE, QueueNode, RETRY_AFTER, Search, TITLE, eventually, in_place_archive,
+    in_place_archive_request, lock_audio, lock_directory, tag_request, tagging, tags,
 };
 use lofty::{config::WriteOptions, prelude::TagExt};
 use musicdrawer::domain::{
@@ -60,8 +60,10 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
     assert_eq!(f.items(&tag).await?[0].result.path, SIBLING);
     assert_eq!(f.catalog.requests(), 0);
 
-    let rename = f.submit(rename_request("Elsewhere", "{title}")).await?;
-    assert_eq!(f.finished(&rename, JobStatus::Completed).await?.updated, 1);
+    let archive = f
+        .submit(in_place_archive_request("Elsewhere", "{title}"))
+        .await?;
+    assert_eq!(f.finished(&archive, JobStatus::Completed).await?.updated, 1);
     assert!(f.root.join("Elsewhere/Song.wav").exists());
     assert_eq!(f.status(&tag).await?.status, JobStatus::Running);
     assert!(f.store.deferred_file(&tag.id, LOCKED).await?);
@@ -215,32 +217,32 @@ async fn cancel_during_429_drops_provider_wait_without_retrying_or_mutating() ->
 }
 
 #[tokio::test]
-async fn same_file_rename_waits_for_tag_lookup_then_rereads_the_new_value() -> Result<()> {
+async fn in_place_archive_waits_for_tag_lookup_then_rereads_the_new_value() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     f.wav(LOCKED, TITLE, None, None)?;
     let before = f.bytes(LOCKED)?;
     let tag = f.submit(tag_request("Inbox", &["track"])).await?;
     wait_for_lookup(&f).await?;
-    let rename = f
-        .submit(rename_request("Inbox", "{track} - {title}"))
+    let archive = f
+        .submit(in_place_archive_request("Inbox", "{track} - {title}"))
         .await?;
-    let waiting = f.wait_blockers(&rename, &[&tag]).await?;
+    let waiting = f.wait_blockers(&archive, &[&tag]).await?;
     assert_eq!(waiting.blockers[0].path, "Inbox");
     assert_eq!(waiting.blockers[0].blocking_path, "Inbox");
-    assert!(!f.store.deferred_file(&rename.id, LOCKED).await?);
+    assert!(!f.store.deferred_file(&archive.id, LOCKED).await?);
     assert_eq!(f.bytes(LOCKED)?, before);
     assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
-    assert!(f.items(&rename).await?.is_empty());
+    assert!(f.items(&archive).await?.is_empty());
 
     f.catalog.release();
     assert_eq!(f.finished(&tag, JobStatus::Completed).await?.updated, 1);
-    assert_eq!(f.finished(&rename, JobStatus::Completed).await?.updated, 1);
+    assert_eq!(f.finished(&archive, JobStatus::Completed).await?.updated, 1);
     let target = format!("Inbox/03 - {TITLE}.wav");
-    assert_eq!(f.items(&rename).await?[0].result.actual_path, target);
+    assert_eq!(f.items(&archive).await?[0].result.actual_path, target);
     assert!(!f.root.join(LOCKED).exists());
     assert_ne!(f.bytes(&target)?, before);
     assert_eq!(
-        f.items(&rename).await?[0]
+        f.items(&archive).await?[0]
             .current
             .as_ref()
             .unwrap()
@@ -312,7 +314,7 @@ async fn source(f: &Fixture, on_discovery: bool) -> Result<Source> {
                 {"enabled":true,"on_discovery":on_discovery,
                     "action":{"kind":"tag","tagging":tagging(&["track"])}},
                 {"enabled":true,"on_discovery":on_discovery,
-                    "action":{"kind":"rename","options":rename_options("{track} - {title}")}}
+                    "action":{"kind":"archive_music","archive_music":in_place_archive("{track} - {title}")}}
             ]
         }),
         StatusCode::CREATED,
@@ -321,7 +323,8 @@ async fn source(f: &Fixture, on_discovery: bool) -> Result<Source> {
 }
 
 #[tokio::test]
-async fn discovery_rename_is_admitted_after_its_tag_sibling_and_uses_the_new_track() -> Result<()> {
+async fn discovery_archive_is_admitted_after_its_tag_sibling_and_uses_the_new_track() -> Result<()>
+{
     let f = Fixture::new(Search::Pause).await?;
     f.wav(LOCKED, TITLE, None, None)?;
     let src = source(&f, true).await?;
@@ -335,7 +338,7 @@ async fn discovery_rename_is_admitted_after_its_tag_sibling_and_uses_the_new_tra
         .await?;
     f.finished(&scan, JobStatus::Completed).await?;
 
-    let (tag, rename) = eventually("discovery to queue both rules", || async {
+    let (tag, archive) = eventually("discovery to queue both rules", || async {
         let jobs: Vec<Job> = f.get("/api/jobs").await?;
         let matching = |kind| {
             jobs.iter()
@@ -344,25 +347,25 @@ async fn discovery_rename_is_admitted_after_its_tag_sibling_and_uses_the_new_tra
                 })
                 .cloned()
         };
-        Ok(matching(JobKind::Tag).zip(matching(JobKind::Rename)))
+        Ok(matching(JobKind::Tag).zip(matching(JobKind::ArchiveMusic)))
     })
     .await?;
     wait_for_lookup(&f).await?;
-    f.wait_blockers(&rename, &[&tag]).await?;
-    assert!(!f.store.deferred_file(&rename.id, LOCKED).await?);
+    f.wait_blockers(&archive, &[&tag]).await?;
+    assert!(!f.store.deferred_file(&archive.id, LOCKED).await?);
     assert!(f.root.join(LOCKED).exists());
     assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
 
     f.catalog.release();
     assert_eq!(f.finished(&tag, JobStatus::Completed).await?.updated, 1);
-    let done = f.finished(&rename, JobStatus::Completed).await?;
+    let done = f.finished(&archive, JobStatus::Completed).await?;
     assert_eq!(
         (done.updated, done.skipped, done.failed),
         (1, 0, 0),
-        "rename items: {:?}",
-        f.items(&rename).await?
+        "archive items: {:?}",
+        f.items(&archive).await?
     );
-    let row = &f.items(&rename).await?[0];
+    let row = &f.items(&archive).await?[0];
     assert_eq!(row.result.status, ItemStatus::Updated);
     assert_eq!(row.result.actual_path, format!("Inbox/03 - {TITLE}.wav"));
     assert!(!f.root.join(LOCKED).exists());

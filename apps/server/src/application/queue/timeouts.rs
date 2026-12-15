@@ -212,22 +212,11 @@ fn unpublished_input(
     root: &std::path::Path,
     operation: Operation,
 ) -> Option<(String, Option<TagIntent>)> {
-    let source = match operation {
-        Operation::Tag(intent) => {
-            let cleanup = intent.timeout_cleanup(root).ok()?;
-            return Some((intent.source_path().to_owned(), cleanup));
-        }
-        Operation::Rename(intent) => {
-            intent.retire_unpublished(root).ok()?.then_some(())?;
-            intent.source_path().to_owned()
-        }
-        Operation::Archive(intent) => {
-            intent.retire_unpublished(root).ok()?.then_some(())?;
-            intent.source_path().to_owned()
-        }
-        Operation::Group(_) | Operation::Links { .. } => return None,
+    let Operation::Tag(intent) = operation else {
+        return None;
     };
-    Some((source, None))
+    let cleanup = intent.timeout_cleanup(root).ok()?;
+    Some((intent.source_path().to_owned(), cleanup))
 }
 
 #[cfg(test)]
@@ -311,7 +300,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_published_audio_with_unmoved_lyrics_keeps_its_replay_checkpoint() -> Result<()> {
+    async fn partial_archive_publication_keeps_its_checkpoint_through_timeout_and_cancel()
+    -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         let key = root_key(&root)?;
@@ -323,15 +313,22 @@ mod tests {
         )?;
         fs::write(root.join("before.lrc"), b"paired lyrics")?;
         fs::write(root.join("before.zh.lrc"), b"translated lyrics")?;
-        let mut job = queued(JobKind::Rename, String::new())?;
-        job.options.loose_template = "{title}".into();
-        let (mut media, identity) = audio::read_with_identity(&root, path)?;
-        media.title = Some("after".into());
-        let filesystem::Decision::Move(intent) =
-            filesystem::prepare_checked(&root, path, &media, &job.options, &identity)?
-        else {
-            anyhow::bail!("expected a planned rename");
+        let mut job = queued(JobKind::ArchiveMusic, String::new())?;
+        job.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "tracks": {"filename_template":"{title}"}
+        }))?);
+        let saved_plan = |path: &str, target: &str| -> Result<String> {
+            let (media, identity) = audio::read_with_identity(&root, path)?;
+            let filesystem::merge_audio::Plan::Ready(intent) =
+                filesystem::merge_audio::prepare(&root, path, &media, "", target, &identity)?
+            else {
+                anyhow::bail!("expected an archive move");
+            };
+            Ok(serde_json::to_string(&serde_json::json!({
+                "physical": {"Merge": intent}, "identity": identity, "others": []
+            }))?)
         };
+        let payload = saved_plan(path, "after.wav")?;
         let store = Store::connect("sqlite::memory:").await?;
         let mut app = Application::start_with_file_busy_timeout(
             root.clone(),
@@ -344,7 +341,6 @@ mod tests {
         app.telemetry = crate::application::telemetry::Telemetry::new(store.clone());
         store.create_scoped(&job, &key).await?;
         store.set_status(&job.id, JobStatus::Running, None).await?;
-        let payload = serde_json::to_string(&intent)?;
         store.save_intent(&job.id, path, &payload).await?;
         fs::rename(root.join(path), root.join("after.wav"))?;
         app.activity.busy_for(
@@ -360,19 +356,12 @@ mod tests {
         store
             .mark_file_inventory_scope(&job.id, path, path, "after.wav")
             .await?;
-        // Cancelling a run with another saved plan can only finish the
-        // already-published pair. The unrelated plan remains resumable.
+        // Terminal repair leaves both the partial pair and the unrelated
+        // unpublished plan available for an active retry.
         let pending = "next.wav";
         fs::copy(root.join("after.wav"), root.join(pending))?;
-        let (mut media, identity) = audio::read_with_identity(&root, pending)?;
-        media.title = Some("later".into());
-        let filesystem::Decision::Move(plan) =
-            filesystem::prepare_checked(&root, pending, &media, &job.options, &identity)?
-        else {
-            anyhow::bail!("expected another planned rename");
-        };
         store
-            .save_intent(&job.id, pending, &serde_json::to_string(&plan)?)
+            .save_intent(&job.id, pending, &saved_plan(pending, "later.wav")?)
             .await?;
         assert!(store.request_cancel(&job.id).await?);
         app.finish_cancelled(&job).await?;
@@ -383,10 +372,11 @@ mod tests {
             store.snapshot(&job.id).await?.unwrap().status,
             JobStatus::Cancelled
         );
-        assert_eq!(fs::read(root.join("after.lrc"))?, b"paired lyrics");
-        assert_eq!(fs::read(root.join("after.zh.lrc"))?, b"translated lyrics");
-        assert_eq!(store.snapshot(&job.id).await?.unwrap().updated, 1);
-        assert!(store.file_intent(&job.id, path).await?.is_none());
+        assert_eq!(fs::read(root.join("before.lrc"))?, b"paired lyrics");
+        assert_eq!(fs::read(root.join("before.zh.lrc"))?, b"translated lyrics");
+        assert!(!root.join("after.lrc").exists());
+        assert_eq!(store.snapshot(&job.id).await?.unwrap().updated, 0);
+        assert!(store.file_intent(&job.id, path).await?.is_some());
         Ok(())
     }
 }

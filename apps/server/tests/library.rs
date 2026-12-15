@@ -1057,7 +1057,8 @@ async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<(
     let job = Job {
         id: uuid::Uuid::new_v4().to_string(),
         status: JobStatus::Failed,
-        kind: JobKind::Rename,
+        kind: JobKind::ArchiveMusic,
+        archive_music: Some(serde_json::from_value(json!({"tracks":{}}))?),
         ..initial
     };
     library.store.create_scoped(&job, &root_key).await?;

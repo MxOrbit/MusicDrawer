@@ -895,7 +895,7 @@ pub(super) fn plan_move(
     mut audio: FileMove,
     max_name: usize,
     destination_anchor: &str,
-) -> Result<Decision> {
+) -> Result<Decision<super::Intent>> {
     let done = |status, reason, error: Option<anyhow::Error>| {
         let mut row = item(path, path, status, reason, media);
         if let Some(error) = error {

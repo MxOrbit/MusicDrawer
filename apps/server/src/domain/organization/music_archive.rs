@@ -16,9 +16,22 @@ const DISC_TRACK_TITLE: &str = "{disc}-{track} - {title}";
 const ARTIST_TITLE: &str = "{artist} - {title}";
 const TITLE: &str = "{title}";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveMode {
+    Full,
+    Database,
+    #[default]
+    Scan,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MusicArchiveOptions {
+    #[serde(default)]
+    pub mode: ArchiveMode,
+    #[serde(default)]
+    pub include_target_extras: bool,
     #[serde(default)]
     pub albums: Option<AlbumRule>,
     #[serde(default)]
@@ -160,6 +173,8 @@ fn link() -> ReleaseMode {
 impl Default for MusicArchiveOptions {
     fn default() -> Self {
         Self {
+            mode: ArchiveMode::default(),
+            include_target_extras: false,
             albums: None,
             tracks: None,
             update_cue: true,
@@ -212,6 +227,24 @@ impl Default for TrackRule {
 }
 
 impl MusicArchiveOptions {
+    pub fn normalize_scope(&mut self, source: &str, selected: bool) {
+        if selected {
+            self.mode = ArchiveMode::Scan;
+        }
+        self.include_target_extras &= !selected
+            && self.mode == ArchiveMode::Scan
+            && self.destinations().any(|target| target != source);
+    }
+
+    /// Additional link folders only receive aliases. They never grant
+    /// permission to reorganize the music that already lives there.
+    pub(crate) fn destinations(&self) -> impl Iterator<Item = &str> {
+        self.albums
+            .iter()
+            .filter_map(|r| r.destination.as_deref())
+            .chain(self.tracks.iter().filter_map(|r| r.destination.as_deref()))
+    }
+
     pub fn branch(&self, media: &Media, tags: &AlbumTags) -> Option<MusicBranch> {
         let has_album =
             tag(&media.album).is_some() || tags.albums.iter().any(|title| !title.trim().is_empty());
@@ -225,6 +258,9 @@ impl MusicArchiveOptions {
     }
 
     pub fn normalize(&mut self) {
+        if self.mode != ArchiveMode::Scan {
+            self.include_target_extras = false;
+        }
         if let Some(rule) = &mut self.albums {
             rule.output = rule.output.for_destination(rule.destination.as_deref());
             rule.conflict = rule.output.effective_conflict(rule.conflict);

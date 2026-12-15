@@ -3,7 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconChevronDown, IconDisc, IconMusic } from '@tabler/icons-react';
 import { useEffect, useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TemplateInput } from '../archive/ArchiveFields';
+import { TemplateInput } from '../archive/TemplateInput';
 import { ARCHIVE_FIELDS, type ArchiveTemplateError } from '../archive/options';
 import type { RememberControl } from '../archive/preferences';
 import { ALBUM_FOLDER_FIELDS } from '../albumArchive/options';
@@ -18,11 +18,12 @@ import { isCatalogChoiceValid } from '../tagging/options';
 import { PreferSourceCache } from '../tagging/PreferSourceCache';
 import {
   affectsDestinationPeers, albumLayouts, chosenCatalogs, effectiveConflict, effectiveReleaseMode, filenames,
-  hasAdditionalDirectory, outputModes, pathErrors, preview, supportsLookup,
+  hasAdditionalDirectory, outputModes, pathErrors, preview, supportsLookup, updateArchiveForm,
   type AlbumPaths, type MusicArchiveForm, type OutputMode, type Paths,
 } from './options';
 import { conflictLabels, outputLabels, OutputEffects, releaseLabels } from './OutputSummary';
 import type { ArchiveMemory } from './useMusicArchiveForm';
+import { ArchiveScopeField } from './ArchiveScopeField';
 import classes from './MusicArchiveFields.module.css';
 
 interface MusicArchiveFieldsProps {
@@ -30,7 +31,7 @@ interface MusicArchiveFieldsProps {
   onChange: (value: MusicArchiveForm) => void;
   showErrors: boolean;
   showDecisionNotice?: boolean;
-  explicitSelection?: boolean;
+  sourceDirectory?: string;
   remember?: ArchiveMemory;
 }
 
@@ -331,19 +332,20 @@ function Rule({ label, rule, scope, update, children }: {
   );
 }
 
-export function MusicArchiveFields({ value, onChange, showErrors, showDecisionNotice = true, explicitSelection = false, remember }: MusicArchiveFieldsProps) {
+export function MusicArchiveFields({ value, onChange: commit, showErrors, showDecisionNotice = true, sourceDirectory, remember }: MusicArchiveFieldsProps) {
   const { t } = useTranslation();
   const { albums, tracks } = value;
+  const onChange = (next: MusicArchiveForm) => commit(updateArchiveForm(value, next));
   const updateAlbums = (patch: Partial<AlbumPaths>) => onChange({ ...value, albums: { ...albums, ...patch } });
   const updateTracks = (patch: Partial<MusicArchiveForm['tracks']>) => onChange({ ...value, tracks: { ...tracks, ...patch } });
   const bothOff = !albums.enabled && !tracks.enabled;
   const all = !albums.enabled && tracks.includeAlbumTracks;
   return (
     <Stack gap="sm" className={classes.form}>
+      {sourceDirectory !== undefined ? (
+        <ArchiveScopeField form={value} sourceDirectory={sourceDirectory} onChange={onChange} />
+      ) : null}
       <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
-        {!explicitSelection && affectsDestinationPeers(albums) ? (
-          <Text size="xs">{t('musicArchive.targetPeers')}</Text>
-        ) : null}
         <PathFields rule={albums} update={updateAlbums} remember={remember} showErrors={showErrors}>
           <DiscFields rule={albums} update={updateAlbums} showErrors={showErrors} />
         </PathFields>

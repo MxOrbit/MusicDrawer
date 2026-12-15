@@ -3019,36 +3019,13 @@
         },
         "additionalProperties": false
       },
-      "ArchiveOptions": {
-        "type": "object",
-        "required": [
-          "destination"
-        ],
-        "properties": {
-          "destination": {
-            "type": "string",
-            "description": "An existing directory relative to the music root. Empty selects the root."
-          },
-          "directory_template": {
-            "type": "string",
-            "description": "Slash-separated template components. Empty places files directly in destination."
-          },
-          "filename_template": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A single filename stem template. Omit to retain the original filename."
-          },
-          "include_album_tracks": {
-            "type": "boolean"
-          },
-          "update_cue": {
-            "type": "boolean",
-            "description": "Keep CUE file references in sync with final paths. Defaults to true."
-          }
-        },
-        "additionalProperties": false
+      "ArchiveMode": {
+        "type": "string",
+        "enum": [
+          "full",
+          "database",
+          "scan"
+        ]
       },
       "ArchiveOutput": {
         "type": "string",
@@ -3361,16 +3338,6 @@
           "kind"
         ],
         "properties": {
-          "archive": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ArchiveOptions"
-              }
-            ]
-          },
           "archive_albums": {
             "oneOf": [
               {
@@ -3420,9 +3387,6 @@
           "kind": {
             "$ref": "#/components/schemas/JobKind"
           },
-          "options": {
-            "$ref": "#/components/schemas/RenameOptions"
-          },
           "remember_album_directory_template": {
             "type": [
               "boolean",
@@ -3436,12 +3400,6 @@
             ]
           },
           "remember_directory_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "remember_filename_template": {
             "type": [
               "boolean",
               "null"
@@ -4163,7 +4121,6 @@
           "id",
           "kind",
           "directory",
-          "options",
           "trigger",
           "can_resume",
           "revision",
@@ -4176,16 +4133,6 @@
           "missing_tags"
         ],
         "properties": {
-          "archive": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ArchiveOptions"
-              }
-            ]
-          },
           "archive_albums": {
             "oneOf": [
               {
@@ -4261,9 +4208,6 @@
           "missing_tags": {
             "type": "integer",
             "format": "int64"
-          },
-          "options": {
-            "$ref": "#/components/schemas/RenameOptions"
           },
           "origin": {
             "oneOf": [
@@ -4426,10 +4370,8 @@
         "enum": [
           "scan",
           "find_duplicates",
-          "rename",
           "tag",
           "refine",
-          "archive_tracks",
           "archive_albums",
           "group_albums",
           "archive_music"
@@ -4831,6 +4773,12 @@
                 "$ref": "#/components/schemas/AlbumRule"
               }
             ]
+          },
+          "include_target_extras": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ArchiveMode"
           },
           "tracks": {
             "oneOf": [
@@ -5436,26 +5384,6 @@
           }
         }
       },
-      "RenameOptions": {
-        "type": "object",
-        "required": [
-          "album_template",
-          "loose_template"
-        ],
-        "properties": {
-          "album_template": {
-            "type": "string"
-          },
-          "loose_template": {
-            "type": "string"
-          },
-          "update_cue": {
-            "type": "boolean",
-            "description": "Keep CUE file references in sync with final names. Defaults to true."
-          }
-        },
-        "additionalProperties": false
-      },
       "ResultTotals": {
         "type": "object",
         "required": [
@@ -5652,24 +5580,6 @@
           {
             "type": "object",
             "required": [
-              "options",
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "rename"
-                ]
-              },
-              "options": {
-                "$ref": "#/components/schemas/RenameOptions"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "group_albums",
               "kind"
             ],
@@ -5699,24 +5609,6 @@
                 "type": "string",
                 "enum": [
                   "archive_albums"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "archive",
-              "kind"
-            ],
-            "properties": {
-              "archive": {
-                "$ref": "#/components/schemas/ArchiveOptions"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "archive_tracks"
                 ]
               }
             }

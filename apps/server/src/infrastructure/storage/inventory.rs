@@ -477,6 +477,7 @@ where
         .bind(id)
         .execute(&mut **tx)
         .await?;
+    super::archive_scope::invalidate_retired_archive_target!(&mut **tx, id);
     sqlx::query(
         "UPDATE inventory_files SET revision = $2, availability = $3,
             identity = NULL, version = NULL, media = NULL, title = NULL, artist = NULL,
@@ -497,7 +498,7 @@ const RECORD_COLUMNS: &str =
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
      i.status, i.outcome, i.reason, i.missing, i.archive_missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
-     CASE WHEN i.kind IN ('archive_albums', 'archive_tracks', 'group_albums', 'archive_music', 'rename') THEN
+     CASE WHEN i.kind IN ('archive_albums', 'group_albums', 'archive_music') THEN
          (SELECT details FROM job_file_details WHERE result_id = i.id)
      END AS album_details,
      CASE WHEN i.reason = 'duplicate_deleted' THEN

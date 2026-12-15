@@ -1,11 +1,15 @@
 use anyhow::Context;
 use axum::{Json, extract::Request, response::IntoResponse};
-use musicdrawer::domain::{
-    diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome},
-    inventory::{FileResult, JobOutcome},
-    refinement::Catalog,
-    stats::{JobStatistics, WorkWaitReason},
-    tagging::TagField,
+use musicdrawer::{
+    domain::{
+        diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome},
+        inventory::{FileResult, JobOutcome},
+        jobs::JobKind,
+        refinement::Catalog,
+        stats::{JobStatistics, WorkWaitReason},
+        tagging::TagField,
+    },
+    infrastructure::audio,
 };
 use sqlx::{Connection, SqliteConnection};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};

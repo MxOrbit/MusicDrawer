@@ -6,7 +6,6 @@ const CONFLICT_REASONS = [
   'refinement_changed',
   'source_changed',
   'source_file_changed',
-  'rename_conflict',
   'archive_conflict',
   'album_archive_conflict',
 ];

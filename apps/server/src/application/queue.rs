@@ -356,7 +356,7 @@ impl Application {
                         }
                     }
                 }
-                if let Err(error) = app.prune_archive_outputs().await {
+                if let Err(error) = app.prune_archive_outputs(cutoff.div_euclid(1000)).await {
                     tracing::warn!(%error, "could not retire obsolete archive output receipts");
                 }
             }
@@ -652,13 +652,7 @@ impl Application {
                     Err(error) => return Err(error),
                 };
                 let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
-                if matches!(
-                    job.kind,
-                    JobKind::Rename
-                        | JobKind::GroupAlbums
-                        | JobKind::ArchiveTracks
-                        | JobKind::ArchiveMusic
-                ) {
+                if matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic) {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, &resolved.path, false).await?;
                 }

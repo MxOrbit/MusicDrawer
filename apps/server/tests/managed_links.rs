@@ -137,8 +137,8 @@ async fn existing_links_follow_tag_exchange_rename_and_old_job_cleanup() -> Resu
 
     let rename = app
         .submit(json!({
-            "kind":"rename", "directory":"Inbox",
-            "options":{"album_template":"{title}","loose_template":"{title}"}
+            "kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}
         }))
         .await?;
     let rename = app.finished(&rename, JobStatus::Completed).await?;

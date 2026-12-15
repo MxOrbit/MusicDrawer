@@ -44,12 +44,10 @@
     "folderScope": "Pasta inteira, incluindo subpastas",
     "selectedScope": "Somente arquivos selecionados",
     "selectedHint": "As outras faixas do mesmo álbum ficam onde estão.",
-    "targetPeers": "Faixas da mesma edição que já estão no destino também podem ser movidas ou renomeadas.",
     "mixed": "Arquivar faixas misturadas",
     "automationLegacy": "Regra antiga",
     "automationRun": "Executar agora · {{action}}",
-    "automationDiscoveryScope": "A descoberta de novos arquivos aciona o arquivamento.",
-    "automationManualScope": "As execuções manuais verificam a pasta inteira, exceto as subpastas gerenciadas separadamente.",
+    "automationDiscoveryScope": "Arquivos recém-descobertos sempre usam o escopo Banco de dados.",
     "albums": "Por álbum",
     "tracks": "Por faixa",
     "albumScope": "Faixas com tag de álbum",
@@ -115,14 +113,26 @@
     "keptName": "Nome de arquivo original mantido por falta de tags",
     "onlyUnchanged": "Nenhum arquivo foi alterado. O filtro padrão oculta os resultados sem alterações.",
     "albumExcluded": "Faixa sem tag de álbum excluída",
-    "invalidOptions": "Confira as regras de arquivamento, os modelos e os destinos."
+    "invalidOptions": "Confira as regras de arquivamento, os modelos e os destinos.",
+    "scopeLabel": "Escopo do arquivamento",
+    "scopeMode": {
+      "full": "Completo",
+      "database": "Banco de dados",
+      "scan": "Varredura"
+    },
+    "scopeHelp": {
+      "full": "Replaneja todas as músicas nas pastas de origem e destino.",
+      "database": "Processa as alterações conhecidas com base no banco de dados da biblioteca.",
+      "scan": "Varredura"
+    },
+    "scopeTargets": "Pastas de destino: {{directories}}.",
+    "scopeExtras": "Organizar também as outras músicas nas pastas de destino",
+    "automationRunScope": "Execuções manuais e agendadas usam este escopo: {{mode}}."
   },
   "jobKind": {
     "scan": "Verificar biblioteca",
     "find_duplicates": "Encontrar duplicatas",
-    "rename": "Renomear arquivos",
     "tag": "Preencher tags",
-    "archive_tracks": "Arquivar faixas avulsas",
     "group_albums": "Agrupar em álbuns",
     "archive_albums": "Arquivar álbuns",
     "archive_music": "Arquivamento de músicas",
@@ -157,10 +167,6 @@
     "cross_device": "O destino está em outro sistema de arquivos",
     "read_failed": "Não foi possível ler o arquivo",
     "music_root_changed": "A pasta raiz de músicas mudou",
-    "rename_unverified": "Não foi possível verificar se o arquivo foi renomeado",
-    "rename_failed": "Não foi possível renomear o arquivo",
-    "rename_conflict": "Conflito ao renomear",
-    "rename_incomplete": "A renomeação não foi concluída",
     "lyrics_conflict": "Conflito de arquivos de letras ou legendas",
     "lyrics_unverified": "Não foi possível verificar as letras ou legendas. O conteúdo existente foi mantido.",
     "source_changed": "A verificação do arquivo falhou",
@@ -230,7 +236,12 @@
     "album_attachments_recovered": "Anexos restantes do álbum recuperados",
     "album_attachment_failed": "Não foi possível processar o anexo do álbum",
     "album_info_complete": "Os dados locais do álbum já atendem aos requisitos do modelo de pasta",
-    "album_lookup_disabled": "A consulta de álbuns on-line estava desativada"
+    "album_lookup_disabled": "A consulta de álbuns on-line estava desativada",
+    "archive_mapping_ambiguous": "Há várias correspondências de arquivamento possíveis",
+    "archive_mapping_unverified": "Não foi possível verificar a correspondência de arquivamento",
+    "archive_mapping_different": "O candidato a arquivamento tem conteúdo diferente",
+    "archive_already_mapped": "Já associado a uma música arquivada",
+    "archive_unknown_target": "Há músicas no destino sem correspondência verificada"
   },
   "errors": {
     "directory_unavailable": "A pasta está indisponível.",
@@ -281,9 +292,7 @@
     "kindDescription": {
       "find_duplicates": "Encontra cópias da mesma gravação na pasta e nas subpastas. Depois, você revisa cada grupo e escolhe o que excluir. A busca não exclui nada.",
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
-      "rename": "Usa as tags existentes para renomear no próprio local os arquivos de áudio e seus arquivos de letras e legendas associados, inclusive nas subpastas.",
       "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes.",
-      "archive_tracks": "Por padrão, só arquiva faixas sem tag de álbum. Cada faixa é movida com seus arquivos de letras e legendas associados para uma pasta baseada nas tags.",
       "group_albums": "Agrupa as faixas em pastas usando apenas as tags de álbum existentes. Os arquivos de letras e legendas associados acompanham as faixas.",
       "archive_albums": "Arquiva pastas que contêm uma edição completa. As tags do álbum definem o nome da pasta de destino."
     },
@@ -293,9 +302,7 @@
     "submit": {
       "scan": "Iniciar verificação",
       "find_duplicates": "Buscar duplicatas",
-      "rename": "Começar a renomear",
       "tag": "Começar a preencher tags",
-      "archive_tracks": "Começar a arquivar",
       "group_albums": "Começar a agrupar",
       "archive_albums": "Começar a arquivar álbuns"
     },
@@ -303,20 +310,8 @@
     "failedWithDetail": "Não foi possível iniciar a tarefa ({{detail}})."
   },
   "templates": {
-    "hint": "O arquivo é ignorado se as tags não tiverem algum campo usado no modelo.",
-    "album": "Arquivos com tags de álbum",
-    "loose": "Arquivos sem tags de álbum",
     "insertField": "Inserir {{field}}",
-    "reset": "Restaurar padrões",
-    "example": "Exemplo com os modelos padrão: track01.flac vira “01 - Automatic.flac” quando tem tags de álbum.",
-    "fieldsLabel": "Campos",
-    "errors": {
-      "empty": "Digite um modelo.",
-      "noField": "Use pelo menos um campo, como {title}.",
-      "unknownField": "Campo desconhecido: {{field}}.",
-      "unbalanced": "Coloque o nome do campo entre chaves.",
-      "pathSeparator": "O nome do arquivo não pode conter / nem \\."
-    }
+    "fieldsLabel": "Campos"
   },
   "directoryPicker": {
     "title": "Escolher uma pasta",
@@ -384,13 +379,7 @@
     "startedBy": "Iniciada por",
     "folder": "Pasta",
     "destination": "Destino",
-    "archiveFolders": "Subpastas",
     "archiveFoldersNone": "Nenhuma. Os arquivos vão direto para o destino",
-    "archiveNames": "Nomes dos arquivos",
-    "archiveNamesKept": "Mantidos como estão",
-    "albumTracks": "Faixas de álbuns",
-    "albumTracksIncluded": "Incluídas",
-    "albumTracksLeftOut": "Mantidas onde estão",
     "otherReleases": "Outras edições",
     "otherReleasesFirst": "Só no primeiro álbum",
     "otherReleasesLinked": "Com links para o arquivo movido",
@@ -398,8 +387,6 @@
     "additionalFolder": "Pasta de links",
     "albumFolders": "Pastas de álbuns",
     "failureReason": "A tarefa falhou",
-    "withAlbum": "Com álbum",
-    "withoutAlbum": "Sem álbum",
     "matching": "Correspondência",
     "matchingStrict": "Somente correspondências exatas",
     "matchingWeak": "Correspondências exatas e aproximadas",
@@ -513,31 +500,17 @@
   },
   "archive": {
     "destination": "Pasta de destino",
-    "destinationHint": "Use uma pasta existente. Escolha a pasta raiz de músicas para arquivar diretamente nela.",
     "chooseDestination": "Escolher destino…",
     "pickerTitle": "Escolher a pasta de destino",
-    "layout": "Subpastas no destino",
     "layouts": {
       "artist": "Uma pasta por artista",
-      "custom": "Pastas personalizadas",
       "none": "Sem subpastas"
-    },
-    "layoutDescriptions": {
-      "artist": "Cada faixa vai para uma pasta com o nome do artista.",
-      "custom": "Monte o caminho da pasta com as tags, por exemplo, {artist}/{album}.",
-      "none": "Todas as faixas vão direto para o destino."
     },
     "folderTemplate": "Modelo de pasta",
     "rememberFolderTemplate": "Lembrar modelo de pasta",
-    "renameFiles": "Renomear arquivos ao arquivar",
-    "renameFilesDescription": "Quando desativado, cada arquivo mantém o nome atual.",
     "filenameTemplate": "Modelo de nome de arquivo",
     "rememberFilenameTemplate": "Lembrar modelo de nome de arquivo",
-    "includeAlbumTracks": "Arquivar também faixas com tag de álbum",
-    "includeAlbumTracksDescription": "Quando desativado, as faixas com tag de álbum ficam onde estão.",
-    "example": "Exemplo: track01.flac é movido para {{path}}.",
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
-    "reset": "Restaurar padrões",
     "errors": {
       "empty": "Digite um modelo.",
       "unknownField": "Campo desconhecido: {{field}}.",
@@ -1059,9 +1032,7 @@
   "actionTitle": {
     "scan": "Verificar arquivos",
     "find_duplicates": "Encontrar duplicatas",
-    "rename": "Renomear arquivos",
     "tag": "Etiquetar a partir de fontes",
-    "archive_tracks": "Arquivar faixas avulsas",
     "group_albums": "Agrupar em álbuns",
     "archive_albums": "Arquivar álbuns",
     "archive_music": "Arquivar músicas",

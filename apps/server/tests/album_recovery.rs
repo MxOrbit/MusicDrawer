@@ -140,8 +140,8 @@ impl GroupedTrack {
 
     fn rename_request() -> Value {
         json!({
-            "kind":"rename", "directory":"Albums",
-            "options":{"album_template":"Renamed - {title}","loose_template":"{title}"}
+            "kind":"archive_music", "directory":"Albums",
+            "archive_music":{"tracks":{"include_album_tracks":true,"filename_template":"Renamed - {title}"}}
         })
     }
 }
@@ -834,9 +834,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             id: "prepared-tag".into(),
             kind: JobKind::Tag,
             directory: "Albums".into(),
-            options: Default::default(),
             tagging: Default::default(),
-            archive: None,
             duplicates: None,
             archive_albums: None,
             archive_music: None,
@@ -955,11 +953,11 @@ fn restart_repairs_terminal_job_after_retarget_was_published_before_receipt() ->
 
     let id = library.run(async {
         let store = Store::connect(&library.url).await?;
-        // Leave the physical rename intent in SQLite after moving audio and LRC.
+        // Leave the physical move intent in SQLite after moving audio and LRC.
         library
             .sql(
                 "CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE OF payload ON file_intents
-                     WHEN NEW.payload IS DISTINCT FROM OLD.payload
+                     WHEN json_type(NEW.payload, '$.album_links') = 'object'
                      BEGIN SELECT RAISE(ABORT, 'interrupt after physical move'); END",
             )
             .await?;

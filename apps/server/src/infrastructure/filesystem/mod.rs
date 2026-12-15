@@ -22,10 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::application::diagnostics::error_message;
 use crate::application::queue::check_cancelled;
 use crate::domain::diagnostics::FileErrorStage;
-use crate::domain::jobs::{ItemStatus, JobItem, RenameOptions};
+use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
 use crate::domain::music_unit::lyric_suffix;
-use crate::domain::organization::{RenameName, rename_name};
 use crate::infrastructure::audio::is_music;
 use crate::infrastructure::discovery::ReadChanged;
 
@@ -35,7 +34,7 @@ use lyrics::Sidecars;
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Move payloads also carry media. Keep the public result by value.
-pub enum Decision<T = Intent> {
+pub enum Decision<T> {
     Done(JobItem),
     Move(T),
 }
@@ -123,19 +122,6 @@ impl Intent {
 
     pub(crate) fn output_identity(&self) -> &FileIdentity {
         &self.audio.identity
-    }
-
-    /// Observe an unpublished move and report whether its input needs replanning.
-    pub(crate) fn activity(&self, root: &Path) -> Result<(activity::WriteEvidence, bool)> {
-        let (parent, _) = split_path(&self.path).context("invalid rename source")?;
-        self.activity_at(root, parent)
-    }
-
-    pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
-        if self.merge.is_none() {
-            return Ok(self.activity(root).is_ok());
-        }
-        merge_audio::Intent(archive::Intent::from_rename(self)?).retire_unpublished(root)
     }
 
     fn activity_at(
@@ -396,117 +382,6 @@ pub fn observe_identity(root: &Path, path: &str) -> Result<FileObservation> {
     })
 }
 
-pub fn prepare(
-    root: &Path,
-    path: &str,
-    media: &Media,
-    options: &RenameOptions,
-) -> Result<Decision> {
-    prepare_rename(root, path, media, options, None)
-}
-
-pub fn prepare_checked(
-    root: &Path,
-    path: &str,
-    media: &Media,
-    options: &RenameOptions,
-    expected: &FileIdentity,
-) -> Result<Decision> {
-    prepare_rename(root, path, media, options, Some(expected))
-}
-
-fn prepare_rename(
-    root: &Path,
-    path: &str,
-    media: &Media,
-    options: &RenameOptions,
-    expected: Option<&FileIdentity>,
-) -> Result<Decision> {
-    let done = |status, reason| Ok(Decision::Done(item(path, path, status, reason, media)));
-    let failed = |reason, error: anyhow::Error| {
-        Ok(Decision::Done(
-            item(path, "", ItemStatus::Failed, Some(reason), media)
-                .with_file_error(FileErrorStage::Plan, error_message(&error)),
-        ))
-    };
-    if split_path(path).is_none() {
-        return failed(
-            "invalid_path",
-            anyhow::anyhow!("Invalid relative rename source {path:?}"),
-        );
-    }
-    let (directory, source) = match open_parent(root, path) {
-        Ok(opened) => opened,
-        Err(error) => {
-            let denied = denied_path(&error);
-            let error = error.context(format!("Open parent of rename source {path:?}"));
-            return if denied {
-                failed("invalid_path", error)
-            } else {
-                Err(error)
-            };
-        }
-    };
-    let Some(source_stat) =
-        stat(&directory, source).with_context(|| format!("Inspect rename source {path:?}"))?
-    else {
-        return failed(
-            "source_missing",
-            anyhow::anyhow!("Rename source {path:?} is missing"),
-        );
-    };
-    let Some(identity) = FileIdentity::of(&source_stat) else {
-        let reason = match FileType::from_raw_mode(source_stat.st_mode) {
-            FileType::Symlink => "symlink",
-            _ => "not_regular_file",
-        };
-        return failed(
-            reason,
-            anyhow::anyhow!("Rename source {path:?} is not a regular file"),
-        );
-    };
-    if let Some(expected) = expected
-        && *expected != identity
-    {
-        if expected.same_file(&identity) {
-            return Err(crate::infrastructure::discovery::ReadChanged.into());
-        }
-        return failed(
-            "rename_conflict",
-            anyhow::anyhow!("Rename source {path:?} changed after inspection"),
-        );
-    }
-    if !is_music(Path::new(source)) {
-        return done(ItemStatus::Skipped, Some("invalid_filename"));
-    }
-    let destination = match rename_name(source, media, options) {
-        RenameName::Filename(destination) if destination == source => {
-            return done(ItemStatus::Unchanged, None);
-        }
-        RenameName::Filename(destination) => destination,
-        RenameName::Missing(missing) => {
-            let mut result = item(path, path, ItemStatus::Skipped, Some("missing_tags"), media);
-            result.missing = missing;
-            return Ok(Decision::Done(result));
-        }
-        RenameName::InvalidTemplate => return done(ItemStatus::Failed, Some("invalid_template")),
-        RenameName::InvalidFilename => return done(ItemStatus::Skipped, Some("invalid_filename")),
-    };
-    plan_move(
-        path,
-        media,
-        &directory,
-        Some(&directory),
-        path.rsplit_once('/').map_or("", |(parent, _)| parent),
-        FileMove {
-            source: source.into(),
-            destination,
-            identity,
-            changed: Some(merge_audio::ctime(&source_stat)),
-        },
-    )
-}
-
 fn plan_move(
     path: &str,
     media: &Media,
@@ -514,7 +389,7 @@ fn plan_move(
     target: Option<&PinnedDirectory>,
     target_parent: &str,
     audio: FileMove,
-) -> Result<Decision> {
+) -> Result<Decision<Intent>> {
     let skip = |reason, error: anyhow::Error| {
         Ok(Decision::Done(
             item(path, path, ItemStatus::Skipped, Some(reason), media)
@@ -632,40 +507,8 @@ fn capture_lyrics(
     Ok(Ok(entries))
 }
 
-/// Replay a persisted intent. An empty `actual_path` means the audio's location
-/// could not be verified. Keep the intent on an I/O error so it can be retried.
-pub fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
-    ensure!(
-        intent.merge.is_none(),
-        "Shared lyrics require a durable checkpoint"
-    );
-    apply_rename(root, intent, false)
-}
-
-pub(crate) fn apply_checkpointed(
-    root: &Path,
-    intent: &Intent,
-    evidence: Option<&mut activity::WriteEvidence>,
-    save: &mut dyn FnMut(&Intent) -> Result<()>,
-) -> Result<JobItem> {
-    if intent.merge.is_none() {
-        return pending_move(apply(root, intent)?);
-    }
-    let plan = merge_audio::Intent(archive::Intent::from_rename(intent)?);
-    let mut item = merge_audio::apply(root, &plan, evidence, &mut |next| save(&next.0.movement))?;
-    match item.reason.as_deref() {
-        Some("archive_conflict") => item.reason = Some(RENAME.conflict.into()),
-        Some("archive_failed") => item.reason = Some(RENAME.failed.into()),
-        _ => (),
-    }
-    Ok(item)
-}
-
 fn pending_move(item: JobItem) -> Result<JobItem> {
-    if matches!(
-        item.reason.as_deref(),
-        Some("rename_incomplete" | "archive_incomplete")
-    ) {
+    if matches!(item.reason.as_deref(), Some("archive_incomplete")) {
         return Err(merge_audio::Incomplete { item }.into());
     }
     Ok(item)
@@ -681,37 +524,6 @@ impl std::fmt::Display for UnpublishedMove {
 }
 
 impl std::error::Error for UnpublishedMove {}
-
-pub(crate) fn reconcile(root: &Path, intent: &Intent) -> Result<JobItem> {
-    pending_move(apply_rename(root, intent, true)?)
-}
-
-fn apply_rename(root: &Path, intent: &Intent, published_only: bool) -> Result<JobItem> {
-    let (parent, _) = split_path(&intent.path).context("invalid rename intent path")?;
-    validate_move(intent, true)?;
-    let directory = match reopen_observed(root, parent, &intent.ancestors)? {
-        Ok(directory) => directory,
-        Err(error) => {
-            return Ok(item(
-                &intent.path,
-                "",
-                ItemStatus::Failed,
-                Some("rename_conflict"),
-                &intent.media,
-            )
-            .with_file_error(FileErrorStage::Verify, error_message(&error)));
-        }
-    };
-    apply_move(
-        root,
-        intent,
-        &directory,
-        parent,
-        &directory,
-        RENAME,
-        published_only,
-    )
-}
 
 fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
     let (_, source) = split_path(&intent.path).context("invalid source path")?;
@@ -796,12 +608,6 @@ struct Reasons {
     incomplete: &'static str,
     failed: &'static str,
 }
-
-const RENAME: Reasons = Reasons {
-    conflict: "rename_conflict",
-    incomplete: "rename_incomplete",
-    failed: "rename_failed",
-};
 
 fn relative_path(parent: &str, name: &str) -> String {
     if parent.is_empty() {

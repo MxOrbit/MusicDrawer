@@ -44,12 +44,10 @@
     "folderScope": "フォルダー全体（サブフォルダーを含む）",
     "selectedScope": "選択したファイルのみ",
     "selectedHint": "同じアルバムのほかの曲は元の場所に残ります。",
-    "targetPeers": "移動先にすでにある同じリリースの曲も、移動されたりファイル名が変更されたりすることがあります。",
     "mixed": "混在する曲を整理",
     "automationLegacy": "旧形式のルール",
     "automationRun": "今すぐ実行 · {{action}}",
-    "automationDiscoveryScope": "新しいファイルが見つかると、整理が始まります。",
-    "automationManualScope": "手動実行では、個別に管理しているサブフォルダーを除き、フォルダー全体を確認します。",
+    "automationDiscoveryScope": "新しいファイルの検出時は常にデータベース範囲を使用します。",
     "albums": "アルバム単位",
     "tracks": "曲単位",
     "albumScope": "アルバムタグのある曲",
@@ -114,14 +112,26 @@
     "keptName": "タグが不足しているため元のファイル名を保持しました",
     "onlyUnchanged": "変更されたファイルはありません。既定のフィルターでは変更なしの結果が非表示になります。",
     "albumExcluded": "アルバムタグのない曲を除外しました",
-    "invalidOptions": "整理ルール、テンプレート、移動先を確認してください。"
+    "invalidOptions": "整理ルール、テンプレート、移動先を確認してください。",
+    "scopeLabel": "アーカイブ範囲",
+    "scopeMode": {
+      "full": "全件",
+      "database": "データベース",
+      "scan": "スキャン"
+    },
+    "scopeHelp": {
+      "full": "元と先のフォルダーにあるすべての楽曲を現在のルールで再整理します。",
+      "database": "ライブラリのデータベースで把握している変更を処理します。",
+      "scan": "スキャン"
+    },
+    "scopeTargets": "保存先フォルダー：{{directories}}。",
+    "scopeExtras": "保存先フォルダーのほかの楽曲も整理する",
+    "automationRunScope": "手動実行とスケジュール実行の範囲：{{mode}}。"
   },
   "jobKind": {
     "scan": "ライブラリをスキャン",
     "find_duplicates": "重複を検索",
-    "rename": "ファイル名を変更",
     "tag": "タグを付ける",
-    "archive_tracks": "単曲を整理",
     "group_albums": "アルバムごとにまとめる",
     "archive_albums": "アルバムを整理",
     "archive_music": "音楽の整理",
@@ -156,10 +166,6 @@
     "cross_device": "移動先が別のファイルシステムにあります",
     "read_failed": "ファイルを読み取れませんでした",
     "music_root_changed": "音楽ルートが変更されました",
-    "rename_unverified": "名前の変更を確認できませんでした",
-    "rename_failed": "名前を変更できませんでした",
-    "rename_conflict": "名前の変更時に競合が発生しました",
-    "rename_incomplete": "名前の変更が完了しませんでした",
     "lyrics_conflict": "歌詞・字幕ファイルの競合",
     "lyrics_unverified": "歌詞・字幕を確認できなかったため、既存の内容を保持しました。",
     "source_changed": "ファイルの検証に失敗しました",
@@ -229,7 +235,12 @@
     "album_attachments_recovered": "残りのアルバム添付ファイルを処理済み",
     "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした",
     "album_info_complete": "ローカルのアルバム情報でフォルダーテンプレートの要件を満たしています",
-    "album_lookup_disabled": "オンラインでのアルバム検索は無効でした"
+    "album_lookup_disabled": "オンラインでのアルバム検索は無効でした",
+    "archive_mapping_ambiguous": "アーカイブの一致候補が複数あります",
+    "archive_mapping_unverified": "アーカイブの一致を確認できません",
+    "archive_mapping_different": "アーカイブ候補の内容が異なります",
+    "archive_already_mapped": "アーカイブ済みの楽曲と照合済み",
+    "archive_unknown_target": "保存先に照合を確認できない楽曲があります"
   },
   "errors": {
     "directory_unavailable": "フォルダーを利用できません。",
@@ -280,9 +291,7 @@
     "kindDescription": {
       "find_duplicates": "このフォルダーとサブフォルダーから、同じ録音のファイルを探します。スキャンではファイルを削除しません。スキャン後にグループごとに確認し、削除するファイルを選びます。",
       "scan": "このフォルダーとサブフォルダーにある音声ファイルから、既存のタグ、ジャケット画像、歌詞を読み取ります。ファイルは変更しません。",
-      "rename": "既存のタグを使い、フォルダーとそのサブフォルダー内の音声ファイル、および対応する歌詞・字幕ファイルの名前をその場で変更します。",
       "tag": "このフォルダーとサブフォルダーにある音声ファイルをオンラインで照合し、見つかったタグを書き込みます。既定では不足しているタグだけを補います。",
-      "archive_tracks": "既定ではアルバムタグが空の曲だけをアーカイブします。曲と対応する歌詞・字幕ファイルを、タグに基づくフォルダーへまとめて移動します。",
       "group_albums": "すでにあるアルバムタグだけを使って曲をアルバム別に整理します。対応する歌詞・字幕ファイルも曲と一緒に移動します。",
       "archive_albums": "完全なリリースを1つ含むフォルダーをアーカイブします。移動先のフォルダー名はアルバムタグから決めます。"
     },
@@ -292,9 +301,7 @@
     "submit": {
       "scan": "スキャンを開始",
       "find_duplicates": "重複スキャンを開始",
-      "rename": "名前の変更を開始",
       "tag": "タグ付けを開始",
-      "archive_tracks": "整理を開始",
       "group_albums": "アルバムへの分類を開始",
       "archive_albums": "アルバムの整理を開始"
     },
@@ -302,20 +309,8 @@
     "failedWithDetail": "ジョブを開始できませんでした（{{detail}}）。"
   },
   "templates": {
-    "hint": "テンプレートで使うタグが不足しているファイルはスキップされます。",
-    "album": "アルバムタグがあるファイル",
-    "loose": "アルバムタグがないファイル",
     "insertField": "{{field}}を挿入",
-    "reset": "既定値に戻す",
-    "example": "既定のテンプレートの例：アルバムタグがある track01.flac は「01 - Automatic.flac」になります。",
-    "fieldsLabel": "項目",
-    "errors": {
-      "empty": "テンプレートを入力してください。",
-      "noField": "{title} などの項目を 1 つ以上使ってください。",
-      "unknownField": "不明な項目「{{field}}」です。",
-      "unbalanced": "項目名を波かっこで囲んでください。",
-      "pathSeparator": "ファイル名に / や \\ は使えません。"
-    }
+    "fieldsLabel": "項目"
   },
   "directoryPicker": {
     "title": "フォルダーを選択",
@@ -383,13 +378,7 @@
     "startedBy": "起動方法",
     "folder": "フォルダー",
     "destination": "移動先",
-    "archiveFolders": "サブフォルダー",
     "archiveFoldersNone": "なし（移動先の直下に配置）",
-    "archiveNames": "ファイル名",
-    "archiveNamesKept": "変更なし",
-    "albumTracks": "アルバム収録曲",
-    "albumTracksIncluded": "対象に含める",
-    "albumTracksLeftOut": "元の場所に残す",
     "otherReleases": "ほかのリリース",
     "otherReleasesFirst": "最初のアルバムにだけ入れる",
     "otherReleasesLinked": "移動したファイルへのリンクを作成",
@@ -397,8 +386,6 @@
     "additionalFolder": "リンク先フォルダー",
     "albumFolders": "アルバムフォルダー",
     "failureReason": "ジョブが失敗しました",
-    "withAlbum": "アルバムタグあり",
-    "withoutAlbum": "アルバムタグなし",
     "matching": "照合条件",
     "matchingStrict": "完全一致のみ",
     "matchingWeak": "完全一致と類似一致",
@@ -502,31 +489,17 @@
   },
   "archive": {
     "destination": "移動先フォルダー",
-    "destinationHint": "既存のフォルダーを指定します。音楽ルート自体を移動先にする場合は、音楽ルートを選択してください。",
     "chooseDestination": "移動先を選択…",
     "pickerTitle": "移動先フォルダーを選択",
-    "layout": "移動先のサブフォルダー",
     "layouts": {
       "artist": "アーティスト別",
-      "custom": "カスタム",
       "none": "サブフォルダーなし"
-    },
-    "layoutDescriptions": {
-      "artist": "各曲を、そのアーティスト名のフォルダーに移動します。",
-      "custom": "{artist}/{album} のように、タグを使ってフォルダーのパスを組み立てます。",
-      "none": "すべての曲を移動先の直下に配置します。"
     },
     "folderTemplate": "フォルダーテンプレート",
     "rememberFolderTemplate": "フォルダーテンプレートを記憶する",
-    "renameFiles": "整理時にファイル名を変更する",
-    "renameFilesDescription": "オフの場合は、元のファイル名を維持します。",
     "filenameTemplate": "ファイル名テンプレート",
     "rememberFilenameTemplate": "ファイル名テンプレートを記憶する",
-    "includeAlbumTracks": "アルバムタグがある曲も整理する",
-    "includeAlbumTracksDescription": "オフの場合は、アルバムタグがある曲を元の場所に残します。",
-    "example": "例：track01.flac を {{path}} に移動します。",
     "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
-    "reset": "既定値に戻す",
     "errors": {
       "empty": "テンプレートを入力してください。",
       "unknownField": "不明な項目「{{field}}」です。",
@@ -1032,9 +1005,7 @@
   "actionTitle": {
     "scan": "ファイルをスキャン",
     "find_duplicates": "重複を検索",
-    "rename": "ファイル名を変更",
     "tag": "ソースからタグ付け",
-    "archive_tracks": "単独トラックをアーカイブ",
     "group_albums": "アルバムにまとめる",
     "archive_albums": "アルバムをアーカイブ",
     "archive_music": "音楽を整理",

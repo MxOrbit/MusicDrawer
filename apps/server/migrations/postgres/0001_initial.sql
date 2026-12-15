@@ -1,8 +1,8 @@
 CREATE TABLE jobs (
     id TEXT COLLATE "C" PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('scan', 'rename', 'tag', 'archive_tracks', 'group_albums', 'archive_albums', 'find_duplicates', 'refine')),
+    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'group_albums', 'archive_albums', 'archive_music', 'find_duplicates', 'refine')),
     directory TEXT NOT NULL,
-    options TEXT NOT NULL,
+    archive_music TEXT,
     created_at BIGINT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'waiting_for_writes', 'interrupted')),
     reason TEXT,
@@ -14,7 +14,6 @@ CREATE TABLE jobs (
     root_key TEXT,
     tagging TEXT,
     selection TEXT,
-    archive TEXT,
     origin TEXT,
     group_albums TEXT,
     archive_albums TEXT,

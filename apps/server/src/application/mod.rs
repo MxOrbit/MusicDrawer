@@ -23,19 +23,15 @@ pub(crate) mod viewer;
 use crate::{
     domain::{
         diagnostics::{FileError, FileErrorStage},
-        inventory::{CachedMedia, InventoryObservation, ObservationChange, Publish},
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate,
-            RenameOptions, TagSelection,
+            TagSelection,
         },
-        media::Media,
-        organization::ArchiveOptions,
         tagging::TaggingOptions,
     },
     infrastructure::{audio, discovery, filesystem, monitor, providers::Providers, storage::Store},
 };
 use anyhow::{Context, Result};
-use filesystem::{Decision, archive};
 use futures_util::FutureExt;
 use std::{
     os::unix::fs::MetadataExt,
@@ -200,10 +196,7 @@ impl Application {
         {
             return Ok(());
         }
-        if matches!(
-            job.kind,
-            JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveMusic
-        ) {
+        if matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic) {
             self.finish_track_sidecars(job).boxed().await?;
         }
         self.store
@@ -382,109 +375,29 @@ impl Application {
         archive_run: Option<&albums::music::MusicRun>,
     ) -> Result<()> {
         let relocation::ResolvedInput { path, identity } = resolved;
-        let task = match job.kind {
+        match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
             JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
             JobKind::ArchiveMusic => {
-                return archive_run
+                archive_run
                     .context("music archive scope missing")?
                     .process(self, job, original, path, identity)
                     .boxed()
-                    .await;
+                    .await
             }
-            JobKind::Tag => return self.tag(job, original, path, &identity).boxed().await,
+            JobKind::Tag => self.tag(job, original, path, &identity).boxed().await,
             JobKind::GroupAlbums => {
-                return self
-                    .group_albums(job, original, path, identity)
+                self.group_albums(job, original, path, identity)
                     .boxed()
-                    .await;
+                    .await
             }
             JobKind::Scan => anyhow::bail!("library scan requires verified directory coverage"),
-            JobKind::Rename => Inspect::Rename(job.options.clone()),
-            JobKind::ArchiveTracks => {
-                Inspect::Archive(job.archive.clone().context("archive options missing")?)
-            }
-        };
-        let root = self.root.clone();
-        let source = path.clone();
-        let key = root_key(&root)?;
-        let (expected, cached) = self.store.inventory_read(&key, &path).await?;
-        let track = self.telemetry.track(&job.id, &original);
-        let result = track
-            .stage(
-                telemetry::Stage::Read,
-                spawn_blocking(move || inspect(&root, &source, task, &identity, cached.as_ref())),
-            )
-            .await
-            .context("joining file inspection")?;
-        queue::check_cancelled()?;
-        let (media, observed, result) = match result {
-            Ok(result) => result,
-            Err(error)
-                if error.is::<discovery::ReadChanged>()
-                    || error.is::<discovery::ScanReadBusy>() =>
-            {
-                return Err(
-                    queue::Deferred::new("file_busy", std::time::Duration::from_secs(1)).into(),
-                );
-            }
-            Err(error) => {
-                let detail = diagnostics::error_message(&error);
-                tracing::warn!(job = %job.id, %path, stage = "read", %detail, "could not verify audio tags");
-                return self
-                    .record_unreadable_input(
-                        &job.id,
-                        &original,
-                        expected,
-                        JobItem::failed(path, "read_failed")
-                            .with_file_error(FileErrorStage::Read, detail),
-                    )
-                    .await;
-            }
-        };
-        match result {
-            filesystem::Decision::Done(mut item) => {
-                if let Some(details) = item.details.as_deref() {
-                    for error in &details.file_errors {
-                        tracing::warn!(job=%job.id, kind=?job.kind, %path, stage=?error.stage, detail=%error.message, "file operation could not be prepared");
-                    }
-                }
-                item.path = original;
-                let observation = InventoryObservation {
-                    path,
-                    expected,
-                    change: ObservationChange::Read {
-                        identity: observed.identity,
-                        version: observed.version,
-                        media,
-                    },
-                };
-                defer_stale(
-                    self.store
-                        .record_observation(&key, &job.id, &observation, &item, false)
-                        .await?,
-                )
-            }
-            filesystem::Decision::Move(intent) => {
-                defer_stale(
-                    self.register_file_read(&job.id, &original, &path, expected, observed, media)
-                        .await?,
-                )?;
-                self.store
-                    .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
-                    .await?;
-                self.apply(job, original, intent).await
-            }
         }
     }
 
     async fn apply(&self, job: &Job, path: String, operation: Operation) -> Result<()> {
         let paths = match &operation {
-            Operation::Rename(intent) => {
-                intent.affected_paths(intent.source_path().rsplit_once('/').map_or("", |(p, _)| p))
-            }
-            Operation::Archive(intent) => intent.affected_paths(),
             Operation::Group(plan) => plan.affected_paths(),
             Operation::Links { album_links } => album_links.affected_paths(),
             Operation::Tag(intent) => vec![intent.source_path().to_owned()],
@@ -517,7 +430,7 @@ impl Application {
                     }
                     let mut recovery = job.clone();
                     recovery.status = JobStatus::Interrupted;
-                    self.apply_tag(&recovery, path.clone(), intent)
+                    self.apply_tag(&recovery, path.clone(), *intent)
                         .boxed()
                         .await?;
                     if !job.status.is_terminal()
@@ -527,7 +440,7 @@ impl Application {
                     }
                     return Ok(());
                 }
-                self.apply_tag(job, path, intent).boxed().await
+                self.apply_tag(job, path, *intent).boxed().await
             }
             Operation::Links { album_links } => {
                 track
@@ -555,9 +468,7 @@ impl Application {
 enum Operation {
     Links { album_links: Box<albums::LinkWork> },
     Group(Box<albums::GroupPlan>),
-    Rename(filesystem::Intent),
-    Tag(audio::tagging::TagIntent),
-    Archive(archive::Intent),
+    Tag(Box<audio::tagging::TagIntent>),
 }
 
 impl Operation {
@@ -578,9 +489,9 @@ impl Operation {
             })
         }
         match kind {
-            JobKind::FindDuplicates => Err(serde::de::Error::custom(
-                "duplicate scans have no file move intents",
-            )),
+            JobKind::Scan | JobKind::FindDuplicates => {
+                Err(serde::de::Error::custom("scans have no file intents"))
+            }
             JobKind::ArchiveAlbums => {
                 #[derive(serde::Deserialize)]
                 struct SavedLinks {
@@ -592,16 +503,9 @@ impl Operation {
                 })
             }
             JobKind::GroupAlbums | JobKind::ArchiveMusic => decode(payload, Self::Group),
-            JobKind::ArchiveTracks => decode(payload, Self::Archive),
             JobKind::Tag | JobKind::Refine => serde_json::from_str(payload).map(Self::Tag),
-            JobKind::Rename | JobKind::Scan => decode(payload, Self::Rename),
         }
     }
-}
-
-enum Inspect {
-    Rename(RenameOptions),
-    Archive(ArchiveOptions),
 }
 
 fn now_millis() -> Result<i64> {
@@ -616,9 +520,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         id: Uuid::new_v4().to_string(),
         kind,
         directory,
-        options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
-        archive: None,
         duplicates: None,
         archive_albums: None,
         archive_music: None,
@@ -686,42 +588,4 @@ pub(crate) fn root_key(root: &Path) -> Result<String> {
         metadata.ino(),
         root.display()
     ))
-}
-
-fn inspect(
-    root: &Path,
-    path: &str,
-    task: Inspect,
-    identity: &filesystem::FileIdentity,
-    cached: Option<&CachedMedia>,
-) -> Result<(Media, discovery::FileObservation, Decision<Operation>)> {
-    let (media, observation) = discovery::read_cached(root, path, identity, cached)?;
-    let (planned, failure) = match task {
-        Inspect::Rename(options) => (
-            filesystem::prepare_checked(root, path, &media, &options, identity)
-                .map(|plan| plan.map_move(Operation::Rename)),
-            "rename_failed",
-        ),
-        Inspect::Archive(options) => (
-            archive::prepare(root, path, &media, &options, identity)
-                .map(|plan| plan.map_move(Operation::Archive)),
-            "archive_failed",
-        ),
-    };
-    let plan = match planned {
-        Ok(plan) => plan,
-        Err(error) if error.is::<discovery::ReadChanged>() => return Err(error),
-        Err(error) => Decision::Done(
-            JobItem::failed(path.to_owned(), failure)
-                .with_file_error(FileErrorStage::Plan, diagnostics::error_message(&error)),
-        ),
-    };
-    Ok((media, observation, plan))
-}
-
-fn defer_stale(publication: Publish) -> Result<()> {
-    if publication == Publish::Stale {
-        return Err(queue::Deferred::new("file_busy", std::time::Duration::from_secs(1)).into());
-    }
-    Ok(())
 }

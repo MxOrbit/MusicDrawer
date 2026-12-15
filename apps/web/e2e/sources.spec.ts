@@ -46,7 +46,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(3);
   const newArchiveHeader = addDialog.getByRole('button', { name: `${text('musicArchive.title')} No schedule`, exact: true });
   await expect(newArchiveHeader).toBeVisible();
-  for (const kind of ['rename', 'archive_tracks', 'group_albums', 'archive_albums']) {
+  for (const kind of ['group_albums', 'archive_albums']) {
     await expect(addDialog.getByText(text(`jobKind.${kind}`), { exact: true })).toHaveCount(0);
   }
   await expect(addDialog.getByText(text('jobKind.find_duplicates'), { exact: true })).toHaveCount(0);
@@ -184,8 +184,8 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   const archiveHeader = editor.getByRole('button', { name: new RegExp(`^${archiveName}(?: |$)`) });
   await archiveHeader.click();
   await editor.getByLabel(`Enable ${archiveName}`, { exact: true }).check();
-  const targetPeers = editor.getByText(text('musicArchive.targetPeers'), { exact: true });
-  await expect(targetPeers).toBeVisible();
+  const scope = editor.getByRole('radiogroup', { name: text('musicArchive.scopeLabel'), exact: true });
+  await expect(scope.getByRole('radio', { name: text('musicArchive.scopeMode.scan'), exact: true })).toBeChecked();
   const beforeArchiveEdit = (await listSources(request))[0];
   const albumSwitch = await tabBackToAlbumSwitch(page, editor);
   await page.keyboard.press('Enter');
@@ -194,7 +194,6 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   expect((await listSources(request))[0]).toEqual(beforeArchiveEdit);
   await page.keyboard.press('Space');
   await expect(albumSwitch).not.toBeChecked();
-  await expect(targetPeers).toHaveCount(0);
   const tracks = editor.getByRole('group', { name: text('musicArchive.tracks'), exact: true });
   await tracks.getByRole('button', { name: text('musicArchive.edit') }).click();
   await tracks.getByLabel(text('musicArchive.folder'), { exact: true }).selectOption('keep');
@@ -207,7 +206,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   const savedSource = (await listSources(request))[0];
   expect(savedSource?.config.actions?.find(({ action }) => action.kind === 'archive_music')).toMatchObject({
-    action: { kind: 'archive_music', archive_music: { albums: null, tracks: { destination: null, filename_template: '{title}' } } },
+    action: { kind: 'archive_music', archive_music: { mode: 'scan', albums: null, tracks: { destination: null, filename_template: '{title}' } } },
     schedules: [{ time: firstTime }],
   });
   const runArchive = page.getByRole('button', { name: text('musicArchive.automationRun', { action: archiveName }) });

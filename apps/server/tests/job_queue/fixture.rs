@@ -424,10 +424,10 @@ pub fn tag_request(directory: &str, fields: &[&str]) -> Value {
     json!({"kind":"tag","directory":directory,"tagging":tagging(fields)})
 }
 
-pub fn rename_options(template: &str) -> Value {
-    json!({"loose_template":template,"album_template":template})
+pub fn in_place_archive(template: &str) -> Value {
+    json!({"tracks":{"filename_template":template,"include_album_tracks":true}})
 }
 
-pub fn rename_request(directory: &str, template: &str) -> Value {
-    json!({"kind":"rename","directory":directory,"options":rename_options(template)})
+pub fn in_place_archive_request(directory: &str, template: &str) -> Value {
+    json!({"kind":"archive_music","directory":directory,"archive_music":in_place_archive(template)})
 }

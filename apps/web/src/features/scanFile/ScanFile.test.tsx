@@ -69,7 +69,6 @@ describe('scanning a file a job could not change', () => {
     ['failed', 'refinement_changed'],
     ['failed', 'source_changed'],
     ['failed', 'source_file_changed'],
-    ['failed', 'rename_conflict'],
     ['failed', 'archive_conflict'],
     ['failed', 'album_archive_conflict'],
     ['skipped', 'source_file_changed'],
@@ -195,7 +194,7 @@ describe('scanning a file a job could not change', () => {
   it('opens the replacing file in the library, and Back returns to the job row with its selection', async () => {
     const user = userEvent.setup();
     const replacement = makeFile(2, { path: 'Inbox/a.flac', media: { title: 'Other', has_cover: false } });
-    const { selectionRequests } = renderJob(outcome('failed', 'rename_conflict'), {
+    const { selectionRequests } = renderJob(outcome('failed', 'archive_conflict'), {
       viewerFiles: { [file.id]: viewer, [replacement.id]: { ...viewer, file_id: replacement.id, format: 'MP3' } },
       scans: { 'Inbox/a.flac': { change: 'replaced', file: replacement, replaced_file_id: file.id } },
     });

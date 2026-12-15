@@ -26,6 +26,7 @@ struct InventoryResult<'a> {
     observation: Option<&'a InventoryObservation>,
     file_id: Option<&'a str>,
     links: &'a [SourceLink],
+    archive_scope: Option<(&'a str, &'a str, &'a str)>,
 }
 
 struct ClaimCandidate<'a> {
@@ -913,17 +914,24 @@ impl Store {
                     .bind(&scan.id)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
-                         SELECT $1,$2,path,version,$3 FROM source_claims WHERE job_id = $3
-                         ON CONFLICT (source_id, action, path) DO UPDATE
-                         SET version = excluded.version, job_id = excluded.job_id",
-                    )
-                    .bind(&source.id)
-                    .bind(kind_name(job.kind))
-                    .bind(&job.id)
-                    .execute(&mut *tx)
-                    .await?;
+                    if job.kind == JobKind::ArchiveMusic {
+                        sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
+                            .bind(&job.id)
+                            .execute(&mut *tx)
+                            .await?;
+                    } else {
+                        sqlx::query(
+                            "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
+                             SELECT $1,$2,path,version,$3 FROM source_claims WHERE job_id = $3
+                             ON CONFLICT (source_id, action, path) DO UPDATE
+                             SET version = excluded.version, job_id = excluded.job_id",
+                        )
+                        .bind(&source.id)
+                        .bind(kind_name(job.kind))
+                        .bind(&job.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                 }
             }
             sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
@@ -1442,13 +1450,7 @@ impl Store {
                    AND NOT EXISTS (
                        SELECT 1 FROM job_items i WHERE i.job_id = c.job_id AND i.path = c.path
                    )
-                 UNION ALL
-                 SELECT f.path FROM job_frozen_files f JOIN jobs j ON j.id = f.job_id
-                 WHERE f.job_id = $1 AND j.kind = 'archive_music' AND j.inputs_sealed
-                   AND (CAST($2 AS TEXT) IS NULL OR f.path > $2)
-                   AND NOT EXISTS (SELECT 1 FROM source_claims c WHERE c.job_id = f.job_id AND c.path = f.path)
-                   AND NOT EXISTS (SELECT 1 FROM job_items i WHERE i.job_id = f.job_id AND i.path = f.path)
-                 ORDER BY path LIMIT $3",
+                 ORDER BY c.path LIMIT $3",
             )
             .bind(job_id)
             .bind(after)
@@ -1608,6 +1610,7 @@ impl Store {
                 observation: Some(observation),
                 file_id,
                 links,
+                ..Default::default()
             },
         )
         .await
@@ -1648,6 +1651,36 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn complete_archive_scope_move(
+        &self,
+        id: &str,
+        item: &JobItem,
+        (source, original): (&str, &FileIdentity),
+        observation: &InventoryObservation,
+        archive_scope: (&str, &str, &str),
+    ) -> Result<()> {
+        let ObservationChange::Move { version, .. } = &observation.change else {
+            anyhow::bail!("Expected a verified archive move");
+        };
+        self.put_item_observed(
+            id,
+            item,
+            Some(version),
+            Some(FileTransition {
+                source,
+                original,
+                replacement: None,
+            }),
+            false,
+            InventoryResult {
+                observation: Some(observation),
+                archive_scope: Some(archive_scope),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     /// Record a verified copy or refresh an output after its paired lyric
     /// arrived. The audio move, if any, already has its own receipt.
     pub(crate) async fn record_album_output(
@@ -1655,22 +1688,35 @@ impl Store {
         root: &str,
         observation: &InventoryObservation,
         created: bool,
-    ) -> Result<()> {
+    ) -> Result<FileVersion> {
         let ObservationChange::Read { version, .. } = &observation.change else {
             anyhow::bail!("expected a verified album output");
         };
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root);
             let receipt = super::inventory::publish(&mut tx, root, observation).await?;
-            ensure!(
-                matches!(receipt, Publish::Applied { .. }),
-                "album output inventory changed"
-            );
+            let Publish::Applied {
+                file_id: Some(id), ..
+            } = receipt
+            else {
+                anyhow::bail!("album output inventory changed");
+            };
+            let (revision, identity, published_version): (i64, String, String) = sqlx::query_as(
+                "SELECT revision, identity, version FROM inventory_files WHERE id = $1",
+            )
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?;
             if created {
                 record_own_output!(tx, root, &observation.path, version);
             }
             tx.commit().await?;
-            Ok(())
+            Ok(FileVersion {
+                id,
+                revision,
+                identity,
+                version: published_version,
+            })
         })
     }
 
@@ -1730,6 +1776,18 @@ impl Store {
                         for link in inventory.links {
                             super::source_links::upsert(&mut tx, &root, published, link).await?;
                         }
+                    }
+                    if let Some((scope, expected, proof)) = inventory.archive_scope
+                        && published.as_deref() == Some(expected)
+                    {
+                        super::archive_scope::record_primary_archive_scope!(
+                            &mut *tx,
+                            &root,
+                            scope,
+                            expected,
+                            &observation.path,
+                            proof
+                        );
                     }
                     let prior = match &observation.change {
                         ObservationChange::Move { source, prior, .. } => {
@@ -1831,14 +1889,18 @@ impl Store {
                     record_own_output!(tx, &root, &item.actual_path, version);
                 }
             }
-            write_file_item!(
-                &mut *tx,
-                id,
-                item,
-                file_id.as_deref(),
-                replaced_id.as_deref(),
-                None
-            );
+            // Archive progress commits before optional secondaries. The
+            // normal completion still owns the final result and intent.
+            if inventory.archive_scope.is_none() {
+                write_file_item!(
+                    &mut *tx,
+                    id,
+                    item,
+                    file_id.as_deref(),
+                    replaced_id.as_deref(),
+                    None
+                );
+            }
             if let Some(change) = movement.filter(|change| change.replacement.is_none()) {
                 super::sidecars::record_job_file_move!(
                     &mut *tx,
@@ -1851,7 +1913,7 @@ impl Store {
             }
             if clear_intent {
                 delete_intent!(&mut *tx, id, &item.path);
-            } else if published_inventory {
+            } else if published_inventory && inventory.archive_scope.is_none() {
                 sqlx::query(
                     "UPDATE file_intents SET inventory_source = NULL, inventory_target = NULL
                      WHERE job_id = $1 AND path = $2",
@@ -2019,6 +2081,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archive_discovery_seals_claims_without_advancing_the_source_cursor() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = Source {
+            id: "source".into(),
+            root_key: ROOT.into(),
+            revision: 1,
+            config: Default::default(),
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let scan = queued(JobKind::Scan, String::new())?;
+        store.create_scoped(&scan, ROOT).await?;
+        store.set_status(&scan.id, JobStatus::Running, None).await?;
+        let observation = InventoryObservation {
+            path: PATH.into(),
+            expected: None,
+            change: ObservationChange::Read {
+                identity: "audio-inode".into(),
+                version: "audio-version".into(),
+                media: Default::default(),
+            },
+        };
+        store
+            .record_scan_observation(
+                ROOT,
+                &scan.id,
+                &observation,
+                &updated_item(PATH),
+                Some("audio-version"),
+            )
+            .await?;
+        let file = store
+            .inventory_path(ROOT, PATH)
+            .await?
+            .context("scanned file")?;
+        let mut archive = queued(JobKind::ArchiveMusic, String::new())?;
+        archive.trigger = crate::domain::jobs::JobTrigger::Automatic;
+        archive.origin = Some(JobOrigin {
+            source_id: source.id.clone(),
+            trigger: Trigger::Discovery,
+            batch_id: None,
+        });
+        archive.archive_music = Some(serde_json::from_str(r#"{"mode":"database","tracks":{}}"#)?);
+        let id = archive.id.clone();
+        assert!(
+            store
+                .publish_scan_entries(&scan, ROOT, &[(source, vec![archive])])
+                .await?
+        );
+        assert!(store.automation_sealed(&id).await?);
+        assert!(store.job_inputs_sealed(&id).await?);
+        assert_eq!(store.unprocessed_source_paths(&id, None, 10).await?, [PATH]);
+        let input = store
+            .job_inventory_input(&id, PATH)
+            .await?
+            .context("sealed discovery input")?;
+        assert_stable_input(&input, &file.id);
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_action_seen")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(seen, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn verified_tag_source_link_rolls_back_with_result_and_replays() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let Pool::Sqlite(pool) = &store.pool else {
@@ -2147,7 +2276,7 @@ mod tests {
             ("10:20:-", None, false),
             ("10:20:1:2", None, false),
         ] {
-            let pending = queued(JobKind::Rename, String::new())?;
+            let pending = queued(JobKind::GroupAlbums, String::new())?;
             store.create_scoped(&pending, ROOT).await?;
             let frozen = [(
                 PATH.to_owned(),
@@ -2199,7 +2328,7 @@ mod tests {
     #[tokio::test]
     async fn pending_move_bindings_survive_history_expiry_and_resume() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
-        let writer = queued(JobKind::Rename, String::new())?;
+        let writer = queued(JobKind::GroupAlbums, String::new())?;
         store.create_scoped(&writer, ROOT).await?;
         let pending = queued(JobKind::Tag, String::new())?;
         let terminal = queued(JobKind::Tag, String::new())?;
@@ -2435,8 +2564,8 @@ mod tests {
         let observation = observe_identity(&root, PATH)?;
         let mut jobs = Vec::new();
         for (kind, version) in [
-            (JobKind::Rename, "original"),
-            (JobKind::Rename, "newer"),
+            (JobKind::GroupAlbums, "original"),
+            (JobKind::GroupAlbums, "newer"),
             (JobKind::Tag, "original"),
         ] {
             let mut job = queued(kind, String::new())?;
@@ -2487,7 +2616,7 @@ mod tests {
             unreachable!()
         };
         let seen: (String, String) = sqlx::query_as(
-            "SELECT job_id, version FROM source_action_seen WHERE source_id = $1 AND path = $2 AND action = 'rename'",
+            "SELECT job_id, version FROM source_action_seen WHERE source_id = $1 AND path = $2 AND action = 'group_albums'",
         ).bind(&source.id).bind(PATH).fetch_one(pool).await?;
         assert_eq!(seen, (newer.id.clone(), "newer".into()));
         assert_eq!(

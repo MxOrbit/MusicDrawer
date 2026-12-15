@@ -88,26 +88,6 @@ pub(super) fn keyed_updates<'a>(job: &'a Job, preferences: &PreferenceUpdate) ->
             ],
         );
     }
-    if let Some(options) = &job.archive {
-        remember_template(
-            &mut updates,
-            preferences.directory_template,
-            [
-                (TRACK_DIRECTORY, Some(&options.directory_template)),
-                (TRACK_CUSTOM_DIRECTORY, None),
-                (TRACK_FALLBACK_DIRECTORY, None),
-            ],
-        );
-        remember_template(
-            &mut updates,
-            preferences.filename_template,
-            [
-                (TRACK_FILENAME, options.filename_template.as_deref()),
-                (TRACK_CUSTOM_FILENAME, None),
-                (TRACK_SKIP_MISSING_FILENAME, None),
-            ],
-        );
-    }
     if let Some(options) = &job.archive_music {
         if let Some(rule) = &options.albums {
             remember_template(
@@ -275,7 +255,7 @@ mod tests {
         domain::{
             inventory::{InventoryObservation, ObservationChange},
             media::Media,
-            organization::{ArchiveAlbumsOptions, ArchiveOptions},
+            organization::ArchiveAlbumsOptions,
         },
     };
 
@@ -319,9 +299,9 @@ mod tests {
         let mut other = tag_job()?;
         other.tagging.catalogs = vec![Catalog::Qqmusic];
         store.create_scoped(&other, "second-root").await?;
-        let rename = queued(JobKind::Rename, String::new())?;
+        let scan = queued(JobKind::Scan, String::new())?;
         store
-            .create_scoped_with_preferences(&rename, "second-root", remember_sources(false))
+            .create_scoped_with_preferences(&scan, "second-root", remember_sources(false))
             .await?;
         assert_eq!(
             store.remembered_tagging_catalogs().await?,
@@ -455,17 +435,19 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let url = format!("sqlite://{}", dir.path().join("library.db").display());
         let store = Store::connect(&url).await?;
-        let mut job = queued(JobKind::ArchiveTracks, String::new())?;
-        job.archive = Some(ArchiveOptions {
-            destination: "Library".into(),
-            directory_template: "Tracks/{artist}".into(),
-            filename_template: Some("{title} - {artist}".into()),
-            include_album_tracks: false,
-            update_cue: false,
-        });
+        let mut job = queued(JobKind::ArchiveMusic, String::new())?;
+        job.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "tracks": {
+                "destination": "Library",
+                "directory_template": "Tracks/{artist}",
+                "custom_directory": true,
+                "filename_template": "{title} - {artist}",
+                "custom_filename": true
+            }
+        }))?);
         let save_both = || PreferenceUpdate {
-            directory_template: Some(true),
-            filename_template: Some(true),
+            track_directory_template: Some(true),
+            track_filename_template: Some(true),
             ..Default::default()
         };
         let Pool::Sqlite(pool) = &store.pool else {
@@ -505,7 +487,10 @@ mod tests {
             saved.track_filename_template.as_deref(),
             Some("{title} - {artist}")
         );
-        assert_eq!(store.get(&job.id).await?.unwrap().archive, job.archive);
+        assert_eq!(
+            store.get(&job.id).await?.unwrap().archive_music,
+            job.archive_music
+        );
         Ok(())
     }
 

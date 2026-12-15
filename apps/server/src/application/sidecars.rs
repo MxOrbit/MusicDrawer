@@ -389,11 +389,6 @@ fn update_cue(job: &Job) -> bool {
         return options.update_cue;
     }
     match job.kind {
-        JobKind::Rename => job.options.update_cue,
-        JobKind::ArchiveTracks => job
-            .archive
-            .as_ref()
-            .is_some_and(|options| options.update_cue),
         JobKind::GroupAlbums => job
             .group_albums
             .as_ref()
@@ -403,10 +398,7 @@ fn update_cue(job: &Job) -> bool {
 }
 
 fn processes_sidecars(job: &Job) -> bool {
-    matches!(
-        job.kind,
-        JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveMusic
-    ) || (job.kind == JobKind::Rename && job.options.update_cue)
+    matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic)
 }
 
 fn shared_destination<'a>(
@@ -415,10 +407,8 @@ fn shared_destination<'a>(
     snapshot: &Snapshot,
     moves: &'a BTreeMap<String, Movement>,
 ) -> &'a str {
-    if matches!(
-        job.kind,
-        JobKind::GroupAlbums | JobKind::ArchiveTracks | JobKind::ArchiveMusic
-    ) && !snapshot.audio.is_empty()
+    if matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveMusic)
+        && !snapshot.audio.is_empty()
         && moves.len() == snapshot.audio.len()
         && let Some(first) = moves.values().next()
     {
@@ -1388,7 +1378,6 @@ impl Application {
                     SourceAction::ArchiveAlbums { archive_albums } => {
                         protected.push(archive_albums.destination)
                     }
-                    SourceAction::ArchiveTracks { archive } => protected.push(archive.destination),
                     _ => {}
                 }
             }

@@ -44,12 +44,10 @@
     "folderScope": "폴더 전체(하위 폴더 포함)",
     "selectedScope": "선택한 파일만",
     "selectedHint": "같은 앨범의 다른 트랙은 원래 위치에 남습니다.",
-    "targetPeers": "대상 폴더에 이미 있는 같은 발매판의 트랙도 이동되거나 이름이 바뀔 수 있습니다.",
     "mixed": "섞여 있는 트랙 보관",
     "automationLegacy": "이전 방식의 규칙",
     "automationRun": "지금 실행 · {{action}}",
-    "automationDiscoveryScope": "새 파일이 발견되면 보관을 시작합니다.",
-    "automationManualScope": "수동 실행은 별도로 관리되는 하위 폴더를 제외하고 폴더 전체를 확인합니다.",
+    "automationDiscoveryScope": "새 파일을 발견하면 항상 데이터베이스 범위를 사용합니다.",
     "albums": "앨범별",
     "tracks": "트랙별",
     "albumScope": "앨범 태그가 있는 트랙",
@@ -114,14 +112,26 @@
     "keptName": "태그가 누락되어 기존 파일 이름을 유지했습니다",
     "onlyUnchanged": "변경된 파일이 없습니다. 기본 필터는 변경되지 않은 결과를 숨깁니다.",
     "albumExcluded": "앨범 태그가 없는 트랙을 제외했습니다",
-    "invalidOptions": "보관 규칙과 템플릿, 대상 폴더를 확인하세요."
+    "invalidOptions": "보관 규칙과 템플릿, 대상 폴더를 확인하세요.",
+    "scopeLabel": "보관 범위",
+    "scopeMode": {
+      "full": "전체",
+      "database": "데이터베이스",
+      "scan": "스캔"
+    },
+    "scopeHelp": {
+      "full": "현재 규칙에 따라 원본 및 대상 폴더의 모든 음악을 다시 정리합니다.",
+      "database": "라이브러리 데이터베이스에 알려진 변경 사항을 처리합니다.",
+      "scan": "스캔"
+    },
+    "scopeTargets": "대상 폴더: {{directories}}.",
+    "scopeExtras": "대상 폴더의 다른 음악도 정리",
+    "automationRunScope": "수동 및 예약 실행 범위: {{mode}}."
   },
   "jobKind": {
     "scan": "라이브러리 스캔",
     "find_duplicates": "중복 파일 찾기",
-    "rename": "파일 이름 변경",
     "tag": "파일 태그 지정",
-    "archive_tracks": "개별 트랙 보관",
     "group_albums": "앨범별로 묶기",
     "archive_albums": "앨범 보관",
     "archive_music": "음악 보관",
@@ -156,10 +166,6 @@
     "cross_device": "대상이 다른 파일 시스템에 있음",
     "read_failed": "파일을 읽을 수 없음",
     "music_root_changed": "음악 루트가 변경됨",
-    "rename_unverified": "이름 변경을 확인할 수 없음",
-    "rename_failed": "이름 변경 실패",
-    "rename_conflict": "이름 변경 충돌",
-    "rename_incomplete": "이름 변경이 완료되지 않음",
     "lyrics_conflict": "가사 또는 자막 파일 충돌",
     "lyrics_unverified": "가사 또는 자막을 확인할 수 없어 기존 내용을 보존했습니다.",
     "source_changed": "파일 검증에 실패함",
@@ -229,7 +235,12 @@
     "album_attachments_recovered": "나머지 앨범 첨부 파일을 복구함",
     "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음",
     "album_info_complete": "로컬 앨범 정보만으로 폴더 템플릿에 필요한 항목을 채울 수 있습니다",
-    "album_lookup_disabled": "온라인 앨범 조회가 꺼져 있었습니다"
+    "album_lookup_disabled": "온라인 앨범 조회가 꺼져 있었습니다",
+    "archive_mapping_ambiguous": "보관 일치 후보가 여러 개입니다",
+    "archive_mapping_unverified": "보관 일치를 확인할 수 없습니다",
+    "archive_mapping_different": "보관 후보의 내용이 다릅니다",
+    "archive_already_mapped": "이미 보관된 음악과 일치합니다",
+    "archive_unknown_target": "대상에 일치 여부가 확인되지 않은 음악이 있습니다"
   },
   "errors": {
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
@@ -280,9 +291,7 @@
     "kindDescription": {
       "find_duplicates": "폴더와 하위 폴더에서 같은 녹음의 중복 파일을 찾습니다. 스캔이 끝나면 그룹별로 확인하고 삭제할 파일을 선택할 수 있습니다. 스캔 중에는 파일을 삭제하지 않습니다.",
       "scan": "폴더와 하위 폴더에 있는 오디오 파일의 기존 태그, 커버, 가사를 읽습니다. 파일은 변경하지 않습니다.",
-      "rename": "기존 태그를 사용해 폴더와 하위 폴더에 있는 오디오 및 연결된 가사·자막 파일의 이름을 현재 위치에서 바꿉니다.",
       "tag": "폴더와 하위 폴더에 있는 오디오 파일을 각각 온라인으로 검색하여 찾은 태그를 씁니다. 기본값은 빠진 태그만 채우는 것입니다.",
-      "archive_tracks": "기본적으로 앨범 태그가 비어 있는 트랙만 보관합니다. 트랙과 연결된 가사·자막 파일을 태그에 맞는 폴더로 함께 옮깁니다.",
       "group_albums": "기존 앨범 태그만 사용해 트랙을 앨범별로 정리합니다. 연결된 가사·자막 파일도 트랙과 함께 이동합니다.",
       "archive_albums": "하나의 전체 릴리스가 들어 있는 폴더를 보관합니다. 대상 폴더 이름은 앨범 태그로 정합니다."
     },
@@ -292,9 +301,7 @@
     "submit": {
       "scan": "스캔 시작",
       "find_duplicates": "중복 스캔 시작",
-      "rename": "이름 변경 시작",
       "tag": "태그 지정 시작",
-      "archive_tracks": "트랙 보관 시작",
       "group_albums": "앨범으로 묶기 시작",
       "archive_albums": "앨범 보관 시작"
     },
@@ -302,20 +309,8 @@
     "failedWithDetail": "작업을 시작할 수 없습니다 ({{detail}})."
   },
   "templates": {
-    "hint": "템플릿에 쓰인 필드가 태그에 없으면 해당 파일을 건너뜁니다.",
-    "album": "앨범 태그가 있는 파일",
-    "loose": "앨범 태그가 없는 파일",
     "insertField": "{{field}} 삽입",
-    "reset": "기본값 복원",
-    "example": "기본 템플릿 예시: track01.flac에 앨범 태그가 있으면 “01 - Automatic.flac”으로 바뀝니다.",
-    "fieldsLabel": "필드",
-    "errors": {
-      "empty": "템플릿을 입력하세요.",
-      "noField": "{title} 같은 필드를 하나 이상 사용하세요.",
-      "unknownField": "알 수 없는 필드: {{field}}.",
-      "unbalanced": "필드 이름을 중괄호로 감싸세요.",
-      "pathSeparator": "파일 이름에 / 또는 \\를 사용할 수 없습니다."
-    }
+    "fieldsLabel": "필드"
   },
   "directoryPicker": {
     "title": "폴더 선택",
@@ -383,13 +378,7 @@
     "startedBy": "실행 계기",
     "folder": "폴더",
     "destination": "대상 폴더",
-    "archiveFolders": "하위 폴더",
     "archiveFoldersNone": "하위 폴더 없이 대상 폴더에 바로 저장",
-    "archiveNames": "파일 이름",
-    "archiveNamesKept": "기존 이름 유지",
-    "albumTracks": "앨범 트랙",
-    "albumTracksIncluded": "포함",
-    "albumTracksLeftOut": "기존 위치에 유지",
     "otherReleases": "다른 발매판",
     "otherReleasesFirst": "첫 번째 앨범에만 넣기",
     "otherReleasesLinked": "이동한 파일로 링크됨",
@@ -397,8 +386,6 @@
     "additionalFolder": "링크 폴더",
     "albumFolders": "앨범 폴더",
     "failureReason": "작업 실패",
-    "withAlbum": "앨범 태그 있음",
-    "withoutAlbum": "앨범 태그 없음",
     "matching": "비교 기준",
     "matchingStrict": "동일 항목만",
     "matchingWeak": "동일 항목과 유사 항목",
@@ -502,31 +489,17 @@
   },
   "archive": {
     "destination": "대상 폴더",
-    "destinationHint": "기존 폴더를 선택하세요. 음악 루트를 선택하면 루트에 직접 보관합니다.",
     "chooseDestination": "대상 폴더 선택…",
     "pickerTitle": "대상 폴더 선택",
-    "layout": "대상 폴더의 하위 폴더",
     "layouts": {
       "artist": "아티스트별 폴더",
-      "custom": "사용자 지정 폴더",
       "none": "하위 폴더 없음"
-    },
-    "layoutDescriptions": {
-      "artist": "각 트랙을 해당 아티스트 이름의 폴더로 옮깁니다.",
-      "custom": "{artist}/{album}처럼 태그로 폴더 경로를 구성합니다.",
-      "none": "모든 트랙을 대상 폴더에 바로 옮깁니다."
     },
     "folderTemplate": "폴더 템플릿",
     "rememberFolderTemplate": "폴더 템플릿 기억하기",
-    "renameFiles": "보관할 때 파일 이름 변경",
-    "renameFilesDescription": "끄면 각 파일의 기존 이름을 유지합니다.",
     "filenameTemplate": "파일 이름 템플릿",
     "rememberFilenameTemplate": "파일 이름 템플릿 기억하기",
-    "includeAlbumTracks": "앨범 태그가 있는 트랙도 보관",
-    "includeAlbumTracksDescription": "끄면 앨범 태그가 있는 트랙은 기존 위치에 둡니다.",
-    "example": "예시: track01.flac → {{path}}",
     "exampleUnavailable": "템플릿을 수정하면 예시를 볼 수 있습니다.",
-    "reset": "기본값 복원",
     "errors": {
       "empty": "템플릿을 입력하세요.",
       "unknownField": "알 수 없는 필드: {{field}}.",
@@ -1032,9 +1005,7 @@
   "actionTitle": {
     "scan": "파일 스캔",
     "find_duplicates": "중복 찾기",
-    "rename": "파일 이름 변경",
     "tag": "소스로 태그 지정",
-    "archive_tracks": "단일 트랙 보관",
     "group_albums": "앨범으로 묶기",
     "archive_albums": "앨범 보관",
     "archive_music": "음악 보관",

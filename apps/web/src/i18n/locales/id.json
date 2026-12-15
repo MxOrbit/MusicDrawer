@@ -44,12 +44,10 @@
     "folderScope": "Seluruh folder, termasuk subfolder",
     "selectedScope": "Hanya berkas yang dipilih",
     "selectedHint": "Trek lain dalam album yang sama tetap di lokasi semula.",
-    "targetPeers": "Trek dari edisi yang sama yang sudah ada di folder tujuan juga dapat dipindahkan atau diubah namanya.",
     "mixed": "Arsipkan trek campuran",
     "automationLegacy": "Aturan lama",
     "automationRun": "Jalankan sekarang · {{action}}",
-    "automationDiscoveryScope": "Berkas yang baru ditemukan memicu pengarsipan.",
-    "automationManualScope": "Eksekusi manual memeriksa seluruh folder, kecuali subfolder yang dikelola secara terpisah.",
+    "automationDiscoveryScope": "Berkas yang baru ditemukan selalu menggunakan cakupan Basis data.",
     "albums": "Berdasarkan album",
     "tracks": "Berdasarkan trek",
     "albumScope": "Trek dengan tag album",
@@ -114,14 +112,26 @@
     "keptName": "Nama berkas asli dipertahankan karena tag tidak lengkap",
     "onlyUnchanged": "Semua berkas tetap sama. Filter bawaan menyembunyikan hasil tanpa perubahan.",
     "albumExcluded": "Trek tanpa tag album tidak disertakan",
-    "invalidOptions": "Periksa aturan pengarsipan, templat, dan folder tujuan."
+    "invalidOptions": "Periksa aturan pengarsipan, templat, dan folder tujuan.",
+    "scopeLabel": "Cakupan pengarsipan",
+    "scopeMode": {
+      "full": "Penuh",
+      "database": "Basis data",
+      "scan": "Pindai"
+    },
+    "scopeHelp": {
+      "full": "Susun ulang seluruh musik di folder sumber dan tujuan.",
+      "database": "Proses perubahan yang diketahui dari basis data pustaka.",
+      "scan": "Pindai"
+    },
+    "scopeTargets": "Folder tujuan: {{directories}}.",
+    "scopeExtras": "Tata juga musik lain di folder tujuan",
+    "automationRunScope": "Proses manual dan terjadwal menggunakan cakupan ini: {{mode}}."
   },
   "jobKind": {
     "scan": "Pemindaian pustaka",
     "find_duplicates": "Cari duplikat",
-    "rename": "Ubah nama file",
     "tag": "Beri tag pada file",
-    "archive_tracks": "Arsipkan trek lepas",
     "group_albums": "Kelompokkan ke dalam album",
     "archive_albums": "Arsipkan album",
     "archive_music": "Pengarsipan musik",
@@ -156,10 +166,6 @@
     "cross_device": "Tujuan berada di sistem file lain",
     "read_failed": "File tidak dapat dibaca",
     "music_root_changed": "Folder induk musik berubah",
-    "rename_unverified": "Perubahan nama tidak dapat diverifikasi",
-    "rename_failed": "Gagal mengubah nama",
-    "rename_conflict": "Konflik saat mengubah nama",
-    "rename_incomplete": "Perubahan nama tidak selesai",
     "lyrics_conflict": "Konflik berkas lirik atau takarir",
     "lyrics_unverified": "Lirik atau takarir tidak dapat diverifikasi. Konten yang ada tetap disimpan.",
     "source_changed": "Pemeriksaan berkas gagal",
@@ -229,7 +235,12 @@
     "album_attachments_recovered": "Sisa lampiran album dipulihkan",
     "album_attachment_failed": "Lampiran album tidak dapat diproses",
     "album_info_complete": "Informasi album lokal sudah memenuhi kebutuhan templat folder",
-    "album_lookup_disabled": "Pencarian album daring dinonaktifkan"
+    "album_lookup_disabled": "Pencarian album daring dinonaktifkan",
+    "archive_mapping_ambiguous": "Ada beberapa kemungkinan kecocokan arsip",
+    "archive_mapping_unverified": "Kecocokan arsip tidak dapat diverifikasi",
+    "archive_mapping_different": "Isi kandidat arsip berbeda",
+    "archive_already_mapped": "Sudah cocok dengan musik yang diarsipkan",
+    "archive_unknown_target": "Tujuan berisi musik tanpa kecocokan arsip yang terverifikasi"
   },
   "errors": {
     "directory_unavailable": "Folder tidak tersedia.",
@@ -280,9 +291,7 @@
     "kindDescription": {
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
-      "rename": "Menggunakan tag yang ada untuk mengganti nama audio dan berkas lirik serta takarir terkait di tempatnya, termasuk di subfolder.",
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi.",
-      "archive_tracks": "Secara default, hanya trek tanpa tag album yang diarsipkan. Setiap trek dipindahkan bersama berkas lirik dan takarir terkait ke folder sesuai tag-nya.",
       "group_albums": "Mengelompokkan trek ke folder hanya dengan tag album yang sudah ada. Berkas lirik dan takarir terkait ikut dipindahkan bersama trek.",
       "archive_albums": "Mengarsipkan folder yang berisi satu rilisan lengkap. Tag album menentukan nama folder tujuan."
     },
@@ -292,9 +301,7 @@
     "submit": {
       "scan": "Mulai pemindaian",
       "find_duplicates": "Mulai pindai duplikat",
-      "rename": "Mulai ubah nama",
       "tag": "Mulai beri tag",
-      "archive_tracks": "Mulai pengarsipan",
       "group_albums": "Mulai pengelompokan",
       "archive_albums": "Mulai arsipkan album"
     },
@@ -302,20 +309,8 @@
     "failedWithDetail": "Tugas tidak dapat dimulai ({{detail}})."
   },
   "templates": {
-    "hint": "File dilewati jika tag yang dibutuhkan oleh templat belum ada.",
-    "album": "File dengan tag album",
-    "loose": "File tanpa tag album",
     "insertField": "Sisipkan {{field}}",
-    "reset": "Pulihkan setelan bawaan",
-    "example": "Contoh dengan templat bawaan: track01.flac menjadi “01 - Automatic.flac” jika memiliki tag album.",
-    "fieldsLabel": "Kolom",
-    "errors": {
-      "empty": "Masukkan templat.",
-      "noField": "Gunakan setidaknya satu kolom, misalnya {title}.",
-      "unknownField": "Kolom {{field}} tidak dikenal.",
-      "unbalanced": "Nama kolom harus diapit kurung kurawal.",
-      "pathSeparator": "Nama file tidak boleh memuat / atau \\."
-    }
+    "fieldsLabel": "Kolom"
   },
   "directoryPicker": {
     "title": "Pilih folder",
@@ -383,13 +378,7 @@
     "startedBy": "Dimulai oleh",
     "folder": "Folder",
     "destination": "Tujuan",
-    "archiveFolders": "Subfolder",
     "archiveFoldersNone": "Tanpa subfolder, file langsung masuk ke folder tujuan",
-    "archiveNames": "Nama file",
-    "archiveNamesKept": "Nama tetap sama",
-    "albumTracks": "Trek album",
-    "albumTracksIncluded": "Disertakan",
-    "albumTracksLeftOut": "Tetap di tempatnya",
     "otherReleases": "Rilisan lain",
     "otherReleasesFirst": "Hanya di album pertama",
     "otherReleasesLinked": "Ditautkan ke file yang dipindahkan",
@@ -397,8 +386,6 @@
     "additionalFolder": "Folder tautan",
     "albumFolders": "Folder album",
     "failureReason": "Tugas gagal",
-    "withAlbum": "Dengan album",
-    "withoutAlbum": "Tanpa album",
     "matching": "Pencocokan",
     "matchingStrict": "Hanya kecocokan ketat",
     "matchingWeak": "Kecocokan ketat dan lemah",
@@ -502,31 +489,17 @@
   },
   "archive": {
     "destination": "Folder tujuan",
-    "destinationHint": "Gunakan folder yang sudah ada. Untuk mengarsipkan langsung ke folder induk musik, pilih folder tersebut.",
     "chooseDestination": "Pilih tujuan…",
     "pickerTitle": "Pilih folder tujuan",
-    "layout": "Subfolder di folder tujuan",
     "layouts": {
       "artist": "Satu folder per artis",
-      "custom": "Folder kustom",
       "none": "Tanpa subfolder"
-    },
-    "layoutDescriptions": {
-      "artist": "Setiap trek dimasukkan ke folder yang dinamai sesuai nama artisnya.",
-      "custom": "Buat jalur folder dari tag, misalnya {artist}/{album}.",
-      "none": "Semua trek langsung masuk ke folder tujuan."
     },
     "folderTemplate": "Templat folder",
     "rememberFolderTemplate": "Ingat templat folder",
-    "renameFiles": "Ubah nama file saat mengarsipkan",
-    "renameFilesDescription": "Jika nonaktif, nama setiap file tetap sama.",
     "filenameTemplate": "Templat nama file",
     "rememberFilenameTemplate": "Ingat templat nama file",
-    "includeAlbumTracks": "Arsipkan juga trek yang memiliki tag album",
-    "includeAlbumTracksDescription": "Jika nonaktif, trek yang memiliki tag album tetap di tempatnya.",
-    "example": "Contoh: track01.flac dipindahkan ke {{path}}.",
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
-    "reset": "Pulihkan setelan bawaan",
     "errors": {
       "empty": "Masukkan templat.",
       "unknownField": "Kolom {{field}} tidak dikenal.",
@@ -1032,9 +1005,7 @@
   "actionTitle": {
     "scan": "Pindai file",
     "find_duplicates": "Cari duplikat",
-    "rename": "Ganti nama file",
     "tag": "Beri tag dari sumber",
-    "archive_tracks": "Arsipkan trek lepas",
     "group_albums": "Kelompokkan ke album",
     "archive_albums": "Arsipkan album",
     "archive_music": "Arsipkan musik",

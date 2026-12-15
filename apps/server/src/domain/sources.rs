@@ -11,8 +11,8 @@ use std::path::Path;
 
 use super::{
     duplicates::DuplicateOptions,
-    jobs::{JobKind, RenameOptions},
-    organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, MusicArchiveOptions},
+    jobs::JobKind,
+    organization::{ArchiveAlbumsOptions, GroupAlbumsOptions, MusicArchiveOptions},
     tagging::TaggingOptions,
 };
 
@@ -179,25 +179,18 @@ impl DailySchedule {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceAction {
-    #[default]
-    Scan,
+    Scan {},
     Tag {
         tagging: TaggingOptions,
-    },
-    Rename {
-        options: RenameOptions,
     },
     GroupAlbums {
         group_albums: GroupAlbumsOptions,
     },
     ArchiveAlbums {
         archive_albums: ArchiveAlbumsOptions,
-    },
-    ArchiveTracks {
-        archive: ArchiveOptions,
     },
     ArchiveMusic {
         archive_music: Box<MusicArchiveOptions>,
@@ -207,22 +200,26 @@ pub enum SourceAction {
     },
 }
 
+impl Default for SourceAction {
+    fn default() -> Self {
+        Self::Scan {}
+    }
+}
+
 impl SourceAction {
     pub fn kind(&self) -> JobKind {
         match self {
-            Self::Scan => JobKind::Scan,
+            Self::Scan {} => JobKind::Scan,
             Self::Tag { .. } => JobKind::Tag,
-            Self::Rename { .. } => JobKind::Rename,
             Self::GroupAlbums { .. } => JobKind::GroupAlbums,
             Self::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
-            Self::ArchiveTracks { .. } => JobKind::ArchiveTracks,
             Self::ArchiveMusic { .. } => JobKind::ArchiveMusic,
             Self::FindDuplicates { .. } => JobKind::FindDuplicates,
         }
     }
 
     pub fn supports_discovery(&self) -> bool {
-        !matches!(self, Self::Scan | Self::FindDuplicates { .. })
+        !matches!(self, Self::Scan {} | Self::FindDuplicates { .. })
     }
 }
 
@@ -310,7 +307,7 @@ mod tests {
         assert!(config.watch_enabled());
         assert!(!config.action_enabled(JobKind::FindDuplicates));
         assert!(!config.action_enabled(JobKind::Tag));
-        assert!(config.action_enabled(JobKind::Rename));
+        assert!(config.action_enabled(JobKind::ArchiveMusic));
 
         config.actions.clear();
         assert!(config.watch_enabled());

@@ -147,17 +147,15 @@ impl DiscFolders {
 }
 
 fn moves_files(job: &Job) -> bool {
-    matches!(
-        job.kind,
-        JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums
-    ) || (job.kind == JobKind::ArchiveMusic
-        && job.archive_music.as_ref().is_some_and(|options| {
-            options.albums.as_ref().is_some_and(|rule| {
-                rule.destination.is_none() || rule.output == ArchiveOutput::Move
-            }) || options.tracks.as_ref().is_some_and(|rule| {
-                rule.destination.is_none() || rule.output == ArchiveOutput::Move
-            })
-        }))
+    matches!(job.kind, JobKind::GroupAlbums | JobKind::ArchiveAlbums)
+        || (job.kind == JobKind::ArchiveMusic
+            && job.archive_music.as_ref().is_some_and(|options| {
+                options.albums.as_ref().is_some_and(|rule| {
+                    rule.destination.is_none() || rule.output == ArchiveOutput::Move
+                }) || options.tracks.as_ref().is_some_and(|rule| {
+                    rule.destination.is_none() || rule.output == ArchiveOutput::Move
+                })
+            }))
 }
 
 fn updates_aliases(job: &Job) -> bool {
@@ -533,7 +531,7 @@ impl Store {
                     "SELECT root_key, target_path, link_path FROM managed_links
                      WHERE root_key IN (SELECT root_key FROM jobs
                          WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums', 'archive_music', 'tag', 'refine'))",
+                           AND kind IN ('group_albums', 'archive_albums', 'archive_music', 'tag', 'refine'))",
                 )
                 .fetch_all(&mut *tx)
                 .await?;

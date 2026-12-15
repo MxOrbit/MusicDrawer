@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            jobs::RenameOptions,
+            organization::{ArchiveMode, MusicArchiveOptions, TrackRule},
             sources::{DailySchedule, JobOrigin, SourceAction, SourceConfig},
         },
         infrastructure::{providers::Providers, storage::Store},
@@ -245,8 +245,13 @@ mod tests {
             .checked_add(std::time::Duration::from_secs(12 * 3600))?
             .strftime("%H:%M")
             .to_string();
-        let options = RenameOptions {
-            loose_template: "{title}".into(),
+        let options = MusicArchiveOptions {
+            mode: ArchiveMode::Full,
+            tracks: Some(TrackRule {
+                filename_template: Some("{title}".into()),
+                include_album_tracks: true,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let source = Source {
@@ -261,8 +266,8 @@ mod tests {
                             time: time.clone(),
                             timezone: "UTC".into(),
                         }],
-                        action: SourceAction::Rename {
-                            options: options.clone(),
+                        action: SourceAction::ArchiveMusic {
+                            archive_music: Box::new(options.clone()),
                         },
                         ..Default::default()
                     },
@@ -294,7 +299,7 @@ mod tests {
         assert!(store.create_folder_automation(&source).await?);
         let next = next_runs(&source, now.as_millisecond(), None)?;
         assert_eq!(next.len(), 1);
-        assert_eq!(next[0].0, JobKind::Rename);
+        assert_eq!(next[0].0, JobKind::ArchiveMusic);
         let due = next[0].1;
         let mut entry = ActiveSource {
             source,
@@ -308,8 +313,8 @@ mod tests {
         app.submit_due_schedule(&mut entry, due + 1).await?;
         let jobs = store.list_job_page(0, 2).await?;
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].kind, JobKind::Rename);
-        assert_eq!(jobs[0].options, options);
+        assert_eq!(jobs[0].kind, JobKind::ArchiveMusic);
+        assert_eq!(jobs[0].archive_music.as_ref(), Some(&options));
         assert_eq!(
             jobs[0].origin,
             Some(JobOrigin {
@@ -318,7 +323,7 @@ mod tests {
                 batch_id: None,
             })
         );
-        assert_eq!(entry.next, vec![(JobKind::Rename, due + 86_400_000)]);
+        assert_eq!(entry.next, vec![(JobKind::ArchiveMusic, due + 86_400_000)]);
         Ok(())
     }
     #[tokio::test]
@@ -334,9 +339,9 @@ mod tests {
             config: SourceConfig::default(),
         };
         assert!(store.create_folder_automation(&source).await?);
-        let first = source_job(&source, &SourceAction::Scan, Trigger::Schedule)?;
-        let second = source_job(&source, &SourceAction::Scan, Trigger::Schedule)?;
-        let manual = source_job(&source, &SourceAction::Scan, Trigger::Manual)?;
+        let first = source_job(&source, &SourceAction::Scan {}, Trigger::Schedule)?;
+        let second = source_job(&source, &SourceAction::Scan {}, Trigger::Schedule)?;
+        let manual = source_job(&source, &SourceAction::Scan {}, Trigger::Manual)?;
         let child = source_job(
             &source,
             &SourceAction::Tag {
@@ -394,20 +399,20 @@ mod tests {
         };
         assert!(store.create_folder_automation(&source).await?);
         let scheduled =
-            |source: &Source| source_job(source, &SourceAction::Scan, Trigger::Schedule);
+            |source: &Source| source_job(source, &SourceAction::Scan {}, Trigger::Schedule);
         let first = scheduled(&source)?;
         assert!(
             store
                 .schedule_automation(&source, &first, Incremental, 1)
                 .await?
         );
-        let manual = source_job(&source, &SourceAction::Scan, Trigger::Manual)?;
+        let manual = source_job(&source, &SourceAction::Scan {}, Trigger::Manual)?;
         assert!(
             store
                 .start_automation(&source, &manual, Incremental)
                 .await?
         );
-        let unrelated = queued(JobKind::Rename, "Inbox2".into())?;
+        let unrelated = queued(JobKind::Tag, "Inbox2".into())?;
         store.create_scoped(&unrelated, &source.root_key).await?;
         let merged = scheduled(&source)?;
         assert!(
@@ -422,7 +427,7 @@ mod tests {
         );
         assert_eq!(store.snapshot(&first.id).await?.unwrap().trigger_count, 2);
         assert_eq!(store.snapshot(&manual.id).await?.unwrap().trigger_count, 1);
-        let writer = queued(JobKind::Rename, "Inbox/Album".into())?;
+        let writer = queued(JobKind::Tag, "Inbox/Album".into())?;
         store.create_scoped(&writer, &source.root_key).await?;
         assert!(store.request_cancel(&writer.id).await?);
         assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);

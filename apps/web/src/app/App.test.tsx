@@ -186,9 +186,9 @@ describe('library', () => {
   });
 
   it('opens folder automation inside the shell with the queue still in the sidebar', async () => {
-    renderApp('/automation', { jobs: [makeJob({ kind: 'rename', status: 'running' })] });
+    renderApp('/automation', { jobs: [makeJob({ kind: 'archive_music', status: 'running' })] });
     expect(await screen.findByRole('heading', { level: 2, name: 'Folder Automation' })).toBeInTheDocument();
-    expect(await within(await screen.findByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Filename rename/ })).toBeInTheDocument();
+    expect(await within(await screen.findByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Music archive/ })).toBeInTheDocument();
   });
 
   it('makes the closed narrow sidebar inert and moves focus in and out of the open navigation', async () => {
@@ -312,7 +312,7 @@ describe('job results', () => {
 
   it('shows the current file first and what the run recorded beside it', async () => {
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', updated: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', updated: 1 })],
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/01.flac', actual_path: 'Inbox/01 - Automatic.flac' })] },
     });
 
@@ -323,7 +323,7 @@ describe('job results', () => {
 
   it('shows archive moves as old and new folders', async () => {
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_tracks', directory: 'Inbox', updated: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', directory: 'Inbox', updated: 1 })],
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' })] },
     });
 
@@ -332,13 +332,13 @@ describe('job results', () => {
     expect(within(row).getByText('/Inbox')).toBeInTheDocument();
     expect(within(row).getByText('New folder')).toBeInTheDocument();
     expect(within(row).getByText('/Archive/Artist A')).toBeInTheDocument();
-    expect(within(row).getByText('Moved')).toBeInTheDocument();
+    expect(within(row).getByText('Updated')).toBeInTheDocument();
   });
 
   it('keeps the run result of a moved file when only the selected files are shown', async () => {
     const user = userEvent.setup();
     const { jobLookupRequests, lookupRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_tracks', directory: 'Inbox', updated: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', directory: 'Inbox', updated: 2 })],
       items: {
         'job-1': [
           makeItem(1, { status: 'updated', reason: null, missing: [], path: 'Inbox/a.flac', actual_path: 'Archive/Artist A/a.flac' }),
@@ -356,7 +356,7 @@ describe('job results', () => {
     const row = (await screen.findByRole('button', { name: 'View a.flac' })).closest('[data-variant]') as HTMLElement;
     expect(within(row).getByText('Old folder')).toBeInTheDocument();
     expect(within(row).getByText('/Inbox')).toBeInTheDocument();
-    expect(within(row).getByText('Moved')).toBeInTheDocument();
+    expect(within(row).getByText('Updated')).toBeInTheDocument();
     expect(jobLookupRequests).toHaveLength(1);
     expect(jobLookupRequests[0]?.jobId).toBe('job-1');
     expect(lookupRequests).toHaveLength(0);
@@ -374,7 +374,7 @@ describe('job results', () => {
     const user = userEvent.setup();
     stubClipboard();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', failed: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
       items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, { status: 'failed', reason: 'future_reason', missing: [], path: 'Inbox/track-0001.flac', actual_path: '' })] },
     });
 
@@ -487,7 +487,7 @@ describe('job results', () => {
   it('says when no result type is selected and offers to show everything again', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', skipped: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 1 })],
       items: { 'job-1': [makeItem(1)] },
     });
 
@@ -515,7 +515,7 @@ describe('job results', () => {
   });
 
   it('offers missing tags to organizers, shows them neutrally and keeps the reason line out of the badge', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'rename', skipped: 1 })], items: { 'job-1': [makeItem(1)] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', skipped: 1 })], items: { 'job-1': [makeItem(1)] } });
 
     await screen.findByRole('button', { name: 'View track-0001.flac' });
     expect(screen.getByRole('checkbox', { name: /^Missing tags 1/ })).toBeChecked();
@@ -568,7 +568,7 @@ describe('job results', () => {
   it('sends the chosen reason to the server and keeps the list on screen while it loads', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', skipped: 3, missing_tags: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 3, missing_tags: 1 })],
       items: {
         'job-1': [
           makeItem(1),
@@ -595,7 +595,7 @@ describe('job results', () => {
     const user = userEvent.setup();
     const files = [makeFile(1, { media: { title: 'Intro', artist: 'Band', has_cover: false } }), makeFile(2, { media: { title: 'Outro', artist: 'Band', has_cover: false } })];
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', updated: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', updated: 2 })],
       files,
       items: { 'job-1': files.map((file, index) => makeJobFile(index + 1, { current: file }, { status: 'updated', reason: null, missing: [] })) },
     });
@@ -607,10 +607,10 @@ describe('job results', () => {
   });
 
   it('keeps the queue in the sidebar while a job is open and marks the open job', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 1 }), makeJob({ id: 'job-2', kind: 'tag', status: 'queued' })], items: { 'job-1': [makeItem(1)] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', status: 'running', skipped: 1 }), makeJob({ id: 'job-2', kind: 'tag', status: 'queued' })], items: { 'job-1': [makeItem(1)] } });
 
     const queue = await screen.findByRole('region', { name: 'Job queue' });
-    expect(await within(queue).findByRole('link', { name: /Filename rename/ })).toHaveAttribute('aria-current', 'page');
+    expect(await within(queue).findByRole('link', { name: /Music archive/ })).toHaveAttribute('aria-current', 'page');
     expect(within(queue).getByRole('link', { name: /Tag files/ })).not.toHaveAttribute('aria-current');
   });
 });
@@ -833,7 +833,7 @@ describe('selection', () => {
   it('restores the folder, the search and the selection after a visit to a job', async () => {
     const user = userEvent.setup();
     const { store } = renderApp('/?dir=Inbox', {
-      jobs: [makeJob({ kind: 'rename', updated: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', updated: 1 })],
       files: library(3),
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
     });
@@ -842,8 +842,8 @@ describe('selection', () => {
     await waitFor(() => expect(store.read('console').search).toBe('track'));
     await user.click(await screen.findByRole('checkbox', { name: 'Select track-0002.flac' }));
     const queue = await screen.findByRole('region', { name: 'Job queue' });
-    await user.click(await within(queue).findByRole('link', { name: /Filename rename/ }));
-    expect(await screen.findByRole('heading', { level: 2, name: 'Filename rename' })).toBeInTheDocument();
+    await user.click(await within(queue).findByRole('link', { name: /Music archive/ }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Music archive' })).toBeInTheDocument();
 
     await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
     expect(await screen.findByText('1 file selected')).toBeInTheDocument();
@@ -854,7 +854,7 @@ describe('selection', () => {
   it('keeps the selection of each job apart from the library', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', skipped: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 2 })],
       files: library(2),
       items: { 'job-1': [makeItem(1), makeItem(2)] },
     });
@@ -868,11 +868,11 @@ describe('selection', () => {
 
   it('does not let a file that was deleted or replaced be selected', async () => {
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', failed: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', failed: 2 })],
       items: {
         'job-1': [
-          makeJobFile(1, { current: makeFile(1, { availability: 'removed' }) }, { status: 'failed', reason: 'rename_failed', missing: [] }),
-          makeJobFile(2, { current: makeFile(2, { availability: 'replaced' }) }, { status: 'failed', reason: 'rename_failed', missing: [] }),
+          makeJobFile(1, { current: makeFile(1, { availability: 'removed' }) }, { status: 'failed', reason: 'archive_failed', missing: [] }),
+          makeJobFile(2, { current: makeFile(2, { availability: 'replaced' }) }, { status: 'failed', reason: 'archive_failed', missing: [] }),
         ],
       },
     });
@@ -907,6 +907,7 @@ describe('jobs started from the inspector', () => {
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created).toEqual([{
       kind: 'archive_music', directory: 'Inbox', archive_music: {
+        mode: 'scan',
         albums: { destination: null, filename_template: '{title}' },
         tracks: { destination: null, filename_template: '{title}', include_album_tracks: false },
         update_cue: true,
@@ -1031,7 +1032,7 @@ describe('jobs started from the inspector', () => {
     const count = 120;
     const missing = Array.from({ length: count }, (_, index) => makeItem(index));
     const { created, itemRequests } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', directory: 'Inbox', skipped: count, missing_tags: count })],
+      jobs: [makeJob({ kind: 'archive_music', directory: 'Inbox', skipped: count, missing_tags: count })],
       items: { 'job-1': missing },
     });
 
@@ -1049,7 +1050,7 @@ describe('jobs started from the inspector', () => {
 
   it('offers the missing-tags shortcut only after the job has finished', async () => {
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', status: 'running', skipped: 2, missing_tags: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', status: 'running', skipped: 2, missing_tags: 2 })],
       items: { 'job-1': [makeItem(1), makeItem(2)] },
     });
 
@@ -1184,7 +1185,7 @@ describe('queue, resume and history', () => {
     const user = userEvent.setup();
     const { cancelled } = renderApp('/', {
       jobs: [
-        makeJob({ id: 'job-old', kind: 'rename', created_at: 1_000, updated: 3 }),
+        makeJob({ id: 'job-old', kind: 'archive_music', created_at: 1_000, updated: 3 }),
         makeJob({ id: 'job-run', kind: 'tag', status: 'running', created_at: 500 }),
       ],
       files: library(1),
@@ -1204,7 +1205,7 @@ describe('queue, resume and history', () => {
     const libraryScan = makeJob({ id: 'library', kind: 'scan', directory: 'Music & Audio', status: 'queued' });
     const first = makeJob({ id: 'tags', kind: 'tag', directory: 'Inbox', status: 'running' });
     const middle = makeJob({ id: 'archive', kind: 'archive_albums', directory: 'Inbox', status: 'queued' });
-    const extra = makeJob({ id: 'rename', kind: 'rename', directory: 'Music & Audio', status: 'running' });
+    const extra = makeJob({ id: 'organize', kind: 'archive_music', directory: 'Music & Audio', status: 'running' });
     const independent = makeJob({ id: 'podcasts', kind: 'tag', directory: 'Podcasts', status: 'running' });
 
     const { cancelled } = renderApp('/jobs/library', {
@@ -1237,7 +1238,7 @@ describe('queue, resume and history', () => {
     await user.click(expand);
     expect(expand).toHaveAttribute('aria-expanded', 'true');
     expect(queueRow.getByRole('link', { name: /Archive albums #archive/i })).toHaveAttribute('href', '/jobs/archive');
-    expect(queueRow.getByRole('link', { name: /Filename rename #rename/i })).toHaveAttribute('href', '/jobs/rename');
+    expect(queueRow.getByRole('link', { name: /Music archive #organize/i })).toHaveAttribute('href', '/jobs/organize');
 
     expect(await main.findByText(/NetEase Cloud Music is rate limited.*waiting files \(3\)/i)).toBeInTheDocument();
     expect(main.getByRole('link', { name: /Archive albums #archive/i })).toBeInTheDocument();
@@ -1252,17 +1253,17 @@ describe('queue, resume and history', () => {
     expect(await main.findByText('Waiting for 1 other job')).toBeInTheDocument();
     expect(main.queryByText(/NetEase Cloud Music is rate limited/i)).not.toBeInTheDocument();
     expect(main.queryByRole('link', { name: /Archive albums #archive/ })).not.toBeInTheDocument();
-    await user.click(sidebar.getByRole('button', { name: 'Cancel Filename rename' }));
+    await user.click(sidebar.getByRole('button', { name: 'Cancel Music archive' }));
     await waitFor(() => expect(main.queryByText(/Waiting for \d other job/)).not.toBeInTheDocument());
     expect(main.getByText('Running', { exact: true })).toBeInTheDocument();
     expect(main.queryByRole('region', { name: 'Wait chain' })).not.toBeInTheDocument();
-    expect(cancelled).toEqual(['archive', 'rename']);
+    expect(cancelled).toEqual(['archive', 'organize']);
   });
 
   it('renders scheduled trigger merges as separate history rows at their server positions', async () => {
     const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, status: 'queued' as const };
     const first = makeJob({ ...common, id: 'first', trigger_count: 4, created_at: 3000 });
-    const manual = makeJob({ id: 'manual', kind: 'rename', directory: 'Inbox', status: 'queued', created_at: 2000 });
+    const manual = makeJob({ id: 'manual', kind: 'archive_music', directory: 'Inbox', status: 'queued', created_at: 2000 });
     const later = makeJob({ ...common, id: 'later', created_at: 1000 });
     renderApp('/jobs', {
       jobs: [later, manual, first],
@@ -1321,7 +1322,7 @@ describe('queue, resume and history', () => {
     const store = new ViewStore(null);
     store.update(jobView('job-1'), { search: 'Only another file', conditions: [{ field: 'artist', value: 'Someone else' }] });
     const { selectionRequests, created } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', skipped: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', skipped: 2 })],
       items: { 'job-1': [
         makeJobFile(1, {}, { reason: 'file_busy_timeout', missing: [] }),
         makeJobFile(2, {}, { reason: 'destination_exists', missing: [] }),
@@ -1434,7 +1435,7 @@ describe('queue, resume and history', () => {
     const user = userEvent.setup();
     renderApp('/jobs', {
       jobs: [
-        makeJob({ id: 'job-a', kind: 'rename', created_at: 3_000 }),
+        makeJob({ id: 'job-a', kind: 'archive_music', created_at: 3_000 }),
         makeJob({ id: 'job-b', kind: 'tag', status: 'failed', created_at: 2_000, trigger: 'automatic' }),
         makeJob({ id: 'job-c', kind: 'scan', status: 'running', created_at: 1_000 }),
       ],
@@ -1529,8 +1530,8 @@ describe('file inspector', () => {
     const user = userEvent.setup();
     stubClipboard();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', failed: 1 })],
-      items: { 'job-1': [makeJobFile(1, { current: makeFile(1, { availability: 'removed', path: 'Inbox/gone.flac', media: null }) }, { status: 'failed', reason: 'rename_failed', missing: [], path: 'Inbox/gone.flac', actual_path: 'Inbox/gone.flac' })] },
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
+      items: { 'job-1': [makeJobFile(1, { current: makeFile(1, { availability: 'removed', path: 'Inbox/gone.flac', media: null }) }, { status: 'failed', reason: 'archive_failed', missing: [], path: 'Inbox/gone.flac', actual_path: 'Inbox/gone.flac' })] },
     });
 
     await user.click(await screen.findByRole('button', { name: 'Show what the job recorded for gone.flac' }));

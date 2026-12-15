@@ -210,20 +210,20 @@ async fn group_archive_and_rename_report_real_permission_failures() -> Result<()
             "Albums/Record - Album Artist",
         ),
         (
-            json!({"kind":"archive_tracks","directory":"Inbox","archive":{
+            json!({"kind":"archive_music","directory":"Inbox","archive_music":{"tracks":{
                 "destination":"Albums","directory_template":"{artist}","include_album_tracks":true
-            }}),
+            }}}),
             &albums,
             "archive_failed",
             "Create archive destination directory",
             "Albums/Track Artist",
         ),
         (
-            json!({"kind":"rename","directory":"Inbox","options":{
-                "album_template":"{title}","loose_template":"{title}"
-            }}),
+            json!({"kind":"archive_music","directory":"Inbox","archive_music":{"tracks":{
+                "filename_template":"{title}","include_album_tracks":true
+            }}}),
             &inbox,
-            "rename_failed",
+            "archive_failed",
             "Move audio",
             "Inbox/First.wav",
         ),
@@ -445,21 +445,16 @@ async fn move_diagnostics_distinguish_an_occupied_lyric_and_a_failed_link_after_
     fs::write(&lyric, b"existing lyric")?;
     let (rename, rows) = fixture
         .submit(json!({
-            "kind":"rename", "directory":"Inbox",
-            "options":{"album_template":"{title}", "loose_template":"{title}"}
+            "kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}
         }))
         .await?;
-    assert_eq!(rows[0].status, ItemStatus::Skipped);
-    assert_eq!(rows[0].reason.as_deref(), Some("destination_exists"));
-    let details = fixture.details(&rename, SOURCE).await?;
-    let [error] = details.file_errors.as_slice() else {
-        panic!("expected one lyric conflict: {details:?}");
-    };
-    assert_eq!(error.stage, FileErrorStage::Plan);
-    assert!(error.message.contains("Lyric destination"));
-    assert!(error.message.contains("Inbox/First."));
-    assert_eq!(fs::read(&audio)?, original);
-    assert_eq!(fs::read(lyric)?, b"existing lyric");
+    assert_eq!(rows[0].status, ItemStatus::Updated);
+    assert_eq!(rows[0].actual_path, "Inbox/First (2).wav");
+    assert!(fixture.details(&rename, SOURCE).await?.collision_kept);
+    assert_eq!(fs::read(&lyric)?, b"existing lyric");
+    assert_eq!(fs::read(fixture.root.join(&rows[0].actual_path))?, original);
+    fs::rename(fixture.root.join(&rows[0].actual_path), &audio)?;
 
     fs::write(fixture.root.join("Extras/First.wav"), b"foreign entry")?;
     let mut request = group("Inbox");
@@ -795,9 +790,9 @@ async fn explicit_extra_link_survives_rename_and_is_skipped_by_discovery() -> Re
 
     let (job, rows) = fixture
         .submit(json!({
-            "kind":"rename",
+            "kind":"archive_music",
             "directory":"Albums",
-            "options":{"album_template":"Renamed - {title}","loose_template":"{title}"}
+            "archive_music":{"tracks":{"include_album_tracks":true,"filename_template":"Renamed - {title}"}}
         }))
         .await?;
     assert_eq!((job.updated, job.failed), (1, 0));

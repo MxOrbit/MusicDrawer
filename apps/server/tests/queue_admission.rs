@@ -6,9 +6,7 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
-use fixture::{
-    DATE, Fixture, QueueNode, Search, TITLE, eventually, lock_audio, rename_request, tag_request,
-};
+use fixture::{DATE, Fixture, QueueNode, Search, TITLE, eventually, lock_audio, tag_request};
 use lofty::{
     config::WriteOptions,
     prelude::{Accessor, TagExt},
@@ -62,14 +60,7 @@ async fn root_track_archive_cannot_overtake_root_album_archive() -> Result<()> {
     assert!(!f.root.join(later).exists());
     assert!(f.root.join(first).is_file());
 
-    let tracks = f
-        .submit(json!({
-            "kind":"archive_tracks","directory":"",
-            "archive":{
-                "destination":"Tracks","directory_template":"Taken","include_album_tracks":true
-            }
-        }))
-        .await?;
+    let tracks = f.submit(track_archive("", "Tracks")).await?;
     let observation = eventually("a root blocker or an out-of-order physical move", || async {
         let tracks_status = f.status(&tracks).await?.status;
         if !f.root.join(archived).is_file() || !f.root.join(first).is_file() || tracks_status.is_terminal() {
@@ -255,8 +246,8 @@ async fn selected_rename_waits_for_the_destination_covering_its_disc_cue() -> Re
     f.wait_reason(&first, held, "file_busy").await?;
     let rename = f
         .submit(json!({
-            "kind":"rename","selection":{"mode":"files","ids":[file]},
-            "options":fixture::rename_options("{title}")
+            "kind":"archive_music","selection":{"mode":"files","ids":[file]},
+            "archive_music":in_place_archive("{title}")
         }))
         .await?;
     assert_conflict(
@@ -305,8 +296,8 @@ async fn group_link_directory_blocks_its_readers_but_explicit_files_default_is_n
 
     let selected = f
         .submit(json!({
-            "kind":"rename","selection":{"mode":"files","ids":[file_id]},
-            "options":fixture::rename_options("{title}")
+            "kind":"archive_music","selection":{"mode":"files","ids":[file_id]},
+            "archive_music":in_place_archive("{title}")
         }))
         .await?;
     assert_eq!(
@@ -386,7 +377,7 @@ async fn earlier_source_rename_never_waits_for_a_tag_job_queued_behind_it() -> R
             json!({
                 "directory":"Inbox","grace_seconds":0,
                 "actions":[
-                    {"action":{"kind":"rename","options":fixture::rename_options("{track} - {title}")}},
+                    {"action":{"kind":"archive_music","archive_music":in_place_archive("{track} - {title}")}},
                     {"action":{"kind":"tag","tagging":fixture::tagging(&["track"])}}
                 ]
             }),
@@ -397,7 +388,7 @@ async fn earlier_source_rename_never_waits_for_a_tag_job_queued_behind_it() -> R
     let lock = lock_audio(&f.root.join(path))?;
     let rename: Job = f
         .post(
-            &format!("/api/sources/{id}/run/rename"),
+            &format!("/api/sources/{id}/run/archive_music"),
             Value::Null,
             StatusCode::ACCEPTED,
         )
@@ -756,10 +747,23 @@ async fn submit_refinement(f: &Fixture, payload: Value) -> Result<Job> {
     .await
 }
 
+fn in_place_archive(template: &str) -> Value {
+    json!({"tracks":{
+        "filename_template":template, "include_album_tracks":true,
+        "custom_filename":true, "skip_missing_filename":true
+    }})
+}
+
+fn rename_request(directory: &str, template: &str) -> Value {
+    json!({"kind":"archive_music","directory":directory,"archive_music":in_place_archive(template)})
+}
+
 fn track_archive(directory: &str, destination: &str) -> Value {
     json!({
-        "kind":"archive_tracks","directory":directory,
-        "archive":{"destination":destination,"directory_template":"Taken","include_album_tracks":true}
+        "kind":"archive_music","directory":directory,
+        "archive_music":{"tracks":{
+            "destination":destination,"directory_template":"Taken","include_album_tracks":true
+        }}
     })
 }
 

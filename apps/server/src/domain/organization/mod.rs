@@ -6,21 +6,17 @@ mod release;
 
 use std::path::Path;
 
-use crate::domain::media::Media;
-
-pub use crate::domain::jobs::RenameOptions;
 pub use albums::{
     AlbumPlacement, AlbumTags, GroupAlbumsOptions, GroupAlbumsTarget, ReleaseMode,
     group_album_targets, valid_group_albums_options,
 };
-pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_options};
 pub(crate) use archive_albums::{ArchiveAlbum, archive_album, archive_albums_target};
 pub use archive_albums::{
     ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
     album_root_for, archive_release_track, music_releases, valid_archive_albums_options,
 };
 pub use music_archive::{
-    AlbumRule, ArchiveOutput, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget,
+    AlbumRule, ArchiveMode, ArchiveOutput, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget,
     OutputConflict, TrackRule, valid_music_archive_options,
 };
 
@@ -97,73 +93,11 @@ fn parse(template: &str, valid_field: fn(&str) -> bool) -> Option<Vec<Part<'_>>>
     Some(parts)
 }
 
-fn parse_rename(template: &str) -> Option<Vec<Part<'_>>> {
-    parse(template, |field| {
-        matches!(field, "title" | "artist" | "album" | "track")
-    })
-}
-
-pub fn valid_template(template: &str) -> bool {
-    parse_rename(template).is_some()
-}
-
-pub(crate) enum RenameName {
-    Filename(String),
-    Missing(Vec<String>),
-    InvalidTemplate,
-    InvalidFilename,
-}
-
 fn tag(value: &Option<String>) -> Option<&str> {
     value
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-}
-
-pub(crate) fn rename_name(name: &str, media: &Media, options: &RenameOptions) -> RenameName {
-    let template = if tag(&media.album).is_some() {
-        &options.album_template
-    } else {
-        &options.loose_template
-    };
-    let Some(parts) = parse_rename(template) else {
-        return RenameName::InvalidTemplate;
-    };
-    let track = media
-        .track
-        .filter(|track| *track != 0)
-        .map(|track| format!("{track:02}"));
-    let mut missing = Vec::new();
-    let mut rendered = String::new();
-    for part in parts {
-        let field = match part {
-            Part::Literal(literal) => {
-                rendered.push_str(literal);
-                continue;
-            }
-            Part::Field(field) => field,
-        };
-        let value = match field {
-            "title" => tag(&media.title),
-            "artist" => tag(&media.artist),
-            "album" => tag(&media.album),
-            "track" => track.as_deref(),
-            _ => unreachable!(),
-        };
-        if let Some(value) = value {
-            rendered.push_str(value);
-        } else if !missing.iter().any(|name| name == field) {
-            missing.push(field.to_owned());
-        }
-    }
-    if !missing.is_empty() {
-        return RenameName::Missing(missing);
-    }
-
-    let sanitized = sanitize(&rendered);
-    filename_with_extension(name, &sanitized)
-        .map_or(RenameName::InvalidFilename, RenameName::Filename)
 }
 
 fn sanitize(value: &str) -> String {

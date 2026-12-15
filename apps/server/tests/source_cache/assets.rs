@@ -62,9 +62,11 @@ async fn embedded_resources_follow_a_verified_move_and_edit_but_reject_replaceme
 
     let (moved, rows) = library
         .run(json!({
-            "kind":"archive_tracks","directory":"Inbox",
-            "archive":{"destination":"Saved","directory_template":"{album}",
-                "filename_template":"{title}","include_album_tracks":true}
+            "kind":"archive_music","directory":"Inbox",
+            "archive_music":{"mode":"full","tracks":{
+                "destination":"Saved","directory_template":"{album}",
+                "filename_template":"{title}","include_album_tracks":true
+            }}
         }))
         .await?;
     assert_eq!((moved.updated, moved.failed), (1, 0), "{rows:?}");

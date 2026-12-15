@@ -47,23 +47,7 @@ const SCAN_REASONS = ['read_failed', 'discovery_failed', 'source_file_changed'];
 
 const DUPLICATE_REASONS = ['duplicate_deleted', 'fingerprint_unavailable_for_file', 'duplicate_link_skipped', 'file_busy', ...SCAN_REASONS];
 
-const RENAME_REASONS = [
-  'missing_tags',
-  'destination_exists',
-  'cross_device',
-  'rename_failed',
-  'rename_unverified',
-  'rename_conflict',
-  'rename_incomplete',
-  'lyrics_conflict',
-  'source_missing',
-  'invalid_filename',
-  'invalid_path',
-  'not_regular_file',
-  ...SCAN_REASONS,
-];
-
-const ARCHIVE_REASONS = [
+const TRACK_ARCHIVE_REASONS = [
   'album_track_excluded',
   'missing_tags',
   'destination_exists',
@@ -176,14 +160,14 @@ const REFINE_REASONS = [
 const REASONS_BY_KIND: Record<JobKind, string[]> = {
   scan: ['file_busy', ...SCAN_REASONS],
   find_duplicates: DUPLICATE_REASONS,
-  rename: RENAME_REASONS,
   tag: TAG_REASONS,
-  archive_tracks: ARCHIVE_REASONS,
   group_albums: GROUP_ALBUMS_REASONS,
   archive_albums: ARCHIVE_ALBUMS_REASONS,
   archive_music: [...new Set([
     'album_assignment_ambiguous', 'filename_preserved', 'non_album_track_excluded', 'archive_peer_changed',
-    ...ARCHIVE_REASONS, ...GROUP_ALBUMS_REASONS, ...ARCHIVE_ALBUMS_REASONS, ...RENAME_REASONS,
+    'archive_mapping_ambiguous', 'archive_mapping_unverified', 'archive_mapping_different',
+    'archive_already_mapped', 'archive_unknown_target',
+    ...TRACK_ARCHIVE_REASONS, ...GROUP_ALBUMS_REASONS, ...ARCHIVE_ALBUMS_REASONS,
   ])],
   refine: REFINE_REASONS,
 };

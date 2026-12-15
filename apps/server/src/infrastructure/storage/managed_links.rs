@@ -98,9 +98,8 @@ impl Store {
 
     /// Delete only the exact receipt observed by the caller.
     pub async fn forget_managed_link(&self, root_key: &str, link: &ManagedLink) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let result = sqlx::query(
+        with_inventory_write!(&self.pool, tx, is_postgres, root_key, {
+            let removed = sqlx::query(
                 "DELETE FROM managed_links WHERE root_key = $1 AND link_path = $2
                  AND target_path = $3 AND receipt = $4",
             )
@@ -109,9 +108,14 @@ impl Store {
             .bind(&link.target_path)
             .bind(&link.receipt)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected()
+                == 1;
+            if removed {
+                super::archive_scope::invalidate_forgotten_archive_link!(&mut *tx, root_key, link);
+            }
             tx.commit().await?;
-            Ok(result.rows_affected() == 1)
+            Ok(removed)
         })
     }
 

@@ -15,6 +15,7 @@ import { defaultMusicArchiveForm, toMusicArchiveOptions } from './options';
 function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }) {
   const fake = createFakeApi({
     jobs: [], items: {},
+    directories: { '': ['Inbox', 'Fav', 'Outer'] },
     archivePreferences: { album_directory_template: 'Music/{album}', match_mode: 'relaxed' },
     taggingPreference: ['discogs', 'musicbrainz'],
     refinement: { catalogs: ['musicbrainz', 'discogs'] },
@@ -34,10 +35,8 @@ it('keeps both examples and the automatic attachment risk visible with collapsed
   expect(albums.getByText('/Mira Lane/Night Train/CD2/take03.flac')).toBeVisible();
   expect(tracks.getByText('/Mira Lane/take03.flac')).toBeVisible();
   expect(screen.getAllByRole('note')).toHaveLength(1);
-  expect(albums.getByText(copy.targetPeers)).toBeVisible();
   expect(screen.getByRole('note')).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
   await user.click(albums.getByRole('switch'));
-  expect(screen.queryByText(copy.targetPeers)).toBeNull();
   expect(screen.queryByRole('note')).toBeNull();
   await user.selectOptions(tracks.getByRole('combobox', { name: copy.trackRange }), 'all');
   await user.click(tracks.getByRole('switch'));
@@ -49,7 +48,7 @@ it('keeps both examples and the automatic attachment risk visible with collapsed
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toEqual({
     kind: 'archive_music', directory: 'Inbox',
-    archive_music: { albums: null, tracks: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: true }, update_cue: true },
+    archive_music: { mode: 'scan', include_target_extras: false, albums: null, tracks: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: true }, update_cue: true },
   });
 });
 
@@ -57,8 +56,8 @@ it('opens the normal form for a frozen selection and submits only effective reme
   const { user, created } = setup({ kind: 'files', scope: { ids: ['x', 'y'], unavailable: 1, hidden: 1 } });
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   expect(screen.getByText(copy.selectedScope)).toBeVisible();
-  expect(screen.queryByText(copy.targetPeers)).toBeNull();
   expect(screen.queryByText(copy.folderScope)).toBeNull();
+  expect(screen.queryByText(copy.scopeLabel)).not.toBeInTheDocument();
   await user.click(albums.getByRole('button', { name: copy.edit }));
   const layout = albums.getByRole('combobox', { name: copy.folder });
   await user.selectOptions(layout, 'custom');
@@ -76,6 +75,8 @@ it('opens the normal form for a frozen selection and submits only effective reme
     kind: 'archive_music', directory: '', selection: { mode: 'files', ids: ['x', 'y'] },
     archive_music: { albums: { destination: null, filename_template: '{track} - {title}' } },
   });
+  expect(created[0]).not.toHaveProperty('archive_music.mode');
+  expect(created[0]).not.toHaveProperty('archive_music.include_target_extras');
   expect(created[0]).not.toHaveProperty('remember_album_directory_template');
   expect(created[0]).not.toHaveProperty('remember_sources');
 });
@@ -90,7 +91,6 @@ it('uses independent output and conflict settings above the fold and activates s
   expect(albums.getByRole('radio', { name: copy.outputCopy })).toBeChecked();
   expect(albums.getByText(copy.copyRisk)).toBeVisible();
   expect(albums.queryByText(copy.linkRisk)).not.toBeInTheDocument();
-  expect(albums.queryByText(copy.targetPeers)).not.toBeInTheDocument();
   expect(albums.queryByRole('note')).not.toBeInTheDocument();
   expect(tracks.getByRole('radio', { name: copy.outputMove })).toBeChecked();
   expect(tracks.getByText(`${copy.outputConflict} · ${copy.conflictKeepBoth}`)).toBeVisible();
@@ -125,20 +125,13 @@ it('uses independent output and conflict settings above the fold and activates s
   }]));
 });
 
-it('limits destination peer changes to merging in a destination and requires explicit activation to submit', async () => {
+it('requires explicit activation to submit when editing in-place templates', async () => {
   const { user, created } = setup();
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   albums.getByRole('switch').focus();
   await user.keyboard('{Enter}');
-  await user.click(albums.getByRole('button', { name: copy.advanced }));
-  const merge = albums.getByRole('checkbox', { name: copy.merge });
-  await user.click(merge);
-  expect(albums.queryByText(copy.targetPeers)).toBeNull();
-  await user.click(merge);
-  expect(albums.getByText(copy.targetPeers)).toBeVisible();
   await user.click(albums.getByRole('button', { name: copy.edit }));
   await user.selectOptions(albums.getByRole('combobox', { name: copy.folder }), 'keep');
-  expect(albums.queryByText(copy.targetPeers)).toBeNull();
   await user.selectOptions(albums.getByRole('combobox', { name: copy.name }), 'custom');
   await user.click(albums.getByRole('textbox', { name: appI18n.t('archive.filenameTemplate') }));
   await user.keyboard('{Enter}');
@@ -146,6 +139,82 @@ it('limits destination peer changes to merging in a destination and requires exp
   screen.getByRole('button', { name: copy.submit }).focus();
   await user.keyboard('{Enter}');
   await waitFor(() => expect(created).toHaveLength(1));
+});
+
+it('uses one keyboard-accessible scope before both rules and omits the hidden opt-in', async () => {
+  const { user, created } = setup();
+  const scope = await screen.findByRole('radiogroup', { name: copy.scopeLabel });
+  expect(screen.getAllByRole('radiogroup', { name: copy.scopeLabel })).toHaveLength(1);
+  expect(scope.compareDocumentPosition(screen.getByRole('group', { name: copy.albums })))
+    .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  const scan = within(scope).getByRole('radio', { name: copy.scopeMode.scan });
+  const extra = () => screen.queryByRole('checkbox', { name: copy.scopeExtras });
+  expect(scan).toBeChecked();
+  expect(scope).toHaveAccessibleDescription(expect.stringContaining(appI18n.t('directoryPicker.root')));
+  expect(extra()).not.toBeChecked();
+  scan.focus();
+  await user.tab();
+  expect(extra()).toHaveFocus();
+  await user.keyboard(' ');
+  expect(extra()).toBeChecked();
+  await user.tab({ shift: true });
+  await user.keyboard('{ArrowLeft}');
+  expect(within(scope).getByRole('radio', { name: copy.scopeMode.database })).toBeChecked();
+  expect(extra()).not.toBeInTheDocument();
+  expect(scope).toHaveAccessibleDescription(expect.stringContaining(copy.scopeHelp.database));
+  await user.keyboard('{ArrowRight}');
+  expect(extra()).not.toBeChecked();
+  await user.keyboard('{ArrowLeft}');
+  await user.click(screen.getByRole('button', { name: copy.submit }));
+  await waitFor(() => expect(created).toHaveLength(1));
+  expect(created[0]).toMatchObject({ archive_music: { mode: 'database' } });
+  expect(created[0]).not.toHaveProperty('archive_music.include_target_extras');
+});
+
+it('revokes the opt-in when a destination is hidden, restored or replaced', async () => {
+  const { user, created } = setup();
+  const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  await user.click(albums.getByRole('switch'));
+  const tracks = within(screen.getByRole('group', { name: copy.tracks }));
+  await user.click(tracks.getByRole('button', { name: copy.edit }));
+  const layout = tracks.getByRole('combobox', { name: copy.folder });
+  const extras = () => screen.getByRole('checkbox', { name: copy.scopeExtras });
+  async function chooseDestination(name: string) {
+    await user.click(tracks.getByRole('button', { name: appI18n.t('archive.chooseDestination') }));
+    const picker = within(await screen.findByRole('dialog', { name: appI18n.t('archive.pickerTitle') }));
+    await user.click(picker.getByRole('button', { name: 'Music root' }));
+    await user.click(await picker.findByRole('button', { name: `Open ${name}` }));
+    await user.click(await picker.findByRole('button', { name: `Use ${name}` }));
+  }
+  await chooseDestination('Fav');
+  await user.click(extras());
+  expect(extras()).toBeChecked();
+  await user.selectOptions(layout, 'keep');
+  expect(screen.queryByRole('checkbox', { name: copy.scopeExtras })).not.toBeInTheDocument();
+  await user.selectOptions(layout, '{artist}');
+  expect(extras()).not.toBeChecked();
+  await user.click(extras());
+  await chooseDestination('Outer');
+  expect(extras()).not.toBeChecked();
+  await user.click(screen.getByRole('button', { name: copy.submit }));
+  await waitFor(() => expect(created).toMatchObject([{
+    archive_music: { mode: 'scan', include_target_extras: false, tracks: { destination: 'Outer' } },
+  }]));
+});
+
+it('revokes the opt-in when the source changes even with the same destination', async () => {
+  const { user, created } = setup();
+  await user.click(await screen.findByRole('checkbox', { name: copy.scopeExtras }));
+  await user.click(screen.getByRole('button', { name: 'Browse…' }));
+  const picker = within(await screen.findByRole('dialog', { name: 'Choose a folder' }));
+  await user.click(picker.getByRole('button', { name: 'Music root' }));
+  await user.click(await picker.findByRole('button', { name: 'Open Outer' }));
+  await user.click(await picker.findByRole('button', { name: 'Use Outer' }));
+  expect(screen.getByRole('checkbox', { name: copy.scopeExtras })).not.toBeChecked();
+  await user.click(screen.getByRole('button', { name: copy.submit }));
+  await waitFor(() => expect(created).toMatchObject([{
+    directory: 'Outer', archive_music: { mode: 'scan', include_target_extras: false },
+  }]));
 });
 
 it('shows the album match mode and source order from the submitted run in history', () => {
@@ -179,10 +248,28 @@ it('shows the recorded output settings and their consequences for each rule in h
   expect(tracks.getByText(copy.linkRisk)).toBeVisible();
 });
 
+it('shows the effective archive scope for directory runs and hides it for a selection', () => {
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const job = makeJob({ kind: 'archive_music', directory: 'Inbox', archive_music: {
+    mode: 'scan', include_target_extras: true, albums: { destination: 'Inbox/Albums' },
+  } });
+  const settings = (overrides: Partial<typeof job> = {}) => <Providers api={api}><JobSettings job={{ ...job, ...overrides }} /></Providers>;
+  const { rerender } = render(settings());
+  expect(screen.getByText(copy.scopeMode.scan, { selector: 'dd' })).toBeVisible();
+  expect(screen.getByText(copy.scopeExtras)).toBeVisible();
+  rerender(settings({ origin: { trigger: 'discovery', source_id: 'source' } }));
+  expect(screen.getByText(copy.scopeMode.database, { selector: 'dd' })).toBeVisible();
+  expect(screen.queryByText(copy.scopeExtras)).not.toBeInTheDocument();
+  rerender(settings({ selected_count: 2 }));
+  expect(screen.queryByText(copy.scopeLabel)).not.toBeInTheDocument();
+});
+
 it('shows the preserved name reason and the exact missing tags even on an unchanged result', () => {
   const { api } = createFakeApi({ jobs: [], items: {} });
   expect(filterReasonsFor('archive_music')).toEqual(expect.arrayContaining([
     'non_album_track_excluded', 'album_assignment_ambiguous', 'album_dependency_cycle', 'filename_preserved',
+    'archive_mapping_ambiguous', 'archive_mapping_unverified', 'archive_mapping_different',
+    'archive_already_mapped', 'archive_unknown_target',
   ]));
   render(
     <Providers api={api}>

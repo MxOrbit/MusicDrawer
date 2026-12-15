@@ -17,14 +17,19 @@ async fn assert_preferences(app: &Router, [album, track, name]: [Option<&str>; 3
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes)?,
-        json!({
-            "album_directory_template": album,
-            "track_directory_template": track,
-            "track_filename_template": name,
-        })
-    );
+    let mut expected = json!({
+        "album_directory_template": album,
+        "track_directory_template": track,
+        "track_filename_template": name,
+    });
+    if track.is_some() {
+        expected["track_custom_directory"] = true.into();
+    }
+    if name.is_some() {
+        expected["track_custom_filename"] = true.into();
+        expected["track_skip_missing_filename"] = false.into();
+    }
+    assert_eq!(serde_json::from_slice::<Value>(&bytes)?, expected);
     Ok(())
 }
 
@@ -62,9 +67,9 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
     let locked = File::open(&song)?;
     flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
     let (status, body) = request(&app, "POST", "/api/jobs", json!({
-        "kind":"archive_tracks", "selection":selection,
-        "remember_directory_template":true, "remember_filename_template":true,
-        "archive":{"destination":"Library", "directory_template":TRACK, "filename_template":NAME}
+        "kind":"archive_music", "selection":selection,
+        "remember_track_directory_template":true, "remember_track_filename_template":true,
+        "archive_music":{"tracks":{"destination":"Library", "directory_template":TRACK, "filename_template":NAME}}
     })).await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let job: Job = serde_json::from_value(body)?;
@@ -83,27 +88,27 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
         (
             StatusCode::BAD_REQUEST,
             "invalid_template",
-            json!({"kind":"archive_tracks", "remember_directory_template":false, "remember_filename_template":true,
-            "archive":{"destination":"Library", "filename_template":"{unknown}"}}),
+            json!({"kind":"archive_music", "remember_track_directory_template":false, "remember_track_filename_template":true,
+            "archive_music":{"tracks":{"destination":"Library", "filename_template":"{unknown}"}}}),
         ),
         (
             StatusCode::BAD_REQUEST,
             "invalid_template",
-            json!({"kind":"archive_tracks", "remember_directory_template":true,
-            "archive":{"destination":"Library", "directory_template":""}}),
+            json!({"kind":"archive_music", "remember_track_directory_template":true,
+            "archive_music":{"tracks":{"destination":"Library", "directory_template":""}}}),
         ),
         (
             StatusCode::BAD_REQUEST,
             "invalid_template",
-            json!({"kind":"archive_tracks", "remember_filename_template":true,
-            "archive":{"destination":"Library"}}),
+            json!({"kind":"archive_music", "remember_track_filename_template":true,
+            "archive_music":{"tracks":{"destination":"Library"}}}),
         ),
         (
             StatusCode::CONFLICT,
             "selection_changed",
-            json!({"kind":"archive_tracks", "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]},
-            "remember_directory_template":true, "remember_filename_template":false,
-            "archive":{"destination":"Library", "directory_template":"Replacement/{artist}"}}),
+            json!({"kind":"archive_music", "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]},
+            "remember_track_directory_template":true, "remember_track_filename_template":false,
+            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Replacement/{artist}"}}}),
         ),
         (
             StatusCode::BAD_REQUEST,
@@ -135,24 +140,30 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
     for body in [
         json!({"kind":"archive_albums", "directory":"Inbox",
             "archive_albums":{"destination":"Library", "directory_template":"Once/{album}"}}),
-        json!({"kind":"archive_tracks", "directory":"Inbox",
-            "archive":{"destination":"Library", "directory_template":"Once", "filename_template":"Once {title}"}}),
+        json!({"kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Once", "filename_template":"Once {title}"}}}),
     ] {
         submit_job(&app, body).await?;
         assert_preferences(&app, remembered).await?;
     }
 
-    let cleared = submit_job(&app, json!({"kind":"archive_tracks", "directory":"Inbox", "remember_filename_template":false,
-        "archive":{"destination":"Library", "directory_template":"Keep", "filename_template":"Keep {title}"}})).await?;
+    let cleared = submit_job(&app, json!({"kind":"archive_music", "directory":"Inbox", "remember_track_filename_template":false,
+        "archive_music":{"tracks":{"destination":"Library", "directory_template":"Keep", "filename_template":"Keep {title}"}}})).await?;
     assert_eq!(
-        cleared.archive.unwrap().filename_template.as_deref(),
+        cleared
+            .archive_music
+            .unwrap()
+            .tracks
+            .unwrap()
+            .filename_template
+            .as_deref(),
         Some("Keep {title}")
     );
     assert_preferences(&app, [Some(ALBUM), Some(TRACK), None]).await?;
 
-    let cleared = submit_job(&app, json!({"kind":"archive_tracks", "selection":selection,
-        "remember_directory_template":false, "remember_filename_template":true,
-        "archive":{"destination":"Library", "directory_template":"Direct", "filename_template":"Direct {title}"}})).await?;
+    let cleared = submit_job(&app, json!({"kind":"archive_music", "selection":selection,
+        "remember_track_directory_template":false, "remember_track_filename_template":true,
+        "archive_music":{"tracks":{"destination":"Library", "directory_template":"Direct", "filename_template":"Direct {title}"}}})).await?;
     assert_eq!(cleared.updated, 1);
     assert!(root.join("Library/Direct/Direct Song.wav").is_file());
     assert_preferences(&app, [Some(ALBUM), None, Some("Direct {title}")]).await?;

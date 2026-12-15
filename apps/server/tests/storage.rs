@@ -17,13 +17,10 @@ use musicdrawer::{
             ObservationChange, Publish, TagFilter,
         },
         jobs::{
-            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, RenameOptions, TagSelection,
-            WatchBatch,
+            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, TagSelection, WatchBatch,
         },
         media::Media,
-        organization::{
-            ArchiveAlbumsOptions, ArchiveOptions, AttachmentPolicy, GroupAlbumsOptions, ReleaseMode,
-        },
+        organization::{ArchiveAlbumsOptions, AttachmentPolicy, GroupAlbumsOptions, ReleaseMode},
         refinement::Catalog,
         sources::{
             DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, SourceRule,
@@ -58,6 +55,8 @@ macro_rules! with_fixture {
     };
 }
 
+#[path = "storage/archive_scope.rs"]
+mod archive_scope;
 #[path = "storage_source_cache/contract.rs"]
 mod source_cache;
 
@@ -74,13 +73,11 @@ fn job(id: &str, created_at: i64) -> Job {
     Job {
         id: id.into(),
         created_at,
-        kind: JobKind::Rename,
+        kind: JobKind::GroupAlbums,
         directory: "live/现场".into(),
-        options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         selection: None,
         selected_count: None,
-        archive: None,
         group_albums: None,
         archive_albums: None,
         archive_music: None,
@@ -234,9 +231,9 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     fixture.execute("DROP TABLE source_links").await?;
     fixture
         .execute(
-            "INSERT INTO jobs (id, kind, directory, options, created_at, status)
-             VALUES ('legacy-observability', 'archive_albums', 'Album', '{}', 1, 'running'),
-                    ('finished-observability', 'tag', 'Album', '{}', 1, 'completed');
+            "INSERT INTO jobs (id, kind, directory, created_at, status)
+             VALUES ('legacy-observability', 'archive_albums', 'Album', 1, 'running'),
+                    ('finished-observability', 'tag', 'Album', 1, 'completed');
              UPDATE jobs SET selection = '{\"mode\":\"paths\",\"paths\":[\"a.wav\",\"b.wav\"]}'
              WHERE id = 'finished-observability';
              INSERT INTO job_statistics (job_id, started_at, finished_at)
@@ -270,40 +267,6 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         tx.rollback().await?;
     });
     fixture.execute("DROP INDEX job_processed_albums").await?;
-    let (obstruct, restore) = match fixture {
-        Fixture::Sqlite(_) => (
-            "ALTER TABLE jobs ADD COLUMN archive_kind TEXT",
-            "ALTER TABLE jobs DROP COLUMN archive_kind",
-        ),
-        Fixture::Postgres(_) => (
-            "ALTER TABLE jobs RENAME CONSTRAINT jobs_kind_check TO original_kind_check",
-            "ALTER TABLE jobs RENAME CONSTRAINT original_kind_check TO jobs_kind_check",
-        ),
-    };
-    fixture.execute(obstruct).await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("the music archive migration must roll back on a schema conflict")?;
-    assert!(format!("{rejected:#}").contains("enabling music archive jobs"));
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        let previous: (String, i64) = sqlx::query_as(
-            "SELECT j.kind, s.requests FROM jobs j JOIN job_provider_statistics s ON s.job_id = j.id
-             WHERE j.id = 'legacy-observability'",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        assert_eq!(previous, ("archive_albums".into(), 3));
-        assert!(
-            sqlx::query("SELECT usage_complete FROM jobs")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture.execute(restore).await?;
     let store = competing_starters(url).await?;
     let metrics = musicdrawer::application::telemetry::Telemetry::new(store.clone());
     let legacy = metrics.snapshot("legacy-observability").await?.unwrap();
@@ -1461,16 +1424,22 @@ async fn job_outcome_contract(store: &Store, fixture: &mut Fixture) -> Result<()
     Ok(())
 }
 
-async fn archive_contract(url: &str, store: &Store) -> Result<()> {
+async fn track_rule_archive_contract(url: &str, store: &Store) -> Result<()> {
     let mut archive = job("archive'一", 75);
-    archive.kind = JobKind::ArchiveTracks;
-    archive.archive = Some(ArchiveOptions {
-        destination: "Archive/现场's Records".into(),
-        directory_template: "{album_artist}/{album}".into(),
-        filename_template: Some("{track} - {title}".into()),
-        include_album_tracks: true,
-        update_cue: false,
-    });
+    archive.kind = JobKind::ArchiveMusic;
+    archive.archive_music = Some(serde_json::from_value(serde_json::json!({
+        "mode":"scan",
+        "tracks": {
+            "destination":"Archive/现场's Records",
+            "directory_template":"{album_artist}/{album}",
+            "custom_directory":true,
+            "filename_template":"{track} - {title}",
+            "custom_filename":true,
+            "include_album_tracks":true
+        },
+        "update_cue":false
+    }))?);
+    archive.archive_music.as_mut().unwrap().normalize();
     archive.selection = Some(TagSelection::Paths {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
     });
@@ -3467,8 +3436,14 @@ fn source(id: &str, root_key: &str, directory: &str) -> Source {
             directory: directory.into(),
             watch: true,
             actions: vec![SourceRule {
-                action: SourceAction::Rename {
-                    options: RenameOptions::default(),
+                action: SourceAction::GroupAlbums {
+                    group_albums: GroupAlbumsOptions {
+                        destination: "Sorted".into(),
+                        release_mode: ReleaseMode::First,
+                        additional_directory: None,
+                        update_cue: true,
+                        attachment_policy: AttachmentPolicy::KeepAll,
+                    },
                 },
                 enabled: true,
                 schedules: vec![DailySchedule {
@@ -3545,7 +3520,7 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     let stale = original.clone();
     original.config.watch = true;
     original.config.actions = vec![SourceRule {
-        action: SourceAction::Scan,
+        action: SourceAction::Scan {},
         enabled: true,
         ..Default::default()
     }];
@@ -3735,8 +3710,8 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
             .await?,
         Some(tagged.id)
     );
-    worker.id = "alias-rename".into();
-    worker.kind = JobKind::Rename;
+    worker.id = "alias-move".into();
+    worker.kind = JobKind::GroupAlbums;
     store.create_scoped(&worker, &linked.root_key).await?;
     assert_eq!(
         store
@@ -3767,7 +3742,7 @@ async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(a, ["contested.flac"]);
     assert_eq!(b, a);
     // The job retains its submitted options after an edit, and can still claim pages.
-    source.config.actions[0].action = SourceAction::Scan;
+    source.config.actions[0].action = SourceAction::Scan {};
     assert!(store.update_source(&source).await?);
     assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
     if store
@@ -4256,7 +4231,7 @@ async fn storage_contract() -> Result<()> {
     admission_contract(url, &store, &mut fixture).await?;
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
-    archive_contract(url, &store).await?;
+    track_rule_archive_contract(url, &store).await?;
     group_albums_contract(url, &store).await?;
     music_archive_contract(url, &store, &mut fixture).await?;
     archive_albums_contract(url, &store).await?;
@@ -4280,6 +4255,7 @@ async fn storage_contract() -> Result<()> {
     album_work_contract(url, &store, &mut fixture).await?;
     album_result_contract(&store).await?;
     matching_preferences_contract(&store).await?;
+    archive_scope::contract(url, &store, &mut fixture).await?;
     Ok(())
 }
 
@@ -4433,6 +4409,7 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_track_filename_template":true}),
         json!({"kind":"archive_music","archive_music":{"albums":{"destination":null}},"remember_sources":true}),
         json!({"kind":"rename","archive_music":{"tracks":{}}}),
+        json!({"kind":"archive_tracks","archive":{"destination":"Library"}}),
     ] {
         request(&app, "POST", "/api/jobs", invalid, StatusCode::BAD_REQUEST).await?;
     }
@@ -5022,6 +4999,18 @@ async fn sqlite_archive_output_registry() -> Result<()> {
     let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
     let store = initialization_contract(&url, &mut fixture).await?;
     archive_output_contract(&url, &store).await
+}
+
+#[tokio::test]
+async fn sqlite_archive_scope_registry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join("scope.db").display()
+    );
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    archive_scope::contract(&url, &store, &mut fixture).await
 }
 
 #[tokio::test]

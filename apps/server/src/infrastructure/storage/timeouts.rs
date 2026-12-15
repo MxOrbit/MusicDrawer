@@ -85,8 +85,8 @@ mod tests {
         let mut item = JobItem::failed("Original/track.flac".into(), "file_busy_timeout");
         item.status = ItemStatus::Skipped;
         sqlx::query(
-            "INSERT INTO jobs (id, kind, directory, options, created_at, status)
-             VALUES ($1, 'archive_albums', 'Inbox', '{}', 1, 'running')",
+            "INSERT INTO jobs (id, kind, directory, created_at, status)
+             VALUES ($1, 'archive_albums', 'Inbox', 1, 'running')",
         )
         .bind(job)
         .execute(pool)

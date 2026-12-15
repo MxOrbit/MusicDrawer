@@ -8,16 +8,6 @@ const TARGET: &str = "out/artist/loose/track.FlAc";
 const SOURCE_LYRICS: &str = "in/track.LrC";
 const TARGET_LYRICS: &str = "out/artist/loose/track.lrc";
 
-fn options() -> ArchiveOptions {
-    ArchiveOptions {
-        destination: "out".into(),
-        directory_template: "artist/loose".into(),
-        filename_template: None,
-        include_album_tracks: false,
-        update_cue: true,
-    }
-}
-
 fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -28,18 +18,19 @@ fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
     Ok((temp, root))
 }
 
-fn prepare_path(root: &Path, path: &str, options: &ArchiveOptions) -> Result<Decision> {
-    prepare(
+fn prepare_path(root: &Path, path: &str) -> Result<Decision> {
+    prepare_target(
         root,
         path,
         &Media::default(),
-        options,
+        "out",
+        TARGET,
         &identity(root, path)?,
     )
 }
 
-fn plan(root: &Path, options: &ArchiveOptions) -> Result<Intent> {
-    let Decision::Move(plan) = prepare_path(root, SOURCE, options)? else {
+fn plan(root: &Path) -> Result<Intent> {
+    let Decision::Move(plan) = prepare_path(root, SOURCE)? else {
         anyhow::bail!("expected a move");
     };
     Ok(serde_json::from_slice(&serde_json::to_vec(&plan)?)?)
@@ -92,7 +83,7 @@ fn pre_rendered_path_preserves_archive_checks_and_sidecars() -> Result<()> {
 fn creates_generated_directories_after_prepare_and_replays_either_partial_pair() -> Result<()> {
     for partial in [None, Some("track.FlAc"), Some("track.lrc")] {
         let (_temp, root) = fixture()?;
-        let plan = plan(&root, &options())?;
+        let plan = plan(&root)?;
         let dest = root.join("out/artist/loose");
         assert!(!root.join("out/artist").exists());
         if let Some(name) = partial {
@@ -115,7 +106,7 @@ fn creates_generated_directories_after_prepare_and_replays_either_partial_pair()
             assert!(!root.join("in/track.LrC").exists());
         }
         assert_eq!(
-            done(prepare_path(&root, TARGET, &options())?).status,
+            done(prepare_path(&root, TARGET)?).status,
             ItemStatus::Unchanged
         );
     }
@@ -127,7 +118,7 @@ fn refuses_replaced_existing_prefix_and_symlink_in_generated_suffix() -> Result<
     let (_temp, root) = fixture()?;
     let outside = tempfile::tempdir()?;
     fs::create_dir(root.join("out/artist"))?;
-    let intent = plan(&root, &options())?;
+    let intent = plan(&root)?;
     fs::rename(root.join("out/artist"), root.join("saved"))?;
     fs::create_dir(root.join("out/artist"))?;
     let blocked = apply(&root, &intent)?;
@@ -142,9 +133,7 @@ fn refuses_replaced_existing_prefix_and_symlink_in_generated_suffix() -> Result<
         Some("archive_conflict")
     );
     assert_eq!(
-        done(prepare_path(&root, SOURCE, &options())?)
-            .reason
-            .as_deref(),
+        done(prepare_path(&root, SOURCE)?).reason.as_deref(),
         Some("archive_conflict")
     );
     assert_eq!(outside.path().read_dir()?.count(), 0);
@@ -156,27 +145,31 @@ fn refuses_replaced_existing_prefix_and_symlink_in_generated_suffix() -> Result<
 fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
     let (_temp, root) = fixture()?;
     let expected = identity(&root, SOURCE)?;
-    let intent = plan(&root, &options())?;
+    let intent = plan(&root)?;
     symlink("track.FlAc", root.join("in/link.flac"))?;
     for path in ["in/link.flac", "in/../in/track.FlAc", "/in/track.FlAc"] {
-        let result = done(prepare(
+        let result = done(prepare_target(
             &root,
             path,
             &Media::default(),
-            &options(),
+            "out",
+            TARGET,
             &expected,
         )?);
         assert!(result.actual_path.is_empty());
         assert_eq!(result.reason.as_deref(), Some("archive_conflict"));
     }
-    let missing = ArchiveOptions {
-        destination: "missing".into(),
-        ..options()
-    };
     assert_eq!(
-        done(prepare_path(&root, SOURCE, &missing)?)
-            .reason
-            .as_deref(),
+        done(prepare_target(
+            &root,
+            SOURCE,
+            &Media::default(),
+            "missing",
+            "missing/track.FlAc",
+            &expected
+        )?)
+        .reason
+        .as_deref(),
         Some("archive_conflict")
     );
     assert!(!root.join("missing").exists());
@@ -196,12 +189,12 @@ fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
 #[test]
 fn collisions_before_either_move_report_the_source_audio_path() -> Result<()> {
     let (_temp, root) = fixture()?;
-    let intent = plan(&root, &options())?;
+    let intent = plan(&root)?;
     let dest = root.join("out/artist/loose");
     fs::create_dir_all(&dest)?;
     for name in ["track.FlAc", "track.lrc", "track.lrC"] {
         symlink("missing", dest.join(name))?;
-        let planned = done(prepare_path(&root, SOURCE, &options())?);
+        let planned = done(prepare_path(&root, SOURCE)?);
         let blocked = apply(&root, &intent)?;
         for item in [planned, blocked] {
             assert_eq!(item.status, ItemStatus::Skipped, "{name}");
@@ -224,7 +217,7 @@ fn collisions_after_either_move_report_the_observed_audio_path() -> Result<()> {
         (false, "track.FlAc"),
     ] {
         let (_temp, root) = fixture()?;
-        let intent = plan(&root, &options())?;
+        let intent = plan(&root)?;
         let dest = root.join("out/artist/loose");
         fs::create_dir_all(&dest)?;
         let (audio, lyrics) = if audio_moved {
@@ -259,7 +252,7 @@ fn collisions_after_either_move_report_the_observed_audio_path() -> Result<()> {
 #[test]
 fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
     let (_temp, root) = fixture()?;
-    let intent = plan(&root, &options())?;
+    let intent = plan(&root)?;
     fs::create_dir_all(root.join("out/artist/loose"))?;
     for sibling in ["in/track.m4A", "out/artist/loose/track.Opus"] {
         fs::write(root.join(sibling), b"other")?;
@@ -272,7 +265,7 @@ fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
         fs::remove_file(root.join(sibling))?;
     }
     fs::write(root.join("in/track.mp3"), b"other")?;
-    let shared = plan(&root, &options())?;
+    let shared = plan(&root)?;
     let mut saved = None;
     assert_eq!(
         apply_checkpointed(&root, &shared, None, &mut |next| {
@@ -300,7 +293,7 @@ fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_sta
     fs::write(root.join("in/track.mp3"), b"other")?;
     fs::write(root.join("in/track.fr.srt"), b"bonjour")?;
     fs::write(root.join("in/track.zh.vtt"), b"hello")?;
-    let original = plan(&root, &options())?;
+    let original = plan(&root)?;
     assert_eq!(original.affected_paths().len(), 8);
     let mut payload = None;
     let error = apply_checkpointed(&root, &original, None, &mut |saved| {
@@ -360,13 +353,17 @@ fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_sta
 #[test]
 fn same_directory_archive_renames_and_replays() -> Result<()> {
     let (_temp, root) = fixture()?;
-    let options = ArchiveOptions {
-        destination: String::new(),
-        directory_template: "in".into(),
-        filename_template: Some("new".into()),
-        ..options()
+    let Decision::Move(intent) = prepare_target(
+        &root,
+        SOURCE,
+        &Media::default(),
+        "",
+        "in/new.FlAc",
+        &identity(&root, SOURCE)?,
+    )?
+    else {
+        anyhow::bail!("expected an in-place move");
     };
-    let intent = plan(&root, &options)?;
     for _ in 0..2 {
         assert_eq!(apply(&root, &intent)?.actual_path, "in/new.FlAc");
     }
@@ -386,15 +383,12 @@ fn skips_a_different_volume_before_creating_directories() -> Result<()> {
     }
     let path = root.join(SOURCE);
     let relative = path.strip_prefix("/")?.to_str().unwrap();
-    let options = ArchiveOptions {
-        destination: "dev".into(),
-        ..options()
-    };
-    let result = done(prepare(
+    let result = done(prepare_target(
         Path::new("/"),
         relative,
         &Media::default(),
-        &options,
+        "dev",
+        "dev/artist/loose/track.FlAc",
         &expected,
     )?);
     assert_eq!(result.reason.as_deref(), Some("cross_device"));
@@ -415,15 +409,15 @@ fn absolute_archive_path_must_fit_before_creating_any_folder() -> Result<()> {
         bytes -= 201;
     }
     components.push("z".repeat(bytes));
-    let options = ArchiveOptions {
-        directory_template: components.join("/"),
-        ..options()
-    };
-    assert!(matches!(
-        archive_target(SOURCE, &Media::default(), &options),
-        ArchiveTarget::Path(_)
-    ));
-    let result = done(prepare_path(&root, SOURCE, &options)?);
+    let proposed = format!("out/{}/track.FlAc", components.join("/"));
+    let result = done(prepare_target(
+        &root,
+        SOURCE,
+        &Media::default(),
+        "out",
+        &proposed,
+        &identity(&root, SOURCE)?,
+    )?);
     assert_eq!(result.reason.as_deref(), Some("invalid_filename"));
     assert_eq!(result.actual_path, SOURCE);
     assert_eq!(root.join("out").read_dir()?.count(), 0);

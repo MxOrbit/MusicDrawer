@@ -1,11 +1,8 @@
-import { Alert, Button, Checkbox, Group, Loader, Select, Stack, Text } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, Loader, Select, Stack } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
 import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
-import { ArchiveFields } from '../archive/ArchiveFields';
 import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
-import { TemplateFields } from '../organization/TemplateFields';
-import { DEFAULT_RENAME_OPTIONS } from '../organization/templates';
 import { useCatalogs } from '../refinement/queries';
 import { TaggingFields } from '../tagging/TaggingFields';
 import type { TaggingOptions } from '../tagging/options';
@@ -97,27 +94,9 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
           />
         </Stack>
       ) : null}
-      {kind === 'rename' ? (
-        <Stack gap="xs">
-          <TemplateFields value={form.rename} onChange={(rename) => updateOptions({ rename })} showErrors={showErrors} />
-          <Button
-            variant="subtle"
-            size="compact-sm"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={() => updateOptions({ rename: { ...DEFAULT_RENAME_OPTIONS, update_cue: form.rename.update_cue } })}
-          >
-            {t('templates.reset')}
-          </Button>
-        </Stack>
-      ) : null}
-      {kind === 'archive_tracks' ? (
-        <ArchiveFields value={form.archive} onChange={(archive) => updateOptions({ archive })} showErrors={showErrors} />
-      ) : null}
       {kind === 'archive_music' ? (
-        <Stack gap="sm">
-          <Text size="sm" c="dimmed">{t('musicArchive.automationManualScope')}</Text>
-          <MusicArchiveFields value={form.musicArchive} onChange={(musicArchive) => updateOptions({ musicArchive })} showErrors={showErrors} showDecisionNotice={false} />
-        </Stack>
+        <MusicArchiveFields value={form.musicArchive} sourceDirectory={form.directory}
+          onChange={(musicArchive) => updateOptions({ musicArchive })} showErrors={showErrors} showDecisionNotice={false} />
       ) : null}
       {kind === 'group_albums' ? (
         <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showDecisionNotice={false} />

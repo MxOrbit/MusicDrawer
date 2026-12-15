@@ -39,7 +39,7 @@ describe('source form', () => {
     expect(config.disabled_unconfigured_actions).toEqual(['tag', 'archive_music']);
     const reopened = sourceToForm(makeSource(config));
     expect(reopened.rules.archive_music.enabled).toBe(false);
-    expect(reopened.rules.rename.enabled).toBe(true);
+    expect(reopened.rules.scan.enabled).toBe(true);
     reopened.rules.tag = { ...reopened.rules.tag, enabled: true };
     expect(toSourceConfig({ ...reopened, directory: 'Inbox' }).disabled_unconfigured_actions).toEqual(['archive_music']);
   });
@@ -53,13 +53,13 @@ describe('source form', () => {
       scope: 'whole_directory' as const,
     };
     const fixture = makeSource({ directory: 'Inbox' });
-    const source = { ...fixture, config: { ...fixture.config, actions: [legacy], disabled_unconfigured_actions: ['rename' as const] } };
+    const source = { ...fixture, config: { ...fixture.config, actions: [legacy], disabled_unconfigured_actions: ['tag' as const] } };
     expect(sourceActionKinds(source.config.actions)).toEqual(['scan', 'tag', 'archive_music', 'group_albums']);
     const form = sourceToForm(source);
     form.rules.archive_music = { ...form.rules.archive_music, editedOptions: true, schedules: [{ id: 0, time: '10:00', timezone: 'UTC' }] };
     form.musicArchive.albums.lookup = false;
     const config = toSourceConfig(form);
-    expect(config.disabled_unconfigured_actions).toEqual(['rename']);
+    expect(config.disabled_unconfigured_actions).toEqual(['tag']);
     expect(config.actions?.[0]).toEqual(legacy);
     expect(config.actions?.[1]).toMatchObject({
       action: { kind: 'archive_music', archive_music: { albums: { lookup_release_date: false }, tracks: { include_album_tracks: false } } },
@@ -76,11 +76,7 @@ describe('source form', () => {
     const actions: SourceAction[] = [
       { kind: 'scan' },
       { kind: 'tag', tagging: { ...tagging, catalogs: ['discogs', 'musicbrainz'], fields: ['lyrics', 'artwork'] } },
-      { kind: 'rename', options: { album_template: '{title}', loose_template: '{artist}' } },
-      {
-        kind: 'archive_tracks',
-        archive: { destination: 'Shelf', directory_template: '{artist}/{album}', filename_template: '{title}', include_album_tracks: true },
-      },
+      { kind: 'archive_music', archive_music: { mode: 'full', albums: null, tracks: { destination: 'Shelf', filename_template: '{title}', include_album_tracks: true } } },
       { kind: 'group_albums', group_albums: { destination: '', release_mode: 'link', additional_directory: '' } },
       { kind: 'archive_albums', archive_albums: { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: true, catalogs: ['musicbrainz'], match_mode: 'relaxed' } },
       { kind: 'find_duplicates', duplicates: { include_weak: true } },
@@ -92,16 +88,33 @@ describe('source form', () => {
       grace_seconds: 0,
       actions: actions.map((action) => ({
         action,
-        enabled: action.kind !== 'rename',
-        on_discovery: action.kind === 'tag' || action.kind === 'rename',
-        scope: action.kind === 'tag' ? 'whole_directory' : 'incremental',
-        schedules: action.kind === 'tag' || action.kind === 'rename' ? schedules : [],
+        enabled: action.kind !== 'archive_music',
+        on_discovery: action.kind === 'tag' || action.kind === 'archive_music',
+        ...(action.kind === 'archive_music' ? {} : { scope: action.kind === 'tag' ? 'whole_directory' as const : 'incremental' as const }),
+        schedules: action.kind === 'tag' || action.kind === 'archive_music' ? schedules : [],
       })),
     });
     const form = sourceToForm(source);
     const config = toSourceConfig(form);
     expect(config).toEqual(source.config);
     expect(form.includeExisting).toBe(false);
+  });
+
+  it('uses the saved archive mode for schedules and manual runs independently of discovery and generic scope', () => {
+    const source = makeSource({ directory: 'Inbox', actions: [{
+      action: { kind: 'archive_music', archive_music: {
+        mode: 'scan', include_target_extras: true, albums: null, tracks: { destination: 'Inbox/Singles' },
+      } },
+      enabled: true, schedules, on_discovery: true, scope: 'whole_directory',
+    }] });
+    const form = sourceToForm(source);
+    expect(form.musicArchive).toMatchObject({ mode: 'scan', includeTargetExtras: true });
+    const rule = toSourceConfig(form).actions?.[0];
+    expect(rule).toMatchObject({
+      action: { archive_music: { mode: 'scan', include_target_extras: true } },
+      schedules, on_discovery: true,
+    });
+    expect(rule).not.toHaveProperty('scope');
   });
 
   it('keeps lookup, mode and source order of an album rule through saving and reopening, and checks them', () => {

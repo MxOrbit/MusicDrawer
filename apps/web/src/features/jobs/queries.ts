@@ -207,7 +207,7 @@ export function useCreateJob(onCreated: (job: Job) => void) {
       if (job.kind === 'tag' || request.remember_sources != null) {
         void queryClient.invalidateQueries({ queryKey: taggingPreferenceKey });
       }
-      if (job.kind === 'archive_music' || job.kind === 'archive_albums' || request.remember_directory_template != null || request.remember_filename_template != null) {
+      if (job.kind === 'archive_music' || job.kind === 'archive_albums' || request.remember_directory_template != null) {
         void queryClient.invalidateQueries({ queryKey: archivePreferenceKey });
       }
       onCreated(job);

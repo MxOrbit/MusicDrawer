@@ -5,7 +5,10 @@ use std::sync::{
 
 use axum::{Json, http::header, response::IntoResponse, routing::get};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use musicdrawer::domain::stats::{JobStatistics, Provider};
+use musicdrawer::{
+    domain::stats::{JobStatistics, Provider},
+    infrastructure::audio,
+};
 use tokio::{
     net::TcpListener,
     time::{Instant, sleep, timeout},

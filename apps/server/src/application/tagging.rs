@@ -660,7 +660,8 @@ impl Application {
                 self.store
                     .save_intent(&job.id, &original, &serde_json::to_string(&intent)?)
                     .await?;
-                self.apply(job, original, Operation::Tag(intent)).await
+                self.apply(job, original, Operation::Tag(Box::new(intent)))
+                    .await
             }
             Err(error) if error.is::<TagBusy>() => Err(error),
             Err(error) => {

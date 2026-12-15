@@ -4,8 +4,14 @@ mod albums;
 mod dependencies;
 #[path = "console_refactor/fixture.rs"]
 mod fixture;
+#[path = "music_archive/incremental.rs"]
+mod incremental;
 #[path = "music_archive/media.rs"]
 mod media;
+#[path = "music_archive/occupants.rs"]
+mod occupants;
+#[path = "music_archive/receipts.rs"]
+mod receipts;
 #[path = "music_archive/routing.rs"]
 mod routing;
 

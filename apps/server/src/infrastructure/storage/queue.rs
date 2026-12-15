@@ -855,7 +855,7 @@ mod tests {
         let root = "test-library";
         let tag = queued(JobKind::Tag, String::new())?;
         let scan = queued(JobKind::Scan, String::new())?;
-        let unfrozen = queued(JobKind::Rename, String::new())?;
+        let unfrozen = queued(JobKind::GroupAlbums, String::new())?;
         for job in [&tag, &scan, &unfrozen] {
             store.create_scoped(job, root).await?;
             store.set_status(&job.id, JobStatus::Running, None).await?;
@@ -958,7 +958,7 @@ mod tests {
 
         let store = Store::connect("sqlite::memory:").await?;
         let root = "library";
-        let job = queued(JobKind::Rename, "Inbox".into())?;
+        let job = queued(JobKind::GroupAlbums, "Inbox".into())?;
         store.create_scoped(&job, root).await?;
         let path = "Inbox/record.wav";
         let observation = InventoryObservation {
@@ -988,7 +988,7 @@ mod tests {
             store.frozen_file(&job.id, path).await?,
             Some(("10:20:-".into(), Some("previous".into())))
         );
-        let matching = queued(JobKind::Rename, "Inbox".into())?;
+        let matching = queued(JobKind::GroupAlbums, "Inbox".into())?;
         store.create_scoped(&matching, root).await?;
         store
             .freeze_manual_inputs(&matching.id, root, &current)
@@ -999,7 +999,7 @@ mod tests {
                 .await?
                 .is_none()
         );
-        let writer = queued(JobKind::Rename, "Inbox".into())?;
+        let writer = queued(JobKind::GroupAlbums, "Inbox".into())?;
         store.create_scoped(&writer, root).await?;
         let prior = store.inventory_path(root, path).await?.unwrap();
         let destination = "Out/moved.wav";
@@ -1060,7 +1060,7 @@ mod tests {
         let root = "library";
         let original = "Inbox/song.flac";
         let moved = "Sorted/Album/CD1/song.flac";
-        let consumer = queued(JobKind::Rename, "Inbox".into())?;
+        let consumer = queued(JobKind::GroupAlbums, "Inbox".into())?;
         store.create_scoped(&consumer, root).await?;
         let observation = InventoryObservation {
             path: original.into(),
@@ -1141,7 +1141,7 @@ mod tests {
         .bind(&scan.id)
         .execute(pool)
         .await?;
-        let earlier = queued(JobKind::Rename, "before".into())?;
+        let earlier = queued(JobKind::GroupAlbums, "before".into())?;
         let later = queued(JobKind::Tag, "after".into())?;
         let paths = vec!["before/song.flac".into(), "copy/song.flac".into()];
         store.create_scoped(&earlier, root).await?;
@@ -1187,7 +1187,7 @@ mod tests {
         let root = "test-library";
         let completed = queued(JobKind::Scan, String::new())?;
         let pending = queued(JobKind::Tag, String::new())?;
-        let active = queued(JobKind::Rename, String::new())?;
+        let active = queued(JobKind::GroupAlbums, String::new())?;
         for job in [&completed, &pending, &active] {
             store.create_scoped(job, root).await?;
         }
@@ -1224,7 +1224,7 @@ mod tests {
     async fn expired_move_history_prunes_with_unrelated_active_and_resumable_jobs() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let root = "test-library";
-        let moved = queued(JobKind::Rename, "Jazz".into())?;
+        let moved = queued(JobKind::GroupAlbums, "Jazz".into())?;
         let active = queued(JobKind::Scan, "Podcasts".into())?;
         let recent = queued(JobKind::Tag, "Rock".into())?;
         for job in [&moved, &active, &recent] {

@@ -122,14 +122,18 @@ async fn submit(root: &Path, limit: Duration) -> Result<(Router, Store, Job, Wri
     let source = create_source(
         &app,
         json!({"directory":"Inbox","grace_seconds":0,"actions":[
-            {"action":{"kind":"rename","options":{"album_template":"{title}","loose_template":"{title}"}}}
+            {"action":{"kind":"archive_music","archive_music":in_place_archive("{title}")}}
         ]}),
-    ).await?;
+    )
+    .await?;
     let writer = Writer::start(root)?;
     let (status, body) = request(
         &app,
         "POST",
-        &format!("/api/sources/{}/run/rename", source["id"].as_str().unwrap()),
+        &format!(
+            "/api/sources/{}/run/archive_music",
+            source["id"].as_str().unwrap()
+        ),
         Value::Null,
     )
     .await?;
@@ -148,11 +152,8 @@ async fn submit(root: &Path, limit: Duration) -> Result<(Router, Store, Job, Wri
     })
     .await??;
     assert!(root.join("Inbox/Ready.wav").exists());
-    assert_eq!(
-        store.source_version(&job.id, AUDIO).await?.as_deref(),
-        Some("")
-    );
-    assert!(store.bound_file_identity(&job.id, AUDIO).await?.is_some());
+    assert!(store.source_version(&job.id, AUDIO).await?.is_none());
+    assert!(store.snapshot(&job.id).await?.unwrap().status == JobStatus::Running);
     let (_, stats) = request(
         &app,
         "GET",
@@ -180,13 +181,7 @@ async fn unlimited_wait_retries_the_original_audio_and_renames_its_lyrics() -> R
     assert!(root.join("Inbox/Published.wav").exists());
     assert!(root.join("Inbox/Published.lrc").exists());
     assert!(!store.deferred_file(&job.id, AUDIO).await?);
-    assert!(
-        !store
-            .source_version(&job.id, AUDIO)
-            .await?
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.source_version(&job.id, AUDIO).await?.is_none());
     Ok(())
 }
 

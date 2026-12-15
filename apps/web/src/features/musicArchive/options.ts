@@ -15,6 +15,8 @@ export const filenames = ['{track} - {title}', '{disc}-{track} - {title}', '{art
 export type OutputMode = NonNullable<AlbumRule['output']>;
 export type OutputConflict = NonNullable<AlbumRule['conflict']>;
 export const outputModes = ['move', 'copy', 'link'] as const satisfies readonly OutputMode[];
+export type ArchiveMode = NonNullable<MusicArchiveOptions['mode']>;
+export const archiveModes = ['full', 'database', 'scan'] as const satisfies readonly ArchiveMode[];
 
 export interface Paths {
   enabled: boolean;
@@ -44,6 +46,8 @@ export interface AlbumPaths extends Paths {
 }
 
 export interface MusicArchiveForm {
+  mode: ArchiveMode;
+  includeTargetExtras: boolean;
   albums: AlbumPaths;
   tracks: Paths & { includeAlbumTracks: boolean };
   updateCue: boolean;
@@ -74,6 +78,8 @@ export function toMusicArchiveForm(options: MusicArchiveOptions): MusicArchiveFo
   const { albums, tracks } = options;
   const albumPaths = paths(albums, true);
   return {
+    mode: options.mode ?? 'scan',
+    includeTargetExtras: options.include_target_extras ?? false,
     albums: {
       ...albumPaths,
       discMode: albums?.disc_mode ?? 'auto',
@@ -133,6 +139,34 @@ export function hasAdditionalDirectory(rule: AlbumPaths) {
   return rule.layout !== 'keep' && rule.output !== 'copy' && effectiveReleaseMode(rule) === 'link';
 }
 
+function activeDestination(rule: Paths) {
+  return rule.enabled && rule.layout !== 'keep' ? rule.destination : null;
+}
+
+export function archiveTargets({ albums, tracks }: MusicArchiveForm, sourceDirectory: string): string[] {
+  const destinations = [activeDestination(albums), activeDestination(tracks)];
+  return [...new Set(destinations.filter((path): path is string => path !== null && path !== sourceDirectory))];
+}
+
+// Compare each branch before deduplication. Two rules can share a folder but authorize different music.
+export function updateArchiveForm(current: MusicArchiveForm, next: MusicArchiveForm): MusicArchiveForm {
+  if (current.mode !== next.mode
+    || activeDestination(current.albums) !== activeDestination(next.albums)
+    || activeDestination(current.tracks) !== activeDestination(next.tracks)) {
+    return { ...next, includeTargetExtras: false };
+  }
+  return next;
+}
+
+export function archiveScopeOptions(form: MusicArchiveForm, sourceDirectory?: string) {
+  if (sourceDirectory === undefined) return {};
+  return {
+    mode: form.mode,
+    ...(form.mode === 'scan' && archiveTargets(form, sourceDirectory).length > 0
+      ? { include_target_extras: form.includeTargetExtras } : {}),
+  };
+}
+
 export function chosenCatalogs(rule: AlbumPaths, available?: readonly Catalog[]) {
   return rule.catalogs ?? defaultTaggingOptions(available).catalogs;
 }
@@ -148,10 +182,11 @@ function pathOptions(rule: Paths) {
   };
 }
 
-export function toMusicArchiveOptions(form: MusicArchiveForm, available?: readonly Catalog[]): MusicArchiveOptions {
+export function toMusicArchiveOptions(form: MusicArchiveForm, available?: readonly Catalog[], sourceDirectory?: string): MusicArchiveOptions {
   const { albums, tracks } = form;
   const online = needsCatalogs(form);
   return {
+    ...archiveScopeOptions(form, sourceDirectory),
     albums: !albums.enabled ? null : {
       ...pathOptions(albums),
       ...(albums.layout === 'keep' ? {} : {

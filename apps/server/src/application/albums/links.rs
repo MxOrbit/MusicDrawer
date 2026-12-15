@@ -81,6 +81,8 @@ pub(in crate::application) struct LinkWork {
     album_folders: Vec<FolderPlan>,
     #[serde(default)]
     link_output: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_source: Option<super::GroupSource>,
 }
 
 impl LinkWork {
@@ -305,6 +307,7 @@ impl Application {
             identity,
             others,
             link_output,
+            source: scope_source,
             lyric_moves,
         } = moved;
         let album_folders = primary
@@ -391,6 +394,7 @@ impl Application {
             error: None,
             album_folders,
             link_output,
+            scope_source,
         };
         self.checkpoint_links(&job.id, &work)
             .await
@@ -578,6 +582,23 @@ impl Application {
                             work.item.status = ItemStatus::Updated;
                         }
                         if let Some(lyric) = &task.lyric {
+                            // New lyric outputs have a destination anchor.
+                            // Maintenance tasks only update an existing alias.
+                            if task.anchor.is_some()
+                                && let Some(frozen) = &work.scope_source
+                            {
+                                self.record_music_lyric_link(
+                                    job,
+                                    &work.item.path,
+                                    &work.item.actual_path,
+                                    frozen,
+                                    &row,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    super::mapping_error(FileErrorStage::Link, link, error)
+                                })?;
+                            }
                             report_lyric(
                                 &mut work.item,
                                 lyric,
@@ -587,6 +608,26 @@ impl Application {
                             );
                         } else {
                             if let Some(destination) = &task.destination {
+                                if let Some(frozen) = &work.scope_source {
+                                    let proposed =
+                                        destination.proposed_output.as_deref().unwrap_or(link);
+                                    self.record_music_output(
+                                        job,
+                                        &work.item.path,
+                                        &target,
+                                        frozen,
+                                        format!(
+                                            "link-{}",
+                                            blake3::hash(proposed.as_bytes()).to_hex()
+                                        ),
+                                        link,
+                                        None,
+                                    )
+                                    .await
+                                    .map_err(|error| {
+                                        super::mapping_error(FileErrorStage::Link, link, error)
+                                    })?;
+                                }
                                 destination.confirm_link_folder(self, &receipt).await?;
                                 let folder = destination.folder_plan();
                                 if let Some(folder) = folder {

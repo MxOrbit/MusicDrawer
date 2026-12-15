@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { MusicArchiveOptions } from '../../api/types';
 import { catalogName } from '../tagging/catalogs';
-import { affectsDestinationPeers, chosenCatalogs, folderTemplate, supportsLookup, toMusicArchiveForm, type AlbumPaths, type Paths } from './options';
+import { affectsDestinationPeers, archiveTargets, chosenCatalogs, folderTemplate, supportsLookup, toMusicArchiveForm, type AlbumPaths, type Paths } from './options';
 import { OutputSummary } from './OutputSummary';
 import classes from './MusicArchiveFields.module.css';
 
@@ -62,11 +62,26 @@ function RuleSettings({ rule, scope }: { rule: Paths | AlbumPaths; scope: string
   );
 }
 
-export function MusicArchiveSettings({ options }: { options: MusicArchiveOptions }) {
+export function MusicArchiveSettings({ options, sourceDirectory, discovery }: {
+  options: MusicArchiveOptions;
+  sourceDirectory?: string;
+  discovery: boolean;
+}) {
   const { t } = useTranslation();
-  const { albums, tracks } = toMusicArchiveForm(options);
+  const form = toMusicArchiveForm(options);
+  const { albums, tracks } = form;
+  const mode = discovery ? 'database' : form.mode;
+  const includesExtras = sourceDirectory !== undefined && mode === 'scan' && form.includeTargetExtras
+    && archiveTargets(form, sourceDirectory).length > 0;
   return (
     <>
+      {sourceDirectory === undefined ? null : (
+        <div>
+          <dt>{t('musicArchive.scopeLabel')}</dt>
+          <dd>{t(`musicArchive.scopeMode.${mode}`)}</dd>
+          {includesExtras ? <dd>{t('musicArchive.scopeExtras')}</dd> : null}
+        </div>
+      )}
       <RuleSettings rule={albums} scope={t('musicArchive.albumScope')} />
       <RuleSettings rule={tracks} scope={t(!albums.enabled && tracks.includeAlbumTracks ? 'musicArchive.allScope' : 'musicArchive.trackScope')} />
     </>

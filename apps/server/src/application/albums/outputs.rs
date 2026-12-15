@@ -134,8 +134,25 @@ impl Application {
 
     /// Scan only the bounded registration table. Permission errors and busy
     /// files defer cleanup, and an exact CAS protects concurrent publications.
-    pub(in crate::application) async fn prune_archive_outputs(&self) -> Result<()> {
+    pub(in crate::application) async fn prune_archive_outputs(
+        &self,
+        cutoff_seconds: i64,
+    ) -> Result<()> {
         let key = self.inventory_root_key()?;
+        let mut cursor: Option<(String, String, String)> = None;
+        loop {
+            let after = cursor
+                .as_ref()
+                .map(|(scope, id, slot)| (scope.as_str(), id.as_str(), slot.as_str()));
+            cursor = self
+                .store
+                .prune_archive_scope_targets(key, cutoff_seconds, after, 128)
+                .await?;
+            if cursor.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         let mut after = None;
         loop {
             let page = self
@@ -348,6 +365,7 @@ impl Application {
         let mut vacant = Vec::new();
         let mut verified_links = Vec::new();
         let mut skipped = false;
+        let mut already_placed = false;
         for mut request in std::iter::once(placement.primary).chain(placement.others) {
             queue::check_cancelled()?;
             let (path, renamed) = match self.output_path(&input, report.output, &request).await {
@@ -360,7 +378,10 @@ impl Application {
                     outputs.push(request);
                     continue;
                 }
-                Ok(OutputPath::InPlace) => continue,
+                Ok(OutputPath::InPlace) => {
+                    already_placed |= request.path == input.path;
+                    continue;
+                }
                 Ok(OutputPath::Rejected(mut row)) => {
                     report.annotate(&mut row);
                     return self
@@ -410,6 +431,11 @@ impl Application {
                 item.status = ItemStatus::Skipped;
             }
             report.annotate(&mut item);
+            if already_placed && item.status == ItemStatus::Unchanged {
+                let _guard = self.mutation.lock().await;
+                queue::check_cancelled()?;
+                return self.complete_music_in_place(job, &item, &input).await;
+            }
             return self
                 .put_observed_item(&job.id, &original, input.file_id.as_deref(), item)
                 .await;
@@ -424,6 +450,7 @@ impl Application {
                 changed: input.observed.changed,
             }),
             primary: None,
+            publication: None,
             checked: false,
             others: outputs,
             music: Some(report),

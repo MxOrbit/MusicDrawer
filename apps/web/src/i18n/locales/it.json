@@ -44,12 +44,10 @@
     "folderScope": "Intera cartella, incluse le sottocartelle",
     "selectedScope": "Solo i file selezionati",
     "selectedHint": "Le altre tracce dello stesso album restano dove sono.",
-    "targetPeers": "Anche le tracce della stessa edizione già presenti nella destinazione possono essere spostate o rinominate.",
     "mixed": "Archivia tracce miste",
     "automationLegacy": "Regola precedente",
     "automationRun": "Esegui ora · {{action}}",
-    "automationDiscoveryScope": "Il rilevamento di nuovi file avvia l’archiviazione.",
-    "automationManualScope": "Le esecuzioni manuali controllano l’intera cartella, escluse le sottocartelle gestite separatamente.",
+    "automationDiscoveryScope": "I file appena rilevati usano sempre l’ambito Database.",
     "albums": "Per album",
     "tracks": "Per traccia",
     "albumScope": "Tracce con tag dell’album",
@@ -115,14 +113,26 @@
     "keptName": "Nome file originale mantenuto perché mancano alcuni tag",
     "onlyUnchanged": "Nessun file è cambiato. Il filtro predefinito nasconde i risultati senza modifiche.",
     "albumExcluded": "Traccia senza tag dell’album esclusa",
-    "invalidOptions": "Controlla le regole di archiviazione, i modelli e le destinazioni."
+    "invalidOptions": "Controlla le regole di archiviazione, i modelli e le destinazioni.",
+    "scopeLabel": "Ambito di archiviazione",
+    "scopeMode": {
+      "full": "Completo",
+      "database": "Database",
+      "scan": "Scansione"
+    },
+    "scopeHelp": {
+      "full": "Ricalcola l’organizzazione di tutta la musica nelle cartelle di origine e di destinazione.",
+      "database": "Elabora le modifiche note in base al database della libreria.",
+      "scan": "Scansione"
+    },
+    "scopeTargets": "Cartelle di destinazione: {{directories}}.",
+    "scopeExtras": "Organizza anche gli altri brani nelle cartelle di destinazione",
+    "automationRunScope": "Le esecuzioni manuali e pianificate usano questo ambito: {{mode}}."
   },
   "jobKind": {
     "scan": "Scansione della libreria",
     "find_duplicates": "Ricerca duplicati",
-    "rename": "Rinomina file",
     "tag": "Compilazione dei tag",
-    "archive_tracks": "Archiviazione dei brani singoli",
     "group_albums": "Raggruppamento per album",
     "archive_albums": "Archiviazione degli album",
     "archive_music": "Archiviazione della musica",
@@ -157,10 +167,6 @@
     "cross_device": "La destinazione è su un altro file system",
     "read_failed": "Impossibile leggere il file",
     "music_root_changed": "La cartella principale della musica è cambiata",
-    "rename_unverified": "Impossibile verificare il nuovo nome",
-    "rename_failed": "Impossibile rinominare il file",
-    "rename_conflict": "Conflitto durante la rinomina",
-    "rename_incomplete": "Rinomina incompleta",
     "lyrics_conflict": "Conflitto tra file di testi o sottotitoli",
     "lyrics_unverified": "Non è stato possibile verificare i testi o i sottotitoli. Il contenuto esistente è stato conservato.",
     "source_changed": "Verifica del file non riuscita",
@@ -230,7 +236,12 @@
     "album_attachments_recovered": "Allegati rimanenti dell’album recuperati",
     "album_attachment_failed": "Impossibile elaborare l’allegato dell’album",
     "album_info_complete": "Le informazioni locali sull’album sono già sufficienti per il modello della cartella",
-    "album_lookup_disabled": "La ricerca online degli album era disattivata"
+    "album_lookup_disabled": "La ricerca online degli album era disattivata",
+    "archive_mapping_ambiguous": "Sono possibili più corrispondenze di archiviazione",
+    "archive_mapping_unverified": "Impossibile verificare la corrispondenza di archiviazione",
+    "archive_mapping_different": "Il candidato per l’archivio ha un contenuto diverso",
+    "archive_already_mapped": "Già associato a un brano archiviato",
+    "archive_unknown_target": "La destinazione contiene brani senza una corrispondenza verificata"
   },
   "errors": {
     "directory_unavailable": "La cartella non è disponibile.",
@@ -281,9 +292,7 @@
     "kindDescription": {
       "find_duplicates": "Cerca copie della stessa registrazione nella cartella e nelle sottocartelle. Potrai esaminare ogni gruppo e scegliere quali copie eliminare. La scansione non elimina nulla.",
       "scan": "Legge tag, copertine e testi già presenti nei file audio della cartella e delle sottocartelle. Non modifica i file.",
-      "rename": "Usa i tag esistenti per rinominare nella stessa cartella i file audio e i file di testi e sottotitoli associati, anche nelle sottocartelle.",
       "tag": "Cerca online i tag di ogni file audio nella cartella e nelle sottocartelle e salva quelli trovati. Per impostazione predefinita compila solo i tag mancanti.",
-      "archive_tracks": "Per impostazione predefinita, archivia solo i brani senza tag dell’album. Ogni brano viene spostato con i file di testi e sottotitoli associati in una cartella basata sui suoi tag.",
       "group_albums": "Raggruppa i brani in cartelle usando solo i tag dell’album già presenti. I file di testi e sottotitoli associati seguono i brani.",
       "archive_albums": "Archivia le cartelle che contengono un’edizione completa. I tag dell’album determinano il nome della cartella di destinazione."
     },
@@ -293,9 +302,7 @@
     "submit": {
       "scan": "Avvia scansione",
       "find_duplicates": "Avvia ricerca duplicati",
-      "rename": "Avvia rinomina",
       "tag": "Avvia compilazione dei tag",
-      "archive_tracks": "Avvia archiviazione",
       "group_albums": "Avvia raggruppamento",
       "archive_albums": "Avvia archiviazione degli album"
     },
@@ -303,20 +310,8 @@
     "failedWithDetail": "Impossibile avviare l’operazione ({{detail}})."
   },
   "templates": {
-    "hint": "I file senza uno dei tag richiesti dal modello vengono saltati.",
-    "album": "File con il tag album",
-    "loose": "File senza il tag album",
     "insertField": "Inserisci {{field}}",
-    "reset": "Ripristina i valori predefiniti",
-    "example": "Con i modelli predefiniti, track01.flac diventa «01 - Automatic.flac» se ha i tag dell’album.",
-    "fieldsLabel": "Campi",
-    "errors": {
-      "empty": "Inserisci un modello.",
-      "noField": "Usa almeno un campo, ad esempio {title}.",
-      "unknownField": "Campo sconosciuto: {{field}}.",
-      "unbalanced": "Racchiudi il nome del campo tra parentesi graffe.",
-      "pathSeparator": "Un nome di file non può contenere / o \\."
-    }
+    "fieldsLabel": "Campi"
   },
   "directoryPicker": {
     "title": "Scegli una cartella",
@@ -384,13 +379,7 @@
     "startedBy": "Modalità di avvio",
     "folder": "Cartella",
     "destination": "Destinazione",
-    "archiveFolders": "Sottocartelle",
     "archiveFoldersNone": "Nessuna, i file vanno direttamente nella destinazione",
-    "archiveNames": "Nomi dei file",
-    "archiveNamesKept": "Invariati",
-    "albumTracks": "Brani degli album",
-    "albumTracksIncluded": "Inclusi",
-    "albumTracksLeftOut": "Lasciati dove sono",
     "otherReleases": "Altre edizioni",
     "otherReleasesFirst": "Solo nel primo album",
     "otherReleasesLinked": "Collegate al file spostato",
@@ -398,8 +387,6 @@
     "additionalFolder": "Cartella dei collegamenti",
     "albumFolders": "Cartelle degli album",
     "failureReason": "Operazione non riuscita",
-    "withAlbum": "Con album",
-    "withoutAlbum": "Senza album",
     "matching": "Corrispondenze",
     "matchingStrict": "Solo corrispondenze esatte",
     "matchingWeak": "Corrispondenze esatte e per somiglianza",
@@ -513,31 +500,17 @@
   },
   "archive": {
     "destination": "Cartella di destinazione",
-    "destinationHint": "Scegli una cartella esistente. Per archiviare direttamente nella cartella principale della musica, seleziona quella.",
     "chooseDestination": "Scegli destinazione…",
     "pickerTitle": "Scegli la cartella di destinazione",
-    "layout": "Sottocartelle nella destinazione",
     "layouts": {
       "artist": "Una cartella per artista",
-      "custom": "Cartelle personalizzate",
       "none": "Nessuna sottocartella"
-    },
-    "layoutDescriptions": {
-      "artist": "Ogni brano viene spostato in una cartella con il nome dell’artista.",
-      "custom": "Componi il percorso delle cartelle con i tag, ad esempio {artist}/{album}.",
-      "none": "Tutti i brani vengono spostati direttamente nella destinazione."
     },
     "folderTemplate": "Modello per le cartelle",
     "rememberFolderTemplate": "Ricorda il modello per le cartelle",
-    "renameFiles": "Rinomina i file durante l’archiviazione",
-    "renameFilesDescription": "Se disattivi questa opzione, ogni file conserva il proprio nome.",
     "filenameTemplate": "Modello per i nomi dei file",
     "rememberFilenameTemplate": "Ricorda il modello per i nomi dei file",
-    "includeAlbumTracks": "Archivia anche i brani con il tag album",
-    "includeAlbumTracksDescription": "Se disattivi questa opzione, i brani con il tag album restano dove sono.",
-    "example": "Ad esempio, track01.flac viene spostato in {{path}}.",
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
-    "reset": "Ripristina i valori predefiniti",
     "errors": {
       "empty": "Inserisci un modello.",
       "unknownField": "Campo sconosciuto: {{field}}.",
@@ -1059,9 +1032,7 @@
   "actionTitle": {
     "scan": "Scansiona i file",
     "find_duplicates": "Trova duplicati",
-    "rename": "Rinomina i file",
     "tag": "Tagga da fonti",
-    "archive_tracks": "Archivia i brani singoli",
     "group_albums": "Raggruppa in album",
     "archive_albums": "Archivia gli album",
     "archive_music": "Archivia musica",

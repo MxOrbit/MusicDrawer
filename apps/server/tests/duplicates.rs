@@ -21,7 +21,7 @@ use musicdrawer::{
         diagnostics::{FileErrorStage, JobFileDetails},
         duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
         inventory::{FileRecord, JobFile},
-        jobs::{ItemStatus, Job, JobKind, JobStatus, RenameOptions},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
         sources::{Source, SourceRunMode},
     },
     http::router,
@@ -384,7 +384,7 @@ async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacemen
     };
     let queued: Job = serde_json::from_value(json!({
         "id": uuid::Uuid::new_v4().to_string(),
-        "kind":"find_duplicates", "directory":"Inbox", "options":RenameOptions::default(),
+        "kind":"find_duplicates", "directory":"Inbox",
         "duplicates":{}, "origin":{"source_id":source.id,"trigger":"manual"},
         "trigger":"manual", "can_resume":false, "revision":0, "created_at":0,
         "status":"queued", "updated":0, "unchanged":0, "skipped":0, "failed":0, "missing_tags":0
@@ -1077,7 +1077,12 @@ async fn deletion_waits_for_locked_audio_without_blocking_an_unrelated_move() ->
         f.wav("Outside/other.wav", 29)?;
         write_tags(&f.root.join("Outside/other.wav"), "Independent")?;
         let moved = f
-            .submit(json!({"kind":"rename", "directory":"Outside"}))
+            .submit(json!({
+                "kind":"archive_music","directory":"Outside",
+                "archive_music":{"mode":"full","tracks":{
+                    "filename_template":"{artist} - {title}","include_album_tracks":true
+                }}
+            }))
             .await?;
         assert_eq!(moved.updated, 1);
         assert!(f.root.join(remove).is_file());
@@ -1118,8 +1123,8 @@ async fn deletion_queues_behind_a_writer_and_rechecks_the_survivor_before_remova
             "POST",
             "/api/jobs",
             Some(json!({
-                "kind":"archive_tracks","directory":"Outside",
-                "archive":{"destination":"Inbox","directory_template":""}
+                "kind":"archive_music","directory":"Outside",
+                "archive_music":{"mode":"full","tracks":{"destination":"Inbox","directory_template":""}}
             })),
         )
         .await?;

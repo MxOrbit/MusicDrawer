@@ -20,8 +20,8 @@ use sqlx::{Connection, SqliteConnection};
 
 fn rename() -> Value {
     json!({
-        "kind": "rename", "directory": "Inbox",
-        "options": {"loose_template":"{title}", "album_template":"{title}"}
+        "kind": "archive_music", "directory": "Inbox",
+        "archive_music": {"tracks":{"filename_template":"{title}", "include_album_tracks":true}}
     })
 }
 
@@ -114,18 +114,23 @@ async fn archive_tracks_moves_the_sheet_and_disabled_rename_keeps_exact_bytes() 
     let bytes = b"FILE \"a.wav\" WAVE\n";
     fs::write(&cue, bytes)?;
     let mut disabled = rename();
-    disabled["options"]["update_cue"] = json!(false);
+    disabled["archive_music"]["update_cue"] = json!(false);
     let renamed = run(&app, disabled).await?;
     assert_eq!(renamed.updated, 1);
-    assert!(!renamed.options.update_cue);
+    assert!(
+        !renamed
+            .archive_music
+            .context("archive music options")?
+            .update_cue
+    );
     assert_eq!(fs::read(&cue)?, bytes);
     fs::write(&cue, b"FILE \"New Name.wav\" WAVE\n")?;
     fs::write(library.root.join("Inbox/notes.txt"), b"private")?;
     let archive = run(
         &app,
         json!({
-            "kind":"archive_tracks", "directory":"Inbox",
-            "archive":{"destination":"Tracks","directory_template":"{artist}"}
+            "kind":"archive_music", "directory":"Inbox",
+            "archive_music":{"tracks":{"destination":"Tracks","directory_template":"{artist}"}}
         }),
     )
     .await?;
@@ -156,8 +161,11 @@ async fn disabled_archive_tracks_carries_both_raw_sheets_on_collision() -> Resul
     fs::write(root.join("Inbox/list.cue"), raw)?;
     fs::write(root.join("Tracks/list.cue"), raw)?;
     let job = run(&app, json!({
-        "kind":"archive_tracks", "directory":"Inbox",
-        "archive":{"destination":"Tracks","directory_template":"","filename_template":"{title}","update_cue":false}
+        "kind":"archive_music", "directory":"Inbox",
+        "archive_music":{
+            "tracks":{"destination":"Tracks","directory_template":"","filename_template":"{title}"},
+            "update_cue":false
+        }
     })).await?;
     assert_eq!(job.updated, 1);
     assert!(root.join("Tracks/New title.wav").is_file());
@@ -263,9 +271,9 @@ async fn archive_tracks_keeps_a_shared_sheet_at_source_for_different_destination
     let job = run(
         &app,
         json!({
-            "kind": "archive_tracks", "directory": "Inbox",
-            "archive": { "destination":"Tracks", "directory_template":"{album}",
-                "filename_template":"{title}", "include_album_tracks":true }
+            "kind": "archive_music", "directory": "Inbox",
+            "archive_music": {"tracks":{"destination":"Tracks", "directory_template":"{album}",
+                "filename_template":"{title}", "include_album_tracks":true }}
         }),
     )
     .await?;

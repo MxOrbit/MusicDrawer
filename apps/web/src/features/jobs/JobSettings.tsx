@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE, archiveCatalogs, needsCatalogs, supportsAlbumLookup, toArchiveAlbumsForm } from '../albumArchive/options';
-import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
@@ -25,9 +24,7 @@ export function JobSettings({ job }: { job: Job }) {
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const albumFolders = job.kind === 'archive_albums' && job.archive_albums ? toArchiveAlbumsForm(job.archive_albums) : null;
   const albumLookup = albumFolders !== null && needsCatalogs(albumFolders) ? albumFolders : null;
-  const fileOptions = job.kind === 'rename' ? job.options
-    : job.kind === 'archive_tracks' ? job.archive
-    : job.kind === 'group_albums' ? job.group_albums
+  const fileOptions = job.kind === 'group_albums' ? job.group_albums
     : job.kind === 'archive_music' ? job.archive_music
     : job.kind === 'archive_albums' ? job.archive_albums : undefined;
   const albumOptions = job.kind === 'group_albums' ? job.group_albums
@@ -55,44 +52,9 @@ export function JobSettings({ job }: { job: Job }) {
         })}</dd>
       </div>
     ) : null}
-    {job.kind === 'archive_music' && job.archive_music ? <MusicArchiveSettings options={job.archive_music} /> : null}
-    {job.kind === 'rename' ? (
-      <>
-        <div>
-          <dt>{t('detail.withAlbum')}</dt>
-          <dd className={classes.path}>{job.options.album_template}</dd>
-        </div>
-        <div>
-          <dt>{t('detail.withoutAlbum')}</dt>
-          <dd className={classes.path}>{job.options.loose_template}</dd>
-        </div>
-      </>
-    ) : null}
-    {job.kind === 'archive_tracks' && job.archive ? (
-      <>
-        <div>
-          <dt>{t('detail.destination')}</dt>
-          <dd className={classes.path}>
-            {job.archive.destination === '' ? t('directoryPicker.root') : `/${job.archive.destination}`}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('detail.archiveFolders')}</dt>
-          <dd className={classes.path}>
-            {job.archive.directory_template === ''
-              ? t('detail.archiveFoldersNone')
-              : (job.archive.directory_template ?? DEFAULT_ARCHIVE_FOLDER_TEMPLATE)}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('detail.archiveNames')}</dt>
-          <dd className={classes.path}>{job.archive.filename_template ?? t('detail.archiveNamesKept')}</dd>
-        </div>
-        <div>
-          <dt>{t('detail.albumTracks')}</dt>
-          <dd>{job.archive.include_album_tracks ? t('detail.albumTracksIncluded') : t('detail.albumTracksLeftOut')}</dd>
-        </div>
-      </>
+    {job.kind === 'archive_music' && job.archive_music ? (
+      <MusicArchiveSettings options={job.archive_music} sourceDirectory={job.selected_count == null ? job.directory : undefined}
+        discovery={job.origin?.trigger === 'discovery'} />
     ) : null}
     {job.kind === 'group_albums' && job.group_albums ? (
       <>

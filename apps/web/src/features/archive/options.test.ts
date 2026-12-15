@@ -1,17 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   ARCHIVE_FIELDS,
-  DEFAULT_ARCHIVE_FORM,
-  getArchiveErrors,
-  parseStoredArchiveForm,
-  sampleArchivePath,
-  toArchiveForm,
-  toArchiveOptions,
   validateFilenameTemplate,
   validateFolderTemplate,
 } from './options';
 
-describe('archive options', () => {
+describe('template validation', () => {
   it('accepts every field the server supports in both templates', () => {
     for (const field of ARCHIVE_FIELDS) {
       expect(validateFolderTemplate(`{${field}}`)).toBeNull();
@@ -43,55 +37,5 @@ describe('archive options', () => {
     expect(validateFolderTemplate('é'.repeat(128))).toEqual({ code: 'tooLong' });
     expect(validateFolderTemplate(`${'x'.repeat(200)}/${'y'.repeat(200)}`)).toBeNull();
     expect(validateFilenameTemplate('x'.repeat(300))).toBeNull();
-  });
-
-  it('starts from the music root and checks only the templates in use', () => {
-    const form = { ...DEFAULT_ARCHIVE_FORM, layout: 'artist' as const, customFolders: '', filenameTemplate: '' };
-    expect(DEFAULT_ARCHIVE_FORM.destination).toBe('');
-    expect(getArchiveErrors(form)).toEqual({ folders: null, filename: null });
-  });
-
-  it('converts each layout to API options', () => {
-    const base = { ...DEFAULT_ARCHIVE_FORM, destination: 'Archive' };
-    expect(toArchiveOptions(base)).toEqual({
-      destination: 'Archive',
-      directory_template: '{artist}',
-      filename_template: null,
-      include_album_tracks: false,
-    });
-    expect(toArchiveOptions({ ...base, layout: 'none', destination: '' }).directory_template).toBe('');
-    expect(toArchiveOptions({ ...base, layout: 'custom', customFolders: '{artist}/{album}', renameFiles: true }))
-      .toMatchObject({ directory_template: '{artist}/{album}', filename_template: '{artist} - {title}' });
-  });
-
-  it('builds a sample path from the current form', () => {
-    const form = { ...DEFAULT_ARCHIVE_FORM, destination: 'Archive' };
-    expect(sampleArchivePath(form)).toBe('/Archive/Example Artist/track01.flac');
-    expect(sampleArchivePath({ ...form, destination: '', layout: 'none' })).toBe('/track01.flac');
-    expect(sampleArchivePath({ ...form, destination: '', renameFiles: true, filenameTemplate: '{track} {title}' }))
-      .toBe('/Example Artist/01 Example Song.flac');
-  });
-
-  it('falls back to defaults for unreadable stored values', () => {
-    expect(parseStoredArchiveForm('not json')).toEqual(DEFAULT_ARCHIVE_FORM);
-    expect(parseStoredArchiveForm(JSON.stringify({ destination: 'A', layout: 'bogus', renameFiles: 3 }))).toEqual({
-      ...DEFAULT_ARCHIVE_FORM,
-      destination: 'A',
-    });
-  });
-
-  it('rebuilds the form from saved options for every folder layout', () => {
-    const forms = [
-      { ...DEFAULT_ARCHIVE_FORM, destination: 'Shelf' },
-      { ...DEFAULT_ARCHIVE_FORM, destination: '', layout: 'none' as const, renameFiles: true, filenameTemplate: '{title}' },
-      { ...DEFAULT_ARCHIVE_FORM, destination: 'A/B', layout: 'custom' as const, customFolders: '{artist}/{album}', includeAlbumTracks: true },
-    ];
-    for (const form of forms) {
-      expect(toArchiveForm(toArchiveOptions(form))).toEqual(form);
-    }
-  });
-
-  it('treats omitted optional archive options as the server defaults', () => {
-    expect(toArchiveForm({ destination: 'Shelf' })).toEqual({ ...DEFAULT_ARCHIVE_FORM, destination: 'Shelf' });
   });
 });

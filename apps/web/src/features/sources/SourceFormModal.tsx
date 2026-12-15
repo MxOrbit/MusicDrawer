@@ -91,6 +91,12 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
     setForm((current) => ({ ...current, ...changes }));
   }
 
+  function chooseSource(directory: string) {
+    if (directory !== form.directory) {
+      update({ directory, musicArchive: { ...form.musicArchive, includeTargetExtras: false } });
+    }
+  }
+
   function updateRule(kind: EditableSourceAction, changes: Partial<SourceForm['rules'][EditableSourceAction]>) {
     setForm((current) => ({
       ...current,
@@ -212,7 +218,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
                     </Accordion.Control>
                     {kind === 'archive_music' && hasRule(form, kind) && !openedRules.includes(kind) ? (
                       <section aria-label={sourceActionLabel(t, kind)} className={classes.collapsedSummary}>
-                        <SourceArchiveSummary form={form.musicArchive} />
+                        <SourceArchiveSummary form={form.musicArchive} sourceDirectory={form.directory} onDiscovery={form.rules.archive_music.onDiscovery} />
                       </section>
                     ) : null}
                     <Accordion.Panel>
@@ -254,7 +260,7 @@ function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: Sou
               </Button>
             </Group>
           </Stack>
-          <DirectoryPicker opened={pickerOpened} initialPath={form.directory} onClose={picker.close} onSelect={(directory) => update({ directory })} />
+          <DirectoryPicker opened={pickerOpened} initialPath={form.directory} onClose={picker.close} onSelect={chooseSource} />
         </form>
       )}
     </Modal>

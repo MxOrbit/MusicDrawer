@@ -215,10 +215,8 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
                 ) : null}
               </Group>
               {rule?.action.kind === 'archive_music' ? (
-                <Stack gap={4}>
-                  <Text size="xs" c="dimmed">{t('musicArchive.automationManualScope')}</Text>
-                  <SourceArchiveSummary form={toMusicArchiveForm(rule.action.archive_music)} />
-                </Stack>
+                <SourceArchiveSummary form={toMusicArchiveForm(rule.action.archive_music)}
+                  sourceDirectory={source.config.directory} onDiscovery={rule.on_discovery} />
               ) : null}
               {rule?.schedules?.map(({ time, timezone = 'UTC' }) => (
                 <Text key={`${time}:${timezone}`} size="sm" c="dimmed">

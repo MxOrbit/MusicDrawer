@@ -362,7 +362,7 @@ describe('why a job result came out as it did', () => {
     const user = userEvent.setup();
     const success: Partial<FileResult> = { status: 'updated', reason: null, missing: [], path: file.path, actual_path: file.path };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', updated: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', updated: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, success)] },
     });
@@ -390,7 +390,7 @@ describe('why a job result came out as it did', () => {
   it('shows the empty note for a failed result', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'rename', failed: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, failedRead)] },
     });

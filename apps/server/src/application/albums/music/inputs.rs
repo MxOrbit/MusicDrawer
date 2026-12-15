@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result};
 use futures_util::{StreamExt, stream};
@@ -10,7 +10,6 @@ use crate::{
         Application,
         albums::read_album_media,
         queue::{self, Deferred},
-        relocation::freeze_manual_input,
     },
     domain::{
         diagnostics::FileErrorStage,
@@ -29,55 +28,6 @@ impl Application {
             .archive_music
             .as_ref()
             .context("Missing archive rules")?;
-        let mut paths = Vec::new();
-        let mut capturing = false;
-        if let Some(TagSelection::Paths { paths: selected }) = &job.selection {
-            paths.clone_from(selected);
-        } else if job.origin.is_some() {
-            if let Err(error) = self.capture_source_versions(job).await? {
-                return self
-                    .fail_job(
-                        job,
-                        "directory_unavailable",
-                        FileErrorStage::Discover,
-                        &error,
-                    )
-                    .await;
-            }
-            capturing = !self.store.job_inputs_sealed(&job.id).await?;
-            loop {
-                queue::check_cancelled()?;
-                let page = self
-                    .store
-                    .unprocessed_source_paths(&job.id, paths.last().map(String::as_str), 256)
-                    .await?;
-                if page.is_empty() {
-                    break;
-                }
-                paths.extend(page);
-            }
-        } else if self.store.job_inputs_sealed(&job.id).await? {
-            loop {
-                queue::check_cancelled()?;
-                let page = self
-                    .store
-                    .unfinished_job_input_paths(&job.id, paths.last().map(String::as_str), 256)
-                    .await?;
-                if page.is_empty() {
-                    break;
-                }
-                paths.extend(page);
-            }
-        } else {
-            capturing = true;
-            if !self
-                .capture_directory_inputs(job, &mut |path| paths.push(path.to_owned()))
-                .await?
-            {
-                return Ok(());
-            }
-        }
-        let mut inputs = self.inspect_music_inputs(job, options, &paths).await?;
         let mut evidence = self
             .store
             .music_evidence(&job.id)
@@ -85,16 +35,51 @@ impl Application {
             .into_iter()
             .map(|(path, payload)| Ok((path, serde_json::from_str::<Evidence>(&payload)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
+        let capturing = job.selection.is_none() && !self.store.job_inputs_sealed(&job.id).await?;
+        let mut paths = Vec::new();
+        let mut known = super::scope::Known::default();
+        let inputs = if let Some(TagSelection::Paths { paths: selected }) = &job.selection {
+            paths.clone_from(selected);
+            self.inspect_music_inputs(job, options, &paths).await?
+        } else if capturing {
+            let Some(batch) = self
+                .capture_archive_scope(job, options, &mut evidence)
+                .await?
+            else {
+                return Ok(());
+            };
+            paths = batch.paths;
+            known = batch.known;
+            batch.inputs
+        } else {
+            let discovery = job
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.trigger == crate::domain::sources::Trigger::Discovery);
+            loop {
+                queue::check_cancelled()?;
+                let after = paths.last().map(String::as_str);
+                let page = if discovery {
+                    self.store
+                        .unprocessed_source_paths(&job.id, after, 256)
+                        .await?
+                } else {
+                    self.store
+                        .unfinished_job_input_paths(&job.id, after, 256)
+                        .await?
+                };
+                if page.is_empty() {
+                    break;
+                }
+                paths.extend(page);
+            }
+            if options.mode == crate::domain::organization::ArchiveMode::Database {
+                known = self.known_music_outputs(job, options).await?;
+            }
+            self.inspect_music_inputs(job, options, &paths).await?
+        };
+        let mut inputs = inputs;
         let mut hints = self.unsettled_releases(job, &paths, &inputs).await?;
-        if capturing {
-            let source_count = paths.len();
-            self.include_album_peers(job, options, &mut paths, &mut inputs, &mut evidence, &hints)
-                .await?;
-            hints.extend(
-                self.unsettled_releases(job, &paths[source_count..], &inputs)
-                    .await?,
-            );
-        }
         for (path, proof) in &evidence {
             queue::check_cancelled()?;
             if let Some(input) = inputs.get_mut(path) {
@@ -109,7 +94,8 @@ impl Application {
                 }
             }
         }
-        let run = MusicRun::new(inputs, &paths, job, options, evidence, hints);
+        let mut run = MusicRun::new(inputs, &paths, job, options, evidence, hints);
+        run.known = known;
         run.save_evidence(self, job).await?;
         if capturing {
             queue::check_cancelled()?;
@@ -131,7 +117,7 @@ impl Application {
     // A cooperative writer owns the file. A readable tag can postpone other
     // tracks of the same edition, but can never admit a file or authorize a
     // move. The worker must obtain its own guarded observation after release.
-    async fn unsettled_releases(
+    pub(super) async fn unsettled_releases(
         &self,
         job: &Job,
         paths: &[String],
@@ -168,7 +154,7 @@ impl Application {
 
     // Capture release membership before moving any file. A locked or unreadable
     // entry still goes to the normal worker for its own timeout or diagnostic.
-    async fn inspect_music_inputs(
+    pub(super) async fn inspect_music_inputs(
         &self,
         job: &Job,
         options: &MusicArchiveOptions,
@@ -276,6 +262,20 @@ impl Application {
         else {
             return Err(Deferred::busy_path(&path));
         };
+        self.describe_music_input(options, path, identity, media, observed, file_id)
+            .await
+            .map(Some)
+    }
+
+    pub(super) async fn describe_music_input(
+        &self,
+        options: &MusicArchiveOptions,
+        path: String,
+        identity: FileIdentity,
+        media: crate::domain::media::Media,
+        observed: discovery::FileObservation,
+        file_id: Option<String>,
+    ) -> Result<Input> {
         let tags = &media
             .cache
             .as_ref()
@@ -304,7 +304,7 @@ impl Application {
                 release = Some(track.release().clone());
             }
         }
-        Ok(Some(Input {
+        Ok(Input {
             member: NamingMember {
                 path,
                 identity,
@@ -318,157 +318,6 @@ impl Application {
             release,
             peer_source: None,
             registered,
-        }))
-    }
-
-    // A later disc can turn a previously flat destination into a multi-disc
-    // album. Only directory requests can enroll verified same-edition peers.
-    async fn include_album_peers(
-        &self,
-        job: &Job,
-        options: &MusicArchiveOptions,
-        paths: &mut Vec<String>,
-        inputs: &mut BTreeMap<String, Arc<Input>>,
-        evidence: &mut BTreeMap<String, Evidence>,
-        hints: &BTreeMap<String, Vec<ReleaseIdentity>>,
-    ) -> Result<()> {
-        let Some(rule) = options.albums.as_ref().filter(|rule| {
-            rule.merge_albums && rule.output == crate::domain::organization::ArchiveOutput::Move
-        }) else {
-            return Ok(());
-        };
-        let Some(target) = &rule.destination else {
-            return Ok(());
-        };
-        if Path::new(target).starts_with(&job.directory) {
-            return Ok(());
-        }
-        let mut by_title = BTreeMap::<String, Vec<ReleaseIdentity>>::new();
-        let mut by_id = BTreeMap::new();
-        let releases = inputs.values().filter_map(|input| input.release.as_ref());
-        for release in releases.chain(hints.values().filter_map(|values| values.first())) {
-            if release.usable() {
-                let key = release.key();
-                if key.starts_with("mb:") {
-                    by_id.insert(key, release.clone());
-                }
-                let candidates = by_title.entry(release.normalized_title()).or_default();
-                if !candidates.contains(release) {
-                    candidates.push(release.clone());
-                }
-            }
-        }
-        if by_title.is_empty() {
-            return Ok(());
-        }
-        let root = self.root.clone();
-        let directory = target.clone();
-        let source = job.directory.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let walk = spawn_blocking(move || {
-            let scan = discovery::ScanRoot::open(&root)?;
-            discovery::walk(&root, &directory, |entry| {
-                let Ok(path) = entry else { return true };
-                if Path::new(&path).starts_with(&source) {
-                    return true;
-                }
-                let Ok(frozen) = freeze_manual_input(&scan, path) else {
-                    return true;
-                };
-                tx.blocking_send(frozen).is_ok()
-            })
-        });
-        let key = self.inventory_root_key()?;
-        let mut peers = Vec::new();
-        while let Some(frozen) = queue::interruptible(rx.recv()).await? {
-            let (path, identity, _) = &frozen;
-            let root = self.root.clone();
-            let name = path.clone();
-            let (_, cached) = self.store.inventory_read(key, path).await?;
-            let _permit = self.queue.active_slot().await?;
-            let read = spawn_blocking(move || {
-                let scan = discovery::ScanRoot::open(&root)?;
-                let discovery::ScanPath::Audio(stamp) = scan.exact(&name)? else {
-                    return Err(discovery::ReadChanged.into());
-                };
-                match scan.read_cached(&name, &stamp, cached.as_ref()) {
-                    Err(error) if error.is::<discovery::ScanReadBusy>() => {
-                        let (media, file) =
-                            crate::infrastructure::audio::read_with_identity(&root, &name)?;
-                        anyhow::ensure!(stamp.file_identity() == &file, discovery::ReadChanged);
-                        Ok((media, stamp.physical_identity()))
-                    }
-                    other => other.map(|(media, observation)| (media, observation.identity)),
-                }
-            })
-            .await?;
-            let Ok((media, observed)) = read else {
-                continue;
-            };
-            if &observed != identity {
-                continue;
-            }
-            let Some(cache) = media.cache.as_ref() else {
-                continue;
-            };
-            let Ok(tracks) = music_releases(&cache.albums) else {
-                continue;
-            };
-            let registered = self.music_registration(path).await?;
-            let selected = registered
-                .as_ref()
-                .and_then(|row| {
-                    tracks
-                        .iter()
-                        .find(|t| t.release().matches_key(&row.release_key))
-                })
-                .or_else(|| tracks.first());
-            let Some(release) = selected.map(|track| track.release()).filter(|r| r.usable()) else {
-                continue;
-            };
-            let matches = by_title
-                .get(&release.normalized_title())
-                .into_iter()
-                .flatten()
-                .filter(|other| release.same_release(other))
-                .collect::<Vec<_>>();
-            let exact = by_id.contains_key(&release.key());
-            if !exact
-                && (matches.is_empty()
-                    || !ReleaseIdentity::compatible_set(matches.iter().copied().chain([release])))
-            {
-                continue;
-            }
-            if !self.source_music_peer_allowed(job, path).await? {
-                continue;
-            }
-            evidence.insert(
-                path.clone(),
-                Evidence {
-                    release: release.clone(),
-                    source: by_id
-                        .get(&release.key())
-                        .or_else(|| {
-                            matches
-                                .iter()
-                                .copied()
-                                .find(|source| source.key().starts_with("mb:"))
-                                .or_else(|| matches.first().copied())
-                        })
-                        .context("Missing source for destination member")?
-                        .clone(),
-                },
-            );
-            peers.push(frozen);
-        }
-        walk.await??;
-        for page in peers.chunks(128) {
-            queue::check_cancelled()?;
-            self.store.freeze_manual_inputs(&job.id, key, page).await?;
-        }
-        let extra: Vec<_> = peers.into_iter().map(|(path, ..)| path).collect();
-        inputs.extend(self.inspect_music_inputs(job, options, &extra).await?);
-        paths.extend(extra);
-        Ok(())
+        })
     }
 }

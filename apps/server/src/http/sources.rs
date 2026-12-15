@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    ApiError, ErrorBody, internal, require_directory, validate_archive, validate_archive_albums,
-    validate_group_albums, validate_music_archive, validate_rename_options,
+    ApiError, ErrorBody, internal, require_directory, validate_archive_albums,
+    validate_group_albums, validate_music_archive,
 };
 
 pub(super) fn routes() -> Router<Application> {
@@ -47,23 +47,18 @@ pub(super) async fn create(
     State(app): State<Application>,
     input: Result<Json<SourceConfig>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Source>), ApiError> {
-    let config = source_config(input)?;
+    let config = source_config(&app, input).await?;
     let root_key = current_root(&app)
         .await?
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))?;
     validate(&app, &config, None).await?;
-    let source = Source {
+    let mut source = Source {
         id: Uuid::new_v4().to_string(),
         config,
         revision: 1,
         root_key,
     };
-    if !app
-        .store
-        .create_folder_automation(&source)
-        .await
-        .map_err(internal)?
-    {
+    if !app.create_source(&mut source).await.map_err(internal)? {
         return Err(ApiError(StatusCode::CONFLICT, "source_directory_in_use"));
     }
     app.sources_changed().await;
@@ -78,13 +73,18 @@ pub(super) async fn update(
     Path(id): Path<String>,
     input: Result<Json<SourceConfig>, JsonRejection>,
 ) -> Result<Json<Source>, ApiError> {
-    let config = source_config(input)?;
+    let mut config = source_config(&app, input).await?;
     let mut source = lookup(&app, &id).await?;
     require_source_root(&app, &source).await?;
-    if config.directory != source.config.directory {
+    let mut saved_directory = source.config.directory.clone();
+    app.normalize_directory_paths([&mut saved_directory])
+        .await
+        .map_err(internal)?;
+    if config.directory != saved_directory {
         return Err(ApiError(StatusCode::CONFLICT, "source_directory_locked"));
     }
     validate(&app, &config, Some(&source.config)).await?;
+    config.directory.clone_from(&source.config.directory);
     source.config = config;
     if !app.store.update_source(&source).await.map_err(internal)? {
         return Err(ApiError(StatusCode::CONFLICT, "source_conflict"));
@@ -187,14 +187,31 @@ async fn lookup(app: &Application, id: &str) -> Result<Source, ApiError> {
         .ok_or_else(source_not_found)
 }
 
-fn source_config(
+async fn source_config(
+    app: &Application,
     input: Result<Json<SourceConfig>, JsonRejection>,
 ) -> Result<SourceConfig, ApiError> {
     let Json(mut config) =
         input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_source"))?;
+    app.normalize_directory_paths([&mut config.directory])
+        .await
+        .map_err(internal)?;
     for rule in &mut config.actions {
+        let (group, archive, music) = match &mut rule.action {
+            SourceAction::GroupAlbums { group_albums } => (Some(group_albums), None, None),
+            SourceAction::ArchiveAlbums { archive_albums } => (None, Some(archive_albums), None),
+            SourceAction::ArchiveMusic { archive_music } => {
+                (None, None, Some(archive_music.as_mut()))
+            }
+            _ => continue,
+        };
+        app.normalize_archive_paths(None, group, archive, music)
+            .await
+            .map_err(internal)?;
         if let SourceAction::ArchiveMusic { archive_music } = &mut rule.action {
             archive_music.normalize();
+            archive_music.normalize_scope(&config.directory, false);
+            rule.scope = Default::default();
         }
     }
     Ok(config)
@@ -231,10 +248,8 @@ async fn validate(
             kind,
             JobKind::Scan
                 | JobKind::Tag
-                | JobKind::Rename
                 | JobKind::GroupAlbums
                 | JobKind::ArchiveAlbums
-                | JobKind::ArchiveTracks
                 | JobKind::ArchiveMusic
                 | JobKind::FindDuplicates
         ) || kinds.contains(&kind)
@@ -265,13 +280,7 @@ async fn validate(
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"))?;
         }
         let preserve_legacy = editing
-            && matches!(
-                kind,
-                JobKind::Rename
-                    | JobKind::GroupAlbums
-                    | JobKind::ArchiveAlbums
-                    | JobKind::ArchiveTracks
-            )
+            && matches!(kind, JobKind::GroupAlbums | JobKind::ArchiveAlbums)
             && saved.is_some_and(|old| {
                 (old.enabled || !rule.enabled)
                     && old.action == rule.action
@@ -288,10 +297,8 @@ async fn validate(
 
 async fn validate_action(app: &Application, action: &SourceAction) -> Result<(), ApiError> {
     match action {
-        SourceAction::Scan | SourceAction::FindDuplicates { .. } => Ok(()),
+        SourceAction::Scan {} | SourceAction::FindDuplicates { .. } => Ok(()),
         SourceAction::Tag { tagging } => super::validate_catalog(app, tagging),
-        SourceAction::Rename { options } => validate_rename_options(options),
-        SourceAction::ArchiveTracks { archive } => validate_archive(app, archive).await,
         SourceAction::ArchiveMusic { archive_music } => {
             validate_music_archive(app, archive_music).await
         }

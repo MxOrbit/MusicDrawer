@@ -25,6 +25,18 @@ use tokio::{
 mod fixture;
 use fixture::{Library, until, write_wav};
 
+fn in_place_archive(directory: &str, selection: Option<Value>) -> Value {
+    let mut request = json!({
+        "kind":"archive_music",
+        "directory":directory,
+        "archive_music":{"mode":"full","tracks":{"filename_template":"{artist} - {title}"}}
+    });
+    if let Some(selection) = selection {
+        request["selection"] = selection;
+    }
+    request
+}
+
 #[tokio::test]
 async fn selection_follows_a_verified_move_and_history_keeps_its_original_result() -> Result<()> {
     let library = Library::new()?;
@@ -44,11 +56,10 @@ async fn selection_follows_a_verified_move_and_history_keeps_its_original_result
     assert_eq!(selected.as_slice(), std::slice::from_ref(&first.id));
 
     let history = console
-        .submit(json!({
-            "kind":"rename",
-            "directory":"Inbox",
-            "selection":{"mode":"files","ids":selected}
-        }))
+        .submit(in_place_archive(
+            "Inbox",
+            Some(json!({"mode":"files","ids":selected})),
+        ))
         .await?;
     console.finished(&history, JobStatus::Completed).await?;
     let row = console.items(&history, &[]).await?.remove(0);
@@ -70,10 +81,7 @@ async fn selection_follows_a_verified_move_and_history_keeps_its_original_result
         .request(
             Method::POST,
             "/api/jobs",
-            json!({
-                "kind":"rename",
-                "selection":{"mode":"files","ids":[old_foreign.id]}
-            }),
+            in_place_archive("", Some(json!({"mode":"files","ids":[old_foreign.id]}))),
         )
         .await?;
     if response.status() == StatusCode::ACCEPTED {
@@ -143,15 +151,15 @@ async fn selection_follows_a_verified_move_and_history_keeps_its_original_result
     );
 
     assert_eq!(console.file(moved).await?.id, first.id);
-    let rename = console
-        .submit(json!({
-            "kind":"rename",
-            "selection":{"mode":"files","ids":selected}
-        }))
+    let archive = console
+        .submit(in_place_archive(
+            "",
+            Some(json!({"mode":"files","ids":selected})),
+        ))
         .await?;
     assert_eq!(
         console
-            .finished(&rename, JobStatus::Completed)
+            .finished(&archive, JobStatus::Completed)
             .await?
             .updated,
         1
@@ -406,9 +414,7 @@ async fn cancel_and_resume_keeps_completed_results_and_the_existing_input_set() 
     let held_id = console.file("Inbox/held.wav").await?.id;
     let lock = fs::OpenOptions::new().read(true).write(true).open(&held)?;
     flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-    let job = console
-        .submit(json!({"kind":"rename","directory":"Inbox"}))
-        .await?;
+    let job = console.submit(in_place_archive("Inbox", None)).await?;
     let finished_path = "Inbox/Track Artist - First.wav";
     let first = until("first rename result with the sibling locked", || async {
         let rows = console.items(&job, &[("q", "Inbox/first.wav")]).await?;
@@ -591,9 +597,10 @@ fn restarts_after_a_filesystem_move_with_a_rejected_sql_result() -> Result<()> {
         .execute(&mut sql)
         .await?;
         let job = console
-            .submit(json!({
-                "kind":"rename","selection":{"mode":"files","ids":[original.id]}
-            }))
+            .submit(in_place_archive(
+                "",
+                Some(json!({"mode":"files","ids":[original.id]})),
+            ))
             .await?;
         until(
             "worker to hit the injected result write failure",

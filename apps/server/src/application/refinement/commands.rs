@@ -555,7 +555,7 @@ impl Application {
                     .save_intent(&job.id, &path, &serde_json::to_string(&intent)?)
                     .await
                     .with_context(|| format!("save manual tag write for {current_path:?}"))?;
-                self.apply(job, path, Operation::Tag(intent))
+                self.apply(job, path, Operation::Tag(Box::new(intent)))
                     .await
                     .with_context(|| format!("apply manual tag write for {current_path:?}"))
             }

@@ -108,7 +108,7 @@ function JobResults({ job }: { job: Job }) {
     if (filterReset > 0) reasonRef.current?.focus();
   }, [filterReset]);
 
-  const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'rename' || job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums' || job.kind === 'archive_music');
+  const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'group_albums' || job.kind === 'archive_albums' || job.kind === 'archive_music');
 
   return (
     <div className={classes.page}>

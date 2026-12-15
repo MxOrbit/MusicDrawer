@@ -36,7 +36,6 @@ export function QueuePath({ path, directory, onNavigate }: { path: string; direc
 function knownDirectory(path: string, job: Job | undefined): boolean {
   return job !== undefined && [
     job.directory,
-    job.archive?.destination,
     job.archive_albums?.destination,
     job.group_albums?.destination,
     job.group_albums?.additional_directory,

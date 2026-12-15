@@ -44,12 +44,10 @@
     "folderScope": "整个文件夹（含子文件夹）",
     "selectedScope": "仅选中的文件",
     "selectedHint": "同一专辑中的其他曲目会留在原处。",
-    "targetPeers": "目标目录中已有的同一发行版本曲目也可能被移动或重命名。",
     "mixed": "归档混合曲目",
     "automationLegacy": "旧版规则",
     "automationRun": "立即运行 · {{action}}",
-    "automationDiscoveryScope": "发现新文件时会触发归档。",
-    "automationManualScope": "手动运行会检查整个文件夹，但不包括单独管理的子文件夹。",
+    "automationDiscoveryScope": "发现新文件时始终使用数据库增量。",
     "albums": "按专辑",
     "tracks": "按曲目",
     "albumScope": "带有专辑标签的曲目",
@@ -114,14 +112,26 @@
     "keptName": "因缺少标签而保留原文件名",
     "onlyUnchanged": "所有文件均未变更。默认筛选会隐藏未变更的结果。",
     "albumExcluded": "已跳过无专辑标签的曲目",
-    "invalidOptions": "请检查归档规则、模板和目标目录。"
+    "invalidOptions": "请检查归档规则、模板和目标目录。",
+    "scopeLabel": "归档范围",
+    "scopeMode": {
+      "full": "全量",
+      "database": "数据库增量",
+      "scan": "扫描增量"
+    },
+    "scopeHelp": {
+      "full": "按当前规则重新规划来源及目标目录中的全部音乐。",
+      "database": "根据音乐库数据库处理已知变化。",
+      "scan": "扫描增量"
+    },
+    "scopeTargets": "目标目录：{{directories}}。",
+    "scopeExtras": "同时整理目标目录中的其他音乐",
+    "automationRunScope": "手动及定时运行使用「{{mode}}」。"
   },
   "jobKind": {
     "scan": "扫描音乐库",
     "find_duplicates": "查找重复音频",
-    "rename": "重命名文件",
     "tag": "补全标签",
-    "archive_tracks": "归档散曲",
     "group_albums": "按专辑整理",
     "archive_albums": "归档专辑",
     "archive_music": "音乐归档",
@@ -156,10 +166,6 @@
     "cross_device": "目标位置在另一个文件系统上",
     "read_failed": "无法读取文件",
     "music_root_changed": "音乐根目录已变更",
-    "rename_unverified": "无法验证重命名结果",
-    "rename_failed": "重命名失败",
-    "rename_conflict": "重命名冲突",
-    "rename_incomplete": "重命名未完成",
     "lyrics_conflict": "歌词或字幕文件冲突",
     "lyrics_unverified": "歌词或字幕无法确认，已保留原内容。",
     "source_changed": "文件校验未通过",
@@ -229,7 +235,12 @@
     "album_attachments_recovered": "已恢复剩余专辑附件",
     "album_attachment_failed": "无法处理专辑附件",
     "album_info_complete": "本地专辑信息已满足文件夹模板要求",
-    "album_lookup_disabled": "已关闭在线专辑查询"
+    "album_lookup_disabled": "已关闭在线专辑查询",
+    "archive_mapping_ambiguous": "有多个可能的归档匹配",
+    "archive_mapping_unverified": "无法核验归档匹配",
+    "archive_mapping_different": "归档候选内容不同",
+    "archive_already_mapped": "已匹配归档音乐",
+    "archive_unknown_target": "目标目录中有尚未确认对应关系的音乐"
   },
   "errors": {
     "directory_unavailable": "此文件夹不可用。",
@@ -280,9 +291,7 @@
     "kindDescription": {
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
-      "rename": "根据现有标签原地重命名目录及其子目录中的音频，以及关联的歌词和字幕文件。",
       "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。",
-      "archive_tracks": "默认仅归档专辑标签为空的曲目。每首曲目与关联的歌词和字幕文件一并移到按标签命名的目录。",
       "group_albums": "仅使用现有专辑标签将曲目分入专辑目录。关联的歌词和字幕文件随曲目移动。",
       "archive_albums": "归档只包含一个完整发行版的文件夹。目标目录根据专辑标签命名。"
     },
@@ -292,9 +301,7 @@
     "submit": {
       "scan": "开始扫描",
       "find_duplicates": "开始查重",
-      "rename": "开始重命名",
       "tag": "开始补全标签",
-      "archive_tracks": "开始归档",
       "group_albums": "开始按专辑整理",
       "archive_albums": "开始归档专辑"
     },
@@ -302,20 +309,8 @@
     "failedWithDetail": "无法启动任务（{{detail}}）。"
   },
   "templates": {
-    "hint": "如果文件缺少模板所需的标签，就会被跳过。",
-    "album": "有专辑标签的文件",
-    "loose": "无专辑标签的文件",
     "insertField": "插入 {{field}}",
-    "reset": "恢复默认",
-    "example": "使用默认模板时，带有专辑标签的 track01.flac 会重命名为「01 - Automatic.flac」。",
-    "fieldsLabel": "字段",
-    "errors": {
-      "empty": "请输入模板。",
-      "noField": "请至少使用一个字段，例如 {title}。",
-      "unknownField": "未知字段 {{field}}。",
-      "unbalanced": "请用成对的花括号括住字段名。",
-      "pathSeparator": "文件名不能包含 / 或 \\。"
-    }
+    "fieldsLabel": "字段"
   },
   "directoryPicker": {
     "title": "选择文件夹",
@@ -383,13 +378,7 @@
     "startedBy": "触发方式",
     "folder": "文件夹",
     "destination": "目标文件夹",
-    "archiveFolders": "子文件夹",
     "archiveFoldersNone": "无，文件直接放入目标文件夹",
-    "archiveNames": "文件名",
-    "archiveNamesKept": "保留原文件名",
-    "albumTracks": "专辑曲目",
-    "albumTracksIncluded": "一并归档",
-    "albumTracksLeftOut": "留在原处",
     "otherReleases": "其他发行版本",
     "otherReleasesFirst": "仅放入第一张专辑",
     "otherReleasesLinked": "链接到移动后的文件",
@@ -397,8 +386,6 @@
     "additionalFolder": "链接文件夹",
     "albumFolders": "专辑文件夹",
     "failureReason": "任务失败",
-    "withAlbum": "有专辑标签",
-    "withoutAlbum": "无专辑标签",
     "matching": "匹配",
     "matchingStrict": "仅严格匹配",
     "matchingWeak": "严格匹配和弱匹配",
@@ -502,31 +489,17 @@
   },
   "archive": {
     "destination": "目标文件夹",
-    "destinationHint": "请选择一个现有文件夹。选择音乐根目录可直接归档到根目录。",
     "chooseDestination": "选择目标文件夹…",
     "pickerTitle": "选择目标文件夹",
-    "layout": "目标文件夹内的子文件夹",
     "layouts": {
       "artist": "按艺人分文件夹",
-      "custom": "自定义文件夹",
       "none": "不创建子文件夹"
-    },
-    "layoutDescriptions": {
-      "artist": "每首曲目归入以其艺人命名的文件夹。",
-      "custom": "根据标签生成文件夹路径，例如 {artist}/{album}。",
-      "none": "所有曲目直接归入目标文件夹。"
     },
     "folderTemplate": "文件夹模板",
     "rememberFolderTemplate": "记住文件夹模板",
-    "renameFiles": "归档时重命名文件",
-    "renameFilesDescription": "关闭时，文件保留原名。",
     "filenameTemplate": "文件名模板",
     "rememberFilenameTemplate": "记住文件名模板",
-    "includeAlbumTracks": "同时归档带有专辑标签的曲目",
-    "includeAlbumTracksDescription": "关闭时，带有专辑标签的曲目留在原处。",
-    "example": "示例：track01.flac 将移至 {{path}}。",
     "exampleUnavailable": "修正模板后即可查看示例。",
-    "reset": "恢复默认设置",
     "errors": {
       "empty": "请输入模板。",
       "unknownField": "未知字段 {{field}}。",
@@ -1032,9 +1005,7 @@
   "actionTitle": {
     "scan": "扫描文件",
     "find_duplicates": "查找重复项",
-    "rename": "重命名文件",
     "tag": "从来源打标签",
-    "archive_tracks": "归档单曲",
     "group_albums": "按专辑分组",
     "archive_albums": "归档专辑",
     "archive_music": "音乐归档",

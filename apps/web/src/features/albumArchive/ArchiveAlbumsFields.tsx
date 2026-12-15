@@ -1,7 +1,7 @@
 import { Button, Checkbox, Group, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useTranslation } from 'react-i18next';
-import { TemplateInput } from '../archive/ArchiveFields';
+import { TemplateInput } from '../archive/TemplateInput';
 import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { useCatalogs } from '../refinement/queries';

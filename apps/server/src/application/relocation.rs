@@ -417,8 +417,13 @@ impl Application {
             )));
         }
         let path = original_path.to_owned();
-        if job.origin.is_none() {
-            let Some((identity, version)) = self.store.frozen_file(&job.id, &path).await? else {
+        let frozen = if job.origin.is_none() || job.kind == JobKind::ArchiveMusic {
+            self.store.frozen_file(&job.id, &path).await?
+        } else {
+            None
+        };
+        if job.origin.is_none() || frozen.is_some() {
+            let Some((identity, version)) = frozen else {
                 return Ok(Err(verification_issue(
                     "This file has no saved identity from the original directory scan",
                 )));
@@ -534,7 +539,10 @@ mod tests {
             )
             .await?;
         let prior = store.inventory_path(&key, original).await?.unwrap();
-        let writer = queued(JobKind::Rename, String::new())?;
+        let mut writer = queued(JobKind::ArchiveMusic, String::new())?;
+        writer.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "tracks":{"filename_template":"{title}"}
+        }))?);
         store.create_scoped(&writer, &key).await?;
         fs::rename(root.join(original), root.join(current))?;
         let moved = discovery::observe_file(&root, current, &expected)?;

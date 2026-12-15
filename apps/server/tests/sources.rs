@@ -24,6 +24,7 @@ use musicdrawer::{
         diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{InventoryChange, JobFile},
         jobs::{Job, JobKind, JobStatus, JobTrigger},
+        organization::ArchiveMode,
         sources::{JobOrigin, Trigger},
     },
     http::router,
@@ -76,6 +77,10 @@ async fn request(
         serde_json::from_slice(&bytes)?
     };
     Ok((status, body))
+}
+
+fn in_place_archive(template: &str) -> Value {
+    json!({"tracks":{"filename_template":template,"include_album_tracks":true}})
 }
 
 async fn create_source(app: &Router, config: Value) -> Result<Value> {
@@ -252,6 +257,18 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
             "invalid_source",
         ),
         (
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","archive":{}}}]}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","options":{}}}]}),
+            "invalid_source",
+        ),
+        (
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"scan","archive_music":{}}}]}),
+            "invalid_source",
+        ),
+        (
             json!({"directory":"Inbox","disabled_unconfigured_actions":["unknown"]}),
             "invalid_source",
         ),
@@ -279,12 +296,13 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
             "invalid_schedule",
         ),
         (
-            json!({"directory":"Inbox","actions":[{"action":{"kind":"rename","options":{
-                "album_template":"{bogus}","loose_template":"{title}"}}}]}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"archive_music",
+                "archive_music":in_place_archive("{bogus}")}}]}),
             "invalid_template",
         ),
         (
-            json!({"directory":"Inbox","actions":[{"action":{"kind":"archive_tracks","archive":{"destination":"Link"}}}]}),
+            json!({"directory":"Inbox","actions":[{"action":{"kind":"archive_music",
+                "archive_music":{"tracks":{"destination":"Link"}}}}]}),
             "directory_unavailable",
         ),
     ] {
@@ -297,6 +315,38 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
     let source = create_source(&primary, json!({"directory":"Inbox"})).await?;
     let id = source["id"].as_str().unwrap();
     let path = format!("/api/sources/{id}");
+    for action in [
+        json!({
+            "kind":"rename",
+            "options":{"album_template":"{title}","loose_template":"{title}"}
+        }),
+        json!({"kind":"archive_tracks","archive":{"destination":"Destination"}}),
+    ] {
+        let kind = action["kind"].as_str().unwrap();
+        assert_eq!(
+            request(
+                &primary,
+                "PUT",
+                &path,
+                json!({"directory":"Inbox","actions":[{"action":action}]}),
+            )
+            .await?,
+            (StatusCode::BAD_REQUEST, json!({"code":"invalid_source"}))
+        );
+        assert_eq!(
+            request(&primary, "POST", &format!("{path}/run/{kind}"), Value::Null).await?,
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"code":"source_action_unavailable"})
+            )
+        );
+        let mut input = action.clone();
+        input["directory"] = json!("Inbox");
+        assert_eq!(
+            request(&primary, "POST", "/api/jobs", input).await?,
+            (StatusCode::BAD_REQUEST, json!({"code":"invalid_job"}))
+        );
+    }
     assert_eq!(
         request(&primary, "PUT", &path, json!({"directory":"Destination"})).await?,
         (
@@ -309,7 +359,7 @@ async fn source_routes_validate_configuration_and_root_affinity() -> Result<()> 
         "watch":false,
         "watch_quiet_seconds":15,
         "grace_seconds":0,
-        "disabled_unconfigured_actions":["scan","archive_tracks"],
+        "disabled_unconfigured_actions":["scan","archive_music"],
         "actions":[{"action":{"kind":"tag","tagging":{
             "catalogs":["musicbrainz"],"fields":["lyrics","artwork"],"match_mode":"relaxed","overwrite":true
         }},"enabled":false,"schedules":[{"time":"09:30","timezone":"UTC"}],"on_discovery":false,
@@ -440,12 +490,12 @@ async fn watch_imports_nested_files_and_external_edits_without_mutation_feedback
         &app,
         "POST",
         "/api/jobs",
-        json!({"kind":"rename","directory":"Inbox"}),
+        json!({"kind":"archive_music","directory":"Inbox","archive_music":in_place_archive("{artist} - {title}")}),
     )
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let rename = finish(&app, body["id"].as_str().unwrap()).await?;
-    assert_eq!(rename.updated, 1);
+    let archive = finish(&app, body["id"].as_str().unwrap()).await?;
+    assert_eq!(archive.updated, 1);
     assert!(!file.exists());
     let renamed = "Inbox/Concert/Disc/Artist - Revised externally.wav";
     assert!(root.join(renamed).is_file());
@@ -702,17 +752,20 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
     assert_eq!(status, StatusCode::ACCEPTED, "{initial}");
     finish(&app, initial["id"].as_str().unwrap()).await?;
 
-    let source = create_source(&app, json!({
-        "directory":"Inbox",
-        "grace_seconds":0,
-        "disabled_unconfigured_actions":["scan"],
-        "actions":[
-            {"action":{"kind":"tag","tagging":{"fields":["title"]}}, "on_discovery":true},
-            {"action":{"kind":"rename","options":{"album_template":"{title}","loose_template":"{title}"}},
-                "enabled":false, "on_discovery":true},
-            {"action":{"kind":"archive_tracks","archive":{"destination":"Inbox"}}}
-        ]
-    })).await?;
+    let source = create_source(
+        &app,
+        json!({
+            "directory":"Inbox",
+            "grace_seconds":0,
+            "disabled_unconfigured_actions":["scan"],
+            "actions":[
+                {"action":{"kind":"tag","tagging":{"fields":["title"]}}, "on_discovery":true},
+                {"action":{"kind":"archive_music","archive_music":in_place_archive("{title}")},
+                    "enabled":false, "on_discovery":true}
+            ]
+        }),
+    )
+    .await?;
     let id = source["id"].as_str().unwrap();
     let child = create_source(&app, json!({"directory":"Inbox/Child"})).await?;
     assert_eq!(jobs(&app).await?.len(), 1);
@@ -789,6 +842,171 @@ async fn library_scans_preserve_imports_and_use_the_nearest_folder_rules() -> Re
         items(&app, &manual_tag).await?[0].result.path,
         "Inbox/manually discovered.wav"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_source_archive_runs_keep_the_saved_mode_and_protect_nested_sources() -> Result<()>
+{
+    for (mode, expected) in [
+        ("full", ArchiveMode::Full),
+        ("database", ArchiveMode::Database),
+        ("scan", ArchiveMode::Scan),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fs::create_dir_all(root.join("Inbox/Child"))?;
+        fs::create_dir_all(root.join("Library/Child"))?;
+        let source_file = "Inbox/original.wav";
+        let protected = ["Inbox/Child/foreign.wav", "Library/Child/foreign.wav"];
+        write_wav(&root.join(source_file), Some("Published"))?;
+        for path in protected {
+            write_wav(&root.join(path), Some("Protected"))?;
+        }
+        let store = Store::connect("sqlite::memory:").await?;
+        let app = app(&root, store.clone())?;
+        create_source(&app, json!({"directory":"Inbox/Child"})).await?;
+        create_source(&app, json!({"directory":"Library/Child"})).await?;
+        let source = create_source(
+            &app,
+            json!({
+                "directory":"Inbox","grace_seconds":0,"actions":[
+                    {"action":{"kind":"archive_music","archive_music":{
+                        "mode":mode, "include_target_extras":true,
+                        "tracks":{"destination":"Library","directory_template":"",
+                            "filename_template":"{title}"}
+                    }}}
+                ]
+            }),
+        )
+        .await?;
+        let id = source["id"].as_str().unwrap();
+        scan(&app, id).await?;
+        let (status, queued) = request(
+            &app,
+            "POST",
+            &format!("/api/sources/{id}/run/archive_music"),
+            Value::Null,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+        let done = finish(&app, queued["id"].as_str().unwrap()).await?;
+        let options = done.archive_music.as_ref().unwrap();
+        assert_eq!(options.mode, expected);
+        assert_eq!(options.include_target_extras, expected == ArchiveMode::Scan);
+        assert_eq!(
+            (done.updated, done.skipped, done.failed),
+            (1, 0, 0),
+            "{done:?}"
+        );
+        let rows = items(&app, &done).await?;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].result.path, source_file);
+        assert_eq!(rows[0].result.actual_path, "Library/Published.wav");
+        assert!(root.join("Library/Published.wav").is_file());
+        assert!(!root.join(source_file).exists());
+        assert!(store.source_version(&done.id, source_file).await?.is_none());
+        for path in protected {
+            assert!(root.join(path).is_file(), "{mode} changed {path}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_archive_ownership_follows_physical_directory_spelling() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("Parent/Child"))?;
+    fs::create_dir_all(root.join("Library/Child"))?;
+    write_wav(&root.join("Parent/regular.wav"), Some("Published"))?;
+    let insensitive = root.join("Parent/child").is_dir();
+    let app = app(&root, Store::connect("sqlite::memory:").await?)?;
+    let source = create_source(
+        &app,
+        json!({"directory":"Parent","grace_seconds":0,"actions":[
+            {"action":{"kind":"archive_music","archive_music":{
+                "mode":"full","tracks":{"destination":"Library",
+                    "directory_template":"","filename_template":"{title}"}
+            }}}
+        ]}),
+    )
+    .await?;
+    let mut protected_files = Vec::new();
+    let mut child_id = None;
+    for base in ["Parent", "Library"] {
+        let saved = format!("{base}/Child");
+        let changed = format!("{base}/child");
+        let configured = if insensitive {
+            format!("{base}/cHiLd")
+        } else {
+            saved.clone()
+        };
+        let child = create_source(&app, json!({"directory":configured})).await?;
+        assert_eq!(child["config"]["directory"], saved);
+        if base == "Parent" {
+            child_id = child["id"].as_str().map(str::to_owned);
+        }
+        let original = format!("{saved}/keep.wav");
+        write_wav(&root.join(&original), Some("Protected"))?;
+        let bytes = fs::read(root.join(&original))?;
+        if insensitive {
+            let staging = root.join(base).join("temporary-name");
+            fs::rename(root.join(&saved), &staging)?;
+            fs::rename(&staging, root.join(&changed))?;
+            protected_files.push((format!("{changed}/keep.wav"), bytes));
+            assert_eq!(
+                request(&app, "POST", "/api/sources", json!({"directory":changed})).await?,
+                (
+                    StatusCode::CONFLICT,
+                    json!({"code":"source_directory_in_use"})
+                )
+            );
+        } else {
+            protected_files.push((original, bytes));
+            fs::create_dir(root.join(&changed))?;
+            let title = format!("{base} Distinct");
+            write_wav(&root.join(format!("{changed}/free.wav")), Some(&title))?;
+        }
+    }
+
+    let id = source["id"].as_str().unwrap();
+    let parent_scan = scan(&app, id).await?;
+    let rows = items(&app, &parent_scan).await?;
+    assert!(
+        rows.iter()
+            .all(|row| !row.result.path.ends_with("/keep.wav")),
+        "{rows:?}"
+    );
+    let child_scan = scan(&app, &child_id.context("missing child source ID")?).await?;
+    let child_rows = items(&app, &child_scan).await?;
+    assert_eq!(child_rows.len(), 1, "{child_rows:?}");
+    assert_eq!(child_rows[0].result.path, protected_files[0].0);
+    let (status, queued) = request(
+        &app,
+        "POST",
+        &format!("/api/sources/{id}/run/archive_music"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    let done = finish(&app, queued["id"].as_str().unwrap()).await?;
+    let rows = items(&app, &done).await?;
+    let expected = if insensitive { 1 } else { 3 };
+    assert_eq!(
+        (done.updated, rows.len()),
+        (expected, expected as usize),
+        "{rows:?}"
+    );
+    for (path, bytes) in protected_files {
+        assert_eq!(fs::read(root.join(path))?, bytes);
+    }
+    assert!(root.join("Library/Published.wav").is_file());
+    if !insensitive {
+        assert!(root.join("Library/Parent Distinct.wav").is_file());
+        assert!(root.join("Library/Library Distinct.wav").is_file());
+        create_source(&app, json!({"directory":"Parent/child"})).await?;
+    }
     Ok(())
 }
 
@@ -1208,13 +1426,19 @@ async fn saved_duplicate_rule_always_compares_the_whole_effective_folder() -> Re
 }
 
 #[tokio::test]
-async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() -> Result<()> {
+async fn discovery_archives_only_new_files_after_tagging_replaces_their_inode() -> Result<()> {
     use std::sync::Arc;
+
+    use sqlx::{Connection, SqliteConnection};
     use tokio::sync::Notify;
 
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     fs::create_dir(root.join("Inbox"))?;
+    let old = "Inbox/already-imported.wav";
+    write_wav(&root.join(old), Some("Already imported"))?;
+    let old_bytes = fs::read(root.join(old))?;
+    let url = format!("sqlite://{}", root.join("sources.db").display());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
     let providers = Providers::with_endpoints(&endpoint, &endpoint, &endpoint)?;
@@ -1237,20 +1461,19 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
     });
     let server = tokio::spawn(async { axum::serve(listener, fixtures).await });
     let app = router(
-        Application::start(
-            root.clone(),
-            Store::connect("sqlite::memory:").await?,
-            providers,
-        ),
+        Application::start(root.clone(), Store::connect(&url).await?, providers),
         root.join("web"),
     );
+    let (status, initial) = request(&app, "POST", "/api/jobs", json!({"kind":"scan"})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{initial}");
+    finish(&app, initial["id"].as_str().unwrap()).await?;
     let source = create_source(&app, json!({
         "directory":"Inbox",
         "grace_seconds":0,
         "actions":[
-            {"enabled":true, "on_discovery":true, "action":{"kind":"rename","options":{
-                "loose_template":"{album} - {title}",
-                "album_template":"{album} - {title}"
+            {"enabled":true, "on_discovery":true, "action":{"kind":"archive_music","archive_music":{
+                "mode":"full",
+                "tracks":{"filename_template":"{album} - {title}","include_album_tracks":true}
             }}},
             {"enabled":true, "on_discovery":true, "action":{"kind":"tag","tagging":{"fields":["album"]}}}
         ]
@@ -1258,30 +1481,58 @@ async fn discovered_rename_can_finish_after_tagging_replaces_the_same_inode() ->
     let before = "Inbox/song.wav";
     let after = "Inbox/Fixture Album - Revised externally.wav";
     write_wav(&root.join(before), Some("Revised externally"))?;
-    scan(&app, source["id"].as_str().unwrap()).await?;
+    let imported = scan(&app, source["id"].as_str().unwrap()).await?;
     tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
     let runs = jobs(&app).await?;
     let tag = runs.iter().find(|job| job.kind == JobKind::Tag).unwrap();
-    let rename = runs.iter().find(|job| job.kind == JobKind::Rename).unwrap();
+    let archive = runs
+        .iter()
+        .find(|job| job.kind == JobKind::ArchiveMusic)
+        .unwrap();
     assert_eq!(tag.status, JobStatus::Running);
-    assert_eq!(rename.status, JobStatus::Queued);
+    assert_eq!(archive.status, JobStatus::Queued);
+    let options = archive.archive_music.as_ref().unwrap();
+    assert_eq!(options.mode, ArchiveMode::Database);
+    assert!(!options.include_target_extras);
+    assert_eq!(
+        source["config"]["actions"][0]["action"]["archive_music"]["mode"],
+        "full"
+    );
     release.notify_one();
     let tagged = finish(&app, &tag.id).await?;
-    let renamed = finish(&app, &rename.id).await?;
+    let archived = finish(&app, &archive.id).await?;
     assert_eq!(tagged.updated, 1, "{:?}", items(&app, &tagged).await?);
-    assert_eq!(renamed.updated, 1, "{:?}", items(&app, &renamed).await?);
-    let results = items(&app, &renamed).await?;
+    assert_eq!(archived.updated, 1, "{:?}", items(&app, &archived).await?);
+    let results = items(&app, &archived).await?;
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].result.path, before);
     assert_eq!(results[0].result.actual_path, after);
+    let discovered_file = items(&app, &imported)
+        .await?
+        .into_iter()
+        .find(|row| row.result.path == before)
+        .and_then(|row| row.file_id)
+        .context("new file's stable ID")?;
+    assert_eq!(
+        results[0].file_id.as_deref(),
+        Some(discovered_file.as_str())
+    );
     assert!(!root.join(before).exists());
     assert!(root.join(after).is_file());
+    assert_eq!(fs::read(root.join(old))?, old_bytes);
+    let mut db = SqliteConnection::connect(&url).await?;
+    let archive_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM source_action_seen WHERE action = 'archive_music'",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(archive_rows, 0);
     server.abort();
     Ok(())
 }
 
 #[tokio::test]
-async fn earlier_rename_reports_missing_fields_even_with_a_later_tag_claim() -> Result<()> {
+async fn earlier_archive_reports_missing_fields_even_with_a_later_tag_claim() -> Result<()> {
     use musicdrawer::infrastructure::monitor;
     use rustix::fs::{FlockOperation, flock};
 
@@ -1299,8 +1550,9 @@ async fn earlier_rename_reports_missing_fields_even_with_a_later_tag_claim() -> 
         &app,
         json!({
             "directory":"Inbox","grace_seconds":0,"actions":[
-                {"action":{"kind":"rename","options":{
-                    "album_template":"{track} - {title}","loose_template":"{track} - {title}"
+                {"action":{"kind":"archive_music","archive_music":{
+                    "tracks":{"filename_template":"{track} - {title}","include_album_tracks":true,
+                        "custom_filename":true,"skip_missing_filename":true}
                 }}},
                 {"action":{"kind":"tag","tagging":{"fields":["title"]}}}
             ]
@@ -1309,11 +1561,11 @@ async fn earlier_rename_reports_missing_fields_even_with_a_later_tag_claim() -> 
     .await?;
     let id = source["id"].as_str().unwrap();
     let run = |kind: &str| format!("/api/sources/{id}/run/{kind}");
-    let (status, rename) = request(&app, "POST", &run("rename"), Value::Null).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{rename}");
-    let rename: Job = serde_json::from_value(rename)?;
+    let (status, archive) = request(&app, "POST", &run("archive_music"), Value::Null).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{archive}");
+    let archive: Job = serde_json::from_value(archive)?;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !store.deferred_file(&rename.id, path).await? {
+        while !store.deferred_file(&archive.id, path).await? {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
@@ -1335,9 +1587,9 @@ async fn earlier_rename_reports_missing_fields_even_with_a_later_tag_claim() -> 
         JobStatus::Queued
     );
     flock(&file, FlockOperation::Unlock)?;
-    let renamed = finish(&app, &rename.id).await?;
-    assert_eq!(renamed.missing_tags, 1);
-    assert_eq!(items(&app, &renamed).await?[0].result.missing, ["track"]);
+    let archived = finish(&app, &archive.id).await?;
+    assert_eq!(archived.missing_tags, 1);
+    assert_eq!(items(&app, &archived).await?[0].result.missing, ["track"]);
     assert_eq!(finish(&app, &tag.id).await?.unchanged, 1);
     assert!(root.join(path).is_file());
     Ok(())
@@ -1457,7 +1709,7 @@ async fn source_tag_retry_reinspects_in_place_edits_and_leaves_replacements_alon
 }
 
 #[tokio::test]
-async fn source_rename_refreshes_unbound_audio_and_lyrics_but_rejects_replacement() -> Result<()> {
+async fn source_archive_rereads_frozen_audio_and_lyrics_and_rejects_replacement() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
 
     let temp = tempfile::tempdir()?;
@@ -1484,13 +1736,20 @@ async fn source_rename_refreshes_unbound_audio_and_lyrics_but_rejects_replacemen
 
     let store = Store::connect("sqlite::memory:").await?;
     let app = app(&root, store.clone())?;
-    let source = create_source(&app, json!({"directory":"Inbox","grace_seconds":0,"actions":[
-        {"action":{"kind":"rename","options":{"album_template":"{title}","loose_template":"{title}"}}}
-    ]})).await?;
+    let source = create_source(
+        &app,
+        json!({"directory":"Inbox","grace_seconds":0,"actions":[
+            {"action":{"kind":"archive_music","archive_music":in_place_archive("{title}")}}
+        ]}),
+    )
+    .await?;
     let (status, queued) = request(
         &app,
         "POST",
-        &format!("/api/sources/{}/run/rename", source["id"].as_str().unwrap()),
+        &format!(
+            "/api/sources/{}/run/archive_music",
+            source["id"].as_str().unwrap()
+        ),
         Value::Null,
     )
     .await?;
@@ -1506,7 +1765,9 @@ async fn source_rename_refreshes_unbound_audio_and_lyrics_but_rejects_replacemen
     })
     .await??;
     assert!(store.job_inventory_inputs(id, None, 10).await?.is_empty());
-    let old_lyrics_version = store.source_version(id, lyrics).await?;
+    for path in paths {
+        assert!(store.source_version(id, path).await?.is_none());
+    }
 
     let scratch = root.join("scratch.wav");
     write_wav(&scratch, Some("After Edit"))?;
@@ -1528,7 +1789,7 @@ async fn source_rename_refreshes_unbound_audio_and_lyrics_but_rejects_replacemen
         fs::read_to_string(root.join("Inbox/Lyrics Title.lrc"))?,
         latest_lyrics
     );
-    assert_ne!(store.source_version(id, lyrics).await?, old_lyrics_version);
+    assert!(store.source_version(id, lyrics).await?.is_none());
     assert_eq!(fs::read(root.join(replaced))?, foreign);
     assert!(items(&app, &done).await?.iter().any(|row| {
         row.result.path == replaced && row.result.reason.as_deref() == Some("source_file_changed")
@@ -1553,9 +1814,7 @@ async fn source_and_album_capture_report_discovery_errors_with_their_operations(
         &app,
         json!({
             "directory": "Inbox",
-            "actions": [{"action":{"kind":"rename","options":{
-                "loose_template":"{title}", "album_template":"{title}"
-            }}}]
+            "actions": [{"action":{"kind":"archive_music","archive_music":in_place_archive("{title}")}}]
         }),
     )
     .await?;
@@ -1567,13 +1826,13 @@ async fn source_and_album_capture_report_discovery_errors_with_their_operations(
             return Ok(());
         }
         let source_id = source["id"].as_str().context("missing source ID")?;
-        let rename = format!("/api/sources/{source_id}/run/rename");
+        let source_archive = format!("/api/sources/{source_id}/run/archive_music");
         let archive = json!({
             "kind": "archive_albums",
             "directory": "Inbox",
             "archive_albums": {"destination":"Library", "directory_template":"{album}"}
         });
-        for (url, payload) in [(&*rename, Value::Null), ("/api/jobs", archive)] {
+        for (url, payload) in [(&*source_archive, Value::Null), ("/api/jobs", archive)] {
             let (status, body) = request(&app, "POST", url, payload).await?;
             assert_eq!(status, StatusCode::ACCEPTED, "{body}");
             let id = body["id"].as_str().context("missing job ID")?;

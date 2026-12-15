@@ -44,12 +44,10 @@
     "folderScope": "Carpeta completa, incluidas las subcarpetas",
     "selectedScope": "Solo los archivos seleccionados",
     "selectedHint": "Las demás pistas del álbum permanecen en su ubicación.",
-    "targetPeers": "Las pistas de la misma edición que ya están en el destino también pueden moverse o cambiar de nombre.",
     "mixed": "Archivar pistas mezcladas",
     "automationLegacy": "Regla de una versión anterior",
     "automationRun": "Ejecutar ahora · {{action}}",
-    "automationDiscoveryScope": "Los archivos recién detectados activan el archivado.",
-    "automationManualScope": "Las ejecuciones manuales revisan toda la carpeta salvo las subcarpetas que se gestionan por separado.",
+    "automationDiscoveryScope": "Al descubrir archivos se usa siempre el alcance Base de datos.",
     "albums": "Por álbum",
     "tracks": "Por pista",
     "albumScope": "Pistas con etiqueta de álbum",
@@ -115,14 +113,26 @@
     "keptName": "Se conservó el nombre de archivo original porque faltaban etiquetas",
     "onlyUnchanged": "Todos los archivos quedaron sin cambios. El filtro predeterminado oculta los resultados sin cambios.",
     "albumExcluded": "Se excluyó la pista sin etiqueta de álbum",
-    "invalidOptions": "Revisa las reglas de archivado, las plantillas y los destinos."
+    "invalidOptions": "Revisa las reglas de archivado, las plantillas y los destinos.",
+    "scopeLabel": "Alcance del archivado",
+    "scopeMode": {
+      "full": "Completo",
+      "database": "Base de datos",
+      "scan": "Escaneo"
+    },
+    "scopeHelp": {
+      "full": "Vuelve a planificar toda la música de las carpetas de origen y destino.",
+      "database": "Procesa los cambios conocidos a partir de la base de datos de la biblioteca.",
+      "scan": "Escaneo"
+    },
+    "scopeTargets": "Carpetas de destino: {{directories}}.",
+    "scopeExtras": "Organizar también el resto de la música de las carpetas de destino",
+    "automationRunScope": "Las ejecuciones manuales y programadas usan este alcance: {{mode}}."
   },
   "jobKind": {
     "scan": "Explorar biblioteca",
     "find_duplicates": "Buscar duplicados",
-    "rename": "Cambiar nombres de archivo",
     "tag": "Etiquetar archivos",
-    "archive_tracks": "Archivar pistas sueltas",
     "group_albums": "Agrupar en álbumes",
     "archive_albums": "Archivar álbumes",
     "archive_music": "Archivado de música",
@@ -157,10 +167,6 @@
     "cross_device": "El destino está en otro sistema de archivos",
     "read_failed": "No se pudo leer el archivo",
     "music_root_changed": "La carpeta raíz de música cambió",
-    "rename_unverified": "No se pudo verificar el cambio de nombre",
-    "rename_failed": "No se pudo cambiar el nombre",
-    "rename_conflict": "Conflicto al cambiar el nombre",
-    "rename_incomplete": "El cambio de nombre quedó incompleto",
     "lyrics_conflict": "Conflicto de archivos de letras o subtítulos",
     "lyrics_unverified": "No se pudieron verificar las letras o los subtítulos. Se conservó el contenido existente.",
     "source_changed": "La verificación del archivo no se superó",
@@ -230,7 +236,12 @@
     "album_attachments_recovered": "Archivos adjuntos restantes del álbum recuperados",
     "album_attachment_failed": "No se pudo procesar el archivo adjunto del álbum",
     "album_info_complete": "La información local del álbum ya cumple los requisitos de la plantilla de carpetas",
-    "album_lookup_disabled": "La búsqueda de álbumes en línea estaba desactivada"
+    "album_lookup_disabled": "La búsqueda de álbumes en línea estaba desactivada",
+    "archive_mapping_ambiguous": "Hay varias coincidencias de archivado posibles",
+    "archive_mapping_unverified": "No se pudo verificar la coincidencia de archivado",
+    "archive_mapping_different": "El candidato de archivado tiene un contenido distinto",
+    "archive_already_mapped": "Ya coincide con música archivada",
+    "archive_unknown_target": "Hay música de destino sin una coincidencia verificada"
   },
   "errors": {
     "directory_unavailable": "La carpeta no está disponible.",
@@ -281,9 +292,7 @@
     "kindDescription": {
       "find_duplicates": "Busca copias de la misma grabación en la carpeta y sus subcarpetas. Después puedes revisar cada grupo y elegir qué eliminar. La búsqueda no elimina nada.",
       "scan": "Lee las etiquetas, las portadas y las letras de los archivos de audio de la carpeta y sus subcarpetas. No modifica nada.",
-      "rename": "Usa las etiquetas existentes para cambiar el nombre de los archivos de audio y de sus archivos de letras y subtítulos asociados, sin moverlos de su carpeta. Incluye las subcarpetas.",
       "tag": "Busca en línea las etiquetas de cada archivo de audio de la carpeta y sus subcarpetas, y escribe las que encuentra. De forma predeterminada, solo se completan las etiquetas que faltan.",
-      "archive_tracks": "De forma predeterminada, solo archiva las pistas sin etiqueta de álbum. Cada pista se mueve a una carpeta basada en sus etiquetas junto con sus archivos de letras y subtítulos asociados.",
       "group_albums": "Agrupa las pistas en carpetas usando solo sus etiquetas de álbum existentes. Los archivos de letras y subtítulos asociados se mueven con sus pistas.",
       "archive_albums": "Archiva las carpetas que contienen una edición completa. El nombre de la carpeta de destino se toma de las etiquetas del álbum."
     },
@@ -293,9 +302,7 @@
     "submit": {
       "scan": "Iniciar exploración",
       "find_duplicates": "Buscar duplicados",
-      "rename": "Iniciar cambio de nombres",
       "tag": "Iniciar etiquetado",
-      "archive_tracks": "Iniciar archivado",
       "group_albums": "Iniciar agrupación",
       "archive_albums": "Iniciar archivado de álbumes"
     },
@@ -303,20 +310,8 @@
     "failedWithDetail": "No se pudo iniciar la tarea ({{detail}})."
   },
   "templates": {
-    "hint": "Se omite el archivo si le falta alguna etiqueta que usa la plantilla.",
-    "album": "Archivos con etiqueta de álbum",
-    "loose": "Archivos sin etiqueta de álbum",
     "insertField": "Insertar {{field}}",
-    "reset": "Restaurar valores predeterminados",
-    "example": "Ejemplo con las plantillas predeterminadas: track01.flac pasa a llamarse «01 - Automatic.flac» si tiene etiqueta de álbum.",
-    "fieldsLabel": "Campos",
-    "errors": {
-      "empty": "Introduce una plantilla.",
-      "noField": "Usa al menos un campo, como {title}.",
-      "unknownField": "Campo desconocido: {{field}}.",
-      "unbalanced": "Las llaves deben encerrar el nombre de un campo.",
-      "pathSeparator": "El nombre de archivo no puede contener / ni \\."
-    }
+    "fieldsLabel": "Campos"
   },
   "directoryPicker": {
     "title": "Elegir una carpeta",
@@ -384,13 +379,7 @@
     "startedBy": "Iniciada por",
     "folder": "Carpeta",
     "destination": "Destino",
-    "archiveFolders": "Subcarpetas",
     "archiveFoldersNone": "Ninguna. Los archivos van directamente al destino",
-    "archiveNames": "Nombres de archivo",
-    "archiveNamesKept": "Se conservan",
-    "albumTracks": "Pistas de álbum",
-    "albumTracksIncluded": "Incluidas",
-    "albumTracksLeftOut": "Se quedan donde están",
     "otherReleases": "Otras ediciones",
     "otherReleasesFirst": "Solo en el primer álbum",
     "otherReleasesLinked": "Con enlaces al archivo movido",
@@ -398,8 +387,6 @@
     "additionalFolder": "Carpeta para los enlaces",
     "albumFolders": "Carpetas de álbumes",
     "failureReason": "La tarea falló",
-    "withAlbum": "Con álbum",
-    "withoutAlbum": "Sin álbum",
     "matching": "Coincidencias",
     "matchingStrict": "Solo coincidencias estrictas",
     "matchingWeak": "Coincidencias estrictas y aproximadas",
@@ -513,31 +500,17 @@
   },
   "archive": {
     "destination": "Carpeta de destino",
-    "destinationHint": "Elige una carpeta existente. Selecciona la carpeta raíz de música para archivar directamente en ella.",
     "chooseDestination": "Elegir destino…",
     "pickerTitle": "Elegir la carpeta de destino",
-    "layout": "Subcarpetas del destino",
     "layouts": {
       "artist": "Una carpeta por artista",
-      "custom": "Carpetas personalizadas",
       "none": "Sin subcarpetas"
-    },
-    "layoutDescriptions": {
-      "artist": "Cada pista va a una carpeta con el nombre de su artista.",
-      "custom": "Crea la ruta de la carpeta a partir de las etiquetas, por ejemplo, {artist}/{album}.",
-      "none": "Todas las pistas van directamente al destino."
     },
     "folderTemplate": "Plantilla de carpeta",
     "rememberFolderTemplate": "Recordar la plantilla de carpeta",
-    "renameFiles": "Cambiar los nombres de archivo al archivar",
-    "renameFilesDescription": "Si se desactiva, cada archivo conserva su nombre.",
     "filenameTemplate": "Plantilla de nombre de archivo",
     "rememberFilenameTemplate": "Recordar la plantilla de nombre de archivo",
-    "includeAlbumTracks": "Archivar también las pistas con etiqueta de álbum",
-    "includeAlbumTracksDescription": "Si se desactiva, las pistas con etiqueta de álbum se quedan donde están.",
-    "example": "Ejemplo: track01.flac se mueve a {{path}}.",
     "exampleUnavailable": "Corrige la plantilla para ver un ejemplo.",
-    "reset": "Restaurar valores predeterminados",
     "errors": {
       "empty": "Introduce una plantilla.",
       "unknownField": "Campo desconocido: {{field}}.",
@@ -1059,9 +1032,7 @@
   "actionTitle": {
     "scan": "Escanear archivos",
     "find_duplicates": "Buscar duplicados",
-    "rename": "Renombrar archivos",
     "tag": "Etiquetar desde fuentes",
-    "archive_tracks": "Archivar pistas sueltas",
     "group_albums": "Agrupar en álbumes",
     "archive_albums": "Archivar álbumes",
     "archive_music": "Archivar música",

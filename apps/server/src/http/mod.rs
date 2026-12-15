@@ -14,15 +14,12 @@ use crate::{
             DuplicatePreview, DuplicateState,
         },
         inventory::{FileFilter, JobFile, JobOutcomeCount},
-        jobs::{
-            ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, RenameOptions,
-            TaggingPreferences,
-        },
+        jobs::{ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, TaggingPreferences},
         media::Media,
         organization::{
-            AlbumRule, ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions,
-            MusicArchiveOptions, TrackRule, valid_archive_albums_options, valid_archive_options,
-            valid_group_albums_options, valid_music_archive_options, valid_template,
+            AlbumRule, ArchiveAlbumsOptions, ArchiveMode, GroupAlbumsOptions, MusicArchiveOptions,
+            TrackRule, valid_archive_albums_options, valid_group_albums_options,
+            valid_music_archive_options,
         },
         refinement::Catalog,
         sources::{DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, Trigger},
@@ -64,20 +61,16 @@ struct CreateJob {
     #[serde(default)]
     directory: String,
     #[serde(default)]
-    options: RenameOptions,
-    #[serde(default)]
     tagging: Option<TaggingOptions>,
     /// For `tag` jobs and archive jobs with online album information enabled for the template.
     /// True remembers the chosen source order, false clears it and omission keeps it.
     /// The change takes effect when the job is accepted.
     remember_sources: Option<bool>,
     remember_directory_template: Option<bool>,
-    remember_filename_template: Option<bool>,
     remember_album_directory_template: Option<bool>,
     remember_album_filename_template: Option<bool>,
     remember_track_directory_template: Option<bool>,
     remember_track_filename_template: Option<bool>,
-    archive: Option<ArchiveOptions>,
     archive_music: Option<MusicArchiveOptions>,
     /// Required for `group_albums` jobs.
     group_albums: Option<GroupAlbumsOptions>,
@@ -194,8 +187,22 @@ async fn create_job(
     input: Result<Json<CreateJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(mut input) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    if matches!(
+        input.kind,
+        JobKind::GroupAlbums | JobKind::ArchiveAlbums | JobKind::ArchiveMusic
+    ) {
+        app.normalize_archive_paths(
+            Some(&mut input.directory),
+            input.group_albums.as_mut(),
+            input.archive_albums.as_mut(),
+            input.archive_music.as_mut(),
+        )
+        .await
+        .map_err(internal)?;
+    }
     if let Some(options) = &mut input.archive_music {
         options.normalize();
+        options.normalize_scope(&input.directory, input.selection.is_some());
     }
     let albums = input
         .archive_music
@@ -217,14 +224,10 @@ async fn create_job(
     if input.kind == JobKind::Refine
         || input.kind != JobKind::Tag && input.tagging.is_some()
         || input.remember_sources.is_some() && !uses_matching
-        || !matches!(input.kind, JobKind::ArchiveTracks | JobKind::ArchiveAlbums)
-            && input.remember_directory_template.is_some()
-        || input.kind != JobKind::ArchiveTracks && input.remember_filename_template.is_some()
-        || (input.kind == JobKind::ArchiveTracks) != input.archive.is_some()
+        || input.kind != JobKind::ArchiveAlbums && input.remember_directory_template.is_some()
         || (input.kind == JobKind::GroupAlbums) != input.group_albums.is_some()
         || (input.kind == JobKind::ArchiveAlbums) != input.archive_albums.is_some()
         || (input.kind == JobKind::ArchiveMusic) != input.archive_music.is_some()
-        || input.kind == JobKind::ArchiveMusic && input.options != RenameOptions::default()
         || albums.is_none()
             && (input.remember_album_directory_template.is_some()
                 || input.remember_album_filename_template.is_some())
@@ -234,11 +237,9 @@ async fn create_job(
         || input.kind != JobKind::FindDuplicates && input.duplicates.is_some()
         || !matches!(
             input.kind,
-            JobKind::ArchiveTracks
-                | JobKind::GroupAlbums
+            JobKind::GroupAlbums
                 | JobKind::ArchiveAlbums
                 | JobKind::ArchiveMusic
-                | JobKind::Rename
                 | JobKind::Tag
                 | JobKind::FindDuplicates
         ) && input.selection.is_some()
@@ -256,17 +257,6 @@ async fn create_job(
     }
     if let Some(tagging) = &input.tagging {
         validate_catalog(&app, tagging)?;
-    }
-    if input.kind == JobKind::Rename {
-        validate_rename_options(&input.options)?;
-    }
-    if let Some(archive) = &input.archive {
-        if input.remember_directory_template == Some(true) && archive.directory_template.is_empty()
-            || input.remember_filename_template == Some(true) && archive.filename_template.is_none()
-        {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
-        }
-        validate_archive(&app, archive).await?;
     }
     if let Some(group_albums) = &input.group_albums {
         validate_group_albums(&app, group_albums).await?;
@@ -297,9 +287,7 @@ async fn create_job(
         (input.kind == JobKind::FindDuplicates).then(|| input.duplicates.unwrap_or_default());
     let job = Job {
         selected_count: selected.as_ref().map(|ids| ids.len() as i64),
-        options: input.options,
         tagging: input.tagging.unwrap_or_default(),
-        archive: input.archive,
         group_albums: input.group_albums,
         archive_albums: input.archive_albums,
         archive_music: input.archive_music,
@@ -309,7 +297,6 @@ async fn create_job(
     let preferences = PreferenceUpdate {
         sources: input.remember_sources,
         directory_template: input.remember_directory_template,
-        filename_template: input.remember_filename_template,
         album_directory_template: input.remember_album_directory_template,
         album_filename_template: input.remember_album_filename_template,
         track_directory_template: input.remember_track_directory_template,
@@ -345,20 +332,6 @@ fn require_available_catalogs(catalogs: &[Catalog], available: &[Catalog]) -> Re
         ));
     }
     Ok(())
-}
-
-fn validate_rename_options(options: &RenameOptions) -> Result<(), ApiError> {
-    if !valid_template(&options.album_template) || !valid_template(&options.loose_template) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
-    }
-    Ok(())
-}
-
-async fn validate_archive(app: &Application, options: &ArchiveOptions) -> Result<(), ApiError> {
-    if !valid_archive_options(options) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
-    }
-    require_directory(app, &options.destination).await
 }
 
 async fn validate_group_albums(
@@ -461,11 +434,7 @@ async fn resolve_selection(
             let key = app.inventory_root_key().map_err(internal)?;
             if !matches!(
                 source.kind,
-                JobKind::Rename
-                    | JobKind::ArchiveTracks
-                    | JobKind::GroupAlbums
-                    | JobKind::ArchiveAlbums
-                    | JobKind::ArchiveMusic
+                JobKind::GroupAlbums | JobKind::ArchiveAlbums | JobKind::ArchiveMusic
             ) || source.status != JobStatus::Completed
                 || source.missing_tags == 0
                 || (!directory.is_empty() && *directory != source.directory)
@@ -778,11 +747,10 @@ async fn resume(
         Media,
         JobKind,
         JobStatus,
-        RenameOptions,
-        ArchiveOptions,
         GroupAlbumsOptions,
         ArchiveAlbumsOptions,
         MusicArchiveOptions,
+        ArchiveMode,
         AlbumRule,
         TrackRule,
         DuplicateOptions,
