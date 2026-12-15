@@ -94,10 +94,28 @@ impl Application {
             .store
             .album_work(self.inventory_root_key()?, KIND, &source, &target)
             .await?;
-        let prior = previous
+        let prior = match previous
             .as_deref()
             .map(serde_json::from_str::<Work>)
-            .transpose()?;
+            .transpose()
+        {
+            Ok(prior) => prior,
+            Err(error) => {
+                return Ok(Err(anyhow::Error::new(error).context(format!(
+                    "Cannot verify the saved merge from {source:?} to {target:?}"
+                ))));
+            }
+        };
+        if let Err(error) = self
+            .check_archive_handover(
+                &source,
+                &target,
+                prior.as_ref().map(|work| work.token.as_str()),
+            )
+            .await
+        {
+            return Ok(Err(error));
+        }
         let root = self.root.clone();
         let prepared = spawn_blocking(move || {
             let work =
@@ -327,6 +345,8 @@ impl Application {
             // A previously started pair must be reconciled using its own proof.
             return Ok(());
         }
+        self.check_archive_handover(&journal.source, &journal.target, Some(&journal.work.token))
+            .await?;
         journal.work.verify_directories(&self.root)?;
         entry.verify(&ScanRoot::open(&self.root)?, &member.path)?;
         ensure!(

@@ -204,6 +204,13 @@ impl Application {
                 ));
                 break;
             }
+            if let Err(error) = self
+                .check_archive_handover(&journal.source, &journal.target, Some(&journal.work.token))
+                .await
+            {
+                failure = Some(failed_attachment(&journal, error_message(&error)));
+                break;
+            }
             if journal.work.cleanup_ready {
                 self.protect_directories(job, &mut journal.work.cleanup)
                     .await?;

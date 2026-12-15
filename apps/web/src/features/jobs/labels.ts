@@ -2,10 +2,15 @@ import type { TFunction } from 'i18next';
 import type { ApiError } from '../../api/errors';
 import { processedCount, type FileResult, type Job, type JobKind } from '../../api/types';
 
+export function jobScopeLabel(t: TFunction, job: Job): string {
+  if (job.selected_count != null) return t('actions.scope', { count: job.selected_count });
+  return job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
+}
+
 /** Album jobs can also have a folder result for recovered attachments. */
 export function progressLabel(t: TFunction, job: Job, sidebar = false): string {
   const count = processedCount(job);
-  if (job.kind === 'archive_albums' || job.kind === 'group_albums') {
+  if (job.kind === 'archive_albums' || job.kind === 'group_albums' || job.kind === 'archive_music') {
     return t('detail.resultCount', { count });
   }
   return t(sidebar ? 'queue.processed' : 'detail.processedSoFar', { count });
@@ -176,6 +181,10 @@ const REASONS_BY_KIND: Record<JobKind, string[]> = {
   archive_tracks: ARCHIVE_REASONS,
   group_albums: GROUP_ALBUMS_REASONS,
   archive_albums: ARCHIVE_ALBUMS_REASONS,
+  archive_music: [...new Set([
+    'album_assignment_ambiguous', 'filename_preserved', 'non_album_track_excluded', 'archive_peer_changed',
+    ...ARCHIVE_REASONS, ...GROUP_ALBUMS_REASONS, ...ARCHIVE_ALBUMS_REASONS, ...RENAME_REASONS,
+  ])],
   refine: REFINE_REASONS,
 };
 

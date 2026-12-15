@@ -72,8 +72,7 @@ impl Captured {
     }
 
     /// Interpret relative references lexically. No referenced path is opened.
-    #[cfg(test)]
-    fn references(&self) -> Result<Vec<String>> {
+    pub(crate) fn references(&self) -> Result<Vec<String>> {
         let (parent, _) = split_path(self.path()).context("Invalid captured CUE path")?;
         text::references(&self.bytes, parent)
     }

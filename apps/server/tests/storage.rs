@@ -77,9 +77,11 @@ fn job(id: &str, created_at: i64) -> Job {
         options: RenameOptions::default(),
         tagging: TaggingOptions::default(),
         selection: None,
+        selected_count: None,
         archive: None,
         group_albums: None,
         archive_albums: None,
+        archive_music: None,
         duplicates: None,
         origin: None,
         trigger: JobTrigger::Manual,
@@ -233,6 +235,8 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
             "INSERT INTO jobs (id, kind, directory, options, created_at, status)
              VALUES ('legacy-observability', 'archive_albums', 'Album', '{}', 1, 'running'),
                     ('finished-observability', 'tag', 'Album', '{}', 1, 'completed');
+             UPDATE jobs SET selection = '{\"mode\":\"paths\",\"paths\":[\"a.wav\",\"b.wav\"]}'
+             WHERE id = 'finished-observability';
              INSERT INTO job_statistics (job_id, started_at, finished_at)
              VALUES ('legacy-observability', 10, NULL), ('finished-observability', 10, 50);
              INSERT INTO job_provider_statistics (job_id, provider, requests, request_ms)
@@ -264,6 +268,40 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         tx.rollback().await?;
     });
     fixture.execute("DROP INDEX job_processed_albums").await?;
+    let (obstruct, restore) = match fixture {
+        Fixture::Sqlite(_) => (
+            "ALTER TABLE jobs ADD COLUMN archive_kind TEXT",
+            "ALTER TABLE jobs DROP COLUMN archive_kind",
+        ),
+        Fixture::Postgres(_) => (
+            "ALTER TABLE jobs RENAME CONSTRAINT jobs_kind_check TO original_kind_check",
+            "ALTER TABLE jobs RENAME CONSTRAINT original_kind_check TO jobs_kind_check",
+        ),
+    };
+    fixture.execute(obstruct).await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("the music archive migration must roll back on a schema conflict")?;
+    assert!(format!("{rejected:#}").contains("enabling music archive jobs"));
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let previous: (String, i64) = sqlx::query_as(
+            "SELECT j.kind, s.requests FROM jobs j JOIN job_provider_statistics s ON s.job_id = j.id
+             WHERE j.id = 'legacy-observability'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(previous, ("archive_albums".into(), 3));
+        assert!(
+            sqlx::query("SELECT usage_complete FROM jobs")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    fixture.execute(restore).await?;
     let store = competing_starters(url).await?;
     let metrics = musicdrawer::application::telemetry::Telemetry::new(store.clone());
     let legacy = metrics.snapshot("legacy-observability").await?.unwrap();
@@ -296,6 +334,17 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         .fetch_one(&mut *tx)
         .await?;
         assert_eq!(requests_started, 3);
+        let counts: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT id, selected_count FROM jobs ORDER BY id")
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(
+            counts,
+            [
+                ("finished-observability".into(), Some(2)),
+                ("legacy-observability".into(), None),
+            ]
+        );
         tx.commit().await?;
     });
     fixture
@@ -416,6 +465,7 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
     });
     store.create_scoped(&by_path, "tag-root").await?;
+    by_path.selected_count = Some(2);
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(id).await?, Some(by_path.clone()));
     assert_eq!(reopened.pending_ids().await?, [id]);
@@ -606,6 +656,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         assert_eq!(store.refinement_input(id, path).await?, None);
     }
     assert_eq!(store.get(id).await?.unwrap().selection, refine.selection);
+    assert_eq!(store.snapshot(id).await?.unwrap().selected_count, Some(3));
     assert_eq!(store.items(id, 0, 10, None).await?.len(), inputs.len());
     for single in [false, true] {
         let token = format!("refine-one-{single}");
@@ -625,6 +676,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         );
         let entry = reopened.admission_queue().await?.pop().unwrap();
         assert_eq!(entry.single_edit, single);
+        assert_eq!(entry.job.selected_count, Some(1));
         assert_eq!(entry.paths.unwrap(), [edit.0.as_str()]);
         assert!(store.request_cancel(&one.id).await?);
     }
@@ -782,6 +834,10 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         })
     );
     let frozen = store.job_inventory_inputs(&chosen.id, None, 5).await?;
+    assert_eq!(
+        store.snapshot(&chosen.id).await?.unwrap().selected_count,
+        Some(1)
+    );
     assert_eq!(frozen.len(), 1);
     assert_eq!(frozen[0].file.id, before.id);
     assert_eq!(frozen[0].file.revision, 0);
@@ -1417,6 +1473,7 @@ async fn archive_contract(url: &str, store: &Store) -> Result<()> {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
     });
     store.create_scoped(&archive, "archive-root").await?;
+    archive.selected_count = Some(2);
 
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(&archive.id).await?, Some(archive.clone()));
@@ -1448,6 +1505,7 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
         paths: vec!["现场'录音.flac".into(), "b.flac".into()],
     });
     store.create_scoped(&group, "group-root").await?;
+    group.selected_count = Some(2);
 
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(&group.id).await?, Some(group.clone()));
@@ -1462,6 +1520,241 @@ async fn group_albums_contract(url: &str, store: &Store) -> Result<()> {
     reopened
         .set_status(&group.id, JobStatus::Completed, None)
         .await?;
+    Ok(())
+}
+
+async fn music_archive_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    let root = "music-archive-root";
+    let mut archive = job("unified-archive", 80);
+    archive.kind = JobKind::ArchiveMusic;
+    archive.archive_music = Some(serde_json::from_value(serde_json::json!({
+        "albums": {
+            "destination":"Albums", "directory_template":"{album} ({date})",
+            "merge_albums":false, "disc_mode":"custom", "disc_template":"Vol. {disc}",
+            "fallback_disc":"Disc", "additional_directory":"Links",
+            "catalogs":["netease","musicbrainz"], "match_mode":"relaxed", "prefer_cache":false
+        },
+        "tracks": {
+            "destination":"", "directory_template":"Loose/{artist}", "custom_directory":true,
+            "fallback_directory":"Singles", "filename_template":"{artist} - {title}"
+        },
+        "update_cue":false
+    }))?);
+    archive.archive_music.as_mut().unwrap().normalize();
+    for (target, link) in [
+        ("live/现场/a.wav", "Alias/a.wav"),
+        ("Albums/B/b.wav", "Alias/b.wav"),
+        ("Outside/c.wav", "Alias/c.wav"),
+    ] {
+        store
+            .save_managed_link(
+                root,
+                &ManagedLink {
+                    target_path: target.into(),
+                    link_path: link.into(),
+                    receipt: "test".into(),
+                },
+                None,
+            )
+            .await?;
+    }
+    store.create_scoped(&archive, root).await?;
+    let evidence: Vec<_> = (0..257)
+        .map(|index| {
+            (
+                format!("原始路径/{index:03}.wav"),
+                serde_json::json!({"disc": index, "release":"A 'quoted' edition"}).to_string(),
+            )
+        })
+        .collect();
+    store.save_music_evidence(&archive.id, &evidence).await?;
+    store
+        .save_music_evidence(&archive.id, &[(evidence[0].0.clone(), "later".into())])
+        .await?;
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.music_evidence(&archive.id).await?, evidence);
+    assert_eq!(reopened.get(&archive.id).await?, Some(archive.clone()));
+    assert_eq!(reopened.snapshot(&archive.id).await?, Some(archive.clone()));
+    let queued = reopened.admission_queue().await?.pop().unwrap();
+    assert_eq!(queued.job, archive);
+    assert_eq!(queued.extra_paths, ["Alias/a.wav", "Alias/b.wav"]);
+    let submitted = [
+        (
+            "a.wav",
+            ItemStatus::Failed,
+            Some("album_assignment_ambiguous"),
+            None,
+        ),
+        (
+            "b.wav",
+            ItemStatus::Skipped,
+            Some("non_album_track_excluded"),
+            None,
+        ),
+        (
+            "c.wav",
+            ItemStatus::Updated,
+            Some("filename_preserved"),
+            Some("title"),
+        ),
+        (
+            "d.wav",
+            ItemStatus::Unchanged,
+            Some("filename_preserved"),
+            Some("title"),
+        ),
+        (
+            "e.wav",
+            ItemStatus::Updated,
+            Some("album_joined"),
+            Some("track"),
+        ),
+        ("f.wav", ItemStatus::Updated, None, Some("track")),
+        (
+            "g.wav",
+            ItemStatus::Skipped,
+            Some("missing_tags"),
+            Some("disc"),
+        ),
+        (
+            "h.wav",
+            ItemStatus::Skipped,
+            Some("archive_peer_changed"),
+            None,
+        ),
+        ("i.wav", ItemStatus::Updated, None, None),
+    ];
+    let mut ids = Vec::new();
+    for (path, status, reason, field) in submitted {
+        let id = published_id(
+            store
+                .observe_file(
+                    root,
+                    &read_observation(path, None, path, "version", Media::default()),
+                )
+                .await?,
+        );
+        let result = JobItem {
+            status,
+            reason: reason.map(str::to_owned),
+            missing: field.into_iter().map(str::to_owned).collect(),
+            details: Some(Box::new(JobFileDetails {
+                collision_kept: path == "c.wav",
+                ..Default::default()
+            })),
+            ..item(path)
+        };
+        store.put_file_item(&archive.id, Some(&id), &result).await?;
+        ids.push(id);
+    }
+    let counts = reopened.reason_counts(&archive.id).await?;
+    for (reason, total) in [
+        ("album_assignment_ambiguous", 1),
+        ("non_album_track_excluded", 1),
+        ("filename_preserved", 2),
+        ("album_collision_kept", 1),
+        ("archive_peer_changed", 1),
+        ("missing_tags", 5),
+    ] {
+        let filter = FileFilter {
+            reason: Some(reason.into()),
+            ..Default::default()
+        };
+        let rows = reopened
+            .job_files(root, &archive.id, &filter, 0, 10)
+            .await?;
+        assert_eq!(rows.len(), total);
+        assert_eq!(counts[reason], total as i64);
+        assert_eq!(
+            reopened
+                .matching_file_ids(root, Some(&archive.id), &filter)
+                .await?
+                .len(),
+            total
+        );
+        if reason == "filename_preserved" {
+            assert!(rows.iter().all(|row| row.result.missing == ["title"]));
+        }
+        if reason == "album_collision_kept" {
+            assert_eq!(
+                rows[0].result.other_reasons,
+                ["album_collision_kept", "missing_tags"]
+            );
+        }
+    }
+    let missing = FileFilter {
+        outcomes: Some(vec![JobOutcome::MissingTags]),
+        ..Default::default()
+    };
+    let review = reopened
+        .selection_review(root, Some(&archive.id), &missing, &ids)
+        .await?;
+    assert_eq!((review.matching, review.hidden), (5, 4));
+    assert_eq!(
+        reopened
+            .matching_file_ids(root, Some(&archive.id), &missing)
+            .await?,
+        ids[2..7]
+    );
+    let rows = reopened
+        .job_files(root, &archive.id, &missing, 1, 4)
+        .await?;
+    for (row, (path, status, reason, _)) in rows.iter().zip(&submitted[3..7]) {
+        assert_eq!(row.result.path, *path);
+        assert_eq!(row.result.status, *status);
+        assert_eq!(row.result.reason.as_deref(), *reason);
+        assert_eq!(
+            row.result
+                .other_reasons
+                .iter()
+                .any(|reason| reason == "missing_tags"),
+            *reason != Some("missing_tags")
+        );
+    }
+    assert_eq!(rows[0].result.outcome, JobOutcome::Unchanged);
+    assert_eq!(rows[1].result.outcome, JobOutcome::Updated);
+    assert_eq!(rows[3].result.outcome, JobOutcome::MissingTags);
+    assert_eq!(
+        reopened
+            .items(&archive.id, 0, 20, Some("missing_tags"))
+            .await?
+            .len(),
+        5
+    );
+    let counts = reopened.job_outcome_counts(root, &archive.id).await?;
+    assert_eq!(
+        counts.iter().map(|entry| entry.count).sum::<i64>(),
+        submitted.len() as i64
+    );
+    let intersect = FileFilter {
+        reason: Some("missing_tags".into()),
+        outcomes: Some(vec![JobOutcome::Updated]),
+        ..Default::default()
+    };
+    assert_eq!(
+        reopened
+            .matching_file_ids(root, Some(&archive.id), &intersect)
+            .await?,
+        [ids[2].clone(), ids[4].clone(), ids[5].clone()]
+    );
+    let combined = FileFilter {
+        outcomes: Some(vec![JobOutcome::Updated, JobOutcome::MissingTags]),
+        ..Default::default()
+    };
+    assert_eq!(
+        reopened
+            .job_files(root, &archive.id, &combined, 0, 20)
+            .await?
+            .len(),
+        6
+    );
+    reopened
+        .set_status(&archive.id, JobStatus::Completed, None)
+        .await?;
+    fixture
+        .execute("DELETE FROM jobs WHERE id = 'unified-archive'")
+        .await?;
+    assert!(reopened.music_evidence(&archive.id).await?.is_empty());
     Ok(())
 }
 
@@ -1484,6 +1777,7 @@ async fn archive_albums_contract(url: &str, store: &Store) -> Result<()> {
     });
     let id = archive.id.as_str();
     store.create_scoped(&archive, root).await?;
+    archive.selected_count = Some(2);
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(id).await?, Some(archive.clone()));
     assert_eq!(reopened.pending_ids().await?, [archive.id.as_str()]);
@@ -1760,6 +2054,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let id = scan.id.as_str();
     store.create_scoped(&scan, root).await?;
     let reopened = Store::connect(url).await?;
+    scan.selected_count = Some(1);
     assert_eq!(reopened.get(id).await?, Some(scan.clone()));
     assert!(reopened.pending_ids().await?.contains(&scan.id));
     let mut snapshot = scan.clone();
@@ -3813,6 +4108,7 @@ async fn storage_contract() -> Result<()> {
     refinement_contract(url, &store, &mut fixture).await?;
     archive_contract(url, &store).await?;
     group_albums_contract(url, &store).await?;
+    music_archive_contract(url, &store, &mut fixture).await?;
     archive_albums_contract(url, &store).await?;
     duplicate_contract(url, &store, &mut fixture).await?;
     managed_links_contract(url, &store).await?;
@@ -3916,6 +4212,180 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         .await?,
         json!({"album_directory_template":null, "track_directory_template":null,
             "track_filename_template":null, "match_mode":"strict"})
+    );
+    let music = json!({
+        "kind":"archive_music", "directory":"Inbox", "remember_sources":true,
+        "remember_album_directory_template":true, "remember_album_filename_template":true,
+        "remember_track_directory_template":true, "remember_track_filename_template":true,
+        "archive_music":{
+            "albums":{
+                "destination":"Library", "custom_directory":true,
+                "directory_template":"{album} ({date})", "fallback_directory":"{album}",
+                "custom_filename":true, "filename_template":"{track} - {title}",
+                "skip_missing_filename":true, "catalogs":["netease","musicbrainz"],
+                "match_mode":"relaxed", "prefer_cache":false
+            },
+            "tracks":{
+                "destination":"", "directory_template":"Singles/{artist}", "fallback_directory":"Singles",
+                "filename_template":"Loose {title}", "include_album_tracks":true
+            }
+        }
+    });
+    let saved = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        music.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await?;
+    let options = &saved["archive_music"];
+    assert_eq!(saved.get("selected_count"), Some(&Value::Null));
+    assert_eq!(options["tracks"]["include_album_tracks"], false);
+    assert_eq!(options["albums"]["prefer_cache"], false);
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("/api/jobs/{}", saved["id"].as_str().unwrap()),
+            Value::Null,
+            StatusCode::OK
+        )
+        .await?["archive_music"],
+        *options
+    );
+    let remembered = json!({
+        "album_directory_template":"{album} ({date})", "album_custom_directory":true,
+        "album_fallback_directory":"{album}", "album_filename_template":"{track} - {title}",
+        "album_custom_filename":true, "album_skip_missing_filename":true,
+        "track_directory_template":"Singles/{artist}", "track_custom_directory":true,
+        "track_fallback_directory":"Singles", "track_filename_template":"Loose {title}",
+        "track_custom_filename":true, "track_skip_missing_filename":false, "match_mode":"relaxed"
+    });
+    let preferences = || {
+        request(
+            &app,
+            "GET",
+            "/api/archive/preferences",
+            Value::Null,
+            StatusCode::OK,
+        )
+    };
+    assert_eq!(preferences().await?, remembered);
+    for invalid in [
+        json!({"kind":"archive_music","archive_music":{}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"Missing"}}}),
+        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"Library","additional_directory":"Missing"}}}),
+        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"../outside"}}}),
+        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"","catalogs":[]}}}),
+        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"","catalogs":["musicbrainz","musicbrainz"]}}}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_album_directory_template":false}),
+        json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_track_filename_template":true}),
+        json!({"kind":"archive_music","archive_music":{"albums":{"destination":null}},"remember_sources":true}),
+        json!({"kind":"rename","archive_music":{"tracks":{}}}),
+    ] {
+        request(&app, "POST", "/api/jobs", invalid, StatusCode::BAD_REQUEST).await?;
+    }
+    let mut action = json!({"kind":"archive_music","archive_music":music["archive_music"]});
+    action["archive_music"]["albums"]["match_mode"] = "strict".into();
+    action["archive_music"]["albums"]["catalogs"] = json!(["musicbrainz"]);
+    let source = request(
+        &app,
+        "POST",
+        "/api/sources",
+        json!({
+            "directory":"Inbox","actions":[{"action":action,"on_discovery":true}]
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let automated = request(
+        &app,
+        "POST",
+        &format!(
+            "/api/sources/{}/run/archive_music",
+            source["id"].as_str().unwrap()
+        ),
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await?;
+    assert_eq!(
+        automated["archive_music"],
+        source["config"]["actions"][0]["action"]["archive_music"]
+    );
+    assert_eq!(
+        automated["archive_music"]["tracks"]["include_album_tracks"],
+        false
+    );
+    assert_eq!(preferences().await?, remembered);
+    assert_eq!(
+        store.remembered_tagging_catalogs().await?,
+        Some(vec![Catalog::Netease, Catalog::Musicbrainz])
+    );
+    let offline = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({
+            "kind":"archive_music","directory":"Inbox",
+            "archive_music":{"albums":{"destination":null,"filename_template":"{title}",
+                "additional_directory":"DoesNotExist","catalogs":[],"merge_albums":true}},
+            "remember_album_filename_template":false
+        }),
+        StatusCode::ACCEPTED,
+    )
+    .await?;
+    let rule = &offline["archive_music"]["albums"];
+    assert_eq!(rule["lookup_release_date"], false);
+    assert_eq!(rule["merge_albums"], false);
+    assert!(rule["additional_directory"].is_null());
+    let mut expected = remembered;
+    for key in [
+        "album_filename_template",
+        "album_custom_filename",
+        "album_skip_missing_filename",
+    ] {
+        expected.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(preferences().await?, expected);
+    let root_key = store
+        .root_key(saved["id"].as_str().unwrap())
+        .await?
+        .unwrap();
+    let mut selected = Vec::new();
+    for path in ["Inbox/one.wav", "Inbox/two.wav"] {
+        selected.push(published_id(
+            store
+                .observe_file(
+                    &root_key,
+                    &read_observation(path, None, path, "initial", Media::default()),
+                )
+                .await?,
+        ));
+    }
+    let mut explicit = music;
+    explicit["selection"] = json!({"mode":"files", "ids":selected});
+    let accepted = request(&app, "POST", "/api/jobs", explicit, StatusCode::ACCEPTED).await?;
+    assert_eq!(accepted["selected_count"], 2);
+    let id = accepted["id"].as_str().unwrap();
+    let detail = request(
+        &app,
+        "GET",
+        &format!("/api/jobs/{id}"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(detail["selected_count"], 2);
+    assert!(detail.get("selection").is_none());
+    let history = request(&app, "GET", "/api/jobs", Value::Null, StatusCode::OK).await?;
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == id && job["selected_count"] == 2)
     );
     Ok(())
 }

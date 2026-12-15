@@ -279,6 +279,22 @@ describe('source endpoints', () => {
     fetchStub.mockResolvedValue(jsonResponse({ code: 'source_directory_locked' }, 409));
     await expect(api.scanSource('source-1')).rejects.toBeInstanceOf(ApiError);
   });
+
+  it('runs a saved action at the configured API origin without sending a new configuration', async () => {
+    const client = createApi('http://localhost:3014');
+    const job = makeJob({ kind: 'archive_music', status: 'queued' });
+    const fetchStub = stubFetch(jsonResponse(job, 202));
+    expect(await client.runSource('source-1', 'archive_music')).toEqual(job);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({
+      method: 'POST', url: 'http://localhost:3014/api/sources/source-1/run/archive_music', body: null,
+    });
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'source_action_unavailable' }, 400));
+    await expect(client.runSource('source-1', 'tag')).rejects.toMatchObject({
+      status: 400, code: 'source_action_unavailable',
+    });
+  });
 });
 
 describe('single-file scan', () => {

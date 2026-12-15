@@ -100,10 +100,13 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                     }
-                    sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
-                        .bind(&job.id)
-                        .execute(&mut *tx)
-                        .await?;
+                    sqlx::query(
+                        "UPDATE jobs SET inputs_sealed = TRUE, selected_count = $2 WHERE id = $1",
+                    )
+                    .bind(&job.id)
+                    .bind(inputs.len() as i64)
+                    .execute(&mut *tx)
+                    .await?;
                     for (input, payload) in inputs {
                         let inserted = sqlx::query(
                             "INSERT INTO refinement_inputs (job_id, path, file_id, payload)

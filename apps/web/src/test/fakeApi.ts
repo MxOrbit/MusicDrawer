@@ -32,6 +32,7 @@ import {
   type SelectionReview,
   type Source,
   type SourceAction,
+  type SourceActionKind,
   type SourceConfig,
   type TaggingPreferences,
 } from '../api/types';
@@ -40,6 +41,7 @@ import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../features/archive/options';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
+import { needsCatalogs as needsArchiveCatalogs, toMusicArchiveForm } from '../features/musicArchive/options';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
 /** The result type the server records for a result. Organizers report missing input tags, a tag job reports an empty answer. */
@@ -59,6 +61,7 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     directory: '',
     tagging: defaultTaggingOptions(),
     archive: null,
+    archive_music: null,
     duplicates: null,
     group_albums: null,
     archive_albums: null,
@@ -300,9 +303,11 @@ function inDirectory(path: string, directory: string | undefined): boolean {
 }
 
 /** Without outcomes the server hides unchanged results. An empty list matches none. */
-function matchesOutcome(query: ListQuery, result: FileResult): boolean {
+function matchesOutcome(query: ListQuery, result: FileResult, kind: JobKind): boolean {
   const outcomes = query.outcomes ?? JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
-  if (!outcomes.includes(result.outcome)) return false;
+  const missing = kind === 'archive_music' && result.missing.length > 0;
+  if (!outcomes.includes(result.outcome) && !(missing && outcomes.includes('missing_tags'))) return false;
+  if (missing && query.reason === 'missing_tags') return true;
   return query.reason === undefined || resultReasons(result).includes(query.reason);
 }
 
@@ -318,6 +323,7 @@ export function createFakeApi(state: FakeApiState) {
   let taggingPreferenceReads = 0;
   const archivePreferences: ArchivePreferences = {
     album_directory_template: null,
+    album_filename_template: null,
     track_directory_template: null,
     track_filename_template: null,
     ...state.archivePreferences,
@@ -325,7 +331,12 @@ export function createFakeApi(state: FakeApiState) {
   const reasonCountRequests: string[] = [];
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
-  const sourceRequests: { method: 'create' | 'update' | 'delete' | 'scan' | 'backfill'; id?: string; config?: SourceConfig }[] = [];
+  const sourceRequests: {
+    method: 'create' | 'update' | 'delete' | 'scan' | 'backfill' | 'run';
+    id?: string;
+    config?: SourceConfig;
+    kind?: SourceActionKind;
+  }[] = [];
   const duplicateRequests: { jobId: string; match_level: string; timed_out?: boolean; offset: number; limit: number }[] = [];
   const previews: { groupId: string; paths: string[] }[] = [];
   const deletions: { groupId: string; paths: string[]; token: string }[] = [];
@@ -405,9 +416,10 @@ export function createFakeApi(state: FakeApiState) {
   }
 
   function jobMatches(jobId: string, query: ListQuery): JobFile[] {
+    const { kind } = getJob(jobId);
     return jobRows(jobId).filter(
       (row) =>
-        matchesOutcome(query, row.result) &&
+        matchesOutcome(query, row.result, kind) &&
         matchesQuery(query, row.current ?? null, [row.result.path, row.result.actual_path]),
     );
   }
@@ -461,6 +473,13 @@ export function createFakeApi(state: FakeApiState) {
 
   function startSourceJob(source: Source, action: SourceAction): Job {
     return queueJob({ ...action, directory: source.config.directory, origin: { source_id: source.id, trigger: 'manual' } });
+  }
+
+  function startSavedRule(id: string, kind: SourceActionKind): Job {
+    const source = getSource(id);
+    const rule = source.config.actions?.find(({ action }) => action.kind === kind);
+    if (!rule) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
+    return startSourceJob(source, rule.action);
   }
 
   function getJob(id: string): Job {
@@ -666,6 +685,7 @@ export function createFakeApi(state: FakeApiState) {
         tagging,
         ...(body.options ? { options: body.options } : {}),
         archive: body.archive ?? null,
+        archive_music: body.archive_music ?? null,
         duplicates: body.duplicates ?? null,
         group_albums: body.group_albums ?? null,
         archive_albums: body.archive_albums ?? null,
@@ -696,6 +716,30 @@ export function createFakeApi(state: FakeApiState) {
       if (body.archive && body.remember_filename_template != null) {
         archivePreferences.track_filename_template = body.remember_filename_template
           ? body.archive.filename_template ?? null : null;
+      }
+      if (body.kind === 'archive_music' && body.archive_music) {
+        const form = toMusicArchiveForm(body.archive_music);
+        if (needsArchiveCatalogs(form)) {
+          archivePreferences.match_mode = form.albums.matchMode;
+          if (form.albums.catalogs && body.remember_sources != null) {
+            taggingPreference = body.remember_sources ? [...form.albums.catalogs] : null;
+          }
+        }
+        for (const [kind, rule] of [['album', body.archive_music.albums], ['track', body.archive_music.tracks]] as const) {
+          if (!rule) continue;
+          const rememberFolder = body[`remember_${kind}_directory_template`];
+          if (rememberFolder != null) {
+            archivePreferences[`${kind}_directory_template`] = rememberFolder ? rule.directory_template ?? null : null;
+            archivePreferences[`${kind}_custom_directory`] = rememberFolder ? rule.custom_directory ?? false : null;
+            archivePreferences[`${kind}_fallback_directory`] = rememberFolder ? rule.fallback_directory ?? null : null;
+          }
+          const rememberName = body[`remember_${kind}_filename_template`];
+          if (rememberName != null) {
+            archivePreferences[`${kind}_filename_template`] = rememberName ? rule.filename_template ?? null : null;
+            archivePreferences[`${kind}_custom_filename`] = rememberName ? rule.custom_filename ?? false : null;
+            archivePreferences[`${kind}_skip_missing_filename`] = rememberName ? rule.skip_missing_filename ?? null : null;
+          }
+        }
       }
       return job;
     },
@@ -731,8 +775,11 @@ export function createFakeApi(state: FakeApiState) {
     async getReasonCounts(id) {
       reasonCountRequests.push(id);
       const counts: Record<string, number> = {};
+      const { kind } = getJob(id);
       for (const { result } of jobRows(id)) {
-        for (const reason of resultReasons(result)) {
+        const reasons = new Set(resultReasons(result));
+        if (kind === 'archive_music' && result.missing.length > 0) reasons.add('missing_tags');
+        for (const reason of reasons) {
           counts[reason] = (counts[reason] ?? 0) + 1;
         }
       }
@@ -816,13 +863,14 @@ export function createFakeApi(state: FakeApiState) {
       sourceRequests.push({ method: 'scan', id });
       return startSourceJob(getSource(id), { kind: 'scan' });
     },
+    async runSource(id, kind) {
+      sourceRequests.push({ method: 'run', id, kind });
+      return startSavedRule(id, kind);
+    },
     async backfillSource(id) {
       sourceRequests.push({ method: 'backfill', id });
       if (state.backfillFailure !== undefined) throw state.backfillFailure;
-      const source = getSource(id);
-      const rule = source.config.actions?.find(({ action }) => action.kind === 'tag');
-      if (!rule) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
-      return startSourceJob(source, rule.action);
+      return startSavedRule(id, 'tag');
     },
     async getRefinementFile(fileId) {
       return normalizeFile(editorFile(fileId));

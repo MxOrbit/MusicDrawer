@@ -1,5 +1,6 @@
 mod copies;
 mod links;
+pub(super) mod music;
 mod planning;
 
 use std::{path::Path, time::Duration};
@@ -39,6 +40,10 @@ pub(super) struct GroupPlan {
     primary: Option<AlbumDestination>,
     #[serde(default)]
     checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    music: Option<music::Report>,
+    #[serde(skip)]
+    validation: Option<music::Validation>,
     #[serde(alias = "links")]
     others: Vec<AlbumDestination>,
 }
@@ -93,6 +98,13 @@ enum GroupFile {
     Move(Box<archive::Intent>),
     Merge(Box<merge_audio::Intent>),
     InPlace(Box<JobItem>),
+}
+
+struct Placement {
+    primary: AlbumDestination,
+    others: Vec<AlbumDestination>,
+    music: Option<music::Report>,
+    validation: Option<music::Validation>,
 }
 
 struct MovedFile {
@@ -253,7 +265,7 @@ impl Application {
                     .await;
             }
         };
-        let mut primary = match self
+        let primary = match self
             .plan_album_destination(&options.destination, primary, &[])
             .await
         {
@@ -354,9 +366,51 @@ impl Application {
             }
         }
 
+        self.place_track(
+            job,
+            original,
+            super::archive_albums::NamingMember {
+                path,
+                identity,
+                observed,
+                media,
+                file_id,
+                slot: 0,
+            },
+            Placement {
+                primary,
+                others: requests,
+                music: None,
+                validation: None,
+            },
+        )
+        .await
+    }
+
+    async fn place_track(
+        &self,
+        job: &Job,
+        original: String,
+        input: super::archive_albums::NamingMember,
+        destination: Placement,
+    ) -> Result<()> {
+        let super::archive_albums::NamingMember {
+            path,
+            identity,
+            observed,
+            media,
+            file_id,
+            ..
+        } = input;
+        let Placement {
+            mut primary,
+            others,
+            music,
+            validation,
+        } = destination;
         let source = path.clone();
         let root = self.root.clone();
-        let anchor = options.destination.clone();
+        let anchor = primary.anchor.clone();
         let expected = identity.clone();
         let target = primary.path.clone();
         let decision = spawn_blocking(move || {
@@ -365,7 +419,15 @@ impl Application {
         .await?;
         let physical = match decision {
             Ok(merge_audio::Plan::Ready(intent)) => {
-                primary.path = intent.target_path();
+                let chosen = intent.target_path();
+                if intent.renamed()
+                    && let Some(proof) = &validation
+                {
+                    for candidate in merge_audio::earlier_names(&primary.path, &chosen) {
+                        proof.wait_for_file(self, job, &candidate).await?;
+                    }
+                }
+                primary.path = chosen;
                 GroupFile::Merge(intent)
             }
             Ok(merge_audio::Plan::Done(item)) if item.status == ItemStatus::Unchanged => {
@@ -375,6 +437,9 @@ impl Application {
             Ok(merge_audio::Plan::Done(mut item)) => {
                 if let Some(folder) = primary.folder_plan() {
                     folder.annotate(&mut item);
+                }
+                if let Some(report) = music {
+                    report.annotate(&mut item);
                 }
                 log_physical_details(job, &item, &path, Some(&primary.path));
                 return self
@@ -413,7 +478,9 @@ impl Application {
             }),
             primary: Some(primary),
             checked: false,
-            others: requests,
+            music,
+            validation,
+            others,
         }));
         self.store
             .save_intent(&job.id, &original, &serde_json::to_string(&operation)?)
@@ -469,6 +536,39 @@ impl Application {
             None,
         )
         .await
+    }
+
+    /// A live plan contains the group proof used at publication. After a
+    /// wait, retire an untouched plan and calculate the new one in the same
+    /// attempt. A synthetic queue wait here would reset the external timeout.
+    pub(super) async fn replan_music_input(
+        &self,
+        job: &Job,
+        path: &str,
+        operation: &Operation,
+    ) -> Result<bool> {
+        let Operation::Group(group) = operation else {
+            return Ok(false);
+        };
+        if job.kind != JobKind::ArchiveMusic {
+            return Ok(false);
+        }
+        let GroupFile::Merge(intent) = &group.physical else {
+            return Ok(false);
+        };
+        let root = self.root.clone();
+        let _guard = self.mutation.lock().await;
+        let intent = intent.clone();
+        if !spawn_blocking(move || intent.unpublished(&root))
+            .await?
+            .map_err(|error| {
+                Deferred::reconciliation(FileErrorStage::Verify, error_message(&error))
+            })?
+        {
+            return Ok(false);
+        }
+        self.clear_unpublished_move(job, path).await?;
+        Ok(true)
     }
 
     async fn clear_unpublished_move(&self, job: &Job, path: &str) -> Result<()> {
@@ -550,7 +650,12 @@ impl Application {
         let copy_mode = job
             .group_albums
             .as_ref()
-            .is_some_and(|options| options.release_mode == ReleaseMode::Copy);
+            .is_some_and(|options| options.release_mode == ReleaseMode::Copy)
+            || job
+                .archive_music
+                .as_ref()
+                .and_then(|options| options.albums.as_ref())
+                .is_some_and(|rule| rule.release_mode == ReleaseMode::Copy);
         let in_place_copy = copy_mode
             && matches!(&operation, Operation::Group(group)
                 if matches!(group.physical, GroupFile::InPlace(_)) && !group.others.is_empty());
@@ -613,6 +718,18 @@ impl Application {
             && (confirmed_unpublished
                 || (!group.checked && matches!(group.physical, GroupFile::InPlace(_))))
         {
+            if job.kind == JobKind::ArchiveMusic {
+                // An unpublished plan from a previous dispatch cannot authorize
+                // a move after a peer was edited or the input set changed.
+                let valid = match &group.validation {
+                    Some(validation) => validation.current(self, job).await?,
+                    None => false,
+                };
+                if !valid {
+                    self.clear_unpublished_move(job, &path).await?;
+                    return Err(replan().into());
+                }
+            }
             match group.recheck(self).await {
                 Ok(true) => {}
                 Err(error) if error.is::<Deferred>() => return Err(error),
@@ -636,8 +753,30 @@ impl Application {
                 Operation::Group(group) => Some(&group.identity),
                 _ => None,
             };
-            self.capture_track_sidecars(job, &source_path, target, group_identity)
-                .await?;
+            let folder_plan = match &operation {
+                Operation::Group(group) => group
+                    .primary
+                    .as_ref()
+                    .and_then(AlbumDestination::folder_plan),
+                _ => None,
+            };
+            if let Err(error) = self
+                .capture_track_sidecars(job, &source_path, target, group_identity, folder_plan)
+                .await
+            {
+                if !error.is::<super::sidecars::DestinationPending>() {
+                    return Err(error);
+                }
+                let detail = error_message(&error);
+                let mut item = JobItem::failed(path.clone(), "album_archive_conflict")
+                    .with_file_error(FileErrorStage::Plan, detail);
+                item.actual_path.clone_from(&source_path);
+                if let Some(folder) = folder_plan {
+                    folder.annotate(&mut item);
+                }
+                self.clear_unpublished_move(job, &path).await?;
+                return self.store.put_item(&job.id, &item).await;
+            }
             super::queue::check_cancelled()?;
         }
         if let Some(target) = &target_path {
@@ -700,7 +839,7 @@ impl Application {
                 },
                 Operation::Group(group) => {
                     primary = group.primary;
-                    let item = match group.physical {
+                    let mut item = match group.physical {
                         GroupFile::InPlace(item) => {
                             anyhow::ensure!(
                                 !published_only || in_place_copy,
@@ -741,6 +880,8 @@ impl Application {
                                         source: group.source.clone(),
                                         primary: primary.clone(),
                                         checked: group.checked,
+                                        music: group.music.clone(),
+                                        validation: None,
                                         others: group.others.clone(),
                                     };
                                     let payload = serde_json::to_string(&saved)?;
@@ -757,6 +898,9 @@ impl Application {
                             item
                         }
                     };
+                    if let Some(report) = group.music {
+                        report.annotate(&mut item);
+                    }
                     MovedFile {
                         item,
                         identity: group.identity,
@@ -811,7 +955,7 @@ impl Application {
                     return Err(Deferred::reconciliation(FileErrorStage::Move, detail).into());
                 }
                 let reason = match job.kind {
-                    JobKind::ArchiveTracks => "archive_unverified",
+                    JobKind::ArchiveTracks | JobKind::ArchiveMusic => "archive_unverified",
                     JobKind::GroupAlbums => "group_unverified",
                     _ => "rename_unverified",
                 };

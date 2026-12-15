@@ -98,7 +98,7 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   absenceNote: string | null;
 }) {
   const { t } = useTranslation();
-  const archiveAlbums = jobKind === 'archive_albums';
+  const archiveAlbums = jobKind === 'archive_albums' || jobKind === 'archive_music';
   const showUsage = jobKind !== 'refine';
   const albumPlans = distinctAlbumPlans(details);
   const reasons = resultReasons(result);
@@ -133,7 +133,7 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
       })}
       {kept ? <CollisionNote directory={target} /> : null}
       {partial ? (
-        <Text size="sm">{t(archiveAlbums ? 'fileOrganization.partialArchiveHint' : 'fileOrganization.partialHint')}</Text>
+        <Text size="sm">{t(jobKind === 'archive_albums' ? 'fileOrganization.partialArchiveHint' : 'fileOrganization.partialHint')}</Text>
       ) : null}
       {attachments.length > 0 ? <AttachmentDetails attachments={attachments} /> : null}
       {details.file_errors.length > 0 ? (

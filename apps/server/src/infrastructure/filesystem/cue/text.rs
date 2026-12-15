@@ -265,7 +265,6 @@ fn choose<T: Eq>(
     accepted.ok_or_else(|| failure.unwrap_or_else(|| anyhow!("Unrecognized CUE encoding")))
 }
 
-#[cfg(test)]
 pub(super) fn references(bytes: &[u8], parent: &str) -> Result<Vec<String>> {
     choose(bytes, |doc| {
         Ok(references_in(&doc.text, parent)?

@@ -76,6 +76,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
         } else {
             Scope::for_job(&job, entry.single_edit, entry.paths.as_deref())
                 .with_extra_paths(&entry.extra_paths)
+                .with_companion_folders(&entry.companion_folders)
         };
         let mut blockers = Vec::new();
         if job.status != JobStatus::Running {
@@ -113,4 +114,119 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
         });
     }
     nodes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        application::queued,
+        domain::{
+            inventory::{InventoryObservation, ObservationChange},
+            jobs::{JobKind, TagSelection},
+            media::Media,
+        },
+        infrastructure::storage::{AlbumDirectory, ManagedLink, Store},
+    };
+
+    #[tokio::test]
+    async fn selected_moves_reserve_registered_disc_sheets_after_relocation() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "music";
+        let album = AlbumDirectory {
+            destination: "Albums".into(),
+            directory: "Albums/Box".into(),
+            normalized_path: "albums/box".into(),
+            release_key: "release".into(),
+            normalized_title: Some("box".into()),
+            revision: "verified".into(),
+            evidence: Some(r#"{"discs":["Part1","Set/Part2"]}"#.into()),
+        };
+        assert!(store.confirm_album_directory(root, &album, &[]).await?);
+        let selected = |path: &str| -> Result<Job> {
+            let mut job = queued(JobKind::ArchiveMusic, String::new())?;
+            job.archive_music = Some(serde_json::from_str(
+                r#"{"albums":{"filename_template":"{title}"}}"#,
+            )?);
+            job.selection = Some(TagSelection::Paths {
+                paths: vec![path.to_owned()],
+            });
+            Ok(job)
+        };
+        let first = selected("Albums/Box/Part1/a.wav")?;
+        let moved = "Albums/Box/Set/Part2/b.wav";
+        let original = "Inbox/b.wav";
+        let second = selected(original)?;
+        store.create_scoped(&first, root).await?;
+        store
+            .observe_file(
+                root,
+                &InventoryObservation {
+                    path: original.into(),
+                    expected: None,
+                    change: ObservationChange::Read {
+                        identity: "physical".into(),
+                        version: "v1".into(),
+                        media: Media::default(),
+                    },
+                },
+            )
+            .await?;
+        let prior = store.inventory_path(root, original).await?.unwrap();
+        store
+            .create_inventory_job(&second, root, std::slice::from_ref(&prior.id))
+            .await?;
+        store
+            .observe_file(
+                root,
+                &InventoryObservation {
+                    path: moved.into(),
+                    expected: None,
+                    change: ObservationChange::Move {
+                        source: original.into(),
+                        prior,
+                        identity: "physical".into(),
+                        version: "v2".into(),
+                        media: Media::default(),
+                    },
+                },
+            )
+            .await?;
+        assert!(
+            store
+                .save_managed_link(
+                    root,
+                    &ManagedLink {
+                        target_path: moved.into(),
+                        link_path: "Links/b.wav".into(),
+                        receipt: "receipt".into(),
+                    },
+                    None
+                )
+                .await?
+        );
+        store
+            .create_scoped(&selected("Albums/Boxed/Part1/c.wav")?, root)
+            .await?;
+        store
+            .create_scoped(&queued(JobKind::Scan, "Links".into())?, root)
+            .await?;
+        let queue = plan(store.admission_queue().await?);
+        assert!(queue[0].blockers.is_empty());
+        assert_eq!(queue[1].blockers.len(), 1);
+        assert_eq!(queue[1].blockers[0].id, first.id);
+        assert_eq!(queue[1].blockers[0].path, "Albums/Box");
+        assert!(queue[2].blockers.is_empty());
+        assert_eq!(queue[3].blockers.len(), 1);
+        assert_eq!(queue[3].blockers[0].id, second.id);
+        assert!(
+            store
+                .save_job_sidecars(&first.id, &album.directory, "{}")
+                .await?
+        );
+        assert!(store.release_album_directory(root, &album).await?);
+        let queue = plan(store.admission_queue().await?);
+        assert_eq!(queue[1].blockers[0].id, first.id);
+        Ok(())
+    }
 }

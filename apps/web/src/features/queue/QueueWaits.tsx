@@ -40,6 +40,9 @@ function knownDirectory(path: string, job: Job | undefined): boolean {
     job.archive_albums?.destination,
     job.group_albums?.destination,
     job.group_albums?.additional_directory,
+    job.archive_music?.albums?.destination,
+    job.archive_music?.albums?.additional_directory,
+    job.archive_music?.tracks?.destination,
   ].includes(path);
 }
 

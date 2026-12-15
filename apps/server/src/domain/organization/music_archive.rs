@@ -1,0 +1,861 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::domain::{media::Media, refinement::Catalog, tagging::MatchMode};
+
+use super::{
+    AlbumTags, ArchiveReleaseTrack, ArchiveReleaseTrackError, AttachmentPolicy, MAX_PATH_BYTES,
+    Part, ReleaseIdentity, ReleaseMode, albums, archive, archive_albums, filename_with_extension,
+    relative_component, tag, trim_component,
+};
+use ArchiveReleaseTrackError::{Missing, Skipped};
+
+const INVALID: ArchiveReleaseTrackError = Skipped("invalid_filename");
+const TRACK_TITLE: &str = "{track} - {title}";
+const DISC_TRACK_TITLE: &str = "{disc}-{track} - {title}";
+const ARTIST_TITLE: &str = "{artist} - {title}";
+const TITLE: &str = "{title}";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicArchiveOptions {
+    #[serde(default)]
+    pub albums: Option<AlbumRule>,
+    #[serde(default)]
+    pub tracks: Option<TrackRule>,
+    #[serde(default = "super::update_cue_by_default")]
+    pub update_cue: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlbumRule {
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default = "archive_albums::default_directory_template")]
+    pub directory_template: String,
+    #[serde(default)]
+    pub custom_directory: bool,
+    #[serde(default)]
+    pub fallback_directory: Option<String>,
+    #[serde(default)]
+    pub disc_mode: DiscMode,
+    #[serde(default)]
+    pub disc_template: Option<String>,
+    #[serde(default)]
+    pub fallback_disc: Option<String>,
+    #[serde(default)]
+    pub filename_template: Option<String>,
+    #[serde(default)]
+    pub custom_filename: bool,
+    #[serde(default)]
+    pub skip_missing_filename: bool,
+    #[serde(default = "enabled")]
+    pub merge_albums: bool,
+    #[serde(default = "link")]
+    pub release_mode: ReleaseMode,
+    #[serde(default)]
+    pub additional_directory: Option<String>,
+    #[serde(default)]
+    pub attachment_policy: AttachmentPolicy,
+    #[serde(default = "enabled")]
+    pub lookup_release_date: bool,
+    #[serde(default = "archive_albums::default_catalogs")]
+    pub catalogs: Vec<Catalog>,
+    #[serde(default)]
+    pub match_mode: MatchMode,
+    #[serde(default = "enabled")]
+    pub prefer_cache: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackRule {
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default = "archive::default_directory_template")]
+    pub directory_template: String,
+    #[serde(default)]
+    pub custom_directory: bool,
+    #[serde(default)]
+    pub fallback_directory: Option<String>,
+    #[serde(default)]
+    pub filename_template: Option<String>,
+    #[serde(default)]
+    pub custom_filename: bool,
+    #[serde(default)]
+    pub skip_missing_filename: bool,
+    #[serde(default)]
+    pub include_album_tracks: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscMode {
+    #[default]
+    Auto,
+    Flat,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicBranch {
+    Album,
+    Track,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MusicTarget {
+    pub path: String,
+    pub missing: Vec<String>,
+    pub kept_filename: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn link() -> ReleaseMode {
+    ReleaseMode::Link
+}
+
+impl Default for MusicArchiveOptions {
+    fn default() -> Self {
+        Self {
+            albums: None,
+            tracks: None,
+            update_cue: true,
+        }
+    }
+}
+
+impl Default for AlbumRule {
+    fn default() -> Self {
+        Self {
+            destination: None,
+            directory_template: archive_albums::default_directory_template(),
+            custom_directory: false,
+            fallback_directory: None,
+            disc_mode: DiscMode::Auto,
+            disc_template: None,
+            fallback_disc: None,
+            filename_template: None,
+            custom_filename: false,
+            skip_missing_filename: false,
+            merge_albums: true,
+            release_mode: ReleaseMode::Link,
+            additional_directory: None,
+            attachment_policy: AttachmentPolicy::Best,
+            lookup_release_date: true,
+            catalogs: archive_albums::default_catalogs(),
+            match_mode: MatchMode::Strict,
+            prefer_cache: true,
+        }
+    }
+}
+
+impl Default for TrackRule {
+    fn default() -> Self {
+        Self {
+            destination: None,
+            directory_template: archive::default_directory_template(),
+            custom_directory: false,
+            fallback_directory: None,
+            filename_template: None,
+            custom_filename: false,
+            skip_missing_filename: false,
+            include_album_tracks: false,
+        }
+    }
+}
+
+impl MusicArchiveOptions {
+    pub fn branch(&self, media: &Media, tags: &AlbumTags) -> Option<MusicBranch> {
+        let has_album =
+            tag(&media.album).is_some() || tags.albums.iter().any(|title| !title.trim().is_empty());
+        if has_album && self.albums.is_some() {
+            return Some(MusicBranch::Album);
+        }
+        self.tracks
+            .as_ref()
+            .filter(|rule| !has_album || rule.include_album_tracks)
+            .map(|_| MusicBranch::Track)
+    }
+
+    pub fn normalize(&mut self) {
+        if let Some(rule) = &mut self.albums {
+            if rule.destination.is_none() {
+                rule.custom_directory = false;
+                rule.directory_template = archive_albums::default_directory_template();
+                rule.disc_mode = DiscMode::Flat;
+                rule.merge_albums = false;
+                rule.release_mode = ReleaseMode::First;
+            } else {
+                rule.custom_directory |= !matches!(
+                    rule.directory_template.as_str(),
+                    "{album_artist}/{album}"
+                        | "{album_artist}/{album} ({date})"
+                        | "{album} ({date}) - {album_artist}"
+                        | "{album} ({date})"
+                );
+            }
+            if !rule.merge_albums {
+                rule.attachment_policy = AttachmentPolicy::KeepAll;
+            }
+            if !rule.custom_directory {
+                rule.fallback_directory = None;
+            }
+            if rule.disc_mode != DiscMode::Custom {
+                rule.disc_template = None;
+                rule.fallback_disc = None;
+            }
+            if rule.release_mode != ReleaseMode::Link {
+                rule.additional_directory = None;
+            }
+            rule.custom_filename =
+                custom_filename(rule.filename_template.as_deref(), rule.custom_filename);
+            rule.skip_missing_filename &= rule.custom_filename;
+            if !rule.lookup_enabled() {
+                rule.lookup_release_date = false;
+                rule.catalogs = archive_albums::default_catalogs();
+                rule.match_mode = MatchMode::Strict;
+                rule.prefer_cache = true;
+            }
+        }
+        if let Some(rule) = &mut self.tracks {
+            if rule.destination.is_none() {
+                rule.custom_directory = false;
+                rule.directory_template = archive::default_directory_template();
+            } else {
+                rule.custom_directory |=
+                    !matches!(rule.directory_template.as_str(), "" | "{artist}");
+            }
+            if !rule.custom_directory {
+                rule.fallback_directory = None;
+            }
+            rule.custom_filename =
+                custom_filename(rule.filename_template.as_deref(), rule.custom_filename);
+            rule.skip_missing_filename &= rule.custom_filename;
+            rule.include_album_tracks &= self.albums.is_none();
+        }
+    }
+}
+
+fn custom_filename(template: Option<&str>, custom: bool) -> bool {
+    template.is_some_and(|value| {
+        custom || !matches!(value, TRACK_TITLE | DISC_TRACK_TITLE | ARTIST_TITLE | TITLE)
+    })
+}
+
+pub fn valid_music_archive_options(options: &MusicArchiveOptions) -> bool {
+    (options.albums.is_some() || options.tracks.is_some())
+        && options.albums.as_ref().is_none_or(AlbumRule::valid)
+        && options.tracks.as_ref().is_none_or(TrackRule::valid)
+}
+
+fn valid_filename(template: Option<&str>) -> bool {
+    template.is_none_or(|value| archive::parse_component(value).is_some())
+}
+
+fn disc_template(template: &str) -> bool {
+    !template.is_empty()
+        && archive::parse_directories("", template).is_some_and(|components| {
+            components
+                .iter()
+                .flatten()
+                .all(|part| matches!(part, Part::Literal(_) | Part::Field("disc")))
+        })
+}
+
+impl AlbumRule {
+    fn valid(&self) -> bool {
+        if !valid_filename(self.filename_template.as_deref()) {
+            return false;
+        }
+        let Some(destination) = &self.destination else {
+            return true;
+        };
+        let valid_folder =
+            |value: &str| archive_albums::parse_template(destination, value).is_some();
+        valid_folder(&self.directory_template)
+            && (!self.custom_directory
+                || self.fallback_directory.as_deref().is_none_or(valid_folder))
+            && (self.disc_mode != DiscMode::Custom
+                || self.disc_template.as_deref().is_some_and(disc_template)
+                    && self.fallback_disc.as_deref().is_none_or(disc_template))
+            && (self.release_mode != ReleaseMode::Link
+                || self
+                    .additional_directory
+                    .as_deref()
+                    .is_none_or(albums::valid_directory))
+    }
+
+    pub fn lookup_enabled(&self) -> bool {
+        self.lookup_release_date
+            && self.destination.is_some()
+            && [
+                Some(self.directory_template.as_str()),
+                self.fallback_directory
+                    .as_deref()
+                    .filter(|_| self.custom_directory),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|template| template.contains("{date}") || template.contains("{album_artist}"))
+    }
+
+    pub fn directory(&self, release: &ReleaseIdentity) -> Result<String, ArchiveReleaseTrackError> {
+        let Some(destination) = &self.destination else {
+            return Ok(String::new());
+        };
+        render_with_fallback(
+            &self.directory_template,
+            self.fallback_directory
+                .as_deref()
+                .filter(|_| self.custom_directory),
+            |template| {
+                archive_albums::album_directory(
+                    destination,
+                    template,
+                    self.custom_directory,
+                    release.title(),
+                    release.date(),
+                    release.naming_artist(),
+                )
+            },
+        )
+    }
+
+    pub fn target(
+        &self,
+        path: &str,
+        media: &Media,
+        track: &ArchiveReleaseTrack,
+        release: &ReleaseIdentity,
+        directory: &str,
+        multi_disc: bool,
+    ) -> Result<MusicTarget, ArchiveReleaseTrackError> {
+        let fields = Media {
+            title: media.title.clone(),
+            artist: media.artist.clone(),
+            album: Some(release.title().to_owned()),
+            album_artist: release.naming_artist().map(str::to_owned),
+            date: release.date().map(str::to_owned),
+            track: track.track(),
+            disc: track.disc(),
+            ..Default::default()
+        };
+        let directory = match self.disc_mode {
+            _ if self.destination.is_none() => parent(path).to_owned(),
+            DiscMode::Flat => directory.to_owned(),
+            DiscMode::Auto if multi_disc || track.multi_disc() => {
+                let disc = fields
+                    .disc
+                    .map_or_else(|| "Unknown Disc".into(), |number| format!("CD{number}"));
+                albums::join(directory, &disc)
+            }
+            DiscMode::Auto => directory.to_owned(),
+            DiscMode::Custom => {
+                let template = self.disc_template.as_deref().ok_or(INVALID)?;
+                render_with_fallback(template, self.fallback_disc.as_deref(), |value| {
+                    if !disc_template(value) {
+                        return Err(INVALID);
+                    }
+                    render_directory(directory, value, &fields)
+                })?
+            }
+        };
+        render_target(
+            path,
+            &fields,
+            &directory,
+            self.destination.is_none(),
+            self.filename_template.as_deref(),
+            self.custom_filename,
+            self.skip_missing_filename,
+        )
+    }
+}
+
+impl TrackRule {
+    fn valid(&self) -> bool {
+        if !valid_filename(self.filename_template.as_deref()) {
+            return false;
+        }
+        let Some(destination) = &self.destination else {
+            return true;
+        };
+        let valid_folder = |value: &str| archive::parse_directories(destination, value).is_some();
+        valid_folder(&self.directory_template)
+            && (!self.custom_directory
+                || !self.directory_template.is_empty()
+                    && self
+                        .fallback_directory
+                        .as_deref()
+                        .is_none_or(|fallback| !fallback.is_empty() && valid_folder(fallback)))
+    }
+
+    pub fn target(
+        &self,
+        path: &str,
+        media: &Media,
+        tags: &AlbumTags,
+    ) -> Result<MusicTarget, ArchiveReleaseTrackError> {
+        if !self.include_album_tracks
+            && (tag(&media.album).is_some()
+                || tags.albums.iter().any(|title| !title.trim().is_empty()))
+        {
+            return Err(Skipped("album_track_excluded"));
+        }
+        let fields = Media {
+            title: media.title.clone(),
+            artist: media.artist.clone(),
+            album: media.album.clone(),
+            album_artist: media.album_artist.clone(),
+            date: super::release::primary_date(tags).map(str::to_owned),
+            track: media.track,
+            disc: media.disc,
+            ..Default::default()
+        };
+        let directory = if let Some(destination) = &self.destination {
+            render_with_fallback(
+                &self.directory_template,
+                self.fallback_directory
+                    .as_deref()
+                    .filter(|_| self.custom_directory),
+                |template| render_directory(destination, template, &fields),
+            )?
+        } else {
+            parent(path).to_owned()
+        };
+        render_target(
+            path,
+            &fields,
+            &directory,
+            self.destination.is_none(),
+            self.filename_template.as_deref(),
+            self.custom_filename,
+            self.skip_missing_filename,
+        )
+    }
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(directory, _)| directory)
+}
+
+fn render_with_fallback(
+    template: &str,
+    fallback: Option<&str>,
+    render: impl Fn(&str) -> Result<String, ArchiveReleaseTrackError>,
+) -> Result<String, ArchiveReleaseTrackError> {
+    match (render(template), fallback) {
+        (Err(Missing(mut missing)), Some(alternative)) => match render(alternative) {
+            Err(Missing(fields)) => {
+                for field in fields {
+                    if !missing.contains(&field) {
+                        missing.push(field);
+                    }
+                }
+                Err(Missing(missing))
+            }
+            result => result,
+        },
+        (result, _) => result,
+    }
+}
+
+fn render_directory(
+    destination: &str,
+    template: &str,
+    media: &Media,
+) -> Result<String, ArchiveReleaseTrackError> {
+    let parts = archive::parse_directories(destination, template).ok_or(INVALID)?;
+    let mut missing = Vec::new();
+    let mut directory = destination.to_owned();
+    for part in parts {
+        let rendered = archive::render_component(part, media, &mut missing);
+        let component = trim_component(&rendered);
+        if missing.is_empty() {
+            if !relative_component(component) {
+                return Err(INVALID);
+            }
+            directory = albums::join(&directory, component);
+            if directory.len() > MAX_PATH_BYTES {
+                return Err(INVALID);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Missing(missing));
+    }
+    Ok(directory)
+}
+
+fn render_target(
+    path: &str,
+    media: &Media,
+    directory: &str,
+    in_place: bool,
+    template: Option<&str>,
+    custom: bool,
+    skip_missing: bool,
+) -> Result<MusicTarget, ArchiveReleaseTrackError> {
+    if !path.split('/').all(relative_component) || !albums::valid_directory(directory) {
+        return Err(INVALID);
+    }
+    let original = path.rsplit('/').next().ok_or(INVALID)?;
+    let mut missing = Vec::new();
+    let mut kept_filename = false;
+    let mut filename = original.to_owned();
+    if let Some(template) = template {
+        let parts = archive::parse_component(template).ok_or(INVALID)?;
+        let mut stem = archive::render_component(parts, media, &mut missing);
+        if !missing.is_empty() {
+            let custom = custom_filename(Some(template), custom);
+            if custom && skip_missing {
+                return Err(Missing(missing));
+            }
+            if custom || missing.iter().any(|field| field == "title") {
+                if in_place {
+                    return Err(Missing(missing));
+                }
+                kept_filename = true;
+            } else {
+                let fallback =
+                    if template == DISC_TRACK_TITLE && media.track.is_some_and(|value| value > 0) {
+                        TRACK_TITLE
+                    } else {
+                        TITLE
+                    };
+                stem = archive::render_component(
+                    archive::parse_component(fallback).ok_or(INVALID)?,
+                    media,
+                    &mut Vec::new(),
+                );
+            }
+        }
+        if !kept_filename {
+            filename = filename_with_extension(original, &stem).ok_or(INVALID)?;
+        }
+    }
+    let target = albums::placement(directory, &filename, None).ok_or(INVALID)?;
+    Ok(MusicTarget {
+        path: target.path,
+        missing,
+        kept_filename,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::music_releases;
+    use super::*;
+    use serde_json::{from_value, json};
+    use utoipa::PartialSchema;
+
+    fn options(value: serde_json::Value) -> MusicArchiveOptions {
+        let mut options: MusicArchiveOptions = from_value(value).unwrap();
+        options.normalize();
+        options
+    }
+
+    fn song() -> Media {
+        Media {
+            title: Some("One / Two".into()),
+            date: Some("1999".into()),
+            ..Default::default()
+        }
+    }
+
+    fn album_tags() -> AlbumTags {
+        AlbumTags {
+            albums: vec!["Record".into()],
+            dates: vec!["1999".into()],
+            release_dates: Some(vec![]),
+            ..Default::default()
+        }
+    }
+
+    fn target(
+        rule: &AlbumRule,
+        track: &ArchiveReleaseTrack,
+        multi: bool,
+    ) -> Result<MusicTarget, ArchiveReleaseTrackError> {
+        let directory = rule.directory(track.release())?;
+        rule.target(
+            "Inbox/old.FLAC",
+            &song(),
+            track,
+            track.release(),
+            &directory,
+            multi,
+        )
+    }
+
+    #[test]
+    fn wire_defaults_are_optional_and_unknown_settings_fail() {
+        let defaults: MusicArchiveOptions = from_value(json!({"albums":{}, "tracks":{}})).unwrap();
+        assert_eq!(defaults.albums.unwrap(), AlbumRule::default());
+        assert_eq!(defaults.tracks.unwrap(), TrackRule::default());
+        assert!(defaults.update_cue);
+        for schema in [
+            MusicArchiveOptions::schema(),
+            AlbumRule::schema(),
+            TrackRule::schema(),
+        ] {
+            let schema = json!(schema);
+            assert!(schema.get("required").is_none(), "{schema}");
+            for property in schema["properties"].as_object().unwrap().values() {
+                assert!(property.get("default").is_none(), "{property}");
+            }
+        }
+        for invalid in [
+            json!({"extra":false}),
+            json!({"albums":{"mode":"copy"}}),
+            json!({"tracks":{"disc_mode":"auto"}}),
+            json!({"albums":{"disc_mode":"unknown"}}),
+        ] {
+            assert!(from_value::<MusicArchiveOptions>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn routes_once_even_with_an_unresolvable_album_and_canonicalizes_hidden_settings() {
+        let neither = options(json!({}));
+        assert!(!valid_music_archive_options(&neither));
+        let both = options(json!({
+            "albums": {"destination":null,"directory_template":"{invalid}","fallback_directory":"..",
+                "disc_mode":"custom","disc_template":"../","release_mode":"copy",
+                "additional_directory":"../", "skip_missing_filename":true,
+                "catalogs":[],"match_mode":"relaxed","prefer_cache":false},
+            "tracks":{"include_album_tracks":true,"destination":"","directory_template":""},
+            "update_cue":false,
+        }));
+        assert!(valid_music_archive_options(&both));
+        assert!(!both.update_cue);
+        let albums = both.albums.as_ref().unwrap();
+        assert!(!albums.lookup_enabled());
+        assert_eq!(albums.match_mode, MatchMode::Strict);
+        assert!(albums.prefer_cache);
+        assert_eq!(albums.disc_mode, DiscMode::Flat);
+        assert_eq!(albums.release_mode, ReleaseMode::First);
+        assert_eq!(albums.attachment_policy, AttachmentPolicy::KeepAll);
+        assert!(albums.additional_directory.is_none() && albums.disc_template.is_none());
+        assert!(!albums.skip_missing_filename);
+        assert!(!both.tracks.as_ref().unwrap().include_album_tracks);
+        let mut ambiguous = album_tags();
+        ambiguous.albums.push(String::new());
+        assert!(music_releases(&ambiguous).is_err());
+        assert_eq!(both.branch(&song(), &ambiguous), Some(MusicBranch::Album));
+        let loose = AlbumTags::default();
+        assert_eq!(both.branch(&song(), &loose), Some(MusicBranch::Track));
+        let albums = options(json!({"albums":{"destination":"Music"}}));
+        assert_eq!(albums.branch(&song(), &loose), None);
+        let mut tracks = options(json!({"tracks":{}}));
+        assert_eq!(tracks.branch(&song(), &ambiguous), None);
+        tracks.tracks.as_mut().unwrap().include_album_tracks = true;
+        assert_eq!(tracks.branch(&song(), &ambiguous), Some(MusicBranch::Track));
+        assert_eq!(options(json!(both)), both);
+    }
+
+    #[test]
+    fn validates_templates_by_layer_and_only_effective_fallbacks() {
+        for invalid in [
+            json!({"albums":{"destination":"../Music"}}),
+            json!({"albums":{"destination":"","directory_template":"{disc}"}}),
+            json!({"albums":{"destination":"","directory_template":"{artist}"}}),
+            json!({"albums":{"destination":"","directory_template":"{album}","fallback_directory":"../"}}),
+            json!({"albums":{"destination":"","disc_mode":"custom"}}),
+            json!({"albums":{"destination":"","disc_mode":"custom","disc_template":"{disc_title}"}}),
+            json!({"albums":{"destination":"","disc_mode":"custom","disc_template":"CD{disc}","fallback_disc":"{track}"}}),
+            json!({"albums":{"destination":"","additional_directory":"../Aliases"}}),
+            json!({"tracks":{"destination":"","directory_template":"{album}//{title}"}}),
+            json!({"tracks":{"destination":"","directory_template":"{title}","fallback_directory":".." }}),
+            json!({"tracks":{"filename_template":"{artist}/{title}"}}),
+            json!({"tracks":{"filename_template":"{artist}\\.mp3"}}),
+        ] {
+            assert!(
+                !valid_music_archive_options(&options(invalid.clone())),
+                "{invalid}"
+            );
+        }
+        let album = options(
+            json!({"albums":{"destination":"","directory_template":"{album}","fallback_directory":"{date}"}}),
+        );
+        assert!(album.albums.as_ref().unwrap().lookup_enabled());
+        let hidden = options(
+            json!({"albums":{"destination":"","directory_template":"{album}","custom_directory":true,
+            "disc_mode":"flat","disc_template":"..","merge_albums":false,"attachment_policy":"best"}}),
+        );
+        assert!(valid_music_archive_options(&hidden));
+        let rule = hidden.albums.unwrap();
+        assert!(!rule.lookup_enabled());
+        assert_eq!(rule.attachment_policy, AttachmentPolicy::KeepAll);
+    }
+
+    #[test]
+    fn only_release_artist_and_precise_release_date_feed_album_presets() {
+        let track = music_releases(&album_tags()).unwrap().remove(0);
+        for (template, bare, named) in [
+            (
+                "{album_artist}/{album}",
+                "Various Artists/Record",
+                "Artist/Record",
+            ),
+            (
+                "{album_artist}/{album} ({date})",
+                "Various Artists/Record",
+                "Artist/Record (2024-05)",
+            ),
+            (
+                "{album} ({date}) - {album_artist}",
+                "Record",
+                "Record (2024-05) - Artist",
+            ),
+            ("{album} ({date})", "Record", "Record (2024-05)"),
+        ] {
+            let mut rule = AlbumRule {
+                destination: Some(String::new()),
+                directory_template: template.into(),
+                ..Default::default()
+            };
+            assert_eq!(rule.directory(track.release()).unwrap(), bare);
+            let release = track
+                .release()
+                .with_date(Some("2024-05"))
+                .with_artist(Some("Artist"));
+            assert_eq!(rule.directory(&release).unwrap(), named);
+            rule.custom_directory = true;
+            assert!(matches!(rule.directory(track.release()), Err(Missing(_))));
+            rule.fallback_directory = Some("{album}".into());
+            assert_eq!(rule.directory(track.release()).unwrap(), "Record");
+            rule.fallback_directory = Some("{date}".into());
+            assert!(
+                matches!(rule.directory(track.release()), Err(Missing(fields)) if fields.contains(&"date".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn each_release_uses_its_own_position_and_disc_evidence() {
+        let mut tags = AlbumTags {
+            albums: vec!["Record".into(), "Record".into(), "Collection".into()],
+            discs: vec![Some(1), Some(1), Some(2)],
+            tracks: vec![Some(9), Some(9), Some(5)],
+            disc_totals: vec![Some(1), Some(1), Some(3)],
+            ..Default::default()
+        };
+        let rule = AlbumRule {
+            destination: Some("Music".into()),
+            directory_template: "{album}".into(),
+            filename_template: Some(DISC_TRACK_TITLE.into()),
+            ..Default::default()
+        };
+        let tracks = music_releases(&tags).unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[1].slot(), 2);
+        assert_eq!(tracks[1].disc_total(), Some(3));
+        assert_eq!(
+            target(&rule, &tracks[0], false).unwrap().path,
+            "Music/Record/1-09 - One _ Two.FLAC"
+        );
+        assert_eq!(
+            target(&rule, &tracks[1], false).unwrap().path,
+            "Music/Collection/CD2/2-05 - One _ Two.FLAC"
+        );
+        tags.tracks.truncate(1);
+        tags.discs.truncate(1);
+        tags.disc_totals = vec![Some(2)];
+        let tracks = music_releases(&tags).unwrap();
+        assert!(tracks[0].multi_disc());
+        assert!(!tracks[1].multi_disc());
+        assert_eq!(
+            target(&rule, &tracks[0], false).unwrap().path,
+            "Music/Record/CD1/1-09 - One _ Two.FLAC"
+        );
+        let secondary = target(&rule, &tracks[1], true).unwrap();
+        assert_eq!(
+            secondary.path,
+            "Music/Collection/Unknown Disc/One _ Two.FLAC"
+        );
+        assert_eq!(secondary.missing, ["disc", "track"]);
+    }
+
+    #[test]
+    fn custom_disc_and_filename_policies_are_independent() {
+        let mut tags = album_tags();
+        tags.tracks = vec![Some(5)];
+        let track = music_releases(&tags).unwrap().remove(0);
+        let mut rule = AlbumRule {
+            destination: Some("Music".into()),
+            directory_template: "{album}".into(),
+            filename_template: Some(DISC_TRACK_TITLE.into()),
+            disc_mode: DiscMode::Custom,
+            disc_template: Some("Volume {disc}".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            target(&rule, &track, true),
+            Err(Missing(vec!["disc".into()]))
+        );
+        rule.fallback_disc = Some("Extras".into());
+        assert_eq!(
+            target(&rule, &track, true).unwrap().path,
+            "Music/Record/Extras/05 - One _ Two.FLAC"
+        );
+        rule.custom_filename = true;
+        let retained = target(&rule, &track, true).unwrap();
+        assert_eq!(retained.path, "Music/Record/Extras/old.FLAC");
+        assert!(retained.kept_filename);
+        assert_eq!(retained.missing, ["disc"]);
+        rule.skip_missing_filename = true;
+        assert_eq!(
+            target(&rule, &track, true),
+            Err(Missing(vec!["disc".into()]))
+        );
+        rule.skip_missing_filename = false;
+        rule.destination = None;
+        assert_eq!(
+            target(&rule, &track, true),
+            Err(Missing(vec!["disc".into()]))
+        );
+        rule.filename_template = Some(TRACK_TITLE.into());
+        assert_eq!(
+            target(&rule, &track, true).unwrap().path,
+            "Inbox/05 - One _ Two.FLAC"
+        );
+    }
+
+    #[test]
+    fn loose_track_root_fallback_preserve_and_in_place_rename() {
+        let tags = AlbumTags::default();
+        let mut rule = TrackRule {
+            destination: Some(String::new()),
+            directory_template: "{date}".into(),
+            custom_directory: true,
+            fallback_directory: Some("{artist}".into()),
+            filename_template: Some(ARTIST_TITLE.into()),
+            ..Default::default()
+        };
+        let render = |rule: &TrackRule, media: &Media| rule.target("in/old.mp3", media, &tags);
+        assert_eq!(
+            render(&rule, &song()),
+            Err(Missing(vec!["date".into(), "artist".into()]))
+        );
+        rule.fallback_directory = Some("Singles".into());
+        assert_eq!(
+            render(&rule, &song()).unwrap().path,
+            "Singles/One _ Two.mp3"
+        );
+        rule.custom_directory = false;
+        rule.directory_template.clear();
+        let result = render(&rule, &Media::default()).unwrap();
+        assert_eq!(result.path, "old.mp3");
+        assert!(result.kept_filename);
+        assert_eq!(result.missing, ["artist", "title"]);
+        rule.destination = None;
+        assert_eq!(render(&rule, &song()).unwrap().path, "in/One _ Two.mp3");
+        assert!(matches!(render(&rule, &Media::default()), Err(Missing(_))));
+    }
+}

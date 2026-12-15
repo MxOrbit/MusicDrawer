@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import {
+  defaultMusicArchiveForm, examplePath, isMusicArchiveFormValid, needsCatalogs, preview,
+  toMusicArchiveForm, toMusicArchiveOptions, usesBestAttachment,
+} from './options';
+
+describe('music archive rules', () => {
+  it('limits tracks to loose files while album routing is active', () => {
+    const form = defaultMusicArchiveForm();
+    form.tracks.includeAlbumTracks = true;
+    expect(toMusicArchiveOptions(form)).toMatchObject({
+      albums: { destination: '', merge_albums: true, release_mode: 'link', disc_mode: 'auto', match_mode: 'strict' },
+      tracks: { destination: '', include_album_tracks: false }, update_cue: true,
+    });
+    form.albums.enabled = false;
+    expect(toMusicArchiveOptions(form)).toMatchObject({ albums: null, tracks: { include_album_tracks: true } });
+    form.tracks.enabled = false;
+    expect(isMusicArchiveFormValid(form)).toBe(false);
+    form.albums.enabled = true;
+    expect(isMusicArchiveFormValid(form)).toBe(true);
+    expect(toMusicArchiveOptions(form).tracks).toBeNull();
+  });
+
+  it('drops hidden options and distinguishes a null destination from the music root', () => {
+    const form = defaultMusicArchiveForm();
+    Object.assign(form.albums, {
+      layout: 'keep', destination: 'Old', additional: 'Links', discMode: 'custom', discTemplate: '',
+      customName: '{typo}', catalogs: [], fallbackFolder: '{bad}',
+    });
+    expect(isMusicArchiveFormValid(form)).toBe(true);
+    expect(usesBestAttachment(form)).toBe(false);
+    expect(needsCatalogs(form)).toBe(false);
+    expect(toMusicArchiveOptions(form).albums).toEqual({ destination: null, filename_template: null });
+    expect(toMusicArchiveForm({ albums: {} }).albums.layout).toBe('keep');
+    expect(toMusicArchiveForm({ albums: { destination: '' } }).albums.layout).toBe('{album_artist}/{album}');
+    form.albums.filename = 'custom';
+    expect(isMusicArchiveFormValid(form)).toBe(false);
+    form.albums.customName = '{title}';
+    expect(examplePath(form.albums)).toBe('/Inbox/After Rain.flac');
+  });
+
+  it('validates one fallback per active directory template and honors custom presets', () => {
+    const form = defaultMusicArchiveForm();
+    Object.assign(form.albums, {
+      layout: 'custom', customFolder: '{album}', fallbackFolder: '{date}/{album}', discMode: 'custom',
+      discTemplate: 'Volume {disc}', fallbackDisc: 'Other', filename: 'custom', customName: '{track} - {title}',
+      skipMissingName: true, preferCache: false, releaseMode: 'copy', additional: 'stale', merge: false,
+    });
+    form.tracks.layout = 'custom';
+    form.tracks.customFolder = '{artist}';
+    form.tracks.fallbackFolder = 'Singles';
+    expect(examplePath(form.albums)).toBe('/Night Train/Volume 2/03 - After Rain.flac');
+    expect(needsCatalogs(form)).toBe(true);
+    expect(usesBestAttachment(form)).toBe(false);
+    const options = toMusicArchiveOptions(form);
+    expect(options.albums).toMatchObject({
+      custom_filename: true, skip_missing_filename: true, fallback_directory: '{date}/{album}', fallback_disc: 'Other',
+      merge_albums: false, attachment_policy: 'keep_all', prefer_cache: false,
+    });
+    expect(options.albums).not.toHaveProperty('additional_directory');
+    expect(toMusicArchiveOptions(toMusicArchiveForm(options))).toEqual(options);
+    form.albums.fallbackDisc = '{artist}';
+    expect(isMusicArchiveFormValid(form)).toBe(false);
+    form.albums.discMode = 'auto';
+    form.albums.fallbackFolder = null;
+    expect(isMusicArchiveFormValid(form)).toBe(true);
+    expect(needsCatalogs(form)).toBe(false);
+    form.tracks.fallbackFolder = '';
+    expect(isMusicArchiveFormValid(form)).toBe(false);
+  });
+
+  it('only validates and submits sources when the effective template uses them', () => {
+    const form = defaultMusicArchiveForm();
+    form.albums.catalogs = ['discogs', 'musicbrainz'];
+    expect(isMusicArchiveFormValid(form, ['musicbrainz'])).toBe(false);
+    form.albums.lookup = false;
+    expect(isMusicArchiveFormValid(form, ['musicbrainz'])).toBe(true);
+    const options = toMusicArchiveOptions(form);
+    expect(options.albums).not.toHaveProperty('catalogs');
+    expect(options.albums).not.toHaveProperty('match_mode');
+    expect(options.albums).not.toHaveProperty('prefer_cache');
+  });
+
+  it('shows the loose-track fallback without substituting tags into literal destination names', () => {
+    const { tracks } = defaultMusicArchiveForm();
+    tracks.layout = 'custom';
+    tracks.destination = 'Shelf {album}';
+    tracks.customFolder = '{artist}/{album}';
+    expect(preview(tracks)).toEqual({ path: '/Inbox/take03.flac', skipped: true });
+    tracks.fallbackFolder = 'Loose/{artist}';
+    tracks.filename = 'custom';
+    tracks.customName = '{album} - {title}';
+    expect(examplePath(tracks)).toBe('/Shelf {album}/Loose/Mira Lane/take03.flac');
+    tracks.skipMissingName = true;
+    expect(preview(tracks).skipped).toBe(true);
+  });
+});

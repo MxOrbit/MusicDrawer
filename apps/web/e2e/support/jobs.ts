@@ -13,6 +13,7 @@ export interface ApiJob {
   skipped: number;
   failed: number;
   missing_tags: number;
+  selected_count?: number | null;
   origin?: { source_id: string; trigger: string; batch_id?: string | null } | null;
 }
 

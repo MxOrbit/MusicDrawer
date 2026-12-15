@@ -3,11 +3,12 @@ import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { DEFAULT_ALBUM_FOLDER_TEMPLATE, archiveCatalogs, needsCatalogs, supportsAlbumLookup, toArchiveAlbumsForm } from '../albumArchive/options';
 import { DEFAULT_ARCHIVE_FOLDER_TEMPLATE } from '../archive/options';
+import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
 import classes from './JobSettings.module.css';
 import { JobOriginText } from './JobRunStatus';
-import { selectedTagFieldLabel } from './labels';
+import { jobScopeLabel, selectedTagFieldLabel } from './labels';
 
 const RELEASE_MODE_LABELS = {
   first: 'detail.otherReleasesFirst',
@@ -27,6 +28,7 @@ export function JobSettings({ job }: { job: Job }) {
   const fileOptions = job.kind === 'rename' ? job.options
     : job.kind === 'archive_tracks' ? job.archive
     : job.kind === 'group_albums' ? job.group_albums
+    : job.kind === 'archive_music' ? job.archive_music
     : job.kind === 'archive_albums' ? job.archive_albums : undefined;
   const albumOptions = job.kind === 'group_albums' ? job.group_albums
     : job.kind === 'archive_albums' ? job.archive_albums : undefined;
@@ -36,8 +38,8 @@ export function JobSettings({ job }: { job: Job }) {
   return (
   <dl className={classes.facts}>
     <div>
-      <dt>{t('detail.folder')}</dt>
-      <dd className={classes.path}>{job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`}</dd>
+      <dt>{t(job.selected_count != null ? 'musicArchive.selectedScope' : 'detail.folder')}</dt>
+      <dd className={classes.path}>{jobScopeLabel(t, job)}</dd>
     </div>
     <div>
       <dt>{t('detail.startedBy')}</dt>
@@ -53,6 +55,7 @@ export function JobSettings({ job }: { job: Job }) {
         })}</dd>
       </div>
     ) : null}
+    {job.kind === 'archive_music' && job.archive_music ? <MusicArchiveSettings options={job.archive_music} /> : null}
     {job.kind === 'rename' ? (
       <>
         <div>

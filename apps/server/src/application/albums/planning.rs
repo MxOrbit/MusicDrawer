@@ -6,17 +6,20 @@ use tokio::task::spawn_blocking;
 
 use super::{Application, Deferred, FileIdentity, GroupPlan, error_message};
 use crate::{
-    application::album_planning::{FolderPlan, UnreadableAudio, normalized},
+    application::album_planning::{FolderPlan, MusicFolder, UnreadableAudio, disc_templates},
     domain::{
         diagnostics::FileErrorStage,
         jobs::{Job, JobItem},
-        organization::{AlbumPlacement, ReleaseIdentity},
+        organization::{AlbumPlacement, AlbumRule, ReleaseIdentity},
     },
     infrastructure::{
         filesystem::activity::{FileGuard, GuardResult, try_guard},
         storage::AlbumDirectory,
     },
 };
+
+#[cfg(test)]
+mod registry_tests;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct AlbumDestination {
@@ -31,9 +34,36 @@ struct AlbumFolder {
     proposed: String,
     release: ReleaseIdentity,
     plan: FolderPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    music: Option<MusicFolder>,
+}
+
+impl AlbumFolder {
+    async fn resolve(
+        &self,
+        app: &Application,
+        anchor: &str,
+        reserved: &[FolderPlan],
+    ) -> Result<FolderPlan> {
+        if let Some(music) = &self.music {
+            app.music_folder(anchor, &self.proposed, &self.release, music, reserved)
+                .await
+        } else {
+            app.group_folder(anchor, &self.proposed, &self.release, reserved)
+                .await
+        }
+    }
 }
 
 impl AlbumDestination {
+    pub(super) fn plain(anchor: String, path: String) -> Self {
+        Self {
+            anchor,
+            path,
+            folder: None,
+        }
+    }
+
     pub(super) fn matches_registration(&self, registration: &AlbumDirectory) -> bool {
         self.folder
             .as_ref()
@@ -80,9 +110,7 @@ impl AlbumDestination {
         let Some(folder) = self.folder.as_mut() else {
             return Ok(true);
         };
-        let current = app
-            .group_folder(&self.anchor, &folder.proposed, &folder.release, reserved)
-            .await?;
+        let current = folder.resolve(app, &self.anchor, reserved).await?;
         if !folder.plan.same_target(&current) {
             return Ok(false);
         }
@@ -108,9 +136,7 @@ impl AlbumDestination {
             .filter(|other| !other.same_target(&folder.plan))
             .cloned()
             .collect();
-        let current = app
-            .group_folder(&self.anchor, &folder.proposed, &folder.release, &reserved)
-            .await?;
+        let current = folder.resolve(app, &self.anchor, &reserved).await?;
         anyhow::ensure!(
             folder.plan.same_target(&current),
             "Album folder for {:?} has changed from {:?} to {:?}",
@@ -128,14 +154,64 @@ impl Application {
         root_key: &str,
         path: &str,
     ) -> Result<Option<AlbumDirectory>> {
-        let Some((parent, _)) = path.rsplit_once('/') else {
-            return Ok(None);
+        self.album_registration_for_path(root_key, path).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn music_destination(
+        &self,
+        anchor: &str,
+        proposed: &str,
+        relative: &str,
+        release: &ReleaseIdentity,
+        source_album: &str,
+        container: Option<&str>,
+        reserved: &[FolderPlan],
+        rule: &AlbumRule,
+        verified_multi_disc: bool,
+    ) -> Result<AlbumDestination> {
+        anyhow::ensure!(
+            relative
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0'])),
+            "Invalid album member path {relative:?}"
+        );
+        if proposed == anchor {
+            let path = if anchor.is_empty() {
+                relative.to_owned()
+            } else {
+                format!("{anchor}/{relative}")
+            };
+            return Ok(AlbumDestination::plain(anchor.to_owned(), path));
+        }
+        let music = MusicFolder {
+            source: source_album.to_owned(),
+            container: container.map(str::to_owned),
+            disc: relative.rsplit_once('/').map(|(disc, _)| disc.to_owned()),
+            templates: disc_templates(rule),
+            verified_multi_disc,
         };
-        Ok(self
-            .store
-            .album_by_path(root_key, &normalized(parent))
-            .await?
-            .filter(|row| row.directory == parent))
+        let plan = self
+            .music_folder(anchor, proposed, release, &music, reserved)
+            .await?;
+        let parent = plan
+            .member_directory
+            .as_ref()
+            .context("Missing music destination")?;
+        let filename = relative
+            .rsplit('/')
+            .next()
+            .context("Missing music filename")?;
+        Ok(AlbumDestination {
+            path: format!("{parent}/{filename}"),
+            anchor: anchor.to_owned(),
+            folder: Some(AlbumFolder {
+                proposed: proposed.to_owned(),
+                release: release.clone(),
+                plan,
+                music: Some(music),
+            }),
+        })
     }
 
     pub(super) async fn plan_album_destination(
@@ -158,6 +234,7 @@ impl Application {
                     proposed: proposed.to_owned(),
                     release,
                     plan,
+                    music: None,
                 }),
             )
         } else {

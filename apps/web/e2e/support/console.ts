@@ -29,14 +29,16 @@ export async function openFolderInTree(page: Page, directory: string) {
 /** Opens the "Run" menu of the library page and starts an action panel for the current folder. */
 export async function openRunPanel(page: Page, kind: string) {
   await page.getByRole('button', { name: text('library.run'), exact: true }).click();
-  await page.getByRole('menuitem', { name: text(`jobKind.${kind}`), exact: true }).click();
+  const label = kind === 'archive_music' ? text('musicArchive.title') : text(`jobKind.${kind}`);
+  await page.getByRole('menuitem', { name: label, exact: true }).click();
   const panel = inspector(page);
   await expect(panel.getByRole('heading', { name: text(`actionTitle.${kind}`) })).toBeVisible();
   return panel;
 }
 
 export async function submitAction(panel: Locator, kind: string) {
-  await panel.getByRole('button', { name: text(`newJob.submit.${kind}`), exact: true }).click();
+  const label = kind === 'archive_music' ? text('musicArchive.submit') : text(`newJob.submit.${kind}`);
+  await panel.getByRole('button', { name: label, exact: true }).click();
 }
 
 /** The queue row of a job. */

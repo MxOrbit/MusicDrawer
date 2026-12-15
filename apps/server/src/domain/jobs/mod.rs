@@ -1,6 +1,8 @@
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
-use crate::domain::organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions};
+use crate::domain::organization::{
+    ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, MusicArchiveOptions,
+};
 use crate::domain::refinement::Catalog;
 use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,7 @@ pub enum JobKind {
     ArchiveTracks,
     ArchiveAlbums,
     GroupAlbums,
+    ArchiveMusic,
 }
 
 #[derive(Default)]
@@ -24,6 +27,10 @@ pub(crate) struct PreferenceUpdate {
     pub sources: Option<bool>,
     pub directory_template: Option<bool>,
     pub filename_template: Option<bool>,
+    pub album_directory_template: Option<bool>,
+    pub album_filename_template: Option<bool>,
+    pub track_directory_template: Option<bool>,
+    pub track_filename_template: Option<bool>,
     pub remember_match_mode: bool,
 }
 
@@ -41,10 +48,28 @@ pub(crate) struct TaggingPreferences {
 pub(crate) struct ArchivePreferences {
     #[schema(required = true)]
     pub album_directory_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_filename_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_custom_directory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_fallback_directory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_custom_filename: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_skip_missing_filename: Option<bool>,
     #[schema(required = true)]
     pub track_directory_template: Option<String>,
     #[schema(required = true)]
     pub track_filename_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_custom_directory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_fallback_directory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_custom_filename: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_skip_missing_filename: Option<bool>,
     /// Last accepted manual archive mode for a template that uses online album information.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_mode: Option<MatchMode>,
@@ -146,6 +171,8 @@ pub struct Job {
     pub archive: Option<ArchiveOptions>,
     #[serde(default)]
     pub archive_albums: Option<ArchiveAlbumsOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_music: Option<MusicArchiveOptions>,
     #[serde(default)]
     pub group_albums: Option<GroupAlbumsOptions>,
     #[serde(default)]
@@ -156,6 +183,8 @@ pub struct Job {
     pub trigger_count: i64,
     pub watch_batch: Option<WatchBatch>,
     pub can_resume: bool,
+    #[serde(default)]
+    pub selected_count: Option<i64>,
     /// Changes when persistent job results change, even when counts stay the same.
     pub revision: i64,
     // The stored input can contain thousands of paths. Progress messages only

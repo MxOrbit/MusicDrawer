@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -8,8 +8,8 @@ use crate::domain::{refinement::Catalog, tagging::MatchMode};
 
 use super::albums::{AlbumTags, join, valid_directory};
 use super::release::{
-    ReleaseConflict, ReleaseEvidenceError, ReleaseIdentity, normalized_artist, normalized_date,
-    release_evidence,
+    ReleaseConflict, ReleaseEvidence, ReleaseEvidenceError, ReleaseIdentity, normalized_artist,
+    normalized_date, release_evidence,
 };
 use super::{
     MAX_COMPONENT_BYTES, MAX_PATH_BYTES, Part, parse, relative_component, sanitize, trim_component,
@@ -64,23 +64,82 @@ fn default_prefer_cache() -> bool {
     true
 }
 
-fn default_catalogs() -> Vec<Catalog> {
+pub(super) fn default_catalogs() -> Vec<Catalog> {
     vec![Catalog::Musicbrainz]
 }
 
-fn default_directory_template() -> String {
+pub(super) fn default_directory_template() -> String {
     "{album_artist}/{album}".into()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveReleaseTrack {
     release: ReleaseIdentity,
     pub(crate) slot: usize,
+    disc: Option<u32>,
+    disc_total: Option<u32>,
+    track: Option<u32>,
     artist_ambiguous: bool,
     date_ambiguous: bool,
 }
 
 impl ArchiveReleaseTrack {
+    fn from_slot(
+        tags: &AlbumTags,
+        slot: usize,
+        selected: ReleaseEvidence,
+    ) -> Result<Self, ArchiveReleaseTrackError> {
+        if selected.ambiguous_identity() {
+            return Err(ArchiveReleaseTrackError::Skipped(AMBIGUOUS));
+        }
+        let position = |values: &[Option<u32>]| {
+            let value = match values {
+                [value] if slot == 0 => *value,
+                values if values.len() == tags.albums.len() => values[slot],
+                [first, others @ ..]
+                    if tags.albums.len() == 1 && others.iter().all(|other| other == first) =>
+                {
+                    *first
+                }
+                _ => None,
+            };
+            value.filter(|number| *number > 0)
+        };
+        Ok(Self {
+            release: selected.identity,
+            slot,
+            disc: position(&tags.discs),
+            disc_total: position(&tags.disc_totals),
+            track: position(&tags.tracks),
+            artist_ambiguous: selected.artist_ambiguous,
+            date_ambiguous: selected.date_ambiguous,
+        })
+    }
+
+    pub fn release(&self) -> &ReleaseIdentity {
+        &self.release
+    }
+
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    pub fn disc(&self) -> Option<u32> {
+        self.disc
+    }
+
+    pub fn disc_total(&self) -> Option<u32> {
+        self.disc_total
+    }
+
+    pub fn track(&self) -> Option<u32> {
+        self.track
+    }
+
+    pub fn multi_disc(&self) -> bool {
+        self.disc > Some(1) || self.disc_total > Some(1)
+    }
+
     pub(crate) fn release_id(&self) -> Option<Uuid> {
         self.release.mbid()
     }
@@ -110,7 +169,10 @@ pub enum ArchiveAlbumsTarget {
 const AMBIGUOUS: &str = "album_metadata_ambiguous";
 const INVALID_NAME: &str = "invalid_filename";
 
-fn parse_template<'a>(destination: &str, template: &'a str) -> Option<Vec<Vec<Part<'a>>>> {
+pub(super) fn parse_template<'a>(
+    destination: &str,
+    template: &'a str,
+) -> Option<Vec<Vec<Part<'a>>>> {
     if !valid_directory(destination) {
         return None;
     }
@@ -147,6 +209,9 @@ pub fn valid_archive_albums_options(options: &ArchiveAlbumsOptions) -> bool {
 }
 
 fn disc_directory(component: &str) -> bool {
+    if component.eq_ignore_ascii_case("Unknown Disc") {
+        return true;
+    }
     ["cd", "disc", "disk"].iter().any(|prefix| {
         let Some((label, number)) = component.split_at_checked(prefix.len()) else {
             return false;
@@ -178,14 +243,10 @@ pub fn archive_release_track(
     tags: &AlbumTags,
     registered_release: Option<&str>,
 ) -> Result<ArchiveReleaseTrack, ArchiveReleaseTrackError> {
-    use ArchiveReleaseTrackError::{Missing, Skipped};
     if !path.split('/').all(relative_component) {
-        return Err(Skipped(INVALID_NAME));
+        return Err(ArchiveReleaseTrackError::Skipped(INVALID_NAME));
     }
-    let evidence = release_evidence(tags).map_err(|error| match error {
-        ReleaseEvidenceError::MissingAlbum => Missing(vec!["album".into()]),
-        ReleaseEvidenceError::Ambiguous => Skipped(AMBIGUOUS),
-    })?;
+    let evidence = release_evidence(tags).map_err(release_error)?;
     let index = registered_release
         .and_then(|key| {
             evidence
@@ -197,15 +258,29 @@ pub fn archive_release_track(
         .into_iter()
         .nth(index)
         .expect("at least one verified album");
-    if selected.ambiguous_identity() {
-        return Err(Skipped(AMBIGUOUS));
+    ArchiveReleaseTrack::from_slot(tags, index, selected)
+}
+
+fn release_error(error: ReleaseEvidenceError) -> ArchiveReleaseTrackError {
+    match error {
+        ReleaseEvidenceError::MissingAlbum => {
+            ArchiveReleaseTrackError::Missing(vec!["album".into()])
+        }
+        ReleaseEvidenceError::Ambiguous => ArchiveReleaseTrackError::Skipped(AMBIGUOUS),
     }
-    Ok(ArchiveReleaseTrack {
-        release: selected.identity,
-        slot: index,
-        artist_ambiguous: selected.artist_ambiguous,
-        date_ambiguous: selected.date_ambiguous,
-    })
+}
+
+pub fn music_releases(
+    tags: &AlbumTags,
+) -> Result<Vec<ArchiveReleaseTrack>, ArchiveReleaseTrackError> {
+    let mut keys = HashSet::new();
+    release_evidence(tags)
+        .map_err(release_error)?
+        .into_iter()
+        .enumerate()
+        .filter(|(_, entry)| keys.insert(entry.identity.key()))
+        .map(|(slot, entry)| ArchiveReleaseTrack::from_slot(tags, slot, entry))
+        .collect()
 }
 
 fn album_date(tracks: &[ArchiveReleaseTrack]) -> Result<Option<&str>, ArchiveAlbumsTarget> {
@@ -301,25 +376,58 @@ pub(crate) fn archive_albums_target(
     naming_artist: Option<&str>,
 ) -> ArchiveAlbumsTarget {
     use ArchiveAlbumsTarget::{Directory, Missing, Skipped};
-    let mut values = HashMap::new();
     let date = naming_date.or(album.date);
     let template = options.directory_template.as_str();
     let artist = album.artist.or(naming_artist);
+    match album_directory(
+        &options.destination,
+        template,
+        false,
+        album.title,
+        date,
+        artist,
+    ) {
+        Ok(path) => Directory {
+            path,
+            release_key: album.release.key(),
+        },
+        Err(ArchiveReleaseTrackError::Missing(missing)) => {
+            if album.artist_ambiguous && missing.iter().any(|field| field == "album_artist") {
+                return Skipped(AMBIGUOUS);
+            }
+            Missing(vec![missing; album.track_count])
+        }
+        Err(ArchiveReleaseTrackError::Skipped(reason)) => Skipped(reason),
+    }
+}
+
+pub(super) fn album_directory(
+    destination: &str,
+    template: &str,
+    custom: bool,
+    title: &str,
+    date: Option<&str>,
+    artist: Option<&str>,
+) -> Result<String, ArchiveReleaseTrackError> {
+    use ArchiveReleaseTrackError::{Missing, Skipped};
+    let mut values = HashMap::new();
     let artist = match template {
+        _ if custom => artist,
         "{album_artist}/{album}" | "{album_artist}/{album} ({date})" => {
             Some(artist.unwrap_or("Various Artists"))
         }
         _ => artist,
     };
     let template = match (template, date, artist) {
+        _ if custom => template,
         ("{album_artist}/{album} ({date})", None, _) => "{album_artist}/{album}",
         ("{album} ({date})", None, _) | (ALBUM_DATE_ARTIST, None, None) => "{album}",
         (ALBUM_DATE_ARTIST, Some(_), None) => "{album} ({date})",
         (ALBUM_DATE_ARTIST, None, Some(_)) => "{album} - {album_artist}",
         _ => template,
     };
-    let Some(components) = parse_template(&options.destination, template) else {
-        return Skipped(INVALID_NAME);
+    let Some(components) = parse_template(destination, template) else {
+        return Err(Skipped(INVALID_NAME));
     };
     let mut missing = Vec::new();
     for part in components.iter().flatten() {
@@ -328,10 +436,7 @@ pub(crate) fn archive_albums_target(
             continue;
         }
         let value = match field {
-            "album" => Some(album.title),
-            "album_artist" if artist.is_none() && album.artist_ambiguous => {
-                return Skipped(AMBIGUOUS);
-            }
+            "album" => Some(title),
             "album_artist" => artist,
             "date" => date,
             _ => unreachable!(),
@@ -339,7 +444,7 @@ pub(crate) fn archive_albums_target(
         let value = value.map(sanitize).unwrap_or_default();
         let value = trim_component(&value);
         if value.len() > MAX_COMPONENT_BYTES {
-            return Skipped(INVALID_NAME);
+            return Err(Skipped(INVALID_NAME));
         }
         if value.is_empty() {
             missing.push(field.into());
@@ -347,10 +452,10 @@ pub(crate) fn archive_albums_target(
         values.insert(field, value.to_owned());
     }
     if !missing.is_empty() {
-        return Missing(vec![missing; album.track_count]);
+        return Err(Missing(missing));
     }
 
-    let mut target = options.destination.clone();
+    let mut target = destination.to_owned();
     for parts in components {
         let component: String = parts
             .into_iter()
@@ -361,17 +466,14 @@ pub(crate) fn archive_albums_target(
             .collect();
         let component = trim_component(&component);
         if !relative_component(component) {
-            return Skipped(INVALID_NAME);
+            return Err(Skipped(INVALID_NAME));
         }
         target = join(&target, component);
         if target.len() > MAX_PATH_BYTES {
-            return Skipped(INVALID_NAME);
+            return Err(Skipped(INVALID_NAME));
         }
     }
-    Directory {
-        path: target,
-        release_key: album.release.key(),
-    }
+    Ok(target)
 }
 
 #[cfg(test)]

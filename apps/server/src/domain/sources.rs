@@ -12,7 +12,7 @@ use std::path::Path;
 use super::{
     duplicates::DuplicateOptions,
     jobs::{JobKind, RenameOptions},
-    organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions},
+    organization::{ArchiveAlbumsOptions, ArchiveOptions, GroupAlbumsOptions, MusicArchiveOptions},
     tagging::TaggingOptions,
 };
 
@@ -199,6 +199,9 @@ pub enum SourceAction {
     ArchiveTracks {
         archive: ArchiveOptions,
     },
+    ArchiveMusic {
+        archive_music: Box<MusicArchiveOptions>,
+    },
     FindDuplicates {
         duplicates: DuplicateOptions,
     },
@@ -213,6 +216,7 @@ impl SourceAction {
             Self::GroupAlbums { .. } => JobKind::GroupAlbums,
             Self::ArchiveAlbums { .. } => JobKind::ArchiveAlbums,
             Self::ArchiveTracks { .. } => JobKind::ArchiveTracks,
+            Self::ArchiveMusic { .. } => JobKind::ArchiveMusic,
             Self::FindDuplicates { .. } => JobKind::FindDuplicates,
         }
     }

@@ -60,6 +60,9 @@ fn source_job(source: &Source, action: &SourceAction, trigger: Trigger) -> Resul
         SourceAction::Tag { tagging } => job.tagging = tagging.clone(),
         SourceAction::Rename { options } => job.options = options.clone(),
         SourceAction::ArchiveTracks { archive } => job.archive = Some(archive.clone()),
+        SourceAction::ArchiveMusic { archive_music } => {
+            job.archive_music = Some(archive_music.as_ref().clone())
+        }
         SourceAction::FindDuplicates { duplicates } => job.duplicates = Some(duplicates.clone()),
     }
     job.trigger = match trigger {
@@ -161,7 +164,8 @@ impl Application {
             return Ok(true);
         }
         if !contains_path(&job.directory, path) {
-            return Ok(false);
+            return Ok(self.source_music_peer_allowed(job, path).await?
+                && self.store.frozen_file(&job.id, path).await?.is_some());
         }
         let key = self
             .store
@@ -174,6 +178,29 @@ impl Application {
             .any(|dir| contains_path(dir, path) || contains_path(path, dir)))
     }
 
+    pub(super) async fn source_music_peer_allowed(&self, job: &Job, path: &str) -> Result<bool> {
+        if job.origin.is_none() {
+            return Ok(true);
+        }
+        if job.kind != JobKind::ArchiveMusic || job.selection.is_some() {
+            return Ok(false);
+        }
+        let target = job
+            .archive_music
+            .as_ref()
+            .and_then(|options| options.albums.as_ref())
+            .filter(|rule| rule.merge_albums)
+            .and_then(|rule| rule.destination.as_deref());
+        if !target.is_some_and(|directory| contains_path(directory, path)) {
+            return Ok(false);
+        }
+        let sources = self
+            .store
+            .sources_for_root(self.inventory_root_key()?)
+            .await?;
+        Ok(crate::domain::sources::closest_source(&sources, path).is_none())
+    }
+
     /// Verify an ordinary source claim against the file the caller just opened.
     pub(super) async fn verify_source_claim(
         &self,
@@ -183,6 +210,26 @@ impl Application {
         observed: &FileObservation,
     ) -> Result<Option<bool>> {
         let Some(claim) = self.store.source_claim(&job.id, path).await? else {
+            if job.kind == JobKind::ArchiveMusic
+                && let Some((identity, version)) = self.store.frozen_file(&job.id, path).await?
+            {
+                let root = self.root.clone();
+                let path = path.to_owned();
+                let expected = observed.identity.clone();
+                let verified = spawn_blocking(move || -> Result<bool> {
+                    let scan = discovery::ScanRoot::open(&root)?;
+                    let discovery::ScanPath::Audio(stamp) = scan.exact(&path)? else {
+                        return Ok(false);
+                    };
+                    Ok(stamp.file_identity() == &expected
+                        && stamp.physical_identity() == identity
+                        && (!identity.ends_with(":-")
+                            || version.as_deref()
+                                == Some(serde_json::to_string(&expected)?.as_str())))
+                })
+                .await??;
+                return Ok(Some(verified));
+            }
             return Ok(None);
         };
         if claim.imported {
@@ -596,6 +643,92 @@ mod tests {
         .unwrap_err();
         assert_eq!(attempts, 1);
         assert!(error.is::<std::io::Error>());
+    }
+
+    #[tokio::test]
+    async fn music_automation_recovers_only_its_claims_and_guarded_album_peers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let key = root_key(&root)?;
+        let incoming = "Inbox/CD2.wav";
+        let peer = "Albums/Record/CD1.wav";
+        let unrelated = "Albums/Other.wav";
+        std::fs::create_dir_all(root.join("Inbox"))?;
+        std::fs::create_dir_all(root.join("Albums/Record"))?;
+        for path in [incoming, peer, unrelated] {
+            std::fs::write(root.join(path), path)?;
+        }
+        let url = format!("sqlite://{}", root.join("test.db").display());
+        let store = Store::connect(&url).await?;
+        let action: SourceAction = serde_json::from_value(serde_json::json!({
+            "kind":"archive_music", "archive_music":{"albums":{"destination":"Albums"}}
+        }))?;
+        let source = Source {
+            id: "source".into(),
+            root_key: key.clone(),
+            revision: 1,
+            config: crate::domain::sources::SourceConfig {
+                directory: "Inbox".into(),
+                actions: vec![SourceRule {
+                    action: action.clone(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        };
+        assert!(store.create_folder_automation(&source).await?);
+        let job = source_job(&source, &action, Trigger::Schedule)?;
+        assert!(
+            store
+                .start_automation(&source, &job, SourceRunMode::Incremental)
+                .await?
+        );
+        let (version, _) = observe_source_file(&root, incoming)?;
+        store
+            .claim_source_page(&job, &key, &[(incoming.into(), version)])
+            .await?;
+        store.seal_automation(&job.id).await?;
+        assert!(store.automation_sealed(&job.id).await?);
+        assert!(!store.job_inputs_sealed(&job.id).await?);
+        let scan = discovery::ScanRoot::open(&root)?;
+        let frozen = super::super::relocation::freeze_manual_input(&scan, peer.into()).unwrap();
+        store.freeze_manual_inputs(&job.id, &key, &[frozen]).await?;
+        assert_eq!(
+            store.unprocessed_source_paths(&job.id, None, 5).await?,
+            [incoming]
+        );
+        store.seal_job_inputs(&job.id).await?;
+        let other = super::super::relocation::freeze_manual_input(&scan, unrelated.into()).unwrap();
+        store.freeze_manual_inputs(&job.id, &key, &[other]).await?;
+        store
+            .set_status(&job.id, JobStatus::Cancelled, None)
+            .await?;
+        drop(store);
+        let store = Store::connect(&url).await?;
+        assert!(store.snapshot(&job.id).await?.unwrap().can_resume);
+        assert_eq!(
+            store.unprocessed_source_paths(&job.id, None, 1).await?,
+            [peer]
+        );
+        assert_eq!(
+            store
+                .unprocessed_source_paths(&job.id, Some(peer), 5)
+                .await?,
+            [incoming]
+        );
+        assert!(store.source_version(&job.id, peer).await?.is_none());
+        let app = Application::start(root.clone(), store.clone(), Providers::new()?);
+        assert!(app.source_path_owned(&job, peer).await?);
+        assert!(!app.source_path_owned(&job, unrelated).await?);
+        assert!(app.resolve_job_path(&job, peer).await?.is_ok());
+        std::fs::rename(root.join(unrelated), root.join(peer))?;
+        assert!(app.resolve_job_path(&job, peer).await?.is_err());
+        let mut neighbor = source;
+        neighbor.id = "other".into();
+        neighbor.config.directory = "Albums/Record".into();
+        assert!(store.create_folder_automation(&neighbor).await?);
+        assert!(!app.source_path_owned(&job, peer).await?);
+        Ok(())
     }
 
     #[tokio::test]

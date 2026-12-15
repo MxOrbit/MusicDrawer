@@ -175,7 +175,9 @@ impl Application {
         if job.kind == JobKind::ArchiveAlbums {
             return self.run_album_archive(job).boxed().await;
         }
-        if job.kind == JobKind::Refine {
+        if job.kind == JobKind::ArchiveMusic {
+            self.run_music_archive(job).boxed().await?;
+        } else if job.kind == JobKind::Refine {
             self.run_refinement(job).boxed().await?;
         } else if job.origin.is_some() && job.selection.is_none() {
             self.run_source_directory(job).boxed().await?;
@@ -194,7 +196,7 @@ impl Application {
         }
         if matches!(
             job.kind,
-            JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums
+            JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveMusic
         ) {
             self.finish_track_sidecars(job).boxed().await?;
         }
@@ -251,7 +253,12 @@ impl Application {
                 }
             };
             after = Some(path.clone());
-            if let Err(error) = self.apply(job, path.clone(), operation).await {
+            let replay = match self.replan_music_input(job, &path, &operation).await {
+                Ok(true) => continue,
+                Ok(false) => self.apply(job, path.clone(), operation).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = replay {
                 if error.is::<tagging::TagBusy>() || error.is::<queue::Deferred>() {
                     self.defer_error(job, &path, &error).await?;
                 } else {
@@ -303,6 +310,18 @@ impl Application {
     }
 
     async fn freeze_directory_inputs(&self, job: &Job) -> Result<bool> {
+        if !self.capture_directory_inputs(job, &mut |_| {}).await? {
+            return Ok(false);
+        }
+        self.store.seal_job_inputs(&job.id).await?;
+        Ok(true)
+    }
+
+    async fn capture_directory_inputs(
+        &self,
+        job: &Job,
+        collect: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<bool> {
         let (tx, mut rx) = mpsc::channel(48);
         let key = root_key(&self.root)?;
         let root = self.root.clone();
@@ -317,7 +336,10 @@ impl Application {
         let mut page = Vec::with_capacity(128);
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
-                Ok(input) => page.push(input),
+                Ok(input) => {
+                    collect(&input.0);
+                    page.push(input);
+                }
                 Err(error) => self.record_walk_error(job, error).await?,
             }
             if page.len() == page.capacity() {
@@ -343,7 +365,6 @@ impl Application {
                 .await?;
         }
         queue::check_cancelled()?;
-        self.store.seal_job_inputs(&job.id).await?;
         Ok(true)
     }
 
@@ -352,12 +373,20 @@ impl Application {
         job: &Job,
         original: String,
         resolved: relocation::ResolvedInput,
+        archive_run: Option<&albums::music::MusicRun>,
     ) -> Result<()> {
         let relocation::ResolvedInput { path, identity } = resolved;
         let task = match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
             JobKind::ArchiveAlbums => anyhow::bail!("album archive requires a folder snapshot"),
+            JobKind::ArchiveMusic => {
+                return archive_run
+                    .context("music archive scope missing")?
+                    .process(self, job, original, path, identity)
+                    .boxed()
+                    .await;
+            }
             JobKind::Tag => return self.tag(job, original, path, &identity).boxed().await,
             JobKind::GroupAlbums => {
                 return self
@@ -553,7 +582,7 @@ impl Operation {
                     album_links: links.album_links,
                 })
             }
-            JobKind::GroupAlbums => decode(payload, Self::Group),
+            JobKind::GroupAlbums | JobKind::ArchiveMusic => decode(payload, Self::Group),
             JobKind::ArchiveTracks => decode(payload, Self::Archive),
             JobKind::Tag | JobKind::Refine => serde_json::from_str(payload).map(Self::Tag),
             JobKind::Rename | JobKind::Scan => decode(payload, Self::Rename),
@@ -583,6 +612,8 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         archive: None,
         duplicates: None,
         archive_albums: None,
+        archive_music: None,
+        selected_count: None,
         group_albums: None,
         selection: None,
         origin: None,

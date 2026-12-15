@@ -1,11 +1,12 @@
 import { ActionIcon } from '@mantine/core';
 import { IconX } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import type { EditorRequest } from '../console/editorContract';
 import { EditorInspector, type SelectionScope } from '../console/editor';
 import { useJob } from '../jobs/queries';
+import { jobScopeLabel } from '../jobs/labels';
 import { ActionPanel } from './ActionPanel';
 import { FilePanel, filePanelTitle, RecordPanel } from './FilePanel';
 import { isWide, type InspectorRequest } from './inspectorRequest';
@@ -24,7 +25,7 @@ function useHeading(request: InspectorRequest): { title: string; subtitle?: stri
     case 'record':
       return { title: filePanelTitle(request.row, t('inspector.file')), subtitle: t('inspector.recordOf') };
     case 'job':
-      return { title: t('inspector.jobDetails'), subtitle: job.data ? `${t(`jobKind.${job.data.kind}`)} · ${folder(job.data.directory)}` : undefined };
+      return { title: t('inspector.jobDetails'), subtitle: job.data ? `${t(`jobKind.${job.data.kind}`)} · ${jobScopeLabel(t, job.data)}` : undefined };
     case 'editor':
       return {
         title: request.request.mode === 'release' ? t('selection.matchRelease') : t('selection.editTagsMany'),
@@ -32,6 +33,7 @@ function useHeading(request: InspectorRequest): { title: string; subtitle?: stri
       };
     case 'action': {
       const target = request.target;
+      if (request.kind === 'archive_music') return { title: t('musicArchive.title') };
       return {
         title: t(`actionTitle.${request.kind}`),
         subtitle: target.kind === 'folder' ? t('inspector.targetFolder', { folder: folder(target.directory) })
@@ -50,13 +52,21 @@ export function Inspector() {
 
 function InspectorFrame({ request }: { request: InspectorRequest }) {
   const { t } = useTranslation();
-  const { close, announce, jobStarted } = useShell();
+  const { close, announce, jobStarted, actionInstance } = useShell();
   const { title, subtitle } = useHeading(request);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const archive = request.mode === 'action' && request.kind === 'archive_music';
+
+  useEffect(() => {
+    if (!archive) return;
+    const frame = requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [archive, actionInstance]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const overlayOpen = document.querySelector('[data-mantine-modal], .mantine-Popover-dropdown, .mantine-Menu-dropdown');
+      const overlayOpen = document.querySelector('[data-mantine-modal], .mantine-Popover-dropdown, [aria-haspopup="menu"][aria-expanded="true"]');
       if (event.key === 'Escape' && !event.defaultPrevented && overlayOpen === null) {
         close();
       }
@@ -81,7 +91,7 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
       <aside className={classes.inspector} data-wide={isWide(request) || undefined} aria-label={t('inspector.label')}>
         <div className={classes.header}>
           <div style={{ minWidth: 0 }}>
-            <h2 className={classes.title} tabIndex={-1}>{title}</h2>
+            <h2 ref={heading} className={classes.title} tabIndex={-1}>{title}</h2>
             {subtitle ? <div className={classes.subtitle}>{subtitle}</div> : null}
           </div>
           <ActionIcon variant="subtle" color="gray" aria-label={t('inspector.closeLabel')} onClick={close}>
@@ -101,7 +111,7 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
         {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
         {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
         {request.mode === 'action' ? (
-          <ActionPanel key={request.target.kind === 'mixed_albums' ? request.target.jobId : request.kind} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
+          <ActionPanel key={actionInstance} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
         ) : null}
         {request.mode === 'editor' ? <div className={classes.content}><div className={classes.body}>{editor(request.request, request.scope)}</div></div> : null}
         <div className={classes.footer} ref={setFooter} data-slot />

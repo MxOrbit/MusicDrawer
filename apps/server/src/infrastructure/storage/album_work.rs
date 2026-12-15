@@ -128,6 +128,53 @@ impl Store {
         })
     }
 
+    pub(crate) async fn overlapping_album_work(
+        &self,
+        root: &str,
+        directories: &[&str],
+    ) -> Result<Vec<(String, String, String, String)>> {
+        use crate::domain::admission::normalized_path;
+
+        let scopes: Vec<_> = directories
+            .iter()
+            .map(|path| normalized_path(path))
+            .collect();
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT kind, source_path, target_path FROM album_work
+                 WHERE root_key = $1 ORDER BY kind, source_path, target_path",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut work = Vec::new();
+            for (kind, source, target) in rows {
+                let path = normalized_path(&source);
+                if !scopes
+                    .iter()
+                    .any(|scope| path.starts_with(scope) || scope.starts_with(&path))
+                {
+                    continue;
+                }
+                let payload = sqlx::query_scalar(
+                    "SELECT payload FROM album_work WHERE root_key = $1 AND kind = $2
+                     AND work_key = $3 AND source_path = $4 AND target_path = $5",
+                )
+                .bind(root)
+                .bind(&kind)
+                .bind(work_key(&source, &target))
+                .bind(&source)
+                .bind(&target)
+                .fetch_one(&mut *tx)
+                .await?;
+                work.push((kind, source, target, payload));
+            }
+            tx.commit().await?;
+            Ok(work)
+        })
+    }
+
     pub async fn next_album_work(
         &self,
         root: &str,

@@ -1,6 +1,6 @@
 import { Anchor, Button, Menu, Text } from '@mantine/core';
-import { IconChevronDown, IconDots, type Icon } from '@tabler/icons-react';
-import { Fragment, useLayoutEffect, useRef, useState } from 'react';
+import { IconDots, type Icon } from '@tabler/icons-react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import classes from './SelectionBar.module.css';
@@ -9,11 +9,9 @@ export interface BarAction {
   id: string;
   label: string;
   icon: Icon;
-  run?: () => void;
+  run: () => void;
   disabled?: boolean;
   primary?: boolean;
-  /** Entries of an "Organize" style menu. */
-  menu?: readonly BarAction[];
   /** Shown after the "More" menu, as the last button. */
   last?: boolean;
   /** Kept in the bar ahead of the others while it fits. A pinned action that does not fit moves into the menu too. */
@@ -141,21 +139,10 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
           {overflow.length > 0 ? (
             <Menu position="top-end" withinPortal>
               <Menu.Target>
-                <Button {...BUTTON_SIZE} variant="default" leftSection={<IconDots size={16} aria-hidden />}>{moreLabel}</Button>
+              <Button {...BUTTON_SIZE} data-selection-action="more" variant="default" leftSection={<IconDots size={16} aria-hidden />}>{moreLabel}</Button>
               </Menu.Target>
               <Menu.Dropdown>
-                {overflow.map((action) => (
-                  <Fragment key={action.id}>
-                    {action.menu ? (
-                      <>
-                        <Menu.Label>{action.label}</Menu.Label>
-                        {action.menu.map((entry) => <MenuEntry key={entry.id} action={entry} />)}
-                      </>
-                    ) : (
-                      <MenuEntry action={action} />
-                    )}
-                  </Fragment>
-                ))}
+                {overflow.map((action) => <MenuEntry key={action.id} action={action} />)}
               </Menu.Dropdown>
             </Menu>
           ) : null}
@@ -183,27 +170,13 @@ function ActionButton({ action, measuring = false }: { action: BarAction; measur
   const icon = <action.icon size={16} aria-hidden />;
   if (measuring) {
     return (
-      <Button data-measure tabIndex={-1} {...BUTTON_SIZE} {...buttonProps(action)} leftSection={icon} rightSection={action.menu ? <IconChevronDown size={14} /> : undefined}>
+      <Button data-measure tabIndex={-1} {...BUTTON_SIZE} {...buttonProps(action)} leftSection={icon}>
         {action.label}
       </Button>
     );
   }
-  if (action.menu) {
-    return (
-      <Menu position="top-start" withinPortal>
-        <Menu.Target>
-          <Button {...BUTTON_SIZE} variant="default" disabled={action.disabled} leftSection={icon} rightSection={<IconChevronDown size={14} aria-hidden />}>
-            {action.label}
-          </Button>
-        </Menu.Target>
-        <Menu.Dropdown>
-          {action.menu.map((entry) => <MenuEntry key={entry.id} action={entry} />)}
-        </Menu.Dropdown>
-      </Menu>
-    );
-  }
   return (
-    <Button {...BUTTON_SIZE} {...buttonProps(action)} disabled={action.disabled} leftSection={icon} onClick={action.run}>
+    <Button {...BUTTON_SIZE} {...buttonProps(action)} data-selection-action={action.id} disabled={action.disabled} leftSection={icon} onClick={action.run}>
       {action.label}
     </Button>
   );

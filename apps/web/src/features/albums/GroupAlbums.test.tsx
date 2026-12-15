@@ -6,7 +6,7 @@ import { App } from '../../app/App';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
 import { ViewStore, ViewStoreContext } from '../console/viewStore';
-import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile } from '../../test/fakeApi';
+import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, pathId } from '../../test/fakeApi';
 
 function renderApp(path: string, state: Parameters<typeof createFakeApi>[0]) {
   window.history.replaceState(null, '', path);
@@ -43,270 +43,101 @@ const groupJob = () =>
     group_albums: { destination: 'Albums', release_mode: 'link', additional_directory: 'Best Of' },
   });
 
-async function runFromMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(await screen.findByRole('button', { name: 'Run' }));
-  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
-}
+type User = ReturnType<typeof userEvent.setup>;
 
-async function organizeSelected(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
-  const organize = within(bar).queryByRole('button', { name: 'Organize' });
-  await user.click(organize ?? within(bar).getByRole('button', { name: 'More' }));
-  await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
-  return screen.findByRole('complementary', { name: 'Inspector' });
-}
-
-const linkChoice = 'Create symbolic links';
-const copyChoice = 'Copy files';
-const firstChoice = 'First album only';
-const extraFolderChoice = 'Also link every track into one more folder';
-
-async function chooseAlbumsFolder(user: ReturnType<typeof userEvent.setup>, folder: string) {
-  await user.click(screen.getByRole('button', { name: 'Choose albums folder…' }));
-  const picker = await screen.findByRole('dialog', { name: 'Choose the albums folder' });
-  await user.click(await within(picker).findByRole('button', { name: `Open ${folder}` }));
-  await user.click(await within(picker).findByRole('button', { name: `Use ${folder}` }));
-}
-
-async function chooseExtraFolder(user: ReturnType<typeof userEvent.setup>, scope: ReturnType<typeof within>, folder: string) {
-  await user.click(scope.getByRole('button', { name: 'Choose link folder…' }));
-  const picker = await screen.findByRole('dialog', { name: 'Choose the folder to link tracks into' });
-  await user.click(await within(picker).findByRole('button', { name: `Open ${folder}` }));
-  await user.click(await within(picker).findByRole('button', { name: `Use ${folder}` }));
-}
-
-describe('group into albums', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
-  it('starts in the music root with only the first album chosen and offers no extra folder', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
-
-    await runFromMenu(user, 'Group into albums');
-    expect(screen.getByText(/Tracks can join an existing folder for the same release/)).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: firstChoice })).toBeChecked();
-    expect(screen.getByRole('radio', { name: linkChoice })).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: copyChoice })).not.toBeChecked();
-    expect(screen.queryByRole('checkbox', { name: extraFolderChoice })).not.toBeInTheDocument();
-    expect(screen.getByRole('note', { name: appI18n.t('automaticDecision.warning') }))
-      .toHaveTextContent(appI18n.t('automaticDecision.attachments'));
-    expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('Music root');
-
-    await chooseAlbumsFolder(user, 'Albums');
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        { kind: 'group_albums', directory: '', group_albums: { destination: 'Albums', release_mode: 'first', additional_directory: null } },
-      ]),
-    );
-    expect(window.localStorage.getItem('musicdrawer.group-albums-options')).toBe(
-      JSON.stringify({ destination: 'Albums', releaseMode: 'first' }),
-    );
-    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
-  });
-
-  it('warns about links without creating any link folder until it is switched on', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
-
-    await runFromMenu(user, 'Group into albums');
-    await chooseAlbumsFolder(user, 'Albums');
-    await user.click(screen.getByRole('radio', { name: linkChoice }));
-    expect(screen.getByRole('radio', { name: linkChoice })).toHaveFocus();
-    expect(screen.getByText(appI18n.t('groupAlbums.releaseModeNotes.link'))).toBeVisible();
-    expect(screen.getByRole('checkbox', { name: extraFolderChoice })).not.toBeChecked();
-    expect(screen.queryByRole('textbox', { name: /Also link these tracks into/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        { kind: 'group_albums', directory: '', group_albums: { destination: 'Albums', release_mode: 'link', additional_directory: null } },
-      ]),
-    );
-  });
-
-  it('starts the extra link folder at the music root and can send it unchanged', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
-
-    await runFromMenu(user, 'Group into albums');
-    await user.click(screen.getByRole('radio', { name: linkChoice }));
-    await user.click(screen.getByRole('checkbox', { name: extraFolderChoice }));
-    expect(screen.getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('Music root');
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created.at(-1)).toMatchObject({ group_albums: { release_mode: 'link', additional_directory: '' } }),
-    );
-
-    await user.click(await screen.findByRole('button', { name: 'Run' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Group into albums', hidden: true }));
-    expect(screen.getByRole('radio', { name: linkChoice })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: extraFolderChoice })).not.toBeChecked();
-  });
-
-  it('adds an explicit link folder to one directory batch and forgets it for the next job', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums', 'Mixes'] } });
-    const form = () => within(screen.getByRole('complementary', { name: 'Inspector' }));
-
-    await runFromMenu(user, 'Group into albums');
-    await chooseAlbumsFolder(user, 'Albums');
-    await user.click(screen.getByRole('radio', { name: linkChoice }));
-    await user.click(screen.getByRole('checkbox', { name: extraFolderChoice }));
-    await chooseExtraFolder(user, form(), 'Mixes');
-    expect(screen.getByText('Starts as the music root.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        { kind: 'group_albums', directory: '', group_albums: { destination: 'Albums', release_mode: 'link', additional_directory: 'Mixes' } },
-      ]),
-    );
-    expect(window.localStorage.getItem('musicdrawer.group-albums-options')).toBe(
-      JSON.stringify({ destination: 'Albums', releaseMode: 'link' }),
-    );
-    await runFromMenu(user, 'Group into albums');
-    expect(await screen.findByRole('radio', { name: linkChoice })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: extraFolderChoice })).not.toBeChecked();
-    expect(screen.queryByRole('textbox', { name: /Also link these tracks into/ })).not.toBeInTheDocument();
-  });
-
-  it('warns that copies take space and never offers the extra folder', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: {} });
-
-    await runFromMenu(user, 'Group into albums');
-    await user.click(screen.getByRole('radio', { name: copyChoice }));
-    expect(screen.getByRole('radio', { name: copyChoice })).toHaveFocus();
-    expect(screen.getByText(appI18n.t('groupAlbums.releaseModeNotes.copy'))).toBeVisible();
-    expect(screen.queryByRole('checkbox', { name: extraFolderChoice })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created.at(-1)).toMatchObject({ group_albums: { release_mode: 'copy', additional_directory: null } }),
-    );
-  });
-
-  it('keeps its options apart from the loose-track archive options', async () => {
-    const user = userEvent.setup();
-    window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive' }));
-    window.localStorage.setItem('musicdrawer.group-albums-options', JSON.stringify({ destination: 'Albums', releaseMode: 'copy' }));
-    const { created } = renderApp('/', { jobs: [], items: {}, directories: {} });
-
-    await runFromMenu(user, 'Group into albums');
-    expect(screen.getByRole('textbox', { name: /Albums folder/ })).toHaveValue('/Albums');
-    expect(screen.getByRole('radio', { name: copyChoice })).toBeChecked();
-    await user.click(screen.getByRole('button', { name: 'Start grouping' }));
-    await waitFor(() =>
-      expect(created.at(-1)).toMatchObject({ kind: 'group_albums', group_albums: { destination: 'Albums', release_mode: 'copy' } }),
-    );
-    expect((created.at(-1) as { archive?: unknown }).archive).toBeUndefined();
-  });
-
-  it('restores a link choice remembered before the three-way setting existed', async () => {
-    const user = userEvent.setup();
-    window.localStorage.setItem(
-      'musicdrawer.group-albums-options',
-      JSON.stringify({ destination: 'Albums', linkOtherReleases: true }),
-    );
-    renderApp('/', { jobs: [], items: {}, directories: {} });
-
-    await runFromMenu(user, 'Group into albums');
-    expect(screen.getByRole('radio', { name: linkChoice })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: extraFolderChoice })).not.toBeChecked();
-  });
-
-  it('groups the selected physical paths and adds an extra album folder for that job only', async () => {
-    const user = userEvent.setup();
-    window.localStorage.setItem('musicdrawer.group-albums-options', JSON.stringify({ destination: 'Albums', releaseMode: 'link' }));
-    const { created } = renderApp('/jobs/job-1', {
-      jobs: [groupJob()],
-      items: { 'job-1': groupedItems },
-      directories: { '': ['Albums', 'Best Of'] },
-    });
-
-    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
-    const dialog = await organizeSelected(user, 'Group into albums');
-    expect(within(dialog).getAllByText('2 selected files').length).toBeGreaterThan(0);
-    expect(within(dialog).queryByRole('button', { name: 'Choose link folder…' })).not.toBeInTheDocument();
-
-    await user.click(within(dialog).getByRole('checkbox', { name: extraFolderChoice }));
-    await chooseExtraFolder(user, within(dialog), 'Best Of');
-    expect(within(dialog).getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('/Best Of');
-    await user.click(within(dialog).getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        {
-          kind: 'group_albums',
-          directory: '',
-          group_albums: { destination: 'Albums', release_mode: 'link', additional_directory: 'Best Of' },
-          selection: { mode: 'files', ids: expect.any(Array) },
-        },
-      ]),
-    );
-
-    expect(window.localStorage.getItem('musicdrawer.group-albums-options')).toBe(
-      JSON.stringify({ destination: 'Albums', releaseMode: 'link' }),
-    );
-  });
-
-  it('keeps the chosen extra album folder while another mode is tried and sends it again in link mode', async () => {
-    const user = userEvent.setup();
-    const { created } = renderApp('/jobs/job-1', {
-      jobs: [groupJob()],
-      items: { 'job-1': groupedItems },
-      directories: { '': ['Best Of'] },
-    });
-
-    await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    const dialog = await organizeSelected(user, 'Group into albums');
-    await user.click(within(dialog).getByRole('radio', { name: linkChoice }));
-    await user.click(within(dialog).getByRole('checkbox', { name: extraFolderChoice }));
-    await chooseExtraFolder(user, within(dialog), 'Best Of');
-    for (const mode of [copyChoice, firstChoice, copyChoice]) {
-      await user.click(within(dialog).getByRole('radio', { name: mode }));
-      expect(within(dialog).queryByRole('checkbox', { name: extraFolderChoice })).not.toBeInTheDocument();
+async function openAlbumOptions(user: User, selected = false) {
+  if (selected) {
+    const bar = within(await screen.findByRole('region', { name: 'Actions for selected files' }));
+    const archive = bar.queryByRole('button', { name: 'Archive music' });
+    if (archive) await user.click(archive);
+    else {
+      await user.click(bar.getByRole('button', { name: 'More' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Archive music', hidden: true }));
     }
-    expect(created).toEqual([]);
-    await user.click(within(dialog).getByRole('radio', { name: linkChoice }));
-    expect(within(dialog).getByRole('checkbox', { name: extraFolderChoice })).toBeChecked();
-    expect(within(dialog).getByRole('textbox', { name: /Also link these tracks into/ })).toHaveValue('/Best Of');
-    await user.click(within(dialog).getByRole('button', { name: 'Start grouping' }));
+  } else {
+    await user.click(await screen.findByRole('button', { name: 'Run' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Archive music', hidden: true }));
+  }
+  const albums = within(await screen.findByRole('group', { name: 'By album' }));
+  await user.click(albums.getByRole('button', { name: 'Album options' }));
+  return albums;
+}
 
-    await waitFor(() =>
-      expect(created.at(-1)).toMatchObject({ group_albums: { release_mode: 'link', additional_directory: 'Best Of' } }),
-    );
+async function chooseFolder(user: User, scope: ReturnType<typeof within>, folder: string, additional = false) {
+  await user.click(scope.getByRole('button', { name: additional ? 'Choose link folder…' : 'Choose destination…' }));
+  const picker = within(await screen.findByRole('dialog', { name: additional ? 'Choose the folder to link tracks into' : 'Choose the destination folder' }));
+  await user.click(await picker.findByRole('button', { name: `Open ${folder}` }));
+  await user.click(await picker.findByRole('button', { name: `Use ${folder}` }));
+}
+
+describe('album organization in Music Archive', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('defaults to merging and linking other releases, with the extra folder opt-in', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/', { jobs: [], items: {}, directories: { '': ['Albums'] } });
+    const albums = await openAlbumOptions(user);
+    expect(albums.getByRole('checkbox', { name: 'Merge albums from the same release' })).toBeChecked();
+    expect(albums.getByRole('combobox', { name: 'When a song has several album tags' })).toHaveValue('link');
+    expect(albums.getByText(new RegExp(appI18n.t('musicArchive.link').slice(0, 30)))).toBeInTheDocument();
+    expect(albums.getByRole('checkbox', { name: 'Also link every track into one more folder' })).not.toBeChecked();
+    expect(albums.queryByRole('textbox', { name: 'Also link these tracks into' })).not.toBeInTheDocument();
+    expect(albums.getByRole('note', { name: appI18n.t('automaticDecision.warning') })).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
+    await user.click(albums.getByRole('button', { name: 'Edit paths' }));
+    expect(albums.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
+    await chooseFolder(user, albums, 'Albums');
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created).toMatchObject([{
+      kind: 'archive_music', directory: '', archive_music: { albums: { destination: 'Albums', release_mode: 'link', additional_directory: null } },
+    }]));
   });
 
-  it.each([
-    [firstChoice, 'first'],
-    [copyChoice, 'copy'],
-  ])('sends no extra album folder in %s mode even after one was chosen', async (choice, releaseMode) => {
+  it.each(['link', 'copy', 'first'] as const)('preserves the draft link folder and serializes it only in %s mode when applicable', async (releaseMode) => {
     const user = userEvent.setup();
     const { created } = renderApp('/jobs/job-1', {
-      jobs: [groupJob()],
-      items: { 'job-1': groupedItems },
-      directories: { '': ['Best Of'] },
+      jobs: [groupJob()], items: { 'job-1': groupedItems }, directories: { '': ['Best Of'] },
     });
-
     await user.click(await screen.findByRole('checkbox', { name: 'Select a.flac' }));
-    const dialog = await organizeSelected(user, 'Group into albums');
-    await user.click(within(dialog).getByRole('radio', { name: linkChoice }));
-    await user.click(within(dialog).getByRole('checkbox', { name: extraFolderChoice }));
-    await chooseExtraFolder(user, within(dialog), 'Best Of');
-    await user.click(within(dialog).getByRole('radio', { name: choice }));
-    await user.click(within(dialog).getByRole('button', { name: 'Start grouping' }));
-
-    await waitFor(() =>
-      expect(created.at(-1)).toMatchObject({ group_albums: { release_mode: releaseMode, additional_directory: null } }),
-    );
+    const albums = await openAlbumOptions(user, true);
+    const mode = albums.getByRole('combobox', { name: 'When a song has several album tags' });
+    const add = albums.getByRole('checkbox', { name: 'Also link every track into one more folder' });
+    await user.click(add);
+    expect(albums.getByRole('textbox', { name: 'Also link these tracks into' })).toHaveValue('Music root');
+    await chooseFolder(user, albums, 'Best Of', true);
+    await user.selectOptions(mode, 'copy');
+    expect(albums.getByText(new RegExp(appI18n.t('musicArchive.copy').slice(0, 25)))).toBeInTheDocument();
+    expect(albums.queryByRole('checkbox', { name: 'Also link every track into one more folder' })).not.toBeInTheDocument();
+    await user.selectOptions(mode, 'link');
+    expect(albums.getByRole('textbox', { name: 'Also link these tracks into' })).toHaveValue('/Best Of');
+    await user.selectOptions(mode, releaseMode);
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created).toMatchObject([{
+      kind: 'archive_music', directory: '', archive_music: { albums: { release_mode: releaseMode } },
+      selection: { mode: 'files', ids: [pathId(groupedItems[0]!.actual_path)] },
+    }]));
+    const { archive_music: { albums: submitted } } = created[0] as { archive_music: { albums: { additional_directory?: string } } };
+    expect(submitted.additional_directory).toBe(releaseMode === 'link' ? 'Best Of' : undefined);
+    const fresh = await openAlbumOptions(user, true);
+    expect(fresh.queryByRole('textbox', { name: 'Also link these tracks into' })).not.toBeInTheDocument();
   });
+
+  it('keeps same-release albums separate without carrying a merging-only attachment choice', async () => {
+    const user = userEvent.setup();
+    const { created } = renderApp('/', { jobs: [], items: {} });
+    const albums = await openAlbumOptions(user);
+    await user.click(albums.getByRole('radio', { name: 'Keep all' }));
+    await user.click(albums.getByRole('checkbox', { name: 'Merge albums from the same release' }));
+    expect(albums.getByText('If a track could belong to several albums, it stays in place for review.')).toBeInTheDocument();
+    expect(albums.queryByRole('radio', { name: 'Keep all' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created).toMatchObject([{ archive_music: { albums: { merge_albums: false } } }]));
+    const { archive_music: { albums: submitted } } = created[0] as { archive_music: { albums: object } };
+    expect(submitted).toHaveProperty('attachment_policy', 'keep_all');
+  });
+});
+
+describe('historical group into albums runs', () => {
+  beforeEach(() => window.localStorage.clear());
 
   it('shows the options, counts, outcome filters and link paths of a finished job', async () => {
     const user = userEvent.setup();

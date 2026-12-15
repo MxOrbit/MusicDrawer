@@ -149,6 +149,11 @@ where
         .filter(|extra| Some(*extra) != reason.as_deref())
         .map(str::to_owned)
         .collect();
+    if row.try_get::<Option<&str>, _>("archive_missing")?.is_some()
+        && reason.as_deref() != Some("missing_tags")
+    {
+        other_reasons.push("missing_tags".into());
+    }
     if let Some(scan_reason) = row.try_get::<Option<&str>, _>("duplicate_scan_reason")? {
         other_reasons.push(scan_reason.to_owned());
     }
@@ -491,8 +496,8 @@ const RECORD_COLUMNS: &str =
     "f.id, f.path, f.revision, f.identity, f.version, f.availability, f.media";
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
-     i.status, i.outcome, i.reason, i.missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
-     CASE WHEN i.kind IN ('archive_albums', 'archive_tracks', 'group_albums', 'rename') THEN
+     i.status, i.outcome, i.reason, i.missing, i.archive_missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
+     CASE WHEN i.kind IN ('archive_albums', 'archive_tracks', 'group_albums', 'archive_music', 'rename') THEN
          (SELECT details FROM job_file_details WHERE result_id = i.id)
      END AS album_details,
      CASE WHEN i.reason = 'duplicate_deleted' THEN
@@ -507,6 +512,7 @@ macro_rules! job_outcome_scope {
             .push(
                 " FROM (
                     SELECT i.*, j.root_key, j.kind,
+                        CASE WHEN j.kind = 'archive_music' AND i.missing <> '[]' THEN 'missing_tags' END AS archive_missing,
                         CASE
                             WHEN j.kind = 'scan' AND i.observation IS NOT NULL THEN i.observation
                             WHEN i.status IN ('failed', 'updated') THEN i.status
@@ -535,7 +541,9 @@ macro_rules! list_scope {
                 " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
                   WHERE TRUE",
             );
-            if let Some(
+            if filter.reason.as_deref() == Some("missing_tags") {
+                $query.push(" AND (i.reason = 'missing_tags' OR i.archive_missing IS NOT NULL)");
+            } else if let Some(
                 reason @ ("album_joined" | "album_disambiguated" | "album_merged"
                 | "album_collision_kept" | "album_partial" | "fingerprint_unavailable_for_file"
                 | "lyrics_unverified"),
@@ -560,12 +568,16 @@ macro_rules! list_scope {
                 if outcomes.is_empty() {
                     $query.push(" AND FALSE");
                 } else {
-                    $query.push(" AND i.outcome IN (");
+                    $query.push(" AND (i.outcome IN (");
                     let mut selected = $query.separated(", ");
                     for outcome in outcomes {
                         selected.push_bind(outcome.as_str());
                     }
                     selected.push_unseparated(")");
+                    if outcomes.contains(&JobOutcome::MissingTags) {
+                        $query.push(" OR i.archive_missing IS NOT NULL");
+                    }
+                    $query.push(")");
                 }
             } else if !filter.include_normal
                 && filter.reason.is_none()

@@ -373,7 +373,7 @@ impl Store {
         })
     }
 
-    /// A Group Albums caller supplies the verified physical output directory.
+    /// The caller supplies the verified physical album output directory.
     pub(crate) async fn record_processed_album(&self, id: &str, directory: &str) -> Result<()> {
         if directory.is_empty() {
             return Ok(());
@@ -382,7 +382,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             sqlx::query(
                 "INSERT INTO job_processed_albums (job_id, directory)
-                 SELECT id, $2 FROM jobs WHERE id = $1 AND kind = 'group_albums'
+                 SELECT id, $2 FROM jobs WHERE id = $1 AND kind IN ('group_albums', 'archive_music')
                  ON CONFLICT (job_id, directory) DO NOTHING",
             )
             .bind(id)
@@ -508,18 +508,19 @@ impl Store {
             let running_ms = row.try_get::<Option<i64>, _>("running_ms")?.unwrap_or(0)
                 + running_since.map_or(0, |since| elapsed_ms(now, since));
             let kind: &str = row.try_get("kind")?;
-            let processed_albums = if matches!(kind, "archive_albums" | "group_albums") {
-                Some(
-                    sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM job_processed_albums WHERE job_id = $1",
+            let processed_albums =
+                if matches!(kind, "archive_albums" | "group_albums" | "archive_music") {
+                    Some(
+                        sqlx::query_scalar(
+                            "SELECT COUNT(*) FROM job_processed_albums WHERE job_id = $1",
+                        )
+                        .bind(id)
+                        .fetch_one(&mut *tx)
+                        .await?,
                     )
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await?,
-                )
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             // A recovery that runs after the music moved reports its folder
             // once, even if it fixed several attachments. A timed-out recovery
             // shares the busy reason with ordinary tracks.

@@ -10,6 +10,12 @@ const ALBUM_WORK_SCHEMA: &str = include_str!("../../../migrations/sqlite/0002_al
 const SOURCE_CACHE_SCHEMA: &str = include_str!("../../../migrations/sqlite/0003_source_cache.sql");
 const JOB_OBSERVABILITY_SCHEMA: &str =
     include_str!("../../../migrations/sqlite/0004_job_observability.sql");
+const ARCHIVE_MUSIC_SCHEMA: &str =
+    include_str!("../../../migrations/sqlite/0005_archive_music.sql");
+const MUSIC_EVIDENCE_SCHEMA: &str =
+    include_str!("../../../migrations/sqlite/0006_job_music_evidence.sql");
+const SELECTION_COUNT_SCHEMA: &str =
+    include_str!("../../../migrations/sqlite/0007_job_selection_count.sql");
 
 pub(super) const WRITE_BEGIN: &str = "BEGIN IMMEDIATE";
 
@@ -79,6 +85,33 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     .await?;
     if !job_observability {
         super::schema::add_job_observability(&mut tx, JOB_OBSERVABILITY_SCHEMA).await?;
+    }
+    let archive_music: bool = sqlx::query_scalar(
+        "SELECT instr(sql, '''archive_music''') > 0 FROM sqlite_schema
+         WHERE type = 'table' AND name = 'jobs'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !archive_music {
+        sqlx::raw_sql(ARCHIVE_MUSIC_SCHEMA)
+            .execute(&mut *tx)
+            .await
+            .context("enabling music archive jobs")?;
+    }
+    sqlx::raw_sql(MUSIC_EVIDENCE_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("initializing music archive evidence")?;
+    let selection_count: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'selected_count')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !selection_count {
+        sqlx::raw_sql(SELECTION_COUNT_SCHEMA)
+            .execute(&mut *tx)
+            .await
+            .context("recording explicit job selection sizes")?;
     }
     tx.commit().await?;
     if !memory {

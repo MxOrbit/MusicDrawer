@@ -1,6 +1,7 @@
 mod capture;
 mod date;
 mod merge;
+mod naming;
 pub(super) mod order;
 mod plan;
 mod scheduler;
@@ -32,6 +33,7 @@ use crate::{
         monitor,
     },
 };
+pub(super) use naming::{MusicNaming, NamingMember};
 use plan::{Preparation, skipped};
 
 const ARCHIVE_CONFLICT: &str = "album_archive_conflict";
@@ -742,20 +744,39 @@ impl Application {
         }
         let published_only = job.status.is_terminal();
         let confirmed_unpublished = evidence.is_some();
-        self.store
-            .mark_archive_inventory_scope(&job.id, album, album, &target)
-            .await?;
-        let root = self.root.clone();
-        let outcome = spawn_blocking(move || {
-            let outcome = fs::apply_observed(&root, &intent, published_only, evidence.as_mut())?;
-            if outcome.result == Outcome::Moved
-                && let Some(evidence) = evidence
-            {
-                activity.record_own(&root, evidence);
+        // A whole-folder rename must not carry off another operation's
+        // pending attachments. A published rename still needs its receipt.
+        let outcome = if confirmed_unpublished
+            && !published_only
+            && let Err(error) = self.check_archive_handover(album, &target, None).await
+        {
+            if !error.is::<super::sidecars::DestinationPending>() {
+                return Err(error);
             }
-            Ok::<_, anyhow::Error>((intent, outcome))
-        })
-        .await?;
+            Ok((
+                intent,
+                fs::Report {
+                    result: Outcome::AtSource(ARCHIVE_CONFLICT),
+                    diagnostic: Some((FileErrorStage::Plan, error)),
+                },
+            ))
+        } else {
+            self.store
+                .mark_archive_inventory_scope(&job.id, album, album, &target)
+                .await?;
+            let root = self.root.clone();
+            spawn_blocking(move || {
+                let outcome =
+                    fs::apply_observed(&root, &intent, published_only, evidence.as_mut())?;
+                if outcome.result == Outcome::Moved
+                    && let Some(evidence) = evidence
+                {
+                    activity.record_own(&root, evidence);
+                }
+                Ok::<_, anyhow::Error>((intent, outcome))
+            })
+            .await?
+        };
         let archive_failure = |stage, error: anyhow::Error| {
             failure(
                 stage,

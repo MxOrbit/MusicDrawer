@@ -28,7 +28,7 @@ pub struct ArchiveOptions {
     pub update_cue: bool,
 }
 
-fn default_directory_template() -> String {
+pub(super) fn default_directory_template() -> String {
     "{artist}".into()
 }
 
@@ -43,7 +43,7 @@ fn path_components(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(move |_| !path.is_empty())
 }
 
-fn parse_component(template: &str) -> Option<Vec<Part<'_>>> {
+pub(super) fn parse_component(template: &str) -> Option<Vec<Part<'_>>> {
     if template.chars().any(unsafe_component_char) {
         return None;
     }
@@ -60,16 +60,17 @@ struct Templates<'a> {
     filename: Option<Vec<Part<'a>>>,
 }
 
-fn templates(options: &ArchiveOptions) -> Option<Templates<'_>> {
-    if options.destination.len() > MAX_PATH_BYTES
-        || !path_components(&options.destination).all(relative_component)
-    {
+pub(super) fn parse_directories<'a>(
+    destination: &str,
+    template: &'a str,
+) -> Option<Vec<Vec<Part<'a>>>> {
+    if !super::albums::valid_directory(destination) {
         return None;
     }
-    let directories: Vec<_> = path_components(&options.directory_template)
+    let directories: Vec<_> = path_components(template)
         .map(parse_component)
         .collect::<Option<_>>()?;
-    let mut minimum_directory_bytes = options.destination.len();
+    let mut minimum_directory_bytes = destination.len();
     for parts in &directories {
         let mut shortest = String::new();
         for part in parts {
@@ -88,6 +89,11 @@ fn templates(options: &ArchiveOptions) -> Option<Templates<'_>> {
     if minimum_directory_bytes >= MAX_PATH_BYTES {
         return None;
     }
+    Some(directories)
+}
+
+fn templates(options: &ArchiveOptions) -> Option<Templates<'_>> {
+    let directories = parse_directories(&options.destination, &options.directory_template)?;
     let filename = match options.filename_template.as_deref() {
         Some(template) => Some(parse_component(template)?),
         None => None,
@@ -118,51 +124,15 @@ pub fn archive_target(path: &str, media: &Media, options: &ArchiveOptions) -> Ar
     if crate::domain::music_unit::is_lyric(name) {
         return ArchiveTarget::Skipped("invalid_filename");
     }
-    let disc = media
-        .disc
-        .filter(|disc| *disc != 0)
-        .map(|disc| disc.to_string());
-    let track = media
-        .track
-        .filter(|track| *track != 0)
-        .map(|track| format!("{track:02}"));
     let mut missing = Vec::new();
-    let mut render = |parts: Vec<Part<'_>>| {
-        let mut rendered = String::new();
-        for part in parts {
-            let field = match part {
-                Part::Literal(literal) => {
-                    rendered.push_str(literal);
-                    continue;
-                }
-                Part::Field(field) => field,
-            };
-            let value = match field {
-                "artist" => tag(&media.artist),
-                "album_artist" => tag(&media.album_artist),
-                "album" => tag(&media.album),
-                "date" => tag(&media.date),
-                "disc" => disc.as_deref(),
-                "track" => track.as_deref(),
-                "title" => tag(&media.title),
-                _ => unreachable!(),
-            };
-            if let Some(value) = value {
-                let sanitized = sanitize(value);
-                let component = trim_component(&sanitized);
-                if !component.is_empty() {
-                    rendered.push_str(component);
-                    continue;
-                }
-            }
-            if !missing.iter().any(|name| name == field) {
-                missing.push(field.to_owned());
-            }
-        }
-        rendered
-    };
-    let directories: Vec<_> = templates.directories.into_iter().map(&mut render).collect();
-    let stem = templates.filename.map(render);
+    let directories: Vec<_> = templates
+        .directories
+        .into_iter()
+        .map(|parts| render_component(parts, media, &mut missing))
+        .collect();
+    let stem = templates
+        .filename
+        .map(|parts| render_component(parts, media, &mut missing));
     if !missing.is_empty() {
         return ArchiveTarget::Missing(missing);
     }
@@ -193,6 +163,53 @@ pub fn archive_target(path: &str, media: &Media, options: &ArchiveOptions) -> Ar
         return ArchiveTarget::Skipped("invalid_filename");
     }
     ArchiveTarget::Path(target)
+}
+
+pub(super) fn render_component(
+    parts: Vec<Part<'_>>,
+    media: &Media,
+    missing: &mut Vec<String>,
+) -> String {
+    let disc = media
+        .disc
+        .filter(|disc| *disc != 0)
+        .map(|disc| disc.to_string());
+    let track = media
+        .track
+        .filter(|track| *track != 0)
+        .map(|track| format!("{track:02}"));
+    let mut rendered = String::new();
+    for part in parts {
+        let field = match part {
+            Part::Literal(literal) => {
+                rendered.push_str(literal);
+                continue;
+            }
+            Part::Field(field) => field,
+        };
+        let value = match field {
+            "artist" => tag(&media.artist),
+            "album_artist" => tag(&media.album_artist),
+            "album" => tag(&media.album),
+            "date" => tag(&media.date),
+            "disc" => disc.as_deref(),
+            "track" => track.as_deref(),
+            "title" => tag(&media.title),
+            _ => unreachable!(),
+        };
+        if let Some(value) = value {
+            let sanitized = sanitize(value);
+            let component = trim_component(&sanitized);
+            if !component.is_empty() {
+                rendered.push_str(component);
+                continue;
+            }
+        }
+        if !missing.iter().any(|name| name == field) {
+            missing.push(field.to_owned());
+        }
+    }
+    rendered
 }
 
 #[cfg(test)]

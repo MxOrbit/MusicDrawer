@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../../api/ApiProvider';
-import type { Job, Source, SourceConfig } from '../../api/types';
+import type { Job, Source, SourceActionKind, SourceConfig } from '../../api/types';
 import { applyJobSnapshot, jobKeys } from '../jobs/queries';
 
 export const sourceKeys = {
@@ -45,9 +45,21 @@ export function useDeleteSource(onDeleted: () => void) {
 
 export function useRunSource(kind: 'scan' | 'backfill', onStarted: (job: Job) => void) {
   const api = useApi();
+  return useSourceJobMutation((id: string) => kind === 'scan' ? api.scanSource(id) : api.backfillSource(id), onStarted);
+}
+
+export function useRunSourceRule(onStarted: (job: Job) => void) {
+  const api = useApi();
+  return useSourceJobMutation(
+    ({ id, kind }: { id: string; kind: SourceActionKind }) => api.runSource(id, kind),
+    onStarted,
+  );
+}
+
+function useSourceJobMutation<T>(mutationFn: (value: T) => Promise<Job>, onStarted: (job: Job) => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => kind === 'scan' ? api.scanSource(id) : api.backfillSource(id),
+    mutationFn,
     onSuccess: (job) => {
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });

@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 use super::{
     jobs::{Job, JobKind, JobStatus},
     music_unit::{language_base, stem},
-    organization::album_root_for,
+    organization::{MusicArchiveOptions, album_root_for},
     stats::{ProviderWaiting, WorkWaiting},
 };
 
@@ -72,6 +72,7 @@ impl Scope {
             JobKind::Rename
             | JobKind::ArchiveTracks
             | JobKind::ArchiveAlbums
+            | JobKind::ArchiveMusic
             | JobKind::GroupAlbums => Access::Move,
         };
         let mut scope = Self {
@@ -82,14 +83,13 @@ impl Scope {
         match paths {
             None => scope.add_directory(&job.directory),
             Some(selected) => {
+                let shared_sheets = job.uses_shared_sheets();
                 for path in selected {
                     if job.kind == JobKind::ArchiveAlbums {
                         scope.add_directory(&album_root_for(path));
                     } else {
                         scope.add_file(path);
-                        if matches!(job.kind, JobKind::ArchiveTracks | JobKind::GroupAlbums)
-                            || (job.kind == JobKind::Rename && job.options.update_cue)
-                        {
+                        if shared_sheets {
                             let folder = album_root_for(path);
                             scope
                                 .companion_folders
@@ -109,6 +109,11 @@ impl Scope {
             scope.add_directory(&options.destination);
             if let Some(extra) = &options.additional_directory {
                 scope.add_directory(extra);
+            }
+        }
+        if let Some(options) = &job.archive_music {
+            for directory in options.target_directories() {
+                scope.add_directory(directory);
             }
         }
         scope.compact();
@@ -133,6 +138,18 @@ impl Scope {
             for path in paths {
                 self.add(path);
             }
+            self.compact();
+        }
+        self
+    }
+
+    pub(crate) fn with_companion_folders(mut self, directories: &[String]) -> Self {
+        if !directories.is_empty() {
+            self.companion_folders.extend(
+                directories
+                    .iter()
+                    .map(|path| (normalized_path(path), path.clone())),
+            );
             self.compact();
         }
         self
@@ -187,6 +204,34 @@ impl Scope {
     }
 }
 
+impl Job {
+    pub(crate) fn uses_shared_sheets(&self) -> bool {
+        matches!(self.kind, JobKind::ArchiveTracks | JobKind::GroupAlbums)
+            || self.archive_music.as_ref().is_some_and(|options| {
+                options.update_cue || options.target_directories().next().is_some()
+            })
+            || (self.kind == JobKind::Rename && self.options.update_cue)
+    }
+}
+
+impl MusicArchiveOptions {
+    pub(crate) fn target_directories(&self) -> impl Iterator<Item = &str> {
+        [
+            self.albums
+                .as_ref()
+                .and_then(|rule| rule.destination.as_deref()),
+            self.albums
+                .as_ref()
+                .and_then(|rule| rule.additional_directory.as_deref()),
+            self.tracks
+                .as_ref()
+                .and_then(|rule| rule.destination.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 fn overlap(
     current: &[(PathBuf, String)],
     previous: &[(PathBuf, String)],
@@ -211,6 +256,53 @@ mod tests {
     use super::*;
     use crate::application::queued;
     use anyhow::Result;
+
+    #[test]
+    fn music_archive_reserves_both_destinations_extra_links_and_shared_sheets() -> Result<()> {
+        let mut music = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        music.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "albums":{"destination":"Library/Albums","additional_directory":"Links"},
+            "tracks":{"destination":"Singles"},
+            "update_cue":false
+        }))?);
+        let selected = ["Inbox/Record/CD1/song.wav".into()];
+        let archive = Scope::for_job(&music, false, Some(&selected));
+        for directory in ["library", "Singles/Artist", "Links", "Inbox/Record/CD2"] {
+            let scan = queued(JobKind::Scan, directory.into())?;
+            let scope = Scope::for_job(&scan, false, None);
+            assert!(scope.conflict(&archive).is_some(), "{directory}");
+            assert!(archive.conflict(&scope).is_some(), "{directory}");
+        }
+        let other = Scope::for_job(
+            &queued(JobKind::Scan, "Inbox/Record II".into())?,
+            false,
+            None,
+        );
+        assert!(archive.conflict(&other).is_none());
+        music.archive_music = Some(serde_json::from_value(serde_json::json!({
+            "tracks":{"destination":null,"filename_template":"{title}"},
+            "update_cue":false
+        }))?);
+        assert!(
+            Scope::for_job(&music, false, Some(&selected))
+                .conflict(&other)
+                .is_none()
+        );
+        music
+            .archive_music
+            .as_mut()
+            .unwrap()
+            .tracks
+            .as_mut()
+            .unwrap()
+            .destination = Some(String::new());
+        assert!(
+            Scope::for_job(&music, false, Some(&selected))
+                .conflict(&other)
+                .is_some()
+        );
+        Ok(())
+    }
 
     #[test]
     fn selected_rename_waits_for_an_archive_target_that_can_contain_its_cue() -> Result<()> {

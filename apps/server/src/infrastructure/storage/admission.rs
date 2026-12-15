@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -22,16 +22,105 @@ pub struct AdmissionEntry {
     pub single_edit: bool,
     pub paths: Option<Vec<String>>,
     pub extra_paths: Vec<String>,
+    pub companion_folders: Vec<String>,
     pub wait_for: Option<String>,
     pub deletion: Option<String>,
 }
 
 type Aliases = BTreeMap<PathBuf, Vec<String>>;
 
+#[derive(serde::Deserialize)]
+struct DiscEvidence {
+    discs: Vec<String>,
+}
+
+#[derive(Default)]
+struct DiscFolders {
+    ancestors: BTreeSet<PathBuf>,
+    registered: HashMap<PathBuf, String>,
+}
+
+impl DiscFolders {
+    fn collect(&mut self, paths: &[String]) {
+        for path in paths {
+            let Some(parent) = Path::new(path).parent() else {
+                continue;
+            };
+            for ancestor in parent.ancestors().skip(1) {
+                if !ancestor.as_os_str().is_empty() {
+                    self.ancestors
+                        .insert(normalized_path(&ancestor.to_string_lossy()));
+                }
+            }
+        }
+    }
+
+    async fn load<C: sqlx::Connection>(&mut self, conn: &mut C, root: &str) -> Result<()>
+    where
+        for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
+        <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
+        for<'a> &'a str: ColumnIndex<<C::Database as sqlx::Database>::Row>
+            + sqlx::Encode<'a, C::Database>
+            + Decode<'a, C::Database>
+            + Type<C::Database>,
+    {
+        let ancestors = std::mem::take(&mut self.ancestors)
+            .into_iter()
+            .collect::<Vec<_>>();
+        for page in ancestors.chunks(256) {
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT directory, evidence FROM album_directories
+                 WHERE revision <> '' AND evidence IS NOT NULL AND root_key = ",
+            );
+            query.push_bind(root).push(" AND normalized_path IN (");
+            let mut list = query.separated(", ");
+            for path in page {
+                list.push_bind(path.to_str().expect("normalized UTF-8 path"));
+            }
+            query.push(")");
+            for row in query.build().fetch_all(&mut *conn).await? {
+                let directory: &str = row.try_get("directory")?;
+                let evidence: &str = row.try_get("evidence")?;
+                if let Ok(members) = serde_json::from_str::<DiscEvidence>(evidence) {
+                    for disc in members.discs {
+                        let folder = normalized_path(&format!("{directory}/{disc}"));
+                        self.registered
+                            .entry(folder)
+                            .and_modify(|owner| {
+                                if owner.len() < directory.len() {
+                                    directory.clone_into(owner);
+                                }
+                            })
+                            .or_insert_with(|| directory.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn extend(&self, directories: &mut Vec<String>, selected: &[String], relocated: &[String]) {
+        directories.extend(relocated.iter().map(|path| album_root_for(path)));
+        for path in selected.iter().chain(relocated) {
+            if let Some((parent, _)) = path.rsplit_once('/')
+                && let Some(directory) = self.registered.get(&normalized_path(parent))
+            {
+                directories.push(directory.clone());
+            }
+        }
+        directories.sort_unstable();
+        directories.dedup();
+    }
+}
+
 fn moves_files(job: &Job) -> bool {
     matches!(
         job.kind,
-        JobKind::Rename | JobKind::ArchiveTracks | JobKind::GroupAlbums | JobKind::ArchiveAlbums
+        JobKind::Rename
+            | JobKind::ArchiveTracks
+            | JobKind::GroupAlbums
+            | JobKind::ArchiveAlbums
+            | JobKind::ArchiveMusic
     )
 }
 
@@ -59,6 +148,14 @@ fn extra_paths(
         let mut directories = Vec::new();
         if selected.is_none() {
             directories.push(normalized_path(&job.directory));
+            if let Some(rule) = job
+                .archive_music
+                .as_ref()
+                .and_then(|options| options.albums.as_ref())
+                && let Some(destination) = &rule.destination
+            {
+                directories.push(normalized_path(destination));
+            }
         }
         for path in selected.unwrap_or_default().iter().chain(&relocated) {
             if job.kind == JobKind::ArchiveAlbums {
@@ -142,8 +239,26 @@ where
     let scope = match barrier {
         Barrier::Known(scope) => scope,
         Barrier::Job(job, paths, relocated) => {
+            let mut companions = Vec::new();
+            if job.uses_shared_sheets() {
+                let selected = paths.unwrap_or_default();
+                let mut discs = DiscFolders::default();
+                discs.collect(selected);
+                discs.collect(&relocated);
+                discs.load(conn, root).await?;
+                for row in sqlx::query("SELECT directory FROM job_sidecars WHERE job_id = $1")
+                    .bind(job.id.as_str())
+                    .fetch_all(&mut *conn)
+                    .await?
+                {
+                    companions.push(row.try_get("directory")?);
+                }
+                discs.extend(&mut companions, selected, &relocated);
+            }
             let extra = extra_paths(job, paths, relocated, Some(&aliases));
-            expanded = Scope::for_job(job, false, paths).with_extra_paths(&extra);
+            expanded = Scope::for_job(job, false, paths)
+                .with_extra_paths(&extra)
+                .with_companion_folders(&companions);
             &expanded
         }
     };
@@ -268,6 +383,7 @@ impl Store {
                     single_edit: row.try_get("single_edit")?,
                     paths,
                     extra_paths: Vec::new(),
+                    companion_folders: Vec::new(),
                     wait_for: if deletion.is_some() {
                         None
                     } else {
@@ -300,10 +416,38 @@ impl Store {
                         entry.extra_paths.push(current);
                     }
                 }
-                for index in bound_jobs.into_values() {
+                for &index in bound_jobs.values() {
                     if let Some(paths) = &mut queue[index].paths {
                         paths.sort_unstable();
                         paths.dedup();
+                    }
+                }
+            }
+            let mut discs = HashMap::<String, DiscFolders>::new();
+            for entry in &queue {
+                if entry.job.uses_shared_sheets()
+                    && let Some(root) = &entry.root_key
+                    && (entry.paths.is_some() || !entry.extra_paths.is_empty())
+                {
+                    let folders = discs.entry(root.clone()).or_default();
+                    folders.collect(entry.paths.as_deref().unwrap_or_default());
+                    folders.collect(&entry.extra_paths);
+                }
+            }
+            for (root, folders) in &mut discs {
+                folders.load(&mut *tx, root).await?;
+            }
+            if !discs.is_empty() {
+                let captured: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT s.job_id, s.directory FROM jobs j JOIN job_sidecars s ON s.job_id = j.id
+                     WHERE j.status IN ('queued', 'running') AND j.kind = 'archive_music'
+                       AND j.origin IS NULL AND j.selection IS NOT NULL",
+                )
+                .fetch_all(&mut *tx)
+                .await?;
+                for (id, directory) in captured {
+                    if let Some(&index) = bound_jobs.get(&id) {
+                        queue[index].companion_folders.push(directory);
                     }
                 }
             }
@@ -313,7 +457,7 @@ impl Store {
                     "SELECT root_key, target_path, link_path FROM managed_links
                      WHERE root_key IN (SELECT root_key FROM jobs
                          WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums'))",
+                           AND kind IN ('rename', 'archive_tracks', 'group_albums', 'archive_albums', 'archive_music'))",
                 )
                 .fetch_all(&mut *tx)
                 .await?;
@@ -328,6 +472,15 @@ impl Store {
             }
             tx.commit().await?;
             for entry in &mut queue {
+                if entry.job.uses_shared_sheets()
+                    && let Some(folders) = entry.root_key.as_ref().and_then(|root| discs.get(root))
+                {
+                    folders.extend(
+                        &mut entry.companion_folders,
+                        entry.paths.as_deref().unwrap_or_default(),
+                        &entry.extra_paths,
+                    );
+                }
                 let links = entry.root_key.as_ref().and_then(|key| aliases.get(key));
                 entry.extra_paths = extra_paths(
                     &entry.job,

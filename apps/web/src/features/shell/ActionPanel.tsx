@@ -1,27 +1,18 @@
 import { Alert, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
-import { useDisclosure, useLocalStorage } from '@mantine/hooks';
+import { useDisclosure } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
 import type { CreateJobRequest, Job, JobKind } from '../../api/types';
-import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
-import { isArchiveAlbumsFormValid, toArchiveAlbumsOptions } from '../albumArchive/options';
-import { useArchiveAlbumsForm } from '../albumArchive/useArchiveAlbumsForm';
-import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
-import { toGroupAlbumsOptions } from '../albums/options';
-import { useGroupAlbumsForm } from '../albums/useGroupAlbumsForm';
-import { ArchiveFields } from '../archive/ArchiveFields';
-import { isArchiveFormValid, toArchiveOptions } from '../archive/options';
-import { useArchiveForm } from '../archive/useArchiveForm';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { FILES_JOB_DIRECTORY, ScopeSummary } from '../files/ScopeSummary';
 import { errorLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { DirectoryPicker } from '../library/DirectoryPicker';
-import { getTemplateErrors, TemplateFields } from '../organization/TemplateFields';
-import { DEFAULT_RENAME_OPTIONS, parseStoredOptions, TEMPLATE_STORAGE_KEY } from '../organization/templates';
+import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
+import { useMusicArchiveForm } from '../musicArchive/useMusicArchiveForm';
 import { TaggingFields } from '../tagging/TaggingFields';
 import { useTaggingOptions } from '../tagging/useTaggingOptions';
 import type { ActionTarget } from './inspectorRequest';
@@ -58,7 +49,7 @@ function MixedAlbumsAction({ jobId, onCancel, onCreated }: Pick<ActionPanelProps
   if (selection.data !== undefined && selection.data.length > 0) {
     return (
       <ActionForm
-        action="group_albums"
+        action="archive_music"
         target={{ kind: 'files', scope: { ids: selection.data, hidden: 0, unavailable: 0 } }}
         onCancel={onCancel}
         onCreated={onCreated}
@@ -93,25 +84,12 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);
   const [attempted, setAttempted] = useState(false);
   const [includeWeak, setIncludeWeak] = useState(false);
-  const [updateCue, setUpdateCue] = useState<boolean>();
-  const [templates, setTemplates] = useLocalStorage({
-    key: TEMPLATE_STORAGE_KEY,
-    defaultValue: DEFAULT_RENAME_OPTIONS,
-    serialize: JSON.stringify,
-    deserialize: parseStoredOptions,
-    getInitialValueInEffect: false,
-  });
   const tagging = useTaggingOptions(action === 'tag');
-  const archive = useArchiveForm(action === 'archive_tracks');
-  const archiveAlbums = useArchiveAlbumsForm(action === 'archive_albums');
-  const [groupAlbumsForm, setGroupAlbumsForm, resetGroupDraft] = useGroupAlbumsForm();
-  const templateErrors = getTemplateErrors(templates);
-  const templatesValid = templateErrors.album_template === null && templateErrors.loose_template === null;
-
-  const createJob = useCreateJob((job) => {
-    resetGroupDraft();
-    onCreated(job);
-  });
+  const archiving = action === 'archive_music';
+  const archive = useMusicArchiveForm(archiving);
+  const noRule = !archive.form.albums.enabled && !archive.form.tracks.enabled;
+  const emptySelection = target.kind === 'files' && target.scope.ids.length === 0;
+  const createJob = useCreateJob(onCreated);
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
   const selection: CreateJobRequest['selection'] =
     target.kind === 'files' ? { mode: 'files', ids: target.scope.ids }
@@ -120,26 +98,17 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
 
   function submit() {
     setAttempted(true);
-    if (action === 'rename' && !templatesValid) return;
+    if (emptySelection || createJob.isPending) return;
     if (action === 'tag' && !tagging.isValid) return;
-    if (action === 'archive_tracks' && (archive.awaitingPreferences || !isArchiveFormValid(archive.form))) return;
-    if (action === 'archive_albums' && (archiveAlbums.awaitingPreferences || !isArchiveAlbumsFormValid(archiveAlbums.form, archiveAlbums.available))) return;
+    if (archiving && (!archive.ready || !archive.valid)) return;
     createJob.mutate({
       kind: action,
       directory,
       selection,
-      options: action === 'rename' ? { ...templates, ...(updateCue === undefined ? {} : { update_cue: updateCue }) } : undefined,
       tagging: action === 'tag' ? tagging.value : undefined,
       ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
-      archive:
-        action === 'archive_tracks' ? toArchiveOptions(archive.form) : undefined,
-      ...(action === 'archive_tracks' ? archive.rememberRequest : {}),
-      archive_albums:
-        action === 'archive_albums' ? toArchiveAlbumsOptions(archiveAlbums.form, archiveAlbums.available) : undefined,
-      ...(action === 'archive_albums' ? archiveAlbums.rememberRequest : {}),
-      group_albums:
-        action === 'group_albums' ? toGroupAlbumsOptions(groupAlbumsForm) : undefined,
+      ...(archiving ? { ...archive.rememberRequest, archive_music: archive.options } : {}),
     });
   }
 
@@ -149,14 +118,17 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        submit();
+        if (!archiving) submit();
       }}
     >
       <div className={classes.body}>
-        <Stack gap="md">
-          <Text size="sm" c="dimmed">{t(`newJob.kindDescription.${action}`)}</Text>
+        <Stack gap={archiving ? 'xs' : 'md'}>
+          {archiving ? (
+            <Text size="sm" fw={600}>{t(target.kind === 'folder' ? 'musicArchive.folderScope' : 'musicArchive.selectedScope')}</Text>
+          ) : <Text size="sm" c="dimmed">{t(`newJob.kindDescription.${action}`)}</Text>}
 
           {target.kind === 'files' ? <ScopeSummary scope={target.scope} /> : null}
+          {archiving && target.kind === 'files' ? <Text size="xs" c="dimmed">{t('musicArchive.selectedHint')}</Text> : null}
           {target.kind === 'missing_tags' ? (
             <Text size="sm" fw={500}>
               {t('tagging.scopeMissing', {
@@ -169,7 +141,7 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
             <Group gap="xs" align="flex-end" wrap="nowrap">
               <TextInput
                 flex={1}
-                label={action === 'archive_tracks' || action === 'group_albums' || action === 'archive_albums' ? t('newJob.sourceDirectory') : t('newJob.directory')}
+                label={archiving ? t('newJob.sourceDirectory') : t('newJob.directory')}
                 value={directory === '' ? t('directoryPicker.root') : `/${directory}`}
                 readOnly
                 classNames={{ input: classes.pathInput }}
@@ -178,21 +150,6 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
             </Group>
           ) : null}
 
-          {action === 'rename' ? (
-            <Stack gap="xs">
-              <TemplateFields
-                value={{ ...templates, update_cue: updateCue }}
-                onChange={({ update_cue, ...next }) => {
-                  setTemplates(next);
-                  setUpdateCue(update_cue);
-                }}
-                showErrors={attempted}
-              />
-              <Button variant="subtle" size="compact-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setTemplates(DEFAULT_RENAME_OPTIONS)}>
-                {t('templates.reset')}
-              </Button>
-            </Stack>
-          ) : null}
           {action === 'tag' ? (
             <TaggingFields
               value={tagging.value}
@@ -203,19 +160,11 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
             />
           ) : null}
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
-          {action === 'archive_tracks' ? (
-            <ArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember} />
-          ) : null}
-          {action === 'archive_albums' ? (
-            <ArchiveAlbumsFields
-              value={archiveAlbums.form}
-              onChange={archiveAlbums.setForm}
-              showErrors={attempted}
-              remember={archiveAlbums.remember}
-              rememberSources={archiveAlbums.sources}
-            />
-          ) : null}
-          {action === 'group_albums' ? <GroupAlbumsFields value={groupAlbumsForm} onChange={setGroupAlbumsForm} /> : null}
+          {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
+            <MusicArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember}
+              explicitSelection={target.kind === 'files'} />
+          ))}
+          {archiving && attempted && !archive.valid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
 
           {createJob.isError ? (
             <Alert color="red" role="alert">
@@ -227,15 +176,15 @@ function ActionForm({ action, target, onCancel, onCreated }: Omit<ActionPanelPro
       <div className={classes.footer}>
         <Button variant="default" onClick={onCancel}>{t('controls.cancel')}</Button>
         <Button
-          type="submit"
+          type={archiving ? 'button' : 'submit'}
+          onClick={archiving ? submit : undefined}
           loading={createJob.isPending}
           disabled={
-            (action === 'tag' && !tagging.isValid)
-            || (action === 'archive_tracks' && archive.awaitingPreferences)
-            || (action === 'archive_albums' && archiveAlbums.awaitingPreferences)
+            emptySelection || (action === 'tag' && !tagging.isValid)
+            || (archiving && (!archive.ready || noRule))
           }
         >
-          {t(`newJob.submit.${action}`)}
+          {t(archiving ? 'musicArchive.submit' : `newJob.submit.${action}`)}
         </Button>
       </div>
       <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />

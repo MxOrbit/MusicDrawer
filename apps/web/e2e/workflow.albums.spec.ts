@@ -1,57 +1,74 @@
-import { expect, test } from '@playwright/test';
-import { expectJobCounts, expectReasonCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
+import { lstatSync, realpathSync } from 'node:fs';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expectJobCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { GROUP_FIXTURE } from './support/fixture.ts';
-import { allItems, readFolder, scanFolder } from './support/jobs.ts';
-import { text, useLocale } from './support/text.ts';
-import { chooseAlbumsFolder, chooseExtraAlbumFolder, labelIsWhole } from './support/ui.ts';
+import { allItems, expectIdSelection, musicPath, readFolder, scanFolder } from './support/jobs.ts';
+import { folderText, text, useLocale } from './support/text.ts';
+import { archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 const { source, picks, destination, extraFolder, batchAlbum, picksAlbum } = GROUP_FIXTURE;
 
-test('keeps album and link folders readable in every language on desktop and mobile', async ({ page }) => {
+async function selectExtraFolder(albums: Locator, page: Page) {
+  await albums.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
+  await albums.getByRole('button', { name: text('groupAlbums.chooseAdditional'), exact: true }).click();
+  const picker = page.getByRole('dialog', { name: text('groupAlbums.additionalPickerTitle'), exact: true });
+  await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: extraFolder }), exact: true }).click();
+  await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: extraFolder }), exact: true }).click();
+  await expect(albums.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true })).toHaveValue(`/${extraFolder}`);
+}
+
+async function configureAlbumRules(panel: Locator, page: Page) {
+  const albums = archiveRule(panel, 'albums');
+  await archiveRule(panel, 'tracks').getByRole('switch', { name: text('musicArchive.tracks'), exact: true }).uncheck();
+  await chooseArchiveDestination(albums, page, destination);
+  await useOfflineAlbumRule(albums);
+  await openArchiveSection(albums, 'advanced');
+  const mode = albums.getByRole('combobox', { name: text('groupAlbums.releaseMode'), exact: true });
+  await expect(mode).toHaveValue('link');
+  await selectExtraFolder(albums, page);
+  return { albums, mode };
+}
+
+test('keeps both archive rules and destination labels readable in every language on desktop and mobile', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1536, height: 940 });
   await openLibrary(page, source);
   const picker = () => page.getByRole('combobox', { name: text('language.label'), exact: true });
   const languages = await picker().evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
   expect(languages.length).toBeGreaterThan(0);
-  const initialPanel = await openRunPanel(page, 'group_albums');
-  await initialPanel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
-  await initialPanel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
+  const panel = await openRunPanel(page, 'archive_music');
+  const albums = archiveRule(panel, 'albums');
+  await openArchiveSection(albums, 'edit');
+  await openArchiveSection(albums, 'advanced');
+  await albums.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
+  const firstTracks = archiveRule(panel, 'tracks');
+  await openArchiveSection(firstTracks, 'edit');
   try {
     for (const language of languages) {
       await page.setViewportSize({ width: 1536, height: 940 });
       await picker().selectOption(language);
       useLocale(language);
       await expect(page.locator('html')).toHaveAttribute('lang', language);
-      const panel = inspector(page);
+      const localizedPanel = inspector(page);
+      const albumRule = archiveRule(localizedPanel, 'albums');
+      const trackRule = archiveRule(localizedPanel, 'tracks');
       for (const width of [1536, 1280, 390, 320]) {
         await test.step(`${language} at ${width}px`, async () => {
           await page.setViewportSize({ width, height: 940 });
-          const panelWidth = await panel.evaluate(element => element.clientWidth);
-          const policy = panel.getByText(text('albumPlanning.groupPolicy'), { exact: true });
-          await expect(policy).toBeVisible();
-          expect(await labelIsWhole(policy)).toBe(true);
-          for (const key of ['updateCue', 'updateCueHint', 'attachmentPolicy', 'policyHint.best', 'policyHint.keep_all', 'audioPolicy']) {
-            expect(await labelIsWhole(panel.getByText(text(`fileOrganization.${key}`), { exact: true })), key).toBe(true);
+          for (const rule of [albumRule, trackRule]) {
+            await expect(rule).toBeVisible();
+            const path = rule.getByRole('textbox', { name: text('archive.destination'), exact: true });
+            await expect(path).toHaveValue(folderText(''));
+            expect(await labelIsWhole(rule.getByRole('button', { name: text('archive.chooseDestination'), exact: true }))).toBe(true);
+            expect(await rule.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
           }
-          for (const field of ['destination', 'additional']) {
-            const hint = panel.getByText(text(`groupAlbums.${field}Hint`), { exact: true });
-            const path = panel.getByRole('textbox', { name: text(`groupAlbums.${field}`), exact: true });
-            await expect(path).toHaveValue(text('directoryPicker.root'));
-            expect(await hint.evaluate(element => element.clientWidth)).toBeGreaterThan(panelWidth * 0.75);
-            expect(await path.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(panelWidth * 0.45);
-          }
+          const linkFolder = albumRule.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
+          await expect(linkFolder).toHaveValue(folderText(''));
+          expect(await labelIsWhole(albumRule.getByRole('button', { name: text('groupAlbums.chooseAdditional'), exact: true }))).toBe(true);
           for (const mode of ['first', 'link', 'copy']) {
-            await expect(panel.getByRole('radio', { name: text(`groupAlbums.releaseModes.${mode}`), exact: true })).toHaveCount(1);
-            for (const key of [`releaseModes.${mode}`, `releaseModeDescriptions.${mode}`]) {
-              expect(await labelIsWhole(panel.getByText(text(`groupAlbums.${key}`), { exact: true })), key).toBe(true);
-            }
+            await expect(albumRule.locator(`option[value="${mode}"]`)).toHaveText(text(`groupAlbums.releaseModes.${mode}`));
           }
-          for (const action of ['chooseDestination', 'chooseAdditional']) {
-            const button = panel.getByRole('button', { name: text(`groupAlbums.${action}`), exact: true });
-            expect(await labelIsWhole(button), action).toBe(true);
-          }
-          expect(await panel.locator('form > div').first().evaluate(body => body.scrollWidth <= body.clientWidth + 1)).toBe(true);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         });
       }
     }
@@ -60,113 +77,78 @@ test('keeps album and link folders readable in every language on desktop and mob
   }
 });
 
-test('selects a release mode from its radio dot, description or padding, and keeps the extra folder while switching', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+test('switches release modes, preserves the extra folder draft and discards it on cancel', async ({ page }) => {
   await openLibrary(page, source);
-  const panel = await openRunPanel(page, 'group_albums');
-  const radio = (mode: string) => panel.getByRole('radio', { name: text(`groupAlbums.releaseModes.${mode}`), exact: true });
-  for (const mode of ['copy', 'link', 'first']) {
-    const description = panel.getByText(text(`groupAlbums.releaseModeDescriptions.${mode}`), { exact: true });
-    for (const region of ['description', 'padding']) {
-      await radio(mode === 'first' ? 'copy' : 'first').check();
-      await description.scrollIntoViewIfNeeded();
-      const box = await description.boundingBox();
-      if (!box) throw new Error(`Missing ${mode} description`);
-      const offset = region === 'description' ? box.height / 2 : box.height + 4;
-      await page.mouse.click(box.x + box.width / 2, box.y + offset);
-      await expect(radio(mode), `${mode}: ${region}`).toBeChecked();
-      if (mode !== 'first') {
-        await expect(panel.getByText(text(`groupAlbums.releaseModeNotes.${mode}`), { exact: true })).toBeInViewport({ ratio: 0.99 });
-      }
-    }
+  const panel = await openRunPanel(page, 'archive_music');
+  const { albums, mode } = await configureAlbumRules(panel, page);
+  const extra = albums.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
+  for (const value of ['copy', 'first', 'link']) {
+    await mode.selectOption(value);
+    await expect(albums.getByText(new RegExp(text(`musicArchive.${value}`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeVisible();
+    if (value !== 'link') await expect(extra).toBeHidden();
   }
-
-  await radio('link').check();
-  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
-  await chooseExtraAlbumFolder(panel, page, extraFolder);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  for (const mode of ['copy', 'first', 'link']) {
-    await radio(mode).check();
-  }
-  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).toBeChecked();
-  await expect(panel.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true })).toHaveValue(`/${extraFolder}`);
+  await expect(extra).toHaveValue(`/${extraFolder}`);
+  await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
+  await expect(panel).toBeHidden();
+  const reset = await openRunPanel(page, 'archive_music');
+  const fresh = archiveRule(reset, 'albums');
+  await openArchiveSection(fresh, 'advanced');
+  await expect(fresh.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).not.toBeChecked();
 });
 
-test('groups every tagged track of a folder into album folders, links them and retags the rest', async ({ page, request }) => {
+test('archives an album-only folder run and creates the requested relative links', async ({ page, request }) => {
   await openLibrary(page, source);
-  const panel = await openRunPanel(page, 'group_albums');
-
-  const root = text('directoryPicker.root');
-  const additional = panel.getByRole('textbox', { name: text('groupAlbums.additional'), exact: true });
-  await expect(panel.getByRole('textbox', { name: text('groupAlbums.destination'), exact: true })).toHaveValue(root);
-  await expect(panel.getByRole('radio', { name: text('groupAlbums.releaseModes.first'), exact: true })).toBeChecked();
-  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).toHaveCount(0);
-  await expect(additional).toHaveCount(0);
-  await chooseAlbumsFolder(panel, page, destination);
-  await panel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
-  await expect(panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).not.toBeChecked();
-  await expect(additional).toHaveCount(0);
-  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
-  await expect(additional).toHaveValue(root);
-  await chooseExtraAlbumFolder(panel, page, extraFolder);
+  const form = await openRunPanel(page, 'archive_music');
+  await configureAlbumRules(form, page);
   const before = await knownJobIds(request);
-  await submitAction(panel, 'group_albums');
-  const groupJobId = await newJobSince(request, before, 'group_albums');
-
-  await expectJobCounts(request, groupJobId, { updated: GROUP_FIXTURE.moved, failed: 0 });
-  await expectReasonCounts(request, groupJobId, { missing_tags: GROUP_FIXTURE.missingTags });
-  const groupedItems = (await allItems(request, groupJobId)).filter((item) => item.status === 'updated');
-  expect(groupedItems.map((item) => item.links).sort()).toEqual([
-    [`${extraFolder}/Group A.wav`],
-    [`${extraFolder}/Group B.wav`],
+  const [submitted] = await Promise.all([
+    page.waitForRequest(entry => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(form, 'archive_music'),
   ]);
+  expect(submitted.postDataJSON()).toMatchObject({ archive_music: { albums: { destination, release_mode: 'link', additional_directory: extraFolder }, tracks: null } });
+  const jobId = await newJobSince(request, before, 'archive_music');
+  await expectJobCounts(request, jobId, { updated: GROUP_FIXTURE.moved, failed: 0 });
+  const groupedItems = (await allItems(request, jobId)).filter(item => item.status === 'updated');
+  expect(groupedItems.map(item => item.links).sort()).toEqual([[`${extraFolder}/g-a.wav`], [`${extraFolder}/g-b.wav`]]);
 
-  await openJob(page, groupJobId);
+  await openJob(page, jobId);
   await showAllResults(page);
-  const movedRow = fileRow(page, 'Group A.wav');
-  await expect(movedRow.getByText(`/${destination}/${batchAlbum}`, { exact: true })).toBeVisible();
-
+  await expect(fileRow(page, 'g-a.wav').getByText(`/${destination}/${batchAlbum}`, { exact: true })).toBeVisible();
+  for (const name of ['g-a.wav', 'g-b.wav']) {
+    expect(lstatSync(musicPath(`${extraFolder}/${name}`)).isSymbolicLink()).toBe(true);
+    expect(realpathSync(musicPath(`${extraFolder}/${name}`))).toBe(realpathSync(musicPath(`${destination}/${batchAlbum}/${name}`)));
+  }
   const grouped = await readFolder(request, destination);
-  expect([...grouped.keys()].sort()).toEqual([
-    `${destination}/${batchAlbum}/Group A.wav`,
-    `${destination}/${batchAlbum}/Group B.wav`,
-  ]);
-  expect(grouped.get(`${destination}/${batchAlbum}/Group A.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
+  expect(grouped.get(`${destination}/${batchAlbum}/g-a.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
   expect([...(await readFolder(request, source)).keys()]).toEqual([`${source}/g-loose.wav`]);
-
-  await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: GROUP_FIXTURE.missingTags }) }).click();
-  await expect(inspector(page).getByText(text('tagging.scopeMissing', { count: GROUP_FIXTURE.missingTags, folder: `/${source}` }))).toBeVisible();
-  const beforeTag = await knownJobIds(request);
-  await submitAction(inspector(page), 'tag');
-  const tagJobId = await newJobSince(request, beforeTag, 'tag');
-  expect(tagJobId).not.toBe(groupJobId);
-  await expectJobCounts(request, tagJobId, {});
-  expect((await allItems(request, tagJobId)).map((item) => item.path)).toEqual([`${source}/g-loose.wav`]);
 });
 
-test('groups only the selected files and links them into an extra album folder', async ({ page, request }) => {
-  await scanFolder(request, picks);
+test('archives selected album files without bringing the third track along', async ({ page, request }) => {
+  const scan = await scanFolder(request, picks);
+  const selected = ['c-a.wav', 'c-b.wav'];
+  const ids = (await allItems(request, scan.id)).filter(item => selected.some(name => item.path.endsWith(`/${name}`))).map(item => item.fileId);
   await openLibrary(page, picks);
-  const panel = await startSelectionAction(page, ['c-a.wav', 'c-b.wav'], text('selection.organize'), text('jobKind.group_albums'));
-  await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
-  await chooseAlbumsFolder(panel, page, destination);
-  await panel.getByRole('radio', { name: text('groupAlbums.releaseModes.link'), exact: true }).check();
-  await panel.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
-  await chooseExtraAlbumFolder(panel, page, extraFolder);
+  const form = await startSelectionAction(page, selected, text('musicArchive.title'));
+  await expect(form.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
+  await configureAlbumRules(form, page);
   const before = await knownJobIds(request);
-  await submitAction(panel, 'group_albums');
-  const groupJobId = await newJobSince(request, before, 'group_albums');
-  await expectJobCounts(request, groupJobId, { updated: 2 });
-
+  const [submitted] = await Promise.all([
+    page.waitForRequest(entry => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(form, 'archive_music'),
+  ]);
+  const body = submitted.postDataJSON();
+  expectIdSelection(body);
+  expect([...body.selection.ids].sort()).toEqual(ids.sort());
+  const jobId = await newJobSince(request, before, 'archive_music');
+  await expectJobCounts(request, jobId, { updated: 2, failed: 0 });
   expect([...(await readFolder(request, picks)).keys()]).toEqual([`${picks}/c-c.wav`]);
   const grouped = await readFolder(request, destination);
-  expect(grouped.has(`${destination}/${picksAlbum}/Choice A.wav`)).toBe(true);
-  expect(grouped.get(`${destination}/${picksAlbum}/Choice B.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
+  expect(grouped.has(`${destination}/${picksAlbum}/c-a.wav`)).toBe(true);
+  expect(grouped.get(`${destination}/${picksAlbum}/c-b.wav`)?.media?.lyrics_bytes ?? 0).toBeGreaterThan(0);
+  const items = await allItems(request, jobId);
+  expect(items.map(item => item.links).sort()).toEqual([[`${extraFolder}/c-a.wav`], [`${extraFolder}/c-b.wav`]]);
 
-  const items = await allItems(request, groupJobId);
-  expect(items.map((item) => item.links).sort()).toEqual([[`${extraFolder}/Choice A.wav`], [`${extraFolder}/Choice B.wav`]]);
-
-  await openJob(page, groupJobId);
+  await openJob(page, jobId);
   await showAllResults(page);
-  await expect(fileRow(page, 'Choice A.wav').getByText(`/${extraFolder}/Choice A.wav`)).toBeVisible();
+  await expect(fileRow(page, 'c-a.wav').getByText(`/${extraFolder}/c-a.wav`)).toBeVisible();
 });

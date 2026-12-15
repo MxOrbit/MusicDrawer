@@ -1,7 +1,8 @@
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { expectJobCounts, inspector, knownJobIds, newJobSince, openJob, openLibrary, queueRow, startFolderJob, startSelectionAction, submitAction } from './support/console.ts';
-import { EXPECTED_RENAME, FIXTURE_ALBUM, FIXTURE_DIRECTORY, SINGLES, SINGLES_DIRECTORY } from './support/fixture.ts';
-import { allItems, createJob, scanFolder, type ApiItem, type ApiJob } from './support/jobs.ts';
+import { expectJobCounts, inspector, knownJobIds, newJobSince, openJob, openLibrary, queueSection, startFolderJob, startSelectionAction, submitAction } from './support/console.ts';
+import { EXPECTED_RENAME, FIXTURE_ALBUM, FIXTURE_DIRECTORY, SINGLES, SINGLES_DIRECTORY, wavFile } from './support/fixture.ts';
+import { allItems, createJob, jobStatus, musicPath, scanFolder, type ApiItem, type ApiJob } from './support/jobs.ts';
 import { text } from './support/text.ts';
 
 async function readSingles(request: APIRequestContext): Promise<Map<string, ApiItem>> {
@@ -87,11 +88,42 @@ test('tags every missing-tag file of a rename job from the job page', async ({ p
   await submitAction(panel, 'tag');
   const tagJobId = await newJobSince(request, before, 'tag');
   expect(tagJobId).not.toBe(rename.id);
-  await expect(queueRow(page, 'tag', FIXTURE_DIRECTORY)).toBeVisible();
+  const queueLink = queueSection(page).getByRole('link').and(page.locator(`a[href="/jobs/${tagJobId}"]`));
+  await expect(queueLink.getByText(text('actions.scope', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
   await expectJobCounts(request, tagJobId, {});
+  expect((await jobStatus(request, tagJobId)).selected_count).toBe(EXPECTED_RENAME.missingTags);
 
   const missing = await allItems(request, rename.id, { reason: 'missing_tags' });
   const processed = await allItems(request, tagJobId);
   expect(missing).toHaveLength(EXPECTED_RENAME.missingTags);
   expect(processed.map((item) => item.path).sort()).toEqual(missing.map((item) => item.actual_path).sort());
+});
+
+test('rejects a missing-tag follow-up after its last matching file has been removed', async ({ page, request }) => {
+  const directory = 'Stale tagging selection';
+  const path = `${directory}/untagged.wav`;
+  mkdirSync(musicPath(directory));
+  writeFileSync(musicPath(path), wavFile());
+  const rename = await createJob(request, { kind: 'rename', directory });
+  await expectJobCounts(request, rename.id, { missing_tags: 1 });
+  await openJob(page, rename.id);
+  await page.getByRole('button', { name: text('tagging.tagMissingCount', { count: 1 }), exact: true }).click();
+  const panel = inspector(page);
+  await expect(panel.getByText(text('tagging.scopeMissing', { count: 1, folder: `/${directory}` }), { exact: true })).toBeVisible();
+
+  unlinkSync(musicPath(path));
+  const observation = await request.post('/api/library/scan-file', { data: { path } });
+  expect(observation.ok()).toBe(true);
+  expect(await observation.json()).toMatchObject({ change: 'removed' });
+
+  const before = await knownJobIds(request);
+  const [response] = await Promise.all([
+    page.waitForResponse(entry => entry.request().method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(panel, 'tag'),
+  ]);
+  expect(response.request().postDataJSON()).toMatchObject({ selection: { mode: 'missing_tags', job_id: rename.id } });
+  expect(response.status()).toBe(409);
+  expect(await response.json()).toEqual({ code: 'selection_changed' });
+  await expect(panel.getByRole('alert')).toBeVisible();
+  expect(await knownJobIds(request)).toEqual(before);
 });

@@ -1,14 +1,16 @@
-import { Alert, Button, Checkbox, Group, Loader, Select, Stack } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, Loader, Select, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { ArchiveAlbumsFields } from '../albumArchive/ArchiveAlbumsFields';
 import { GroupAlbumsFields } from '../albums/GroupAlbumsFields';
 import { ArchiveFields } from '../archive/ArchiveFields';
+import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
 import { TemplateFields } from '../organization/TemplateFields';
 import { DEFAULT_RENAME_OPTIONS } from '../organization/templates';
 import { useCatalogs } from '../refinement/queries';
 import { TaggingFields } from '../tagging/TaggingFields';
 import type { TaggingOptions } from '../tagging/options';
 import { supportsDiscovery, type EditableSourceAction, type SourceForm } from './form';
+import { sourceActionLabel } from './labels';
 import { ScheduleFields } from './ScheduleFields';
 import classes from './SourcesPanel.module.css';
 
@@ -35,7 +37,7 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
   return (
     <Stack gap="md">
       <Checkbox
-        label={t('folderAutomation.enable', { action: t(`jobKind.${kind}`) })}
+        label={t('folderAutomation.enable', { action: sourceActionLabel(t, kind) })}
         description={t('folderAutomation.automaticTriggers')}
         checked={rule.enabled}
         onChange={(event) => updateRule(kind, { enabled: event.currentTarget.checked })}
@@ -53,7 +55,8 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
         {supportsDiscovery(kind) ? (
           <Checkbox
             label={t(kind === 'tag' ? 'folderAutomation.tagOnDiscovery' : 'folderAutomation.organizeOnDiscovery')}
-            description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription') : undefined}
+            description={kind === 'tag' ? t('folderAutomation.tagOnDiscoveryDescription')
+              : kind === 'archive_music' ? t('musicArchive.automationDiscoveryScope') : undefined}
             checked={rule.onDiscovery}
             disabled={!rule.enabled}
             onChange={(event) => updateRule(kind, { onDiscovery: event.currentTarget.checked })}
@@ -109,6 +112,12 @@ export function SourceRuleFields({ kind, form, tagging, timezone, timezones, sho
       ) : null}
       {kind === 'archive_tracks' ? (
         <ArchiveFields value={form.archive} onChange={(archive) => updateOptions({ archive })} showErrors={showErrors} />
+      ) : null}
+      {kind === 'archive_music' ? (
+        <Stack gap="sm">
+          <Text size="sm" c="dimmed">{t('musicArchive.automationManualScope')}</Text>
+          <MusicArchiveFields value={form.musicArchive} onChange={(musicArchive) => updateOptions({ musicArchive })} showErrors={showErrors} showDecisionNotice={false} />
+        </Stack>
       ) : null}
       {kind === 'group_albums' ? (
         <GroupAlbumsFields value={form.groupAlbums} onChange={(groupAlbums) => updateOptions({ groupAlbums })} showDecisionNotice={false} />

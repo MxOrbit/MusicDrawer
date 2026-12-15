@@ -17,6 +17,30 @@ mod names;
 mod shared;
 
 use names::{Names, numbered};
+
+/// Intervening numbered names rejected by an actual collision plan. A name
+/// occupied by a queued move can become available before we publish.
+pub(crate) fn earlier_names<'a>(
+    proposed: &'a str,
+    chosen: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    let path = std::path::Path::new(chosen);
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let index = crate::domain::music_unit::stem(name)
+        .rsplit_once(" (")
+        .and_then(|(_, n)| n.strip_suffix(')'))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_default();
+    let base = proposed.rsplit('/').next().unwrap_or_default();
+    (2..index).filter_map(move |i| {
+        let candidate = numbered(base, i, name.len())?;
+        Some(parent.join(candidate).to_str()?.to_owned())
+    })
+}
 pub(super) use names::{component, normalized};
 pub(super) use shared::ctime;
 

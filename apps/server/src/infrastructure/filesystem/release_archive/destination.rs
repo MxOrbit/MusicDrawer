@@ -45,6 +45,105 @@ fn normalized_name(name: &str) -> String {
     }
 }
 
+fn disc_component(template: &str, name: &str, disc: Option<u32>) -> Option<Option<u32>> {
+    let name = normalized_name(name);
+    let Some((prefix, _)) = template.split_once("{disc}") else {
+        return (template == name).then_some(disc);
+    };
+    if let Some(number) = disc {
+        return (template.replace("{disc}", &number.to_string()) == name).then_some(disc);
+    }
+    let tail = name.strip_prefix(prefix)?;
+    let digits = tail.bytes().take_while(u8::is_ascii_digit).count().min(10);
+    for length in 1..=digits {
+        let value = &tail[..length];
+        if let Ok(number) = value.parse::<u32>()
+            && number > 0
+            && template.replace("{disc}", value) == name
+        {
+            return Some(Some(number));
+        }
+    }
+    None
+}
+
+pub(crate) fn disc_directories(
+    root: &Path,
+    album: &str,
+    templates: &[String],
+) -> Result<Vec<String>> {
+    let root = MusicRoot::open(root)?;
+    let templates = templates
+        .iter()
+        .map(|template| {
+            template
+                .split('/')
+                .map(|part| {
+                    normalized_name(
+                        part.trim_matches(|value: char| value == '.' || value.is_whitespace()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut found = BTreeSet::new();
+    let mut pending = vec![(
+        String::new(),
+        templates
+            .iter()
+            .map(|template| (template.as_slice(), None))
+            .collect::<Vec<_>>(),
+    )];
+    while let Some((relative, patterns)) = pending.pop() {
+        let path = if relative.is_empty() {
+            album.to_owned()
+        } else {
+            relative_path(album, &relative)
+        };
+        let directory = root.directory(&path)?;
+        let stamp = Stamp::read(&directory)?;
+        for name in directory_names(&directory)? {
+            let Some(name) = name.to_str().filter(|name| valid_name(name)) else {
+                continue;
+            };
+            let mut matched = relative.is_empty() && disc_directory(name);
+            let mut children = Vec::new();
+            for (parts, number) in &patterns {
+                if let Some((first, rest)) = parts.split_first()
+                    && let Some(number) = disc_component(first, name, *number)
+                {
+                    if rest.is_empty() {
+                        matched = true;
+                    } else {
+                        children.push((rest, number));
+                    }
+                }
+            }
+            if !matched && children.is_empty() {
+                continue;
+            }
+            let entry =
+                stat(&directory, name)?.ok_or(Rejected(CHANGED, "Disc entry disappeared"))?;
+            if FileType::from_raw_mode(entry.st_mode) != FileType::Directory {
+                continue;
+            }
+            let child = relative_path(&relative, name);
+            if matched {
+                found.insert(child.clone());
+            }
+            if !children.is_empty() {
+                pending.push((child, children));
+            }
+        }
+        let pinned = root.pinned(&path, &directory.ancestors)?;
+        ensure!(
+            Stamp::read(&pinned)? == stamp,
+            Rejected(CHANGED, "Disc directories changed during enumeration")
+        );
+    }
+    Ok(found.into_iter().collect())
+}
+
 fn names(
     directory: &PinnedDirectory,
     stamp: Stamp,

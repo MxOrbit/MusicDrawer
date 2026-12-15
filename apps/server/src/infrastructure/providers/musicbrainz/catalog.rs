@@ -111,6 +111,18 @@ impl Providers {
         self.musicbrainz_edition_detail(id, true).await
     }
 
+    pub(in super::super) async fn musicbrainz_naming_detail(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(ReleaseDetail, bool)>> {
+        ensure!(!id.is_nil(), "invalid MusicBrainz release ID");
+        let Some(edition) = self.musicbrainz_release(id).await? else {
+            return Ok(None);
+        };
+        let complete = edition.complete_tracks();
+        Ok(Self::project_detail(edition, false, None)?.map(|detail| (detail, complete)))
+    }
+
     pub(crate) async fn musicbrainz_candidate_detail(
         &self,
         id: &str,

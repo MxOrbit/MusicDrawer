@@ -26,6 +26,7 @@ pub(super) struct LookupMemo {
     contributions: Contributions,
     pub values: TagValues,
     pub sources: Vec<SourceLookup>,
+    pub disc_source: Option<usize>,
 }
 
 impl LookupMemo {
@@ -33,8 +34,9 @@ impl LookupMemo {
         self.contributions.locked()
     }
 
-    fn record(&mut self, order: &AlbumOrder, folder: &str, source: SourceLookup) {
+    fn record(&mut self, order: Option<&AlbumOrder>, folder: &str, source: SourceLookup) {
         self.sources.push(source);
+        let Some(order) = order else { return };
         order
             .lookup_memo
             .lock()
@@ -58,21 +60,63 @@ impl LookupMemo {
     }
 }
 
-pub(super) struct AlbumMembers<'a> {
+pub(super) struct AlbumMembers<'a, Order> {
     pub members: &'a [Member],
     pub tracks: &'a [ArchiveReleaseTrack],
     pub file_ids: &'a BTreeMap<String, Option<String>>,
-    pub order: &'a AlbumOrder,
+    pub order: Order,
     pub prior: Option<&'a ReleaseIdentity>,
 }
 
+struct AlbumAssociation<'a> {
+    member: &'a Member,
+    file_id: &'a str,
+    version: &'a super::MemberVersion,
+    link: SourceLink,
+}
+
+impl<'a> AlbumAssociation<'a> {
+    fn confirmed(
+        member: &'a Member,
+        file_id: &'a str,
+        slot: usize,
+        matched: &MatchedSource,
+        saved: &[SourceLink],
+    ) -> Option<Self> {
+        let version = member.version.as_ref()?;
+        let slot = u32::try_from(slot).ok()?;
+        let prior = saved
+            .iter()
+            .find(|prior| prior.matched.album_id == matched.album_id);
+        if prior.is_some_and(|prior| {
+            prior.slot != slot
+                || prior.album_current(&member.media)
+                    && (prior.matched.confidence != Confidence::Relaxed
+                        || matched.confidence == Confidence::Relaxed)
+        }) {
+            return None;
+        }
+        let mut link = SourceLink::confirmed(matched.clone(), &member.media, prior, &member.media);
+        if link.slot != 0 && link.slot != slot {
+            return None;
+        }
+        link.slot = slot;
+        Some(Self {
+            member,
+            file_id,
+            version,
+            link,
+        })
+    }
+}
+
 impl Application {
-    pub(super) async fn lookup_album_info(
+    pub(super) async fn lookup_album_info<'a>(
         &self,
         job: &Job,
         folder: &str,
         album: &ArchiveAlbum<'_>,
-        selections: AlbumMembers<'_>,
+        selections: AlbumMembers<'a, impl Into<Option<&'a AlbumOrder>>>,
         options: &ArchiveAlbumsOptions,
     ) -> Result<LookupMemo> {
         let AlbumMembers {
@@ -82,6 +126,7 @@ impl Application {
             order,
             prior,
         } = selections;
+        let order = order.into();
         let known_date = prior.and_then(ReleaseIdentity::date);
         let known_artist = prior.and_then(ReleaseIdentity::naming_artist);
         let mut version = blake3::Hasher::new();
@@ -99,12 +144,15 @@ impl Application {
         }
         let version = version.finalize();
         let mut result = order
-            .lookup_memo
-            .lock()
-            .unwrap()
-            .get(folder)
-            .filter(|memo| memo.version == version)
-            .cloned()
+            .and_then(|order| {
+                order
+                    .lookup_memo
+                    .lock()
+                    .unwrap()
+                    .get(folder)
+                    .filter(|memo| memo.version == version)
+                    .cloned()
+            })
             .unwrap_or_else(|| {
                 let mut pending = Vec::new();
                 if options.directory_template.contains("{album_artist}") && album.artist.is_none() {
@@ -119,6 +167,7 @@ impl Application {
                     contributions: Contributions::default(),
                     values: TagValues::default(),
                     sources: Vec::new(),
+                    disc_source: None,
                 }
             });
         if !options.lookup_enabled() || result.pending.is_empty() {
@@ -134,13 +183,14 @@ impl Application {
         }
         let media = members
             .iter()
-            .map(|member| {
+            .zip(tracks)
+            .map(|(member, track)| {
                 let media = &member.media;
                 crate::domain::media::Media {
                     title: media.title.clone(),
                     artist: media.artist.clone(),
-                    track: media.track,
-                    disc: media.disc,
+                    track: track.track(),
+                    disc: track.disc(),
                     ..Default::default()
                 }
             })
@@ -201,8 +251,11 @@ impl Application {
                     },
                 ),
             );
-            let (response, usage) =
-                queue::interruptible(order.lookup(telemetry.scope(Box::pin(query)))).await??;
+            let query = Box::pin(query);
+            let (response, usage) = match order {
+                Some(order) => queue::interruptible(order.lookup(telemetry.scope(query))).await??,
+                None => queue::interruptible(query).await?,
+            };
             let mut source = SourceLookup {
                 catalog,
                 confidence: None,
@@ -230,6 +283,11 @@ impl Application {
                         continue;
                     }
                     let relaxed = matched.confidence == Confidence::Relaxed;
+                    let multi_disc = matched.multi_disc
+                        && compatible_dates(album.date, matched.date.as_deref())
+                        && album.artist.zip(matched.artist.as_deref()).is_none_or(
+                            |(local, remote)| same_artist(local, remote, MatchMode::Strict),
+                        );
                     let candidate = TagValues {
                         album: Some(matched.title),
                         album_artist: matched
@@ -250,6 +308,12 @@ impl Application {
                         Ok(fields) => {
                             if !fields.is_empty() {
                                 source.outcome = LookupOutcome::Found;
+                                result.disc_source = multi_disc.then_some(result.sources.len());
+                            } else if multi_disc
+                                && result.values.date.is_none()
+                                && result.values.album_artist.is_none()
+                            {
+                                result.disc_source.get_or_insert(result.sources.len());
                             }
                             source.fields = fields;
                         }
@@ -272,22 +336,16 @@ impl Application {
                         .filter_map(|index| {
                             let member = &members[index];
                             let id = file_ids.get(&member.path)?.as_deref()?;
-                            let version = member.version.as_ref()?;
-                            (tracks[index].slot == 0
-                                && !links.get(id).is_some_and(|known| {
-                                    known.iter().any(|prior| {
-                                        prior.slot == 0
-                                            && prior.matched.album_id == link.album_id
-                                            && prior.album_current(&member.media)
-                                            && (prior.matched.confidence != Confidence::Relaxed
-                                                || link.confidence == Confidence::Relaxed)
-                                    })
-                                }))
-                            .then_some((member, id, version))
+                            let slot = tracks[index].slot();
+                            if slot != 0 && order.is_some() {
+                                return None;
+                            }
+                            let saved = links.get(id).map_or(&[][..], Vec::as_slice);
+                            AlbumAssociation::confirmed(member, id, slot, &link, saved)
                         })
                         .collect::<Vec<_>>();
                     if !unconfirmed.is_empty() {
-                        Box::pin(self.remember_album_members(members, unconfirmed, &link)).await?;
+                        Box::pin(self.remember_album_members(members, unconfirmed)).await?;
                     }
                 }
                 Ok(Err(reason)) => {
@@ -313,21 +371,30 @@ impl Application {
     async fn remember_album_members(
         &self,
         members: &[Member],
-        unconfirmed: Vec<(&Member, &str, &super::MemberVersion)>,
-        link: &MatchedSource,
+        unconfirmed: Vec<AlbumAssociation<'_>>,
     ) -> Result<()> {
         // The provider may have waited for a cooldown. Recheck the same
         // rooted observations before recording the resulting relationship.
         if Member::changed_source(self, members).await?.is_none() {
-            for (member, id, version) in unconfirmed {
+            let root = self.inventory_root_key()?;
+            for association in unconfirmed {
                 queue::check_cancelled()?;
-                self.remember_links(
-                    id,
-                    &version.physical_identity,
-                    &member.media,
-                    std::slice::from_ref(link),
-                )
-                .await;
+                let id = association.file_id;
+                let save = async {
+                    if let Some(input) = self.store.inventory_input(root, id).await?
+                        && input.path == association.member.path
+                        && input.file.identity == association.version.physical_identity
+                        && input.file.version == association.version.version
+                    {
+                        self.store
+                            .save_source_link(root, &input.file, &association.link)
+                            .await?;
+                    }
+                    anyhow::Ok(())
+                };
+                if let Err(error) = save.await {
+                    tracing::warn!(%error, %id, "could not save confirmed album match");
+                }
             }
         }
         Ok(())

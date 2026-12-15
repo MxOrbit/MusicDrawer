@@ -43,10 +43,13 @@ pub struct MediaCache {
     lyrics: Option<PreferredLyrics>,
     #[serde(default)]
     lyric_version: u8,
+    #[serde(default)]
+    album_version: u8,
 }
 
 impl MediaCache {
     const LYRIC_VERSION: u8 = 3;
+    const ALBUM_VERSION: u8 = 1;
 
     pub(crate) fn new(
         albums: AlbumTags,
@@ -63,6 +66,7 @@ impl MediaCache {
             extension: extension.into(),
             lyrics,
             lyric_version: Self::LYRIC_VERSION,
+            album_version: Self::ALBUM_VERSION,
         }
     }
 
@@ -73,6 +77,7 @@ impl MediaCache {
         lyrics: Option<&PreferredLyrics>,
     ) -> bool {
         self.lyric_version == Self::LYRIC_VERSION
+            && self.album_version == Self::ALBUM_VERSION
             && self.changed == changed
             && self.extension == extension
             && self.lyrics.as_ref() == lyrics

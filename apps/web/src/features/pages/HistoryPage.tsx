@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { progressLabel } from '../jobs/labels';
+import { jobScopeLabel, progressLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -15,7 +15,7 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
-const KINDS: readonly JobKind[] = ['scan', 'tag', 'rename', 'find_duplicates', 'archive_tracks', 'group_albums', 'archive_albums', 'refine'];
+const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine', 'rename', 'archive_tracks', 'group_albums', 'archive_albums'];
 const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
 const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
 
@@ -51,7 +51,7 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
               </td>
               <td className={classes.badgeCell}><StatusBadge status={status} /></td>
               <td className={classes.badgeCell}>{job && !node?.deletion ? <TriggerChip job={job} /> : null}</td>
-              <td className={classes.mono}>{job ? (job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`) : null}</td>
+              <td className={classes.mono}>{job ? jobScopeLabel(t, job) : null}</td>
               <td>{job && !node?.deletion ? format.dateTime(job.created_at) : null}</td>
               <td className={classes.progressCell}>
                 <div className={classes.historyProgress}>

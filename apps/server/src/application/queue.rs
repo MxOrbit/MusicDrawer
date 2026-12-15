@@ -1,6 +1,7 @@
 mod admission;
 mod timeouts;
 
+use super::albums::music::MusicRun;
 use super::{
     Application, Job, JobKind, JobStatus, Operation, now_millis, tagging::TagBusy, telemetry,
 };
@@ -569,6 +570,19 @@ impl Application {
         F: Future<Output = Result<()>> + Send,
         Feed: FnOnce(mpsc::Sender<String>) -> F,
     {
+        self.dispatch_paths(job, None, feed).await
+    }
+
+    pub(super) async fn dispatch_paths<F, Feed>(
+        &self,
+        job: &Job,
+        archive: Option<&MusicRun>,
+        feed: Feed,
+    ) -> Result<()>
+    where
+        F: Future<Output = Result<()>> + Send,
+        Feed: FnOnce(mpsc::Sender<String>) -> F,
+    {
         let (sender, receiver) = mpsc::channel(64);
         let (abort, signal) = watch::channel(false);
         let (waiting, pressure) = watch::channel(0);
@@ -583,14 +597,22 @@ impl Application {
             produce,
             DISPATCH_ABORT.scope(
                 signal,
-                telemetry::INTERVAL_WAITS
-                    .scope(waiting, self.finish_files(job, receiver, &abort, pressure),)
+                telemetry::INTERVAL_WAITS.scope(
+                    waiting,
+                    self.finish_files(job, receiver, &abort, pressure, archive),
+                )
             )
         );
         produced.and(processed)
     }
 
-    async fn work_file(&self, job: &Job, path: String, retry: bool) -> Result<()> {
+    async fn work_file(
+        &self,
+        job: &Job,
+        path: String,
+        retry: bool,
+        archive: Option<&MusicRun>,
+    ) -> Result<()> {
         let track = self.telemetry.track(&job.id, &path);
         track.start().await?;
         let result = track
@@ -601,7 +623,9 @@ impl Application {
                 // secondary lyric copies still need their saved checkpoint.
                 if let Some(payload) = self.store.file_intent(&job.id, &path).await? {
                     let op = Operation::restore(job.kind, &payload)?;
-                    return self.apply(job, path.clone(), op).await;
+                    if !self.replan_music_input(job, &path, &op).await? {
+                        return self.apply(job, path.clone(), op).await;
+                    }
                 }
                 if self.store.has_input_item(&job.id, &path).await? {
                     return Ok(());
@@ -627,16 +651,24 @@ impl Application {
                 let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
                 if matches!(
                     job.kind,
-                    JobKind::Rename | JobKind::GroupAlbums | JobKind::ArchiveTracks
+                    JobKind::Rename
+                        | JobKind::GroupAlbums
+                        | JobKind::ArchiveTracks
+                        | JobKind::ArchiveMusic
                 ) {
                     let _writer = self.mutation.lock().await;
                     self.check_commit_grace(job, &resolved.path, false).await?;
                 }
-                self.process_new(job, path.clone(), resolved).boxed().await
+                self.process_new(job, path.clone(), resolved, archive)
+                    .boxed()
+                    .await
             })
             .await;
         match result {
             Ok(()) => {
+                if let Some(run) = archive {
+                    run.finish(&path);
+                }
                 self.activity.forget_path(&job.id, &path, false);
                 track.finish().await?;
                 if retry {
@@ -645,6 +677,11 @@ impl Application {
             }
             Err(e) if e.is::<TagBusy>() || e.is::<Deferred>() => {
                 self.defer_error(job, &path, &e).await?;
+                if let Some(run) = archive
+                    && self.store.has_input_item(&job.id, &path).await?
+                {
+                    run.finish(&path);
+                }
             }
             Err(e) => return Err(e),
         }
@@ -723,9 +760,13 @@ impl Application {
         mut incoming: mpsc::Receiver<String>,
         abort: &watch::Sender<bool>,
         mut interval_waits: watch::Receiver<usize>,
+        archive: Option<&MusicRun>,
     ) -> Result<()> {
         const RETRY_PAGE: u32 = 128;
-        let parallel = matches!(job.kind, JobKind::Tag | JobKind::Scan);
+        let parallel = matches!(
+            job.kind,
+            JobKind::Tag | JobKind::Scan | JobKind::ArchiveMusic
+        );
         let lanes = &self.queue.active_files;
         let mut running = FuturesUnordered::new();
         let mut dispatched = HashSet::new();
@@ -775,7 +816,7 @@ impl Application {
                                 if !retry && self.store.deferred_file(&job.id, &path).await? {
                                     return Ok(());
                                 }
-                                self.work_file(job, path.clone(), retry).await
+                                self.work_file(job, path.clone(), retry, archive).await
                             }.await;
                             (path, result)
                         }).boxed());

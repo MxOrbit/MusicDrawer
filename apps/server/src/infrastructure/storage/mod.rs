@@ -242,14 +242,15 @@ macro_rules! insert_job_unchecked_barrier {
             "INSERT INTO jobs (
                 id, kind, directory, options, created_at, status, reason, root_key,
                 tagging, selection, archive, origin, group_albums, archive_albums, duplicates,
-                trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count
+                trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count,
+                selected_count
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                       $16, $17, $18, $19, $20)",
+                       $16, $17, $18, $19, $20, $21)",
         )
         .bind(&job.id)
         .bind($crate::infrastructure::storage::kind_name(job.kind))
         .bind(&job.directory)
-        .bind(serde_json::to_string(&job.options)?)
+        .bind($crate::infrastructure::storage::encode_options(job)?)
         .bind(job.created_at)
         .bind($crate::infrastructure::storage::status_name(job.status))
         .bind(job.reason.as_deref())
@@ -295,6 +296,9 @@ macro_rules! insert_job_unchecked_barrier {
         .bind(job.watch_batch.map(|batch| batch.first_event_at))
         .bind(job.watch_batch.map(|batch| batch.last_event_at))
         .bind(job.watch_batch.map_or(0, |batch| batch.file_count))
+        .bind(job.selection.as_ref().map(|selection| match selection {
+            $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
+        }))
         .execute($conn)
         .await?;
         sqlx::query(
@@ -399,7 +403,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query(
                 "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums,
-                        duplicates, CAST(NULL AS TEXT) AS selection, created_at, status, reason,
+                        duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
                         watch_last_event_at, watch_file_count, revision, inputs_sealed, archive_inputs_sealed,
                         (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
@@ -427,7 +431,7 @@ impl Store {
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
             "SELECT id, kind, directory, options, tagging, archive, origin, group_albums, archive_albums, duplicates,
-                    CAST(NULL AS TEXT) AS selection,
+                    CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
                     revision, inputs_sealed, archive_inputs_sealed,
@@ -605,7 +609,10 @@ impl Store {
             let mut tx = pool.begin().await?;
             let sql = if reason.is_some() {
                 "SELECT i.*, f.media FROM job_items i LEFT JOIN inventory_files f ON f.id = i.file_id
-                 WHERE i.job_id = $1 AND (i.reason = $4 OR EXISTS (
+                 WHERE i.job_id = $1 AND (i.reason = $4 OR (
+                     $4 = 'missing_tags' AND i.missing <> '[]'
+                     AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND kind = 'archive_music')
+                 ) OR EXISTS (
                      SELECT 1 FROM job_album_actions a WHERE a.result_id = i.id AND a.reason = $4
                  )) ORDER BY i.path LIMIT $2 OFFSET $3"
             } else {
@@ -671,7 +678,13 @@ impl Store {
                      UNION ALL
                      SELECT a.reason, COUNT(*), NULL FROM job_album_actions a
                      JOIN job_items i ON i.id = a.result_id
-                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM a.reason GROUP BY a.reason",
+                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM a.reason GROUP BY a.reason
+                     UNION ALL
+                     SELECT 'missing_tags', COUNT(*), NULL FROM job_items i
+                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM 'missing_tags'
+                       AND i.missing <> '[]'
+                       AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND kind = 'archive_music')
+                     HAVING COUNT(*) > 0",
                 )
                 .bind(id)
                 .fetch(&mut *tx);
@@ -769,6 +782,16 @@ impl Store {
     }
 }
 
+fn encode_options(job: &Job) -> Result<String> {
+    if job.kind == JobKind::ArchiveMusic {
+        let Some(options) = &job.archive_music else {
+            bail!("missing music archive options");
+        };
+        return Ok(serde_json::to_string(options)?);
+    }
+    Ok(serde_json::to_string(&job.options)?)
+}
+
 fn kind_name(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Scan => "scan",
@@ -777,6 +800,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::ArchiveTracks => "archive_tracks",
         JobKind::GroupAlbums => "group_albums",
         JobKind::ArchiveAlbums => "archive_albums",
+        JobKind::ArchiveMusic => "archive_music",
         JobKind::FindDuplicates => "find_duplicates",
         JobKind::Refine => "refine",
     }
@@ -856,16 +880,24 @@ where
     let group_albums: Option<&str> = row.try_get("group_albums")?;
     let archive_albums: Option<&str> = row.try_get("archive_albums")?;
     let duplicates: Option<&str> = row.try_get("duplicates")?;
+    let payload = row.try_get("options")?;
+    let (options, archive_music) = if kind == JobKind::ArchiveMusic {
+        (Default::default(), Some(serde_json::from_str(payload)?))
+    } else {
+        (serde_json::from_str(payload)?, None)
+    };
     Ok(Job {
         id: row.try_get("id")?,
         kind,
         directory: row.try_get("directory")?,
-        options: serde_json::from_str(row.try_get("options")?)?,
+        options,
+        archive_music,
         tagging: tagging
             .map(serde_json::from_str)
             .transpose()?
             .unwrap_or_default(),
         selection: selection.map(serde_json::from_str).transpose()?,
+        selected_count: row.try_get("selected_count")?,
         archive: archive.map(serde_json::from_str).transpose()?,
         origin: origin.map(serde_json::from_str).transpose()?,
         group_albums: group_albums.map(serde_json::from_str).transpose()?,

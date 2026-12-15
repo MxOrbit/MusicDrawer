@@ -43,7 +43,8 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
   const kindName = t(node?.deletion ? 'queue.duplicateDeletion' : `jobKind.${kind}`);
   const cancelLabel = t('queue.cancelJob', { kind: kindName });
   const directory = job?.directory;
-  const folderName = directory === '' ? t('directoryPicker.root') : directory?.split('/').pop();
+  const folderName = job?.selected_count != null ? t('actions.scope', { count: job.selected_count })
+    : directory === '' ? t('directoryPicker.root') : directory?.split('/').pop();
   const collecting = status === 'waiting_for_writes';
   const hasLine = cancelling || collecting;
   const waiting = node && (node.file_waiting > 0 || node.provider_waiting.length > 0 || node.work_waiting.length > 0);
@@ -60,7 +61,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
           <span className={classes.queueFooter}>
             <span className={classes.queueMeta}>
               {job ? <TriggerIcon job={job} /> : null}
-              {folderName ? <span className={classes.folder} title={directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
+              {folderName ? <span className={classes.folder} title={job?.selected_count != null ? folderName : directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
               {job && !node?.deletion ? <TriggerCount job={job} /> : null}
               {job && !active && (status === 'completed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
             </span>

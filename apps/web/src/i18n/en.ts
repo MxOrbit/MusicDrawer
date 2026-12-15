@@ -1,3 +1,5 @@
+import { musicArchive } from '../features/musicArchive/en.ts';
+
 export const en = {
   app: {
     name: 'MusicDrawer',
@@ -38,6 +40,7 @@ export const en = {
     kuwo: 'Kuwo Music',
     discogs: 'Discogs',
   },
+  musicArchive,
   jobKind: {
     scan: 'Library scan',
     find_duplicates: 'Find duplicates',
@@ -46,6 +49,7 @@ export const en = {
     archive_tracks: 'Archive loose tracks',
     group_albums: 'Group into albums',
     archive_albums: 'Archive albums',
+    archive_music: 'Music archive',
     refine: 'Manual tag edit',
   },
   jobStatus: {
@@ -68,6 +72,10 @@ export const en = {
     deleted: 'Deleted',
   },
   reasons: {
+    archive_peer_changed: 'The information used to match this track to the same release changed. The file was left in place.',
+    album_assignment_ambiguous: musicArchive.ambiguous,
+    filename_preserved: musicArchive.keptName,
+    non_album_track_excluded: musicArchive.albumExcluded,
     tags_already_complete: 'The selected tags are already complete',
     fields_filled_by_previous_sources: 'The sources before this one filled the selected fields',
     musicbrainz_fields_only: 'The remaining fields can only come from MusicBrainz',
@@ -995,6 +1003,7 @@ export const en = {
     archive_tracks: 'Archive loose tracks',
     group_albums: 'Group into albums',
     archive_albums: 'Archive albums',
+    archive_music: 'Archive music',
     refine: 'Edit tags',
   },
   outcome: {

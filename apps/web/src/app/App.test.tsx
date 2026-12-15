@@ -62,6 +62,10 @@ function inspector() {
   return screen.getByRole('complementary', { name: 'Inspector' });
 }
 
+function archiveGroup(name: 'By album' | 'By track') {
+  return within(screen.getByRole('group', { name }));
+}
+
 const library = (count: number) => Array.from({ length: count }, (_, index) => makeFile(index + 1));
 
 /** The requests that ask the server for every matching ID. A request that carries the selected IDs is a count review. */
@@ -70,27 +74,26 @@ const fullSelectionRequests = (requests: readonly SelectionRequest[]) => request
 describe('library', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it.each([
-    ['Filename rename', 'rename', 'options', 'Start renaming'],
-    ['Archive loose tracks', 'archive_tracks', 'archive', 'Start archiving'],
-    ['Group into albums', 'group_albums', 'group_albums', 'Start grouping'],
-    ['Archive albums', 'archive_albums', 'archive_albums', 'Start archiving albums'],
-  ] as const)('submits the CUE setting from %s and records it in job details', async (label, kind, key, submit) => {
+  it('offers one archive action and records the chosen CUE and attachment policies', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/?dir=Inbox', { directories: { '': ['Inbox'] } });
-    await runMenu(user, label);
+    await user.click(await screen.findByRole('button', { name: 'Run' }));
+    const archiveMenuItem = await screen.findByRole('menuitem', { name: 'Archive music', hidden: true });
+    const menu = archiveMenuItem.closest<HTMLElement>('[role="menu"]')!;
+    const commands = within(menu).getAllByRole('menuitem', { hidden: true }).map(item => item.textContent?.trim());
+    expect(commands).toEqual(['Library scan', 'Tag files', 'Archive music', 'Find duplicates']);
+    await user.click(archiveMenuItem);
     const body = within(inspector());
-    const cue = body.getByRole('checkbox', { name: 'Update CUE references' });
+    const cue = await body.findByRole('checkbox', { name: 'Update CUE references' });
     expect(cue).toBeChecked();
     await user.click(cue);
-    const albumJob = kind === 'group_albums' || kind === 'archive_albums';
-    if (albumJob) {
-      expect(body.getByRole('radio', { name: 'Keep the best' })).toBeChecked();
-      await user.click(body.getByRole('radio', { name: 'Keep all' }));
-    }
-    await user.click(body.getByRole('button', { name: submit }));
+    const albums = archiveGroup('By album');
+    await user.click(albums.getByRole('button', { name: 'Album options' }));
+    expect(albums.getByRole('radio', { name: 'Keep the best' })).toBeChecked();
+    await user.click(albums.getByRole('radio', { name: 'Keep all' }));
+    await user.click(body.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created).toMatchObject([{
-      kind, directory: 'Inbox', [key]: { update_cue: false, ...(albumJob ? { attachment_policy: 'keep_all' } : {}) },
+      kind: 'archive_music', directory: 'Inbox', archive_music: { update_cue: false, albums: { attachment_policy: 'keep_all' } },
     }]));
     act(() => {
       window.history.pushState(null, '', '/jobs/job-1');
@@ -99,7 +102,7 @@ describe('library', () => {
     await user.click(await screen.findByRole('button', { name: 'Details' }));
     const details = within(inspector());
     expect((await details.findByText('Update CUE references')).nextElementSibling).toHaveTextContent('Off');
-    if (albumJob) expect(details.getByText('Same-name attachments').nextElementSibling).toHaveTextContent('Keep all');
+    expect(details.getByText('Same-name attachments · Keep all')).toBeInTheDocument();
   });
 
   it('lists the files of the current folder and counts the matches', async () => {
@@ -222,7 +225,7 @@ describe('library', () => {
 describe('job results', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('opens Group Albums for every affected track without changing filters or the existing selection', async () => {
+  it('opens Music Archive for every affected track of a historical mixed result without changing filters or the existing selection', async () => {
     const user = userEvent.setup();
     const tracks = Array.from({ length: 520 }, (_, index) => makeJobFile(index + 1, {}, { reason: 'album_mixed_releases', missing: [] }));
     const other = makeJobFile(521, {}, { status: 'updated', reason: 'album_disambiguated', missing: [] });
@@ -241,7 +244,7 @@ describe('job results', () => {
 
     const summary = await screen.findByRole('region', { name: 'Folders with mixed releases' });
     expect(summary).toHaveTextContent('Mixed folders 19 · Affected tracks 520');
-    const shortcut = within(summary).getByRole('button', { name: 'Group these tracks into albums' });
+    const shortcut = within(summary).getByRole('button', { name: 'Archive mixed tracks' });
     await user.click(shortcut);
     expect(await within(inspector()).findByText('520 selected files')).toBeInTheDocument();
     expect(fullSelectionRequests(selectionRequests)).toEqual([{
@@ -254,9 +257,9 @@ describe('job results', () => {
     expect(created).toEqual([]);
 
     await user.click(shortcut);
-    await user.click(await within(inspector()).findByRole('button', { name: 'Start grouping' }));
+    await user.click(await within(inspector()).findByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created).toMatchObject([{
-      kind: 'group_albums', directory: '', selection: { mode: 'files', ids: tracks.map((track) => track.file_id) },
+      kind: 'archive_music', directory: '', selection: { mode: 'files', ids: tracks.map((track) => track.file_id) },
     }]));
   });
 
@@ -884,56 +887,73 @@ describe('selection', () => {
 describe('jobs started from the inspector', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('starts a rename job on the current folder with the configured templates', async () => {
+  it('renames in place under both independent rules and hides folder-only options', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/?dir=Inbox', { files: library(1) });
 
-    await runMenu(user, 'Filename rename');
-    expect(within(inspector()).getByRole('heading', { level: 2, name: 'Rename files' })).toBeInTheDocument();
-    expect(within(inspector()).getByText('Folder /Inbox')).toBeInTheDocument();
-    const album = screen.getByRole('textbox', { name: 'Files with album tags' });
-    await user.clear(album);
-    await user.type(album, '{{track} {{title}');
-    await user.click(screen.getByRole('button', { name: 'Start renaming' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        { kind: 'rename', directory: 'Inbox', options: { album_template: '{track} {title}', loose_template: '{artist} - {title}' } },
-      ]),
-    );
+    await runMenu(user, 'Archive music');
+    expect(within(inspector()).getByRole('heading', { level: 2, name: 'Archive music' })).toBeInTheDocument();
+    expect(within(inspector()).getByText('Entire folder, including subfolders')).toBeInTheDocument();
+    expect(within(inspector()).getByRole('textbox', { name: 'Source folder' })).toHaveValue('/Inbox');
+    for (const label of ['By album', 'By track'] as const) {
+      const rule = archiveGroup(label);
+      await user.click(rule.getByRole('button', { name: 'Edit paths' }));
+      await user.selectOptions(rule.getByRole('combobox', { name: 'Folder layout' }), 'keep');
+      await user.selectOptions(rule.getByRole('combobox', { name: 'Filename' }), '{title}');
+      expect(rule.queryByRole('textbox', { name: 'Destination folder' })).not.toBeInTheDocument();
+      expect(rule.queryByRole('button', { name: 'Album options' })).not.toBeInTheDocument();
+      expect(rule.queryByRole('combobox', { name: 'Disc folders' })).not.toBeInTheDocument();
+    }
+    await user.click(screen.getByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created).toEqual([{
+      kind: 'archive_music', directory: 'Inbox', archive_music: {
+        albums: { destination: null, filename_template: '{title}' },
+        tracks: { destination: null, filename_template: '{title}', include_album_tracks: false },
+        update_cue: true,
+      },
+    }]));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
     const queue = await screen.findByRole('region', { name: 'Job queue' });
-    expect(within(queue).getByRole('link', { name: /Filename rename/ })).toBeInTheDocument();
-    expect(screen.getByText('Filename rename job started')).toBeInTheDocument();
+    expect(within(queue).getByRole('link', { name: /Music archive/ })).toBeInTheDocument();
+    expect(screen.getByText('Music archive job started')).toBeInTheDocument();
   });
 
-  it('blocks a rename with an invalid template', async () => {
+  it('blocks both disabled rules and reports an invalid custom filename before creating a job', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/');
-
-    await runMenu(user, 'Filename rename');
-    const loose = await screen.findByRole('textbox', { name: 'Files without album tags' });
-    await user.clear(loose);
-    await user.type(loose, 'no fields');
-    await user.click(screen.getByRole('button', { name: 'Start renaming' }));
-
-    expect(await screen.findByText('Use at least one field such as {title}.')).toBeInTheDocument();
+    await runMenu(user, 'Archive music');
+    const albums = archiveGroup('By album');
+    const tracks = archiveGroup('By track');
+    const start = screen.getByRole('button', { name: 'Start archiving' });
+    await user.click(albums.getByRole('switch', { name: 'By album' }));
+    await user.click(tracks.getByRole('switch', { name: 'By track' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Turn on at least one rule');
+    expect(start).toBeDisabled();
+    await user.click(tracks.getByRole('switch', { name: 'By track' }));
+    await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
+    await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
+    const filename = tracks.getByRole('textbox', { name: 'File name template' });
+    fireEvent.change(filename, { target: { value: '{no_such_field}' } });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check the highlighted archive settings');
+    expect(filename).toHaveAttribute('aria-invalid', 'true');
     expect(created).toEqual([]);
-    expect(screen.getByRole('complementary', { name: 'Inspector' })).toBeInTheDocument();
+    expect(inspector()).toBeInTheDocument();
   });
 
-  it('browses server directories to choose another folder for the job', async () => {
+  it('browses server directories to choose another source folder for an archive', async () => {
     const user = userEvent.setup();
     renderApp('/', { directories: { '': ['Albums', 'Inbox'], Inbox: ['Inbox/2026'] } });
 
-    await runMenu(user, 'Filename rename');
+    await runMenu(user, 'Archive music');
     await user.click(await screen.findByRole('button', { name: 'Browse…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose a folder' });
     await user.click(await within(dialog).findByRole('button', { name: 'Open Inbox' }));
     expect(within(dialog).getByRole('textbox', { name: 'Filter folders' })).toHaveFocus();
     await user.click(await within(dialog).findByRole('button', { name: 'Use Inbox' }));
 
-    expect(await screen.findByDisplayValue('/Inbox')).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Source folder' })).toHaveValue('/Inbox');
   });
 
   it('keeps the panel open and shows why when the server refuses the job', async () => {
@@ -1037,92 +1057,96 @@ describe('jobs started from the inspector', () => {
     expect(screen.queryByRole('button', { name: /files missing tags/ })).not.toBeInTheDocument();
   });
 
-  it('archives into the music root without opening the folder picker', async () => {
+  it('archives into the music root and keeps root distinct from the original folder', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', {});
+    const { created } = renderApp('/?dir=Inbox');
 
-    await runMenu(user, 'Archive loose tracks');
-    expect(await screen.findByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
+    await runMenu(user, 'Archive music');
+    const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
+    expect(tracks.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        {
-          kind: 'archive_tracks',
-          directory: '',
-          archive: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
-        },
-      ]),
-    );
+    await waitFor(() => expect(created).toMatchObject([{
+      kind: 'archive_music', directory: 'Inbox', archive_music: {
+        albums: { destination: '', merge_albums: true },
+        tracks: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
+      },
+    }]));
   });
 
-  it('saves the loose-track folder and clears the filename preference independently at submission', async () => {
+  it('saves the track folder and clears the filename preference independently at submission', async () => {
     const user = userEvent.setup();
-    const key = 'musicdrawer.archive-options';
-    window.localStorage.setItem(key, JSON.stringify({ destination: 'Archive', filenameTemplate: 'Old local name' }));
     const { created, archivePreferences } = renderApp('/', {
       archivePreferences: { track_filename_template: '{title}', album_directory_template: 'Albums/{album}' },
     });
-    await runMenu(user, 'Archive loose tracks');
-    await user.click(screen.getByLabelText('Custom folders'));
-    expect(screen.getByLabelText('Rename files while archiving')).not.toBeChecked();
-    await user.click(screen.getByLabelText('Rename files while archiving'));
-    const filename = screen.getByLabelText('Remember file name template');
-    await waitFor(() => expect(filename).toBeChecked());
-    expect(screen.getByLabelText('File name template')).toHaveValue('{title}');
-    await user.click(filename);
-    fireEvent.change(screen.getByLabelText('Folder template'), { target: { value: 'Singles/{artist}' } });
-    await user.click(screen.getByLabelText('Remember folder template'));
+    await runMenu(user, 'Archive music');
+    const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
+    await user.selectOptions(tracks.getByRole('combobox', { name: 'Folder layout' }), 'custom');
+    await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
+    const rememberFilename = tracks.getByRole('checkbox', { name: 'Remember file name template' });
+    expect(rememberFilename).toBeChecked();
+    expect(tracks.getByRole('textbox', { name: 'File name template' })).toHaveValue('{title}');
+    await user.click(rememberFilename);
+    fireEvent.change(tracks.getByRole('textbox', { name: 'Folder template' }), { target: { value: 'Singles/{artist}' } });
+    await user.click(tracks.getByRole('checkbox', { name: 'Remember folder template' }));
     expect(archivePreferences()).toMatchObject({ track_directory_template: null, track_filename_template: '{title}' });
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created[0]).toMatchObject({
-      remember_directory_template: true, remember_filename_template: false,
-      archive: { destination: 'Archive', directory_template: 'Singles/{artist}', filename_template: '{title}' },
+      remember_track_directory_template: true, remember_track_filename_template: false,
+      archive_music: { tracks: { destination: '', directory_template: 'Singles/{artist}', filename_template: '{title}' } },
     }));
-    expect(archivePreferences()).toEqual({
+    expect(archivePreferences()).toMatchObject({
       album_directory_template: 'Albums/{album}', track_directory_template: 'Singles/{artist}', track_filename_template: null,
     });
-    const stored = JSON.parse(window.localStorage.getItem(key) ?? '{}');
-    expect(stored).not.toHaveProperty('customFolders');
-    expect(stored).not.toHaveProperty('filenameTemplate');
   });
 
   it('uses the current template without clearing preferences if the archive preferences endpoint fails', async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: '', layout: 'custom', renameFiles: true }));
     const { created } = renderApp('/', { archivePreferenceFailure: new Error('Unavailable') });
-    await runMenu(user, 'Archive loose tracks');
+    await runMenu(user, 'Archive music');
     const start = screen.getByRole('button', { name: 'Start archiving' });
     await waitFor(() => expect(start).toBeEnabled());
     await user.click(start);
     await waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0]).not.toHaveProperty('remember_directory_template');
-    expect(created[0]).not.toHaveProperty('remember_filename_template');
+    expect(created[0]).not.toHaveProperty('remember_track_directory_template');
+    expect(created[0]).not.toHaveProperty('remember_track_filename_template');
   });
 
-  it('archives selected files that sit in different folders from the music root', async () => {
+  it('starts a new archive from history with only the chosen IDs and current preferences', async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem('musicdrawer.archive-options', JSON.stringify({ destination: 'Archive', layout: 'artist' }));
-    const { created } = renderApp('/', {
-      files: [makeFile(1, { path: 'Archive/Artist B/c.flac' }), makeFile(2, { path: 'Inbox/d.flac' })],
+    const original = makeJob({
+      kind: 'archive_music', directory: 'Old Inbox', updated: 2,
+      archive_music: { albums: null, tracks: { destination: 'Historical Shelf', filename_template: 'Old - {title}' }, update_cue: false },
     });
-
+    const files = [makeFile(1, { path: 'Archive/Artist B/c.flac' }), makeFile(2, { path: 'Inbox/d.flac' })];
+    const { created } = renderApp('/jobs/job-1', {
+      jobs: [original], files,
+      items: { 'job-1': files.map((current, index) => makeJobFile(index + 1, { current }, { status: 'updated', reason: null })) },
+      archivePreferences: { track_filename_template: 'Current - {title}' },
+    });
+    await user.click(await screen.findByRole('button', { name: 'Details' }));
+    expect(within(inspector()).getByText('Destination · /Historical Shelf')).toBeInTheDocument();
+    expect(within(inspector()).getByText('Filename · Old - {title}')).toBeInTheDocument();
+    await user.click(within(inspector()).getByRole('button', { name: 'Close panel' }));
     await user.click(await screen.findByRole('checkbox', { name: 'Select c.flac' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Select d.flac' }));
-    await pillAction(user, 'Archive loose tracks');
-    expect((await within(inspector()).findAllByText('2 selected files')).length).toBeGreaterThan(0);
+    await pillAction(user, 'Archive music');
+    expect(within(inspector()).getByText('Selected files only')).toBeInTheDocument();
+    expect(archiveGroup('By album').getByRole('switch', { name: 'By album' })).toBeChecked();
+    const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
+    expect(tracks.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
+    expect(tracks.getByRole('combobox', { name: 'Filename' })).toHaveValue('keep');
+    await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
+    expect(tracks.getByRole('textbox', { name: 'File name template' })).toHaveValue('Current - {title}');
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
-
-    await waitFor(() =>
-      expect(created).toEqual([
-        {
-          kind: 'archive_tracks',
-          directory: '',
-          archive: { destination: 'Archive', directory_template: '{artist}', filename_template: null, include_album_tracks: false },
-          selection: { mode: 'files', ids: ['file-1', 'file-2'] },
-        },
-      ]),
-    );
+    await waitFor(() => expect(created).toMatchObject([{
+      kind: 'archive_music', directory: '',
+      archive_music: { update_cue: true, tracks: { destination: '', filename_template: 'Current - {title}' } },
+      selection: { mode: 'files', ids: ['file-1'] },
+    }]));
+    expect(screen.getByRole('checkbox', { name: 'Select c.flac' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select d.flac' })).not.toBeChecked();
   });
 
   it('starts a duplicate scan of a folder without weak matches unless asked', async () => {
@@ -1313,9 +1337,9 @@ describe('queue, resume and history', () => {
     expect(selectionRequests).toContainEqual(expect.objectContaining({
       jobId: 'job-1', query: expect.objectContaining({ reason: 'file_busy_timeout', outcomes: ['skipped'] }), selectedIds: undefined,
     }));
-    await pillAction(user, 'Filename rename');
-    await user.click(await screen.findByRole('button', { name: 'Start renaming' }));
-    await waitFor(() => expect(created).toEqual([expect.objectContaining({ kind: 'rename', selection: { mode: 'files', ids: ['file-1'] } })]));
+    await pillAction(user, 'Archive music');
+    await user.click(await screen.findByRole('button', { name: 'Start archiving' }));
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ kind: 'archive_music', selection: { mode: 'files', ids: ['file-1'] } })]));
   });
 
   it('quick scans a timed-out result without a file ID and opens the identified file', async () => {

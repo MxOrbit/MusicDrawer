@@ -313,6 +313,18 @@ fn date_value(values: &[String]) -> Result<Option<&str>, ()> {
     Ok(best.map(|(raw, _)| raw))
 }
 
+pub(super) fn primary_date(tags: &AlbumTags) -> Option<&str> {
+    detail(
+        tags.release_dates.as_deref()?,
+        0,
+        tags.albums.len().max(1),
+        date_value,
+    )
+    .ok()
+    .flatten()
+    .filter(|value| normalized_date(value).is_some())
+}
+
 pub(super) enum ReleaseEvidenceError {
     MissingAlbum,
     Ambiguous,

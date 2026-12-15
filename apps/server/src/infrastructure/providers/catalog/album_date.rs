@@ -38,6 +38,7 @@ pub(crate) struct AlbumMatch {
     pub artist: Option<String>,
     pub date: Option<String>,
     pub confidence: Confidence,
+    pub multi_disc: bool,
     pub matched_tracks: Vec<usize>,
     pub table: Option<TrackTable>,
 }
@@ -88,9 +89,17 @@ impl Providers {
             && confidence.permits(query.mode)
         {
             note_association(source, query.hints, id);
-            let detail = self.release_detail(source, id).await?;
+            let detail = if source == Catalog::Musicbrainz {
+                self.musicbrainz_naming_detail(Uuid::parse_str(id)?).await?
+            } else {
+                self.release_detail(source, id)
+                    .await?
+                    .map(|detail| (detail, true))
+            };
             let rejected = match detail {
-                Some(detail) if detail.release.source == source && detail.release.id == id => {
+                Some((detail, complete))
+                    if detail.release.source == source && detail.release.id == id =>
+                {
                     let strict_title =
                         same_title(evidence.title, &detail.release.title, MatchMode::Strict);
                     let relaxed_title = query.mode == MatchMode::Relaxed
@@ -117,11 +126,10 @@ impl Providers {
                     {
                         // Independent agreement from all members already identifies the edition.
                         // Its artist and date are available to the caller for naming.
-                        return Ok(Ok(album_match(
-                            &detail,
-                            confidence,
-                            (0..evidence.tracks.len()).collect(),
-                        )));
+                        let mut matched =
+                            album_match(&detail, confidence, (0..evidence.tracks.len()).collect());
+                        matched.multi_disc &= complete && strict_title;
+                        return Ok(Ok(matched));
                     }
                     if table == VerifiedTable::Different
                         || table == VerifiedTable::CountMismatch && query.mode == MatchMode::Strict
@@ -696,20 +704,68 @@ fn album_match(
     matched_tracks: Vec<usize>,
 ) -> AlbumMatch {
     let release = &detail.release;
+    let table = TrackTable::from_tracks(&detail.tracks);
+    let multi_disc = confidence != Confidence::Relaxed
+        && table.is_some()
+        && detail
+            .tracks
+            .iter()
+            .all(|row| row.disc > Some(0) && row.track > Some(0))
+        && detail.tracks.iter().any(|row| row.disc == Some(1))
+        && detail.tracks.iter().any(|row| row.disc > Some(1));
     AlbumMatch {
         album_id: release.id.clone(),
         title: release.title.clone(),
         artist: release.artist.as_deref().and_then(text).map(str::to_owned),
         date: release.date.as_deref().and_then(normalized_date),
         confidence,
+        multi_disc,
         matched_tracks,
-        table: TrackTable::from_tracks(&detail.tracks),
+        table,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_verified_numbered_release_table_proves_multiple_discs() {
+        let mut detail = ReleaseDetail {
+            release: ReleaseSummary {
+                source: Catalog::Musicbrainz,
+                id: "edition".into(),
+                title: "Record".into(),
+                artist: None,
+                date: None,
+                country: None,
+                catalog_number: None,
+                format: None,
+            },
+            tracks: [1, 2]
+                .into_iter()
+                .map(|disc| EditableTags {
+                    title: Some(format!("Song {disc}")),
+                    disc: Some(disc),
+                    track: Some(1),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        for confidence in [Confidence::Manual, Confidence::Strict] {
+            assert!(album_match(&detail, confidence, vec![0]).multi_disc);
+        }
+        assert!(!album_match(&detail, Confidence::Relaxed, vec![0]).multi_disc);
+        for disc in [None, Some(0), Some(1)] {
+            detail.tracks[1].disc = disc;
+            assert!(!album_match(&detail, Confidence::Strict, vec![0]).multi_disc);
+        }
+        detail.tracks[1].disc = Some(2);
+        detail.tracks[1].track = None;
+        assert!(!album_match(&detail, Confidence::Strict, vec![0]).multi_disc);
+        detail.tracks.clear();
+        assert!(!album_match(&detail, Confidence::Strict, vec![0]).multi_disc);
+    }
 
     fn track(title: &'static str, disc: Option<u32>, number: Option<u32>) -> Track<'static> {
         Track::new(Some(title), Some("Artist"), disc, number)

@@ -1,4 +1,30 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { folderText, text } from './text.ts';
+
+export function archiveRule(panel: Locator, branch: 'albums' | 'tracks'): Locator {
+  return panel.getByRole('group', { name: text(`musicArchive.${branch}`), exact: true });
+}
+
+export async function openArchiveSection(rule: Locator, name: 'edit' | 'advanced' | 'online') {
+  const section = rule.getByRole('button', { name: text(`musicArchive.${name}`), exact: true });
+  await expect(section).toBeVisible();
+  if (await section.getAttribute('aria-expanded') === 'false') await section.click();
+}
+
+export async function chooseArchiveDestination(rule: Locator, page: Page, directory: string) {
+  await openArchiveSection(rule, 'edit');
+  await rule.getByRole('button', { name: text('archive.chooseDestination'), exact: true }).click();
+  const picker = page.getByRole('dialog', { name: text('archive.pickerTitle'), exact: true });
+  await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: directory }), exact: true }).click();
+  await expect(picker.getByRole('textbox', { name: text('directoryPicker.filter'), exact: true })).toBeFocused();
+  await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: directory }), exact: true }).click();
+  await expect(rule.getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(folderText(directory));
+}
+
+export async function useOfflineAlbumRule(albums: Locator) {
+  await openArchiveSection(albums, 'online');
+  await albums.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true }).uncheck();
+}
 
 export async function labelIsWhole(button: Locator): Promise<boolean> {
   return button.evaluate((element) => {
@@ -16,42 +42,6 @@ export async function chooseDirectory(page: Page, directory: string, fieldLabel 
   await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
   await dialog.getByRole('button', { name: `Use ${directory}` }).click();
   await expect(page.getByRole('textbox', { name: fieldLabel, exact: true })).toHaveValue(`/${directory}`);
-}
-
-export async function chooseDestination(scope: Page | Locator, page: Page, directory: string) {
-  await scope.getByRole('button', { name: 'Choose destination…' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Choose the destination folder' });
-  await dialog.getByRole('button', { name: `Open ${directory}` }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
-  await dialog.getByRole('button', { name: `Use ${directory}` }).click();
-  await expect(scope.getByRole('textbox', { name: 'Destination folder' })).toHaveValue(`/${directory}`);
-}
-
-async function chooseFolderIn(scope: Page | Locator, page: Page, options: { opener: string; dialog: string; field: string; directory: string }) {
-  await scope.getByRole('button', { name: options.opener }).click();
-  const dialog = page.getByRole('dialog', { name: options.dialog });
-  await dialog.getByRole('button', { name: `Open ${options.directory}` }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
-  await dialog.getByRole('button', { name: `Use ${options.directory}` }).click();
-  await expect(scope.getByRole('textbox', { name: options.field })).toHaveValue(`/${options.directory}`);
-}
-
-export async function chooseAlbumsFolder(scope: Page | Locator, page: Page, directory: string) {
-  await chooseFolderIn(scope, page, {
-    opener: 'Choose albums folder…',
-    dialog: 'Choose the albums folder',
-    field: 'Albums folder',
-    directory,
-  });
-}
-
-export async function chooseExtraAlbumFolder(scope: Page | Locator, page: Page, directory: string) {
-  await chooseFolderIn(scope, page, {
-    opener: 'Choose link folder…',
-    dialog: 'Choose the folder to link tracks into',
-    field: 'Also link these tracks into',
-    directory,
-  });
 }
 
 /** A full path is exposed to hover and assistive tech through the `title` attribute when the visible text is shortened. */

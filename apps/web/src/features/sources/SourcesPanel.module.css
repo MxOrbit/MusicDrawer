@@ -97,3 +97,8 @@
   padding: var(--mantine-spacing-xs) 0;
   border-block-start: 1px solid var(--md-rule);
 }
+
+.collapsedSummary {
+  padding-inline: var(--mantine-spacing-md);
+  padding-block-end: var(--mantine-spacing-sm);
+}

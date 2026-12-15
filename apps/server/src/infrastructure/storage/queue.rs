@@ -15,6 +15,49 @@ struct Retry {
 pub(super) use super::statistics::finalize_job_statistics as record_job_end;
 
 impl Store {
+    pub async fn save_music_evidence(&self, job_id: &str, rows: &[(String, String)]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let insert = match &self.pool {
+            Pool::Sqlite(_) => {
+                "INSERT INTO job_music_evidence (job_id, path, payload)
+                 SELECT $1, value ->> 0, value ->> 1 FROM json_each($2) WHERE TRUE
+                 ON CONFLICT (job_id, path) DO NOTHING"
+            }
+            Pool::Postgres(_) => {
+                "INSERT INTO job_music_evidence (job_id, path, payload)
+                 SELECT $1, value ->> 0, value ->> 1 FROM jsonb_array_elements(CAST($2 AS jsonb))
+                 ON CONFLICT (job_id, path) DO NOTHING"
+            }
+        };
+        begin_write!(&self.pool, pool, tx, {
+            for page in rows.chunks(256) {
+                sqlx::query(insert)
+                    .bind(job_id)
+                    .bind(serde_json::to_string(page)?)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub async fn music_evidence(&self, job_id: &str) -> Result<Vec<(String, String)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
+                "SELECT path, payload FROM job_music_evidence WHERE job_id = $1 ORDER BY path",
+            )
+            .bind(job_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
     /// Save the chosen paths and verified inventory IDs before processing begins.
     pub(crate) async fn freeze_file_inputs(
         &self,
@@ -359,7 +402,7 @@ impl Store {
             // can outlive cancellation and even a subsequent resume.
             sqlx::query(
                 "UPDATE jobs SET usage_complete = FALSE
-                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_albums')
+                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_albums', 'archive_music')
                    AND (status = 'running' OR EXISTS (
                        SELECT 1 FROM job_provider_statistics p
                        WHERE p.job_id = jobs.id AND p.requests_started <> p.requests
@@ -732,6 +775,36 @@ mod tests {
             sources::{JobOrigin, Source, SourceRunMode, Trigger},
         },
     };
+
+    #[tokio::test]
+    async fn music_archive_recovers_a_sealed_file_queue_and_counts_physical_albums_once()
+    -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        job.archive_music = Some(serde_json::from_str(
+            r#"{"albums":{"destination":"Albums"}}"#,
+        )?);
+        let root = "music";
+        store.create_scoped(&job, root).await?;
+        store.set_status(&job.id, JobStatus::Running, None).await?;
+        store.seal_job_inputs(&job.id).await?;
+        for directory in ["Albums/A", "Albums/B", "Albums/A"] {
+            store.record_processed_album(&job.id, directory).await?;
+        }
+        store.recover_queue(root, 100_000).await?;
+        let saved = store.get(&job.id).await?.unwrap();
+        assert_eq!(saved.status, JobStatus::Queued);
+        assert_eq!(saved.archive_music, job.archive_music);
+        let stats = store.job_statistics(&job.id, 100_000).await?.unwrap();
+        assert_eq!(stats.processed_albums, Some(2));
+        assert!(!stats.usage_complete);
+        store
+            .set_status(&job.id, JobStatus::Cancelled, None)
+            .await?;
+        assert!(store.snapshot(&job.id).await?.unwrap().can_resume);
+        assert!(store.resume(&job.id, root).await?);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn restart_flags_outstanding_requests_even_after_the_sender_requeued() -> Result<()> {

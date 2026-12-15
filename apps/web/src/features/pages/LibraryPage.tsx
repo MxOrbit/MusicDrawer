@@ -13,7 +13,7 @@ import { libraryHref } from '../shell/FolderTree';
 import { useShell } from '../shell/ShellContext';
 import classes from './Page.module.css';
 
-const RUNNABLE: readonly JobKind[] = ['scan', 'tag', 'rename', 'find_duplicates', 'archive_tracks', 'group_albums', 'archive_albums'];
+const RUNNABLE: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates'];
 
 const covers = (jobDirectory: string, directory: string) => jobDirectory === '' || directory === jobDirectory || directory.startsWith(`${jobDirectory}/`);
 
@@ -88,7 +88,7 @@ export function LibraryPage() {
             <Menu.Dropdown>
               {RUNNABLE.map((kind) => (
                 <Menu.Item key={kind} onClick={() => open({ mode: 'action', kind, target: { kind: 'folder', directory } })}>
-                  {t(`jobKind.${kind}`)}
+                  {t(kind === 'archive_music' ? 'musicArchive.title' : `jobKind.${kind}`)}
                 </Menu.Item>
               ))}
             </Menu.Dropdown>

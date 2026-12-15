@@ -1,0 +1,135 @@
+.form {
+  --mantine-color-dimmed: var(--md-ink-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.form :where(fieldset, select, input, :global(.mantine-Stack-root), :global(.mantine-InputWrapper-root), :global(.mantine-Checkbox-body)) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rule {
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  background: var(--md-surface);
+  min-width: 0;
+}
+
+.rule[data-enabled='true'] > :first-child > svg {
+  color: var(--mantine-primary-color-light-color);
+}
+
+.rule svg {
+  flex-shrink: 0;
+}
+
+.toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.toggle :global(.mantine-Switch-body) {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.toggle :global(.mantine-Switch-label) {
+  font-size: var(--mantine-font-size-md);
+  font-weight: 600;
+}
+
+.toggle :global(.mantine-Switch-track) {
+  flex-shrink: 0;
+}
+
+.location {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.form :global(.mantine-Button-root) {
+  max-width: 100%;
+  min-height: var(--button-height);
+  height: auto;
+  padding-block: 4px;
+}
+
+.form :global(.mantine-Button-label) {
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.form :global(.mantine-NativeSelect-input) {
+  text-overflow: ellipsis;
+}
+
+.example {
+  display: grid;
+  gap: 2px;
+  padding: 6px var(--mantine-spacing-xs);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-hover);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.example code {
+  font: 500 0.8125rem/1.5 var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 2rem;
+  padding: 4px 0;
+  gap: var(--mantine-spacing-xs);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--md-rule);
+  text-align: start;
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  color: inherit;
+  cursor: pointer;
+}
+
+.disclosure:hover {
+  background: var(--md-hover);
+}
+
+.disclosure > span:first-child {
+  flex-shrink: 0;
+  max-width: calc(100% - 2rem);
+}
+
+.summary {
+  margin-inline-start: auto;
+  text-align: end;
+  min-width: 0;
+}
+
+.disclosure:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+
+.disclosure[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.settings {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.settings dd {
+  display: grid;
+  gap: 4px;
+  font-size: var(--mantine-font-size-sm);
+}

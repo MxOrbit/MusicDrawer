@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     ApiError, ErrorBody, internal, require_directory, validate_archive, validate_archive_albums,
-    validate_group_albums, validate_rename_options,
+    validate_group_albums, validate_music_archive, validate_rename_options,
 };
 
 pub(super) fn routes() -> Router<Application> {
@@ -190,9 +190,14 @@ async fn lookup(app: &Application, id: &str) -> Result<Source, ApiError> {
 fn source_config(
     input: Result<Json<SourceConfig>, JsonRejection>,
 ) -> Result<SourceConfig, ApiError> {
-    input
-        .map(|Json(config)| config)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_source"))
+    let Json(mut config) =
+        input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_source"))?;
+    for rule in &mut config.actions {
+        if let SourceAction::ArchiveMusic { archive_music } = &mut rule.action {
+            archive_music.normalize();
+        }
+    }
+    Ok(config)
 }
 
 async fn current_root(app: &Application) -> Result<Option<String>, ApiError> {
@@ -219,6 +224,7 @@ async fn validate(
     }
     require_directory(app, &config.directory).await?;
     let now = jiff::Timestamp::now().as_millisecond();
+    let editing = previous.is_some_and(|saved| saved != config);
     let mut kinds = Vec::new();
     for &kind in &config.disabled_unconfigured_actions {
         if !matches!(
@@ -229,6 +235,7 @@ async fn validate(
                 | JobKind::GroupAlbums
                 | JobKind::ArchiveAlbums
                 | JobKind::ArchiveTracks
+                | JobKind::ArchiveMusic
                 | JobKind::FindDuplicates
         ) || kinds.contains(&kind)
         {
@@ -238,12 +245,10 @@ async fn validate(
     }
     for rule in &config.actions {
         let kind = rule.action.kind();
+        let saved = previous.and_then(|config| config.rule(kind));
         // A saved legacy schedule may round-trip while editing unrelated
         // actions. Duplicate comparisons can only be started manually.
-        if kind == JobKind::FindDuplicates
-            && !rule.schedules.is_empty()
-            && previous.and_then(|config| config.rule(kind)) != Some(rule)
-        {
+        if kind == JobKind::FindDuplicates && !rule.schedules.is_empty() && saved != Some(rule) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"));
         }
         if kinds.contains(&kind) || (rule.on_discovery && !rule.action.supports_discovery()) {
@@ -259,7 +264,24 @@ async fn validate(
                 .next_after(now)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_schedule"))?;
         }
-        validate_action(app, &rule.action).await?;
+        let preserve_legacy = editing
+            && matches!(
+                kind,
+                JobKind::Rename
+                    | JobKind::GroupAlbums
+                    | JobKind::ArchiveAlbums
+                    | JobKind::ArchiveTracks
+            )
+            && saved.is_some_and(|old| {
+                (old.enabled || !rule.enabled)
+                    && old.action == rule.action
+                    && old.schedules == rule.schedules
+                    && old.on_discovery == rule.on_discovery
+                    && old.scope == rule.scope
+            });
+        if !preserve_legacy {
+            validate_action(app, &rule.action).await?;
+        }
     }
     Ok(())
 }
@@ -270,6 +292,9 @@ async fn validate_action(app: &Application, action: &SourceAction) -> Result<(),
         SourceAction::Tag { tagging } => super::validate_catalog(app, tagging),
         SourceAction::Rename { options } => validate_rename_options(options),
         SourceAction::ArchiveTracks { archive } => validate_archive(app, archive).await,
+        SourceAction::ArchiveMusic { archive_music } => {
+            validate_music_archive(app, archive_music).await
+        }
         SourceAction::GroupAlbums { group_albums } => {
             validate_group_albums(app, group_albums).await
         }
@@ -277,4 +302,120 @@ async fn validate_action(app: &Application, action: &SourceAction) -> Result<(),
             validate_archive_albums(app, archive_albums).await
         }
     }
+}
+
+#[tokio::test]
+async fn edits_preserve_unavailable_legacy_actions_but_runs_and_changes_revalidate()
+-> anyhow::Result<()> {
+    use crate::infrastructure::{providers::Providers, storage::Store};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    std::fs::create_dir(root.join("Inbox"))?;
+    let store = Store::connect("sqlite::memory:").await?;
+    let source = Source {
+        id: "saved".into(),
+        root_key: root_key(&root)?,
+        revision: 1,
+        config: serde_json::from_value(json!({
+            "directory":"Inbox",
+            "actions":[
+                {"action":{"kind":"group_albums","group_albums":{
+                    "destination":"Missing","release_mode":"copy"
+                }},"schedules":[{"time":"05:30"}]},
+                {"action":{"kind":"archive_albums","archive_albums":{
+                    "destination":"","catalogs":["discogs"]
+                }}}
+            ]
+        }))?,
+    };
+    assert!(store.create_folder_automation(&source).await?);
+    let app = Application::start(root, store.clone(), Providers::new()?);
+    let edit = |config| {
+        update(
+            State(app.clone()),
+            Path(source.id.clone()),
+            Ok(Json(config)),
+        )
+    };
+    let mut config = source.config.clone();
+    assert!(matches!(
+        edit(config.clone()).await,
+        Err(ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))
+    ));
+    config.grace_seconds = 60;
+    assert!(edit(config.clone()).await.is_ok());
+    config.actions.push(serde_json::from_value(json!({
+        "action":{"kind":"archive_music","archive_music":{"tracks":{"destination":""}}}
+    }))?);
+    assert!(edit(config.clone()).await.is_ok());
+    config.actions[0].enabled = false;
+    assert!(edit(config.clone()).await.is_ok());
+    config.actions[1].enabled = false;
+    assert!(edit(config.clone()).await.is_ok());
+    let saved = store.source(&source.id).await?.unwrap();
+    for (index, rule) in source.config.actions.iter().enumerate() {
+        assert_eq!(saved.config.actions[index].action, rule.action);
+        assert!(!saved.config.actions[index].enabled);
+    }
+    assert_eq!(saved.config.actions[2].action.kind(), JobKind::ArchiveMusic);
+    for (kind, status, code) in [
+        (
+            JobKind::GroupAlbums,
+            StatusCode::BAD_REQUEST,
+            "directory_unavailable",
+        ),
+        (
+            JobKind::ArchiveAlbums,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+        ),
+    ] {
+        let mut enable = config.clone();
+        enable
+            .actions
+            .iter_mut()
+            .find(|rule| rule.action.kind() == kind)
+            .unwrap()
+            .enabled = true;
+        assert!(
+            matches!(edit(enable).await, Err(ApiError(actual, error)) if (actual, error) == (status, code))
+        );
+        let attempted = run(State(app.clone()), Ok(Path((source.id.clone(), kind)))).await;
+        assert!(
+            matches!(attempted, Err(ApiError(actual, error)) if (actual, error) == (status, code))
+        );
+    }
+    let mut rescheduled = config.clone();
+    rescheduled.actions[0].schedules[0].time = "06:30".into();
+    let mut discovery = config.clone();
+    discovery.actions[0].on_discovery = true;
+    let mut scope = config.clone();
+    scope.actions[0].scope = crate::domain::sources::SourceScope::WholeDirectory;
+    for changed in [rescheduled, discovery, scope] {
+        assert!(matches!(
+            edit(changed).await,
+            Err(ApiError(StatusCode::BAD_REQUEST, "directory_unavailable"))
+        ));
+    }
+    let mut bad_schedule = config.clone();
+    bad_schedule.actions[0].schedules[0].time = "25:00".into();
+    assert!(matches!(
+        edit(bad_schedule).await,
+        Err(ApiError(_, "invalid_schedule"))
+    ));
+    assert!(matches!(
+        create(State(app.clone()), Ok(Json(config.clone()))).await,
+        Err(ApiError(_, "directory_unavailable"))
+    ));
+    if let SourceAction::GroupAlbums { group_albums } = &mut config.actions[0].action {
+        group_albums.update_cue = false;
+    }
+    assert!(matches!(
+        edit(config).await,
+        Err(ApiError(_, "directory_unavailable"))
+    ));
+    assert_eq!(store.source(&source.id).await?, Some(saved));
+    Ok(())
 }

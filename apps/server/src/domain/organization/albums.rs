@@ -74,6 +74,8 @@ pub struct AlbumTags {
     #[serde(default)]
     pub(crate) release_dates: Option<Vec<String>>,
     pub(crate) discs: Vec<Option<u32>>,
+    #[serde(default)]
+    pub(crate) disc_totals: Vec<Option<u32>>,
     pub(crate) tracks: Vec<Option<u32>>,
     pub(crate) compilation: bool,
 }
@@ -164,7 +166,7 @@ pub(super) fn join(directory: &str, component: &str) -> String {
     }
 }
 
-fn placement(
+pub(super) fn placement(
     directory: &str,
     name: &str,
     release: Option<ReleaseIdentity>,
@@ -304,6 +306,28 @@ mod tests {
         tags.release_dates = Some(vec![]);
         assert!(matches(tags));
         assert!(matches(AlbumTags::default()));
+    }
+
+    #[test]
+    fn caches_before_native_disc_totals_are_readable_but_require_a_fresh_snapshot() {
+        let changed = (1, 0);
+        let tags = AlbumTags {
+            albums: vec!["Set".into()],
+            discs: vec![Some(1)],
+            disc_totals: vec![Some(2)],
+            ..Default::default()
+        };
+        let mut saved = json!(MediaCache::new(tags, changed, vec![], "wav", None));
+        let current: MediaCache = from_value(saved.clone()).unwrap();
+        assert!(current.matches(changed, "wav", None));
+        assert_eq!(current.albums.disc_totals, [Some(2)]);
+        saved.as_object_mut().unwrap().remove("album_version");
+        saved["albums"]
+            .as_object_mut()
+            .unwrap()
+            .remove("disc_totals");
+        let legacy: MediaCache = from_value(saved).unwrap();
+        assert!(!legacy.matches(changed, "wav", None));
     }
 
     #[test]

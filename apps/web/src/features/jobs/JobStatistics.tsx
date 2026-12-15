@@ -86,11 +86,11 @@ function WorkTotals({ stats, kind }: { stats: Statistics; kind: Job['kind'] }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const albums = !stats.usage_complete && stats.processed_albums === 0 ? null : stats.processed_albums;
-  const albumJob = kind === 'archive_albums' || kind === 'group_albums';
+  const albumJob = kind === 'archive_albums' || kind === 'group_albums' || kind === 'archive_music';
   const hasUsage = stats.providers.length > 0 || stats.network_requests > 0 || stats.cache_hits > 0
     || stats.shared_requests > 0 || stats.associations > 0;
-  const showUsage = hasUsage || kind === 'tag' || kind === 'archive_albums';
-  const albumNote = albums == null ? 'jobControl.albumCountUnavailable' : kind === 'group_albums'
+  const showUsage = hasUsage || kind === 'tag' || kind === 'archive_albums' || kind === 'archive_music';
+  const albumNote = albums == null ? 'jobControl.albumCountUnavailable' : kind === 'group_albums' || kind === 'archive_music'
     ? 'jobControl.groupAlbumCountHint' : 'jobControl.archiveAlbumCountHint';
 
   return (

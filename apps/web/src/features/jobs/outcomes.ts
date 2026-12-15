@@ -45,6 +45,7 @@ function ownOutcomes(kind: JobKind): readonly JobOutcome[] {
     case 'archive_tracks':
     case 'group_albums':
     case 'archive_albums':
+    case 'archive_music':
       return ORGANIZER_OUTCOMES;
     default:
       return OTHER_OUTCOMES;

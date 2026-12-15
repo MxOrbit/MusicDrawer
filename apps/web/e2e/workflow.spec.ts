@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, knownJobIds, newJobSince, openJob, openLibrary, queueRow, queueSection, rowCheckbox, runSelectionAction, selectionBar, showAllResults, showOnlyOutcome, startFolderJob } from './support/console.ts';
-import { EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
-import { allItems } from './support/jobs.ts';
+import { COLLISION_PAIRS, EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
+import { allItems, pathExists } from './support/jobs.ts';
 import { text } from './support/text.ts';
+import { archiveRule, openArchiveSection } from './support/ui.ts';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -24,13 +25,25 @@ test('scans a folder that was never scanned and lists what the scan read', async
 });
 
 test('renames from existing tags and selects exactly the missing-tag files across pages', async ({ page, request }) => {
-  const renameId = await startFolderJob(page, request, FIXTURE_DIRECTORY, 'rename');
+  const renameId = await startFolderJob(page, request, FIXTURE_DIRECTORY, 'archive_music', async panel => {
+    for (const branch of ['albums', 'tracks'] as const) {
+      const rule = archiveRule(panel, branch);
+      await openArchiveSection(rule, 'edit');
+      await rule.getByRole('combobox', { name: text('musicArchive.folder'), exact: true }).selectOption('keep');
+      await rule.getByRole('combobox', { name: text('musicArchive.name'), exact: true }).selectOption(branch === 'albums' ? '{track} - {title}' : '{artist} - {title}');
+      await expect(rule.getByRole('textbox', { name: text('archive.destination'), exact: true })).toBeHidden();
+    }
+  });
   await expectJobCounts(request, renameId, {
     updated: EXPECTED_RENAME.updated,
     skipped: EXPECTED_RENAME.skipped,
     failed: EXPECTED_RENAME.failed,
     missing_tags: EXPECTED_RENAME.missingTags,
   });
+  for (let index = 0; index < COLLISION_PAIRS; index++) {
+    expect(pathExists(`${FIXTURE_DIRECTORY}/Twin Band - Twin ${index}.wav`)).toBe(true);
+    expect(pathExists(`${FIXTURE_DIRECTORY}/Twin Band - Twin ${index} (2).wav`)).toBe(true);
+  }
 
   await openJob(page, renameId);
   await showOnlyOutcome(page, text('reasons.missing_tags'));
@@ -81,24 +94,24 @@ test('restores the library selection and job outcome filter when switching views
   await librarySearch.fill(selectedFile);
   await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(1);
   await rowCheckbox(page, selectedFile).check();
-  await queueRow(page, 'rename', FIXTURE_DIRECTORY).getByRole('link').click();
+  await queueRow(page, 'archive_music', FIXTURE_DIRECTORY).getByRole('link').click();
   const jobId = jobIdFromUrl(page);
-  await expect(page.getByRole('heading', { level: 2, name: text('jobKind.rename') })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: text('jobKind.archive_music') })).toBeVisible();
 
   const outcome = page.getByRole('combobox', { name: text('outcome.byReason') });
-  await outcome.selectOption('destination_exists');
-  await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(3);
+  await outcome.selectOption('missing_tags');
+  await expect(fileBrowser(page).getByText(text('fileList.selectableMatching', { count: EXPECTED_RENAME.missingTags }), { exact: true })).toBeVisible();
   await page.getByRole('link', { name: text('library.backLabel') }).click();
   await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('dir') === FIXTURE_DIRECTORY);
   await expect(librarySearch).toHaveValue(selectedFile);
   await expect(rowCheckbox(page, selectedFile)).toBeChecked();
-  await queueRow(page, 'rename', FIXTURE_DIRECTORY).getByRole('link').click();
+  await queueRow(page, 'archive_music', FIXTURE_DIRECTORY).getByRole('link').click();
   expect(jobIdFromUrl(page)).toBe(jobId);
-  await expect(outcome).toHaveValue('destination_exists');
+  await expect(outcome).toHaveValue('missing_tags');
   await page.reload();
-  await expect(outcome).toHaveValue('destination_exists');
+  await expect(outcome).toHaveValue('missing_tags');
 
-  await rowCheckbox(page, 'twin-').first().check();
+  await rowCheckbox(page, selectedFile).check();
   await expect(selectionBar(page)).toBeVisible();
   await selectionBar(page).getByRole('button', { name: text('selection.clear') }).click();
   await expect(selectionBar(page)).toBeHidden();
@@ -107,7 +120,7 @@ test('restores the library selection and job outcome filter when switching views
 
 test('finds a missing-tag file beyond the first page and copies only the match', async ({ page, request }) => {
   const jobs = (await (await request.get('/api/jobs')).json()) as { id: string; kind: string }[];
-  const rename = jobs.find((job) => job.kind === 'rename');
+  const rename = jobs.find((job) => job.kind === 'archive_music');
   expect(rename).toBeDefined();
   await openJob(page, (rename as { id: string }).id);
   await showOnlyOutcome(page, text('reasons.missing_tags'));

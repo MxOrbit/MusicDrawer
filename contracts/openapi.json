@@ -2887,6 +2887,87 @@
           }
         }
       },
+      "AlbumRule": {
+        "type": "object",
+        "properties": {
+          "additional_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attachment_policy": {
+            "$ref": "#/components/schemas/AttachmentPolicy"
+          },
+          "catalogs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Catalog"
+            }
+          },
+          "custom_directory": {
+            "type": "boolean"
+          },
+          "custom_filename": {
+            "type": "boolean"
+          },
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directory_template": {
+            "type": "string"
+          },
+          "disc_mode": {
+            "$ref": "#/components/schemas/DiscMode"
+          },
+          "disc_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallback_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallback_disc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lookup_release_date": {
+            "type": "boolean"
+          },
+          "match_mode": {
+            "$ref": "#/components/schemas/MatchMode"
+          },
+          "merge_albums": {
+            "type": "boolean"
+          },
+          "prefer_cache": {
+            "type": "boolean"
+          },
+          "release_mode": {
+            "$ref": "#/components/schemas/ReleaseMode"
+          },
+          "skip_missing_filename": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "ArchiveAlbumsOptions": {
         "type": "object",
         "required": [
@@ -2971,9 +3052,39 @@
           "track_filename_template"
         ],
         "properties": {
+          "album_custom_directory": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "album_custom_filename": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "album_directory_template": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "album_fallback_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_filename_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_skip_missing_filename": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -2988,7 +3099,25 @@
               }
             ]
           },
+          "track_custom_directory": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "track_custom_filename": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "track_directory_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_fallback_directory": {
             "type": [
               "string",
               "null"
@@ -2997,6 +3126,12 @@
           "track_filename_template": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "track_skip_missing_filename": {
+            "type": [
+              "boolean",
               "null"
             ]
           }
@@ -3231,6 +3366,16 @@
               }
             ]
           },
+          "archive_music": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MusicArchiveOptions"
+              }
+            ]
+          },
           "directory": {
             "type": "string"
           },
@@ -3262,6 +3407,18 @@
           "options": {
             "$ref": "#/components/schemas/RenameOptions"
           },
+          "remember_album_directory_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remember_album_filename_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "remember_directory_template": {
             "type": [
               "boolean",
@@ -3279,7 +3436,19 @@
               "boolean",
               "null"
             ],
-            "description": "For `tag` jobs and `archive_albums` jobs with online album information enabled for the template.\nTrue remembers the chosen source order, false clears it and omission keeps it.\nThe change takes effect when the job is accepted."
+            "description": "For `tag` jobs and archive jobs with online album information enabled for the template.\nTrue remembers the chosen source order, false clears it and omission keeps it.\nThe change takes effect when the job is accepted."
+          },
+          "remember_track_directory_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remember_track_filename_template": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "selection": {
             "oneOf": [
@@ -3369,6 +3538,14 @@
             "type": "string"
           }
         }
+      },
+      "DiscMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "flat",
+          "custom"
+        ]
       },
       "DuplicateEvidence": {
         "type": "string",
@@ -4003,6 +4180,16 @@
               }
             ]
           },
+          "archive_music": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MusicArchiveOptions"
+              }
+            ]
+          },
           "can_resume": {
             "type": "boolean"
           },
@@ -4082,6 +4269,13 @@
             "type": "integer",
             "format": "int64",
             "description": "Changes when persistent job results change, even when counts stay the same."
+          },
+          "selected_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
           "skipped": {
             "type": "integer",
@@ -4221,7 +4415,8 @@
           "refine",
           "archive_tracks",
           "archive_albums",
-          "group_albums"
+          "group_albums",
+          "archive_music"
         ]
       },
       "JobOrigin": {
@@ -4607,6 +4802,35 @@
             "minimum": 0
           }
         }
+      },
+      "MusicArchiveOptions": {
+        "type": "object",
+        "properties": {
+          "albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumRule"
+              }
+            ]
+          },
+          "tracks": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrackRule"
+              }
+            ]
+          },
+          "update_cue": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "PreviewSelection": {
         "type": "object",
@@ -5477,6 +5701,24 @@
           {
             "type": "object",
             "required": [
+              "archive_music",
+              "kind"
+            ],
+            "properties": {
+              "archive_music": {
+                "$ref": "#/components/schemas/MusicArchiveOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive_music"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "duplicates",
               "kind"
             ],
@@ -5813,6 +6055,45 @@
             ]
           }
         }
+      },
+      "TrackRule": {
+        "type": "object",
+        "properties": {
+          "custom_directory": {
+            "type": "boolean"
+          },
+          "custom_filename": {
+            "type": "boolean"
+          },
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directory_template": {
+            "type": "string"
+          },
+          "fallback_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_album_tracks": {
+            "type": "boolean"
+          },
+          "skip_missing_filename": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "Trigger": {
         "type": "string",

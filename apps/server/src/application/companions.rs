@@ -21,6 +21,10 @@ struct Entry {
     path: String,
     expected: FileIdentity,
     input: Option<attachments::Input>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cue_changed: Option<(i64, i64)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preserve_source: bool,
     step: Step,
     result: Option<AttachmentResult>,
 }
@@ -53,6 +57,8 @@ impl CompanionWork {
                         path: path.clone(),
                         expected: identity.clone(),
                         input: None,
+                        cue_changed: None,
+                        preserve_source: false,
                         step: Step::Input,
                         result: None,
                     };
@@ -81,6 +87,53 @@ impl CompanionWork {
             .iter()
             .find(|entry| entry.result.is_none())
             .map(|entry| entry.path.as_str())
+    }
+
+    pub fn cue_references(&self) -> Option<Vec<String>> {
+        match &self.0.first()?.step {
+            Step::Cue(captured) => captured.references().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn pending_paths(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter_map(|entry| (!matches!(entry.step, Step::Done)).then_some(entry.path.as_str()))
+    }
+
+    pub fn preserve_sources(&mut self) {
+        for entry in &mut self.0 {
+            if let Step::Ordinary(intent) = &mut entry.step {
+                intent.preserve_source();
+            }
+            entry.preserve_source = true;
+        }
+    }
+
+    pub fn preserve_occupants(&mut self) {
+        for entry in &mut self.0 {
+            if let Step::Ordinary(intent) = &mut entry.step {
+                intent.preserve_occupant();
+            }
+        }
+    }
+
+    pub fn guard_target(&mut self, guard: Option<attachments::TargetGuard>) {
+        if let Some(entry) = self.0.iter_mut().find(|entry| entry.result.is_none())
+            && let Step::Ordinary(intent) = &mut entry.step
+        {
+            intent.guard_target(guard);
+        }
+    }
+
+    pub fn redirect_disc(&mut self) {
+        for entry in &mut self.0 {
+            if matches!(entry.step, Step::Ordinary(_) | Step::UnverifiedTarget) {
+                entry.step = Step::UnverifiedTarget;
+                entry.result = None;
+            }
+        }
     }
 
     /// Capture existing destination occupants before the first track moves.
@@ -157,9 +210,17 @@ fn is_cue(path: &str) -> bool {
 
 impl Entry {
     fn capture_cue(&mut self, root: &Path) -> Result<()> {
+        let changed = attachments::file_change_time(root, &self.path, &self.expected)?;
+        ensure!(
+            self.cue_changed.is_none_or(|saved| saved == changed),
+            "CUE changed while waiting: {:?}",
+            self.path
+        );
+        self.cue_changed = Some(changed);
         let captured = cue::capture(root, &self.path)?;
         ensure!(
-            captured.identity() == &self.expected,
+            captured.identity() == &self.expected
+                && attachments::file_change_time(root, &self.path, &self.expected)? == changed,
             "CUE file changed after discovery: {:?}",
             self.path
         );
@@ -211,6 +272,9 @@ impl Entry {
                 )?;
                 if matches!(self.step, Step::UnverifiedTarget) {
                     intent.preserve_occupant();
+                }
+                if self.preserve_source {
+                    intent.preserve_source();
                 }
                 self.step = Step::Ordinary(Box::new(intent));
                 return Ok(());

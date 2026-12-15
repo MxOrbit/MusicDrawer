@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Job, Source } from '../src/api/types';
 import { SOURCE_FIXTURE } from './support/fixture.ts';
 import { jobIdFromUrl } from './support/console.ts';
@@ -10,6 +10,15 @@ async function listSources(request: APIRequestContext): Promise<Source[]> {
   const response = await request.get('/api/sources');
   expect(response.ok()).toBe(true);
   return (await response.json()) as Source[];
+}
+
+async function tabBackToAlbumSwitch(page: Page, dialog: Locator): Promise<Locator> {
+  const albums = dialog.getByRole('group', { name: text('musicArchive.albums'), exact: true });
+  await albums.getByRole('button', { name: text('musicArchive.edit'), exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  const toggle = albums.getByRole('switch', { name: text('musicArchive.albums'), exact: true });
+  await expect(toggle).toBeFocused();
+  return toggle;
 }
 
 /** The scan now button starts a job. The test opens its page from the queue, as the sidebar offers. */
@@ -34,10 +43,23 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await page.getByRole('button', { name: 'Add folder' }).click();
   const addDialog = page.getByRole('dialog', { name: 'Add folder' });
-  await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(6);
+  await expect(addDialog.getByRole('button', { name: / No schedule$/ })).toHaveCount(3);
+  const newArchiveHeader = addDialog.getByRole('button', { name: `${text('musicArchive.title')} No schedule`, exact: true });
+  await expect(newArchiveHeader).toBeVisible();
+  for (const kind of ['rename', 'archive_tracks', 'group_albums', 'archive_albums']) {
+    await expect(addDialog.getByText(text(`jobKind.${kind}`), { exact: true })).toHaveCount(0);
+  }
   await expect(addDialog.getByText(text('jobKind.find_duplicates'), { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Enabled', { exact: true })).toHaveCount(0);
   await expect(addDialog.getByText('Disabled', { exact: true })).toHaveCount(0);
+  await newArchiveHeader.click();
+  const newAlbumSwitch = await tabBackToAlbumSwitch(page, addDialog);
+  await page.keyboard.press('Enter');
+  await expect(addDialog).toBeVisible();
+  await expect(newAlbumSwitch).toBeChecked();
+  expect(await listSources(request)).toEqual([]);
+  await newArchiveHeader.click();
+
   const watch = addDialog.getByLabel('Watch for file changes', { exact: true });
   await expect(watch).toBeHidden();
   await addDialog.getByRole('button', { name: 'Library scan No schedule', exact: true }).click();
@@ -101,9 +123,10 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await expect(timeframe.getByLabel('Time', { exact: true }).nth(1)).toBeDisabled();
   await expect(timeframe.getByLabel('Time', { exact: true }).nth(1)).toHaveValue(secondTime);
 
-  await editor.getByRole('button', { name: 'Filename rename No schedule', exact: true }).click();
-  await editor.getByLabel('Enable Filename rename', { exact: true }).click();
-  await expect(editor.getByRole('button', { name: 'Filename rename Disabled', exact: true })).toBeVisible();
+  const archiveName = text('musicArchive.title');
+  await editor.getByRole('button', { name: `${archiveName} No schedule`, exact: true }).click();
+  await editor.getByLabel(`Enable ${archiveName}`, { exact: true }).click();
+  await expect(editor.getByRole('button', { name: `${archiveName} Disabled`, exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Tag files No schedule', exact: true }).click();
   const preferCache = editor.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
   await expect(preferCache).toBeChecked();
@@ -116,7 +139,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await expect(scanSummary.getByText(new RegExp(`Daily at ${firstTime}.*paused`))).toBeVisible();
   await expect(scanSummary.getByText(new RegExp(`Daily at ${secondTime}.*paused`))).toBeVisible();
   const [updated] = await listSources(request);
-  expect(updated?.config).toMatchObject({ watch: true, disabled_unconfigured_actions: ['rename'] });
+  expect(updated?.config).toMatchObject({ watch: true, disabled_unconfigured_actions: ['archive_music'] });
   expect(updated?.config.actions).toMatchObject([{
     action: { kind: 'scan' },
     enabled: false,
@@ -132,7 +155,7 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(scanHeader).toHaveAccessibleName('Library scan Disabled');
-  await expect(editor.getByRole('button', { name: 'Filename rename Disabled', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: `${archiveName} Disabled`, exact: true })).toBeVisible();
   await scanHeader.click();
   await expect(savedWatch).toBeDisabled();
   await expect(savedWatch).toBeChecked();
@@ -155,6 +178,51 @@ test('keeps schedules independent of a manual folder scan', async ({ page, reque
   await openAutomation();
   await page.getByRole('link', { name: `/${SOURCE_FIXTURE.directory}`, exact: true }).click();
   await expect(page.getByRole('heading', { name: `/${SOURCE_FIXTURE.directory}` })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editor.getByLabel(text('folderAutomation.grace'), { exact: true }).fill('0');
+  const archiveHeader = editor.getByRole('button', { name: new RegExp(`^${archiveName}(?: |$)`) });
+  await archiveHeader.click();
+  await editor.getByLabel(`Enable ${archiveName}`, { exact: true }).check();
+  const targetPeers = editor.getByText(text('musicArchive.targetPeers'), { exact: true });
+  await expect(targetPeers).toBeVisible();
+  const beforeArchiveEdit = (await listSources(request))[0];
+  const albumSwitch = await tabBackToAlbumSwitch(page, editor);
+  await page.keyboard.press('Enter');
+  await expect(editor).toBeVisible();
+  await expect(albumSwitch).toBeChecked();
+  expect((await listSources(request))[0]).toEqual(beforeArchiveEdit);
+  await page.keyboard.press('Space');
+  await expect(albumSwitch).not.toBeChecked();
+  await expect(targetPeers).toHaveCount(0);
+  const tracks = editor.getByRole('group', { name: text('musicArchive.tracks'), exact: true });
+  await tracks.getByRole('button', { name: text('musicArchive.edit') }).click();
+  await tracks.getByLabel(text('musicArchive.folder'), { exact: true }).selectOption('keep');
+  await tracks.getByLabel(text('musicArchive.name'), { exact: true }).selectOption('{title}');
+  const archiveTimes = editor.getByRole('group', { name: 'Daily run times' });
+  await archiveTimes.getByRole('button', { name: 'Add time' }).click();
+  await archiveTimes.getByLabel('Time', { exact: true }).fill(firstTime);
+  await editor.getByRole('button', { name: 'Save settings' }).press('Enter');
+  await expect(editor).toBeHidden();
+
+  const savedSource = (await listSources(request))[0];
+  expect(savedSource?.config.actions?.find(({ action }) => action.kind === 'archive_music')).toMatchObject({
+    action: { kind: 'archive_music', archive_music: { albums: null, tracks: { destination: null, filename_template: '{title}' } } },
+    schedules: [{ time: firstTime }],
+  });
+  const runArchive = page.getByRole('button', { name: text('musicArchive.automationRun', { action: archiveName }) });
+  const archiveResponse = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/sources/${created?.id}/run/archive_music`));
+  await runArchive.click();
+  const accepted = await archiveResponse;
+  expect(accepted.status()).toBe(202);
+  const archiveJob = await accepted.json() as Job;
+  expect(archiveJob).toMatchObject({ kind: 'archive_music', origin: { source_id: created?.id, trigger: 'manual' } });
+  await expect(page).toHaveURL(`/jobs/${archiveJob.id}`);
+  await waitForCompletion(request, archiveJob.id);
+  expect(((await (await request.get(`/api/jobs/${archiveJob.id}`)).json()) as Job).updated).toBe(SOURCE_FIXTURE.files);
+
+  await openAutomation();
+  await page.getByRole('link', { name: `/${SOURCE_FIXTURE.directory}`, exact: true }).click();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   const removeDialog = page.getByRole('dialog', { name: 'Remove folder automation' });
   await removeDialog.getByRole('button', { name: 'Remove folder automation' }).click();
@@ -185,6 +253,15 @@ test('keeps automatic decisions and Save visible while scrolling the folder form
   await expect(risk).toBeInViewport({ ratio: 0.99 });
   await expect(save).toBeInViewport({ ratio: 0.99 });
   await tag.click();
+  await expect(risk).toBeInViewport({ ratio: 0.99 });
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+
+  const archive = dialog.getByRole('button', { name: `${text('musicArchive.title')} ${text('sources.scheduleNone')}`, exact: true });
+  await archive.click();
+  await dialog.getByRole('checkbox', { name: text('fileOrganization.updateCue'), exact: true }).uncheck();
+  await archive.click();
+  await expect(risk).toContainText(text('automaticDecision.attachments'));
+  await expect(risk).toContainText(text('automaticDecision.tags'));
   await expect(risk).toBeInViewport({ ratio: 0.99 });
   await expect(save).toBeInViewport({ ratio: 0.99 });
 });

@@ -34,7 +34,7 @@ async function expectActionReachable(page: Page, label: string) {
   await page.keyboard.press('Escape');
 }
 
-const ACTIONS = ['selection.editTags', 'selection.matchRelease', 'selection.tagFromSources', 'selection.organize', 'selection.copyPaths', 'selection.clear'];
+const ACTIONS = ['selection.editTags', 'selection.matchRelease', 'selection.tagFromSources', 'musicArchive.title', 'selection.copyPaths', 'selection.clear'];
 
 test('names every action in the selection bar without hovering', async ({ page }) => {
   await selectOneFile(page);
@@ -42,9 +42,9 @@ test('names every action in the selection bar without hovering', async ({ page }
   for (const key of ACTIONS) {
     await expectActionReachable(page, text(key));
   }
-  const organize = selectionBar(page).getByRole('button', { name: text('selection.organize'), exact: true });
-  if (await organize.isVisible()) {
-    await organize.focus();
+  const archive = selectionBar(page).getByRole('button', { name: text('musicArchive.title'), exact: true });
+  if (await archive.isVisible()) {
+    await archive.focus();
   }
   await expectWholeLabels(page);
 });

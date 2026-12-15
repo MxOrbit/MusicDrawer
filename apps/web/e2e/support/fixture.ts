@@ -43,8 +43,8 @@ export const GROUP_FIXTURE = {
   destination: 'Albums',
   /** An existing album folder that receives links when a selection asks for one. */
   extraFolder: 'Playlist Mix',
-  batchAlbum: 'Group Album - Group Artist',
-  picksAlbum: 'Choice Album - Choice Artist',
+  batchAlbum: 'Group Artist/Group Album',
+  picksAlbum: 'Choice Artist/Choice Album',
   /** Tracks of the source folder that move, plus the one without an album tag. */
   moved: 2,
   missingTags: 1,
@@ -59,7 +59,7 @@ export const ALBUM_ARCHIVE_FIXTURE = {
   picks: 'Stack',
   destination: 'Vault',
   picksDestination: 'Annex',
-  whole: { artist: 'Cellar Artist', album: 'Cellar Album', files: ['CD1/01 One.wav', 'CD1/02 Two.wav', 'CD2/01 Three.wav'] },
+  whole: { artist: 'Cellar Artist', album: 'Cellar Album', files: ['CD1/01 One.wav', 'CD1/02 Two.wav', 'CD2/01 Three.wav', 'Unknown Disc/unknown.wav'] },
   mixedFiles: 2,
   complete: { album: 'Pair Album', artist: 'Pair Artist', files: ['pair-1.wav', 'pair-2.wav'] },
   partial: { album: 'Half Album', artist: 'Half Artist', files: ['half-1.wav', 'half-2.wav'] },
@@ -101,8 +101,8 @@ export const DUPLICATE_FIXTURE = {
 export const SOURCE_FIXTURE = { directory: 'Intake', files: 3 } as const;
 
 export const EXPECTED_RENAME = {
-  updated: TITLED_FILES + COLLISION_PAIRS,
-  skipped: UNTAGGED_FILES + COLLISION_PAIRS,
+  updated: TITLED_FILES + COLLISION_PAIRS * 2,
+  skipped: UNTAGGED_FILES,
   failed: BROKEN_FILES,
   missingTags: UNTAGGED_FILES,
 };
@@ -270,7 +270,7 @@ function writeAlbumArchiveFixture(musicRoot: string): void {
   const wholeFolder = join(musicRoot, source, whole.album);
   const discTags = { artist: whole.artist, albumArtist: whole.artist, album: whole.album };
   whole.files.forEach((file, index) => {
-    const disc = file.startsWith('CD2') ? 2 : 1;
+    const disc = file.startsWith('CD2') ? 2 : file.startsWith('CD1') ? 1 : undefined;
     const path = join(wholeFolder, file);
     mkdirSync(join(path, '..'), { recursive: true });
     writeFileSync(path, wavFile({ ...discTags, title: file.replace(/^.*\/\d+ /, '').replace(/\.wav$/, ''), track: index + 1, disc }));
@@ -282,6 +282,7 @@ function writeAlbumArchiveFixture(musicRoot: string): void {
 
   const mixed = join(musicRoot, source, 'Mixed Bag');
   mkdirSync(mixed, { recursive: true });
+  writeFileSync(join(mixed, 'notes.txt'), 'Unassigned notes');
   writeFileSync(join(mixed, 'mixed-a.wav'), wavFile({ artist: 'Mixed A', albumArtist: 'Mixed A', album: 'Mixed Album A', title: 'Mixed A' }));
   writeFileSync(join(mixed, 'mixed-b.wav'), wavFile({ artist: 'Mixed B', albumArtist: 'Mixed B', album: 'Mixed Album B', title: 'Mixed B' }));
 
@@ -303,7 +304,7 @@ function writeGroupAlbumsFixture(musicRoot: string): void {
   const { source, picks, destination, extraFolder } = GROUP_FIXTURE;
   const mixtape = join(musicRoot, source);
   mkdirSync(mixtape, { recursive: true });
-  const batchTags = { artist: 'Group Artist', album: 'Group Album' };
+  const batchTags = { artist: 'Group Artist', albumArtist: 'Group Artist', album: 'Group Album' };
   writeFileSync(join(mixtape, 'g-a.wav'), wavFile({ ...batchTags, title: 'Group A' }));
   writeFileSync(join(mixtape, 'g-b.wav'), wavFile({ ...batchTags, title: 'Group B' }));
   writeFileSync(join(mixtape, 'g-loose.wav'), wavFile({ artist: 'Loose Artist', title: 'Loose' }));
@@ -311,7 +312,7 @@ function writeGroupAlbumsFixture(musicRoot: string): void {
 
   const choices = join(musicRoot, picks);
   mkdirSync(choices, { recursive: true });
-  const pickTags = { artist: 'Choice Artist', album: 'Choice Album' };
+  const pickTags = { artist: 'Choice Artist', albumArtist: 'Choice Artist', album: 'Choice Album' };
   writeFileSync(join(choices, 'c-a.wav'), wavFile({ ...pickTags, title: 'Choice A' }));
   writeFileSync(join(choices, 'c-b.wav'), wavFile({ ...pickTags, title: 'Choice B' }));
   writeFileSync(join(choices, 'c-c.wav'), wavFile({ ...pickTags, title: 'Choice C' }));
@@ -341,7 +342,7 @@ function writeArchiveFixture(musicRoot: string): void {
 
   const pickDirectory = join(musicRoot, picks);
   mkdirSync(pickDirectory, { recursive: true });
-  writeFileSync(join(pickDirectory, 'pick-a.wav'), wavFile({ artist: picksArtists.one, title: 'Pick A' }));
+  writeFileSync(join(pickDirectory, 'pick-a.wav'), wavFile({ artist: picksArtists.one, title: 'Pick A', album: 'Still included' }));
   writeFileSync(join(pickDirectory, 'pick-b.wav'), wavFile({ artist: picksArtists.two, title: 'Pick B' }));
   writeFileSync(join(pickDirectory, 'pick-c.wav'), wavFile({ artist: picksArtists.one, title: 'Pick C' }));
   writeLyrics(pickDirectory, 'pick-b');

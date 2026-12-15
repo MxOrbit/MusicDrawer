@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, type Job, type JobOutcome } from '../../api/types';
+import { isJobActive, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
@@ -15,6 +15,7 @@ import { JobCancelButton } from '../jobs/JobRunStatus';
 import { JobStream } from '../jobs/JobStreams';
 import { errorLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
+import { jobScopeLabel } from '../jobs/labels';
 import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
@@ -82,9 +83,10 @@ function JobResults({ job }: { job: Job }) {
     const isDefault = sameOutcomes(chosen, DEFAULT_OUTCOMES.filter((outcome) => offered.includes(outcome)));
     update({ outcomes: isDefault ? null : chosen });
   };
-  // Only files recorded with exactly the reason "missing tags". Partial tagging results are not part of it.
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
+  const onlyUnchanged = !active && job.unchanged > 0 && processedCount(job) === job.unchanged
+    && !state.reason && state.outcomes === null;
   const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
   const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])
     && !state.search && state.conditions.length === 0 && !state.selectedOnly
@@ -106,7 +108,7 @@ function JobResults({ job }: { job: Job }) {
     if (filterReset > 0) reasonRef.current?.focus();
   }, [filterReset]);
 
-  const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'rename' || job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums');
+  const completedWithMissing = job.status === 'completed' && (missingTags ?? 0) > 0 && (job.kind === 'rename' || job.kind === 'archive_tracks' || job.kind === 'group_albums' || job.kind === 'archive_albums' || job.kind === 'archive_music');
 
   return (
     <div className={classes.page}>
@@ -117,7 +119,9 @@ function JobResults({ job }: { job: Job }) {
           <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
           <StatusBadge status={job.status} />
           <TriggerChip job={job} />
-          <span className={classes.meta}><QueuePath path={job.directory} directory /> · {format.dateTime(job.created_at)}</span>
+          <span className={classes.meta}>
+            {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
+          </span>
         </div>
         <div className={classes.actions}>
           <JobCancelButton job={job} />
@@ -156,9 +160,9 @@ function JobResults({ job }: { job: Job }) {
             size="compact-sm"
             leftSection={<IconFolderPlus size={14} aria-hidden />}
             classNames={{ root: classes.mixedAction, label: classes.mixedActionLabel }}
-            onClick={() => open({ mode: 'action', kind: 'group_albums', target: { kind: 'mixed_albums', jobId: job.id } })}
+            onClick={() => open({ mode: 'action', kind: 'archive_music', target: { kind: 'mixed_albums', jobId: job.id } })}
           >
-            {t('albumPlanning.groupMixedTracks')}
+            {t('musicArchive.mixed')}
           </Button>
         </section>
       ) : null}
@@ -206,7 +210,11 @@ function JobResults({ job }: { job: Job }) {
               onOutcomes={chooseOutcomes}
               onPendingChange={setOutcomePending}
               onShowAll={() => update({ outcomes: 'all', reason: '' })}
-              onReason={(reason) => update({ reason })}
+              onReason={(reason) => {
+                const includeNormal = job.kind === 'archive_music' && state.outcomes === null
+                  && (reason === 'missing_tags' || reason === 'filename_preserved');
+                update(includeNormal ? { reason, outcomes: 'all' } : { reason });
+              }}
             />
           )}
           emptyStateFirst={noneSelected}
@@ -228,6 +236,13 @@ function JobResults({ job }: { job: Job }) {
                   <div className={classes.emptyActions}>
                     <Button variant="default" onClick={() => update({ outcomes: 'all', reason: '' })}>{t('outcome.showAll')}</Button>
                     <Button variant="subtle" onClick={() => update({ outcomes: null, reason: '' })}>{t('outcome.reset')}</Button>
+                  </div>
+                </>
+              ) : onlyUnchanged || (!active && processedCount(job) > 0) ? (
+                <>
+                  <Text fw={500} role="status">{t(onlyUnchanged ? 'musicArchive.onlyUnchanged' : 'fileList.noMatches')}</Text>
+                  <div className={classes.emptyActions}>
+                    <Button variant="default" onClick={() => update({ outcomes: 'all', reason: '' })}>{t('outcome.showAll')}</Button>
                   </div>
                 </>
               ) : (

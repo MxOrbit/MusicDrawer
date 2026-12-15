@@ -1,6 +1,7 @@
 mod albums;
 mod archive;
 mod archive_albums;
+mod music_archive;
 mod release;
 
 use std::path::Path;
@@ -16,7 +17,11 @@ pub use archive::{ArchiveOptions, ArchiveTarget, archive_target, valid_archive_o
 pub(crate) use archive_albums::{ArchiveAlbum, archive_album, archive_albums_target};
 pub use archive_albums::{
     ArchiveAlbumsOptions, ArchiveAlbumsTarget, ArchiveReleaseTrack, ArchiveReleaseTrackError,
-    album_root_for, archive_release_track, valid_archive_albums_options,
+    album_root_for, archive_release_track, music_releases, valid_archive_albums_options,
+};
+pub use music_archive::{
+    AlbumRule, DiscMode, MusicArchiveOptions, MusicBranch, MusicTarget, TrackRule,
+    valid_music_archive_options,
 };
 
 pub use release::{ReleaseIdentity, album_candidate, release_identities};

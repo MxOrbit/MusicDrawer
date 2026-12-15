@@ -8,65 +8,152 @@ use crate::domain::{
 };
 
 const ALBUM_DIRECTORY: &str = "album_directory";
+const ALBUM_FILENAME: &str = "album_filename";
+const ALBUM_CUSTOM_DIRECTORY: &str = "album_custom_directory";
+const ALBUM_FALLBACK_DIRECTORY: &str = "album_fallback_directory";
+const ALBUM_CUSTOM_FILENAME: &str = "album_custom_filename";
+const ALBUM_SKIP_MISSING_FILENAME: &str = "album_skip_missing_filename";
 const TRACK_DIRECTORY: &str = "track_directory";
 const TRACK_FILENAME: &str = "track_filename";
+const TRACK_CUSTOM_DIRECTORY: &str = "track_custom_directory";
+const TRACK_FALLBACK_DIRECTORY: &str = "track_fallback_directory";
+const TRACK_CUSTOM_FILENAME: &str = "track_custom_filename";
+const TRACK_SKIP_MISSING_FILENAME: &str = "track_skip_missing_filename";
 const TAG_MATCH_MODE: &str = "tag_match_mode";
 const ALBUM_MATCH_MODE: &str = "album_match_mode";
 
-pub(super) fn source_catalogs(job: &Job) -> Option<&[Catalog]> {
+fn online_options(job: &Job) -> Option<(&[Catalog], MatchMode)> {
     match job.kind {
-        JobKind::Tag => Some(&job.tagging.catalogs),
+        JobKind::Tag => Some((&job.tagging.catalogs, job.tagging.match_mode)),
         JobKind::ArchiveAlbums => job
             .archive_albums
             .as_ref()
             .filter(|options| options.lookup_enabled())
-            .map(|options| options.catalogs.as_slice()),
+            .map(|options| (options.catalogs.as_slice(), options.match_mode)),
+        JobKind::ArchiveMusic => job
+            .archive_music
+            .as_ref()
+            .and_then(|options| options.albums.as_ref())
+            .filter(|rule| rule.lookup_enabled())
+            .map(|rule| (rule.catalogs.as_slice(), rule.match_mode)),
         _ => None,
     }
 }
 
-pub(super) fn keyed_updates<'a>(
-    job: &'a Job,
-    preferences: &PreferenceUpdate,
-) -> Vec<(&'static str, Option<&'a str>)> {
+pub(super) fn source_catalogs(job: &Job) -> Option<&[Catalog]> {
+    online_options(job).map(|(catalogs, _)| catalogs)
+}
+
+fn boolean(enabled: bool) -> &'static str {
+    if enabled { "true" } else { "false" }
+}
+
+type Update<'a> = (&'static str, Option<&'a str>);
+
+fn remember_template<'a>(
+    updates: &mut Vec<Update<'a>>,
+    remember: Option<bool>,
+    entries: [Update<'a>; 3],
+) {
+    if let Some(save) = remember {
+        updates.extend(entries.map(|(key, value)| (key, value.filter(|_| save))));
+    }
+}
+
+pub(super) fn keyed_updates<'a>(job: &'a Job, preferences: &PreferenceUpdate) -> Vec<Update<'a>> {
     let mut updates = Vec::new();
     // The existing keyed table can store modes independently of the shared source order.
-    if preferences.remember_match_mode {
-        let mode = match job.kind {
-            JobKind::Tag => Some((TAG_MATCH_MODE, job.tagging.match_mode)),
-            JobKind::ArchiveAlbums => job
-                .archive_albums
-                .as_ref()
-                .filter(|options| options.lookup_enabled())
-                .map(|options| (ALBUM_MATCH_MODE, options.match_mode)),
-            _ => None,
-        };
-        if let Some((key, mode)) = mode {
-            let value = match mode {
-                MatchMode::Strict => "strict",
-                MatchMode::Relaxed => "relaxed",
-            };
-            updates.push((key, Some(value)));
-        }
-    }
-    if let Some(options) = &job.archive_albums
-        && let Some(remember) = preferences.directory_template
+    if preferences.remember_match_mode
+        && let Some((_, mode)) = online_options(job)
     {
-        updates.push((
-            ALBUM_DIRECTORY,
-            remember.then_some(options.directory_template.as_str()),
-        ));
+        let key = if job.kind == JobKind::Tag {
+            TAG_MATCH_MODE
+        } else {
+            ALBUM_MATCH_MODE
+        };
+        let value = match mode {
+            MatchMode::Strict => "strict",
+            MatchMode::Relaxed => "relaxed",
+        };
+        updates.push((key, Some(value)));
+    }
+    if let Some(options) = &job.archive_albums {
+        remember_template(
+            &mut updates,
+            preferences.directory_template,
+            [
+                (ALBUM_DIRECTORY, Some(&options.directory_template)),
+                (ALBUM_CUSTOM_DIRECTORY, None),
+                (ALBUM_FALLBACK_DIRECTORY, None),
+            ],
+        );
     }
     if let Some(options) = &job.archive {
-        if let Some(remember) = preferences.directory_template {
-            updates.push((
-                TRACK_DIRECTORY,
-                remember.then_some(options.directory_template.as_str()),
-            ));
+        remember_template(
+            &mut updates,
+            preferences.directory_template,
+            [
+                (TRACK_DIRECTORY, Some(&options.directory_template)),
+                (TRACK_CUSTOM_DIRECTORY, None),
+                (TRACK_FALLBACK_DIRECTORY, None),
+            ],
+        );
+        remember_template(
+            &mut updates,
+            preferences.filename_template,
+            [
+                (TRACK_FILENAME, options.filename_template.as_deref()),
+                (TRACK_CUSTOM_FILENAME, None),
+                (TRACK_SKIP_MISSING_FILENAME, None),
+            ],
+        );
+    }
+    if let Some(options) = &job.archive_music {
+        if let Some(rule) = &options.albums {
+            remember_template(
+                &mut updates,
+                preferences.album_directory_template,
+                [
+                    (ALBUM_DIRECTORY, Some(&rule.directory_template)),
+                    (ALBUM_CUSTOM_DIRECTORY, Some(boolean(rule.custom_directory))),
+                    (ALBUM_FALLBACK_DIRECTORY, rule.fallback_directory.as_deref()),
+                ],
+            );
+            remember_template(
+                &mut updates,
+                preferences.album_filename_template,
+                [
+                    (ALBUM_FILENAME, rule.filename_template.as_deref()),
+                    (ALBUM_CUSTOM_FILENAME, Some(boolean(rule.custom_filename))),
+                    (
+                        ALBUM_SKIP_MISSING_FILENAME,
+                        Some(boolean(rule.skip_missing_filename)),
+                    ),
+                ],
+            );
         }
-        if let Some(remember) = preferences.filename_template {
-            let template = options.filename_template.as_deref().filter(|_| remember);
-            updates.push((TRACK_FILENAME, template));
+        if let Some(rule) = &options.tracks {
+            remember_template(
+                &mut updates,
+                preferences.track_directory_template,
+                [
+                    (TRACK_DIRECTORY, Some(&rule.directory_template)),
+                    (TRACK_CUSTOM_DIRECTORY, Some(boolean(rule.custom_directory))),
+                    (TRACK_FALLBACK_DIRECTORY, rule.fallback_directory.as_deref()),
+                ],
+            );
+            remember_template(
+                &mut updates,
+                preferences.track_filename_template,
+                [
+                    (TRACK_FILENAME, rule.filename_template.as_deref()),
+                    (TRACK_CUSTOM_FILENAME, Some(boolean(rule.custom_filename))),
+                    (
+                        TRACK_SKIP_MISSING_FILENAME,
+                        Some(boolean(rule.skip_missing_filename)),
+                    ),
+                ],
+            );
         }
     }
     updates
@@ -126,8 +213,29 @@ impl Store {
             for (key, value) in entries {
                 match key.as_str() {
                     ALBUM_DIRECTORY => preferences.album_directory_template = Some(value),
+                    ALBUM_FILENAME => preferences.album_filename_template = Some(value),
+                    ALBUM_CUSTOM_DIRECTORY => {
+                        preferences.album_custom_directory = Some(value.parse()?)
+                    }
+                    ALBUM_FALLBACK_DIRECTORY => preferences.album_fallback_directory = Some(value),
+                    ALBUM_CUSTOM_FILENAME => {
+                        preferences.album_custom_filename = Some(value.parse()?)
+                    }
+                    ALBUM_SKIP_MISSING_FILENAME => {
+                        preferences.album_skip_missing_filename = Some(value.parse()?)
+                    }
                     TRACK_DIRECTORY => preferences.track_directory_template = Some(value),
                     TRACK_FILENAME => preferences.track_filename_template = Some(value),
+                    TRACK_CUSTOM_DIRECTORY => {
+                        preferences.track_custom_directory = Some(value.parse()?)
+                    }
+                    TRACK_FALLBACK_DIRECTORY => preferences.track_fallback_directory = Some(value),
+                    TRACK_CUSTOM_FILENAME => {
+                        preferences.track_custom_filename = Some(value.parse()?)
+                    }
+                    TRACK_SKIP_MISSING_FILENAME => {
+                        preferences.track_skip_missing_filename = Some(value.parse()?)
+                    }
                     ALBUM_MATCH_MODE => preferences.match_mode = Some(decode_match_mode(value)?),
                     _ => continue,
                 }

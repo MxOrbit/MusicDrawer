@@ -13,7 +13,7 @@ use crate::domain::{
 use crate::infrastructure::discovery;
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
-use super::{Pool, Store, postgres, sqlite};
+use super::{Pool, Store, kind_name, postgres, sqlite};
 
 struct FileTransition<'a> {
     source: &'a str,
@@ -173,7 +173,7 @@ macro_rules! insert_run {
         .bind($sealed)
         .execute(&mut *$tx)
         .await?;
-        if $sealed && $job.kind != JobKind::ArchiveAlbums {
+        if $sealed && !matches!($job.kind, JobKind::ArchiveAlbums | JobKind::ArchiveMusic) {
             sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
                 .bind(&$job.id)
                 .execute(&mut *$tx)
@@ -284,19 +284,6 @@ macro_rules! shadowed_path {
         .await?;
         shadow.is_some()
     }};
-}
-
-fn kind_name(kind: JobKind) -> &'static str {
-    match kind {
-        JobKind::Scan => "scan",
-        JobKind::Tag => "tag",
-        JobKind::Rename => "rename",
-        JobKind::GroupAlbums => "group_albums",
-        JobKind::ArchiveTracks => "archive_tracks",
-        JobKind::ArchiveAlbums => "archive_albums",
-        JobKind::FindDuplicates => "find_duplicates",
-        JobKind::Refine => "refine",
-    }
 }
 
 impl Store {
@@ -792,7 +779,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let changed = sqlx::query(
-                "UPDATE jobs SET inputs_sealed = CASE WHEN kind = 'archive_albums' THEN inputs_sealed ELSE TRUE END
+                "UPDATE jobs SET inputs_sealed = CASE WHEN kind IN ('archive_albums', 'archive_music') THEN inputs_sealed ELSE TRUE END
                  WHERE id = $1
                  AND status IN ('queued','running') AND cancel_requested = 0",
             )
@@ -1452,10 +1439,16 @@ impl Store {
             let paths = sqlx::query_scalar(
                 "SELECT c.path FROM source_claims c
                  WHERE c.job_id = $1 AND (CAST($2 AS TEXT) IS NULL OR c.path > $2)
-                 AND NOT EXISTS (
-                     SELECT 1 FROM job_items i WHERE i.job_id = c.job_id AND i.path = c.path
-                 )
-                 ORDER BY c.path LIMIT $3",
+                   AND NOT EXISTS (
+                       SELECT 1 FROM job_items i WHERE i.job_id = c.job_id AND i.path = c.path
+                   )
+                 UNION ALL
+                 SELECT f.path FROM job_frozen_files f JOIN jobs j ON j.id = f.job_id
+                 WHERE f.job_id = $1 AND j.kind = 'archive_music' AND j.inputs_sealed
+                   AND (CAST($2 AS TEXT) IS NULL OR f.path > $2)
+                   AND NOT EXISTS (SELECT 1 FROM source_claims c WHERE c.job_id = f.job_id AND c.path = f.path)
+                   AND NOT EXISTS (SELECT 1 FROM job_items i WHERE i.job_id = f.job_id AND i.path = f.path)
+                 ORDER BY path LIMIT $3",
             )
             .bind(job_id)
             .bind(after)

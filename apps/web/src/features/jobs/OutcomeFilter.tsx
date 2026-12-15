@@ -52,6 +52,9 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
+  if (job.kind === 'archive_music') {
+    perOutcome.set('missing_tags', reasonCounts?.missing_tags ?? job.missing_tags);
+  }
   const total = counts === undefined ? processedCount(job) : counts.reduce((sum, { count }) => sum + count, 0);
   const offered = applicableOutcomes(job.kind, counts);
   const checked = outcomes === 'all' ? offered : offered.filter((outcome) => outcomes.includes(outcome));

@@ -191,6 +191,7 @@ struct Pair<'a> {
 
 impl Pair<'_> {
     fn verify_parents(&self) -> Result<()> {
+        self.intent.check_target(self.music)?;
         self.intent.source_parent.open(self.music)?;
         self.intent.target_parent.open(self.music)?;
         let parent = &self.intent.target_parent;
@@ -692,6 +693,7 @@ impl Pair<'_> {
             super::tests::before_loser_removal();
             backup.verify(self.music, &stage, BACKUP)?;
             staged.verify(self.music, &stage, SLOT)?;
+            self.intent.check_target(self.music)?;
             fs::unlinkat(&stage, SLOT, AtFlags::empty())
                 .with_context(|| format!("Remove verified losing attachment {slot:?}"))?;
             ensure!(
@@ -787,6 +789,7 @@ impl Pair<'_> {
         super::tests::before_backup_removal();
         backup.verify(self.music, stage, RECOVERY)?;
         let result = (|| -> Result<()> {
+            self.intent.check_target(self.music)?;
             fs::unlinkat(stage, RECOVERY, AtFlags::empty())
                 .with_context(|| format!("Remove committed recovery file {path:?}"))?;
             fs::fsync(stage)?;

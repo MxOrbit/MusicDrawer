@@ -15,11 +15,14 @@ use super::{DirectoryId, FileIdentity, PinnedDirectory, relative_path, split_pat
 use crate::domain::diagnostics::{AttachmentAction, AttachmentResult};
 use crate::domain::organization::AttachmentPolicy;
 
+mod copy;
 mod operation;
 mod proof;
+mod target;
 
 use operation::Operation;
 use proof::{Checked, Proof, Stamp};
+pub(crate) use target::{DiscLayout, TargetGuard};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Input {
@@ -87,6 +90,43 @@ pub(crate) fn audio_remains(root: &Path, album: &str) -> Result<bool> {
             .any(|path| super::is_music(Path::new(path))))
 }
 
+pub(crate) fn album_inventories(
+    root: &Path,
+    album: &str,
+    discs: &[String],
+) -> Result<Vec<Inventory>> {
+    let mut inventories = Vec::with_capacity(discs.len() + 1);
+    for disc in discs {
+        ensure!(valid_path(disc), "Invalid registered disc path");
+        if disc_directory(disc) || artwork_directory(disc) {
+            continue;
+        }
+        let directory = relative_path(album, disc);
+        match release_archive::inventory_with_root(root, &directory, false) {
+            Ok(inventory) => inventories.push(inventory),
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    inventories.push(release_archive::inventory_with_root(root, album, false)?);
+    Ok(inventories)
+}
+
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn file_change_time(
+    root: &Path,
+    path: &str,
+    expected: &FileIdentity,
+) -> Result<(i64, i64)> {
+    let (parent, name) = super::open_parent(root, path)?;
+    let entry = stat(&parent, name)?.with_context(|| format!("Missing file {path:?}"))?;
+    ensure!(
+        entry.st_nlink == 1 && FileIdentity::of(&entry).as_ref() == Some(expected),
+        "File identity changed: {path:?}"
+    );
+    Ok((entry.st_ctime as i64, entry.st_ctime_nsec as i64))
+}
+
 pub(crate) fn ordinary(path: &str) -> bool {
     companion(path) && !crate::domain::music_unit::is_lyric(path) && extension(path) != "cue"
 }
@@ -103,6 +143,10 @@ pub(crate) struct Intent {
     occupant: Option<Stamp>,
     policy: AttachmentPolicy,
     operation: Option<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy: Option<Box<copy::CopyState>>,
+    #[serde(skip)]
+    guard: Option<TargetGuard>,
 }
 
 impl Intent {
@@ -116,6 +160,21 @@ impl Intent {
 
     pub(crate) fn preserve_occupant(&mut self) {
         self.occupant = None;
+    }
+
+    pub(crate) fn guard_target(&mut self, guard: Option<TargetGuard>) {
+        self.guard = guard;
+    }
+
+    fn check_target(&self, music: &MusicRoot<'_>) -> Result<()> {
+        if let Some(guard) = &self.guard {
+            guard.verify(music.path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preserve_source(&mut self) {
+        self.copy = Some(Box::new(copy::CopyState::new(self)));
     }
 
     /// A later run may narrow the permission to discard different contents.
@@ -158,7 +217,7 @@ pub(crate) fn prepare(
     let music = MusicRoot::open(root)?;
     ensure!(
         (source_album.is_empty() || valid_path(source_album))
-            && valid_path(target_album)
+            && (target_album.is_empty() || valid_path(target_album))
             && source_album != target_album
             && valid_path(path)
             && ordinary(path),
@@ -211,11 +270,18 @@ pub(crate) fn prepare(
         occupant,
         policy,
         operation: None,
+        copy: None,
+        guard: None,
     })
 }
 
 pub(crate) fn advance(root: &Path, intent: &Intent, record: &mut Record<'_>) -> Result<Step> {
-    operation::advance(&MusicRoot::open(root)?, intent, record).with_context(|| {
+    let music = MusicRoot::open(root)?;
+    let step = match &intent.copy {
+        Some(state) => state.advance(&music, intent, record),
+        None => operation::advance(&music, intent, record),
+    };
+    step.with_context(|| {
         format!(
             "Merge ordinary attachment {:?} into {:?}",
             intent.source_path(),
@@ -228,6 +294,10 @@ pub(crate) fn advance(root: &Path, intent: &Intent, record: &mut Record<'_>) -> 
 pub(crate) struct Cleanup(Vec<Directory>);
 
 impl Cleanup {
+    pub(crate) fn combine(plans: Vec<Self>) -> Self {
+        Self(plans.into_iter().flat_map(|plan| plan.0).collect())
+    }
+
     pub(crate) fn protect(&mut self, paths: &[String]) {
         self.0.retain(|directory| {
             !paths
@@ -262,6 +332,10 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     pub(crate) fn capture_at(root: &Path, path: &str) -> Result<Self> {
         Self::capture(path, &MusicRoot::open(root)?.directory(path)?)
     }

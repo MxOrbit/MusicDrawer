@@ -1,13 +1,10 @@
 import { Alert, Button, Chip, Group, Loader, Text } from '@mantine/core';
 import {
   IconArchive,
-  IconArrowsShuffle,
-  IconBox,
   IconClipboardCopy,
   IconCopy,
   IconDiscountCheck,
   IconEdit,
-  IconFolderPlus,
   IconTag,
   IconX,
 } from '@tabler/icons-react';
@@ -99,6 +96,12 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const scopeKey = JSON.stringify([view, source, query, selectedOnly]);
   const message = typeof notice === 'string' ? notice : notice.scope === scopeKey ? notice.text : '';
   useLayoutEffect(() => abortMatching, [scopeKey, selection.ids, outcomePending, searchPending, abortMatching]);
+
+  useLayoutEffect(() => {
+    if (request?.mode !== 'action' || request.target.kind !== 'files') return;
+    const captured = request.target.selection;
+    if (captured && (captured !== selection.ids || selecting)) close();
+  }, [request, selection.ids, selecting, close]);
 
   useEffect(() => {
     if (confirmed && (confirmed.selected !== selection.ids || confirmed.scope !== scopeKey || review.current)) {
@@ -278,7 +281,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }
 
   const openAction = (kind: JobKind) => {
-    const target: ActionTarget = { kind: 'files', scope: actionScope() };
+    const target: ActionTarget = { kind: 'files', scope: actionScope(), selection: selection.ids };
     open({ mode: 'action', kind, target });
   };
 
@@ -313,18 +316,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     },
     { id: 'release', label: t('selection.matchRelease'), icon: IconDiscountCheck, disabled: busy, run: () => open({ mode: 'editor', request: { mode: 'release', fileIds: selection.ids }, scope: editorScope }) },
     { id: 'tag', label: t('selection.tagFromSources'), icon: IconTag, disabled: busy, run: () => openAction('tag') },
-    {
-      id: 'organize',
-      label: t('selection.organize'),
-      icon: IconFolderPlus,
-      disabled: busy,
-      menu: [
-        { id: 'rename', label: t('jobKind.rename'), icon: IconArrowsShuffle, disabled: busy, run: () => openAction('rename') },
-        { id: 'archive', label: t('jobKind.archive_tracks'), icon: IconArchive, disabled: busy, run: () => openAction('archive_tracks') },
-        { id: 'group', label: t('jobKind.group_albums'), icon: IconFolderPlus, disabled: busy, run: () => openAction('group_albums') },
-        { id: 'archiveAlbums', label: t('jobKind.archive_albums'), icon: IconBox, disabled: busy, run: () => openAction('archive_albums') },
-      ],
-    },
+    { id: 'archive', label: t('musicArchive.title'), icon: IconArchive, disabled: busy, run: () => openAction('archive_music') },
     { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => openAction('find_duplicates') },
     { id: 'copy', label: t('selection.copyPaths'), icon: IconClipboardCopy, disabled: busy, run: () => void copySelectedPaths() },
     { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, run: clearSelection },

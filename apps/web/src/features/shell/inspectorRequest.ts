@@ -7,7 +7,7 @@ import type { ListRow } from '../files/model';
 /** What a job started from the inspector works on. */
 export type ActionTarget =
   | { kind: 'folder'; directory: string }
-  | { kind: 'files'; scope: ActionScope }
+  | { kind: 'files'; scope: ActionScope; selection?: readonly string[] }
   | { kind: 'mixed_albums'; jobId: string }
   /** The files a finished job could not complete. They stay in the folder of that job. */
   | { kind: 'missing_tags'; job: Job; count: number };

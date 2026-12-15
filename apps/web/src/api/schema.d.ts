@@ -688,6 +688,26 @@ export interface components {
             source: string;
             target: string;
         };
+        AlbumRule: {
+            additional_directory?: string | null;
+            attachment_policy?: components["schemas"]["AttachmentPolicy"];
+            catalogs?: components["schemas"]["Catalog"][];
+            custom_directory?: boolean;
+            custom_filename?: boolean;
+            destination?: string | null;
+            directory_template?: string;
+            disc_mode?: components["schemas"]["DiscMode"];
+            disc_template?: string | null;
+            fallback_directory?: string | null;
+            fallback_disc?: string | null;
+            filename_template?: string | null;
+            lookup_release_date?: boolean;
+            match_mode?: components["schemas"]["MatchMode"];
+            merge_albums?: boolean;
+            prefer_cache?: boolean;
+            release_mode?: components["schemas"]["ReleaseMode"];
+            skip_missing_filename?: boolean;
+        };
         ArchiveAlbumsOptions: {
             /** @description Best permanently removes lower-ranked ordinary attachments after verification. */
             attachment_policy?: components["schemas"]["AttachmentPolicy"];
@@ -724,10 +744,19 @@ export interface components {
             update_cue?: boolean;
         };
         ArchivePreferences: {
+            album_custom_directory?: boolean | null;
+            album_custom_filename?: boolean | null;
             album_directory_template: string | null;
+            album_fallback_directory?: string | null;
+            album_filename_template?: string | null;
+            album_skip_missing_filename?: boolean | null;
             match_mode?: null | components["schemas"]["MatchMode"];
+            track_custom_directory?: boolean | null;
+            track_custom_filename?: boolean | null;
             track_directory_template: string | null;
+            track_fallback_directory?: string | null;
             track_filename_template: string | null;
+            track_skip_missing_filename?: boolean | null;
         };
         /** @enum {string} */
         AttachmentAction: "moved" | "renamed" | "kept_target" | "replaced_target" | "deduplicated" | "updated" | "retained" | "failed";
@@ -775,19 +804,24 @@ export interface components {
         CreateJob: {
             archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
+            archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             directory?: string;
             duplicates?: null | components["schemas"]["DuplicateOptions"];
             group_albums?: null | components["schemas"]["GroupAlbumsOptions"];
             kind: components["schemas"]["JobKind"];
             options?: components["schemas"]["RenameOptions"];
+            remember_album_directory_template?: boolean | null;
+            remember_album_filename_template?: boolean | null;
             remember_directory_template?: boolean | null;
             remember_filename_template?: boolean | null;
             /**
-             * @description For `tag` jobs and `archive_albums` jobs with online album information enabled for the template.
+             * @description For `tag` jobs and archive jobs with online album information enabled for the template.
              *     True remembers the chosen source order, false clears it and omission keeps it.
              *     The change takes effect when the job is accepted.
              */
             remember_sources?: boolean | null;
+            remember_track_directory_template?: boolean | null;
+            remember_track_filename_template?: boolean | null;
             selection?: null | components["schemas"]["JobSelection"];
             tagging?: null | components["schemas"]["TaggingOptions"];
         };
@@ -808,6 +842,8 @@ export interface components {
             directories: string[];
             path: string;
         };
+        /** @enum {string} */
+        DiscMode: "auto" | "flat" | "custom";
         /** @enum {string} */
         DuplicateEvidence: "identical_file" | "identical_pcm" | "similar_audio";
         DuplicateFile: {
@@ -949,6 +985,7 @@ export interface components {
         Job: {
             archive?: null | components["schemas"]["ArchiveOptions"];
             archive_albums?: null | components["schemas"]["ArchiveAlbumsOptions"];
+            archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             can_resume: boolean;
             /**
              * Format: int64
@@ -973,6 +1010,8 @@ export interface components {
              * @description Changes when persistent job results change, even when counts stay the same.
              */
             revision: number;
+            /** Format: int64 */
+            selected_count?: number | null;
             /** Format: int64 */
             skipped: number;
             status: components["schemas"]["JobStatus"];
@@ -1008,7 +1047,7 @@ export interface components {
             sources: components["schemas"]["SourceLookup"][];
         };
         /** @enum {string} */
-        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums";
+        JobKind: "scan" | "find_duplicates" | "rename" | "tag" | "refine" | "archive_tracks" | "archive_albums" | "group_albums" | "archive_music";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1116,6 +1155,11 @@ export interface components {
             title?: string | null;
             /** Format: int32 */
             track?: number | null;
+        };
+        MusicArchiveOptions: {
+            albums?: null | components["schemas"]["AlbumRule"];
+            tracks?: null | components["schemas"]["TrackRule"];
+            update_cue?: boolean;
         };
         PreviewSelection: {
             paths: string[];
@@ -1354,6 +1398,10 @@ export interface components {
             /** @enum {string} */
             kind: "archive_tracks";
         } | {
+            archive_music: components["schemas"]["MusicArchiveOptions"];
+            /** @enum {string} */
+            kind: "archive_music";
+        } | {
             duplicates: components["schemas"]["DuplicateOptions"];
             /** @enum {string} */
             kind: "find_duplicates";
@@ -1481,6 +1529,16 @@ export interface components {
             /** @description Shared source order for manual tagging and online album archiving. Null uses the defaults. */
             catalogs: components["schemas"]["Catalog"][] | null;
             match_mode?: null | components["schemas"]["MatchMode"];
+        };
+        TrackRule: {
+            custom_directory?: boolean;
+            custom_filename?: boolean;
+            destination?: string | null;
+            directory_template?: string;
+            fallback_directory?: string | null;
+            filename_template?: string | null;
+            include_album_tracks?: boolean;
+            skip_missing_filename?: boolean;
         };
         /** @enum {string} */
         Trigger: "manual" | "watch" | "schedule" | "discovery";

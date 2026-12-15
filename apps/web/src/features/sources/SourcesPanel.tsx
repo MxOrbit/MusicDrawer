@@ -1,9 +1,10 @@
-import { Alert, Anchor, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Job, Source, SourceConfig } from '../../api/types';
+import { toMusicArchiveForm, usesBestAttachment } from '../musicArchive/options';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
 import { useQueue } from '../queue/QueueProvider';
@@ -12,11 +13,12 @@ import { TriggerChip } from '../queue/TriggerChip';
 import { errorLabel } from '../jobs/labels';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { FolderScope } from './FolderScope';
-import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, SOURCE_ACTION_KINDS } from './form';
+import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, isLegacyArchiveKind, sourceActionKinds } from './form';
 import { RuleStatus } from './RuleStatus';
 import { SourceFormModal } from './SourceFormModal';
-import { sourceFolderLabel } from './labels';
-import { useDeleteSource, useRunSource, useSources } from './queries';
+import { SourceArchiveSummary } from './SourceArchiveSummary';
+import { sourceActionLabel, sourceFolderLabel } from './labels';
+import { useDeleteSource, useRunSource, useRunSourceRule, useSources } from './queries';
 import classes from './SourcesPanel.module.css';
 
 interface SourcesPanelProps {
@@ -127,7 +129,7 @@ function FolderTriggers({ config }: { config: SourceConfig }) {
   return (
     <Group gap="xs">
       <RuleStatus
-        enabled={SOURCE_ACTION_KINDS.some((kind) => isActionEnabled(config, kind))}
+        enabled={sourceActionKinds(config.actions).some((kind) => isActionEnabled(config, kind))}
         scheduleCount={enabledRules.reduce((count, rule) => count + (rule.schedules?.length ?? 0), 0)}
         watch={Boolean(config.watch) && isActionEnabled(config, 'scan')}
         onDiscovery={enabledRules.some((rule) => rule.on_discovery)}
@@ -146,6 +148,8 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
 }) {
   const { t } = useTranslation();
   const run = useRunSource('scan', onJobStarted);
+  const runRule = useRunSourceRule(onJobStarted);
+  const runError = runRule.error ?? run.error;
   const { directory, watch, watch_quiet_seconds, grace_seconds, actions } = source.config;
   const folder = sourceFolderLabel(t, directory);
 
@@ -160,10 +164,10 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
           <Button variant="subtle" color="red" size="compact-sm" aria-haspopup="dialog" onClick={onDelete}>{t('folderAutomation.remove')}</Button>
         </Group>
       </Group>
-      {run.isError ? (
+      {runError ? (
         <Alert color="red" role="alert">
-          {run.error instanceof ApiError
-            ? t('sources.runFailedWithDetail', { detail: errorLabel(t, run.error) })
+          {runError instanceof ApiError
+            ? t('sources.runFailedWithDetail', { detail: errorLabel(t, runError) })
             : t('sources.runFailed')}
         </Alert>
       ) : null}
@@ -175,20 +179,22 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
         <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
       ) : null}
       <AutomaticDecisionNotice
-        attachments={actions?.some(({ action, enabled }) => (enabled ?? true) && (
+        attachments={actions?.some(({ action }) => (
           (action.kind === 'archive_albums' && action.archive_albums.attachment_policy !== 'keep_all')
           || (action.kind === 'group_albums' && action.group_albums.attachment_policy !== 'keep_all')
+          || (action.kind === 'archive_music' && usesBestAttachment(toMusicArchiveForm(action.archive_music)))
         ))}
         tags={actions?.some(({ action, enabled }) => (enabled ?? true) && action.kind === 'tag' && action.tagging.overwrite)}
       />
       <ul className={classes.list} aria-label={t('sources.fact.action')}>
-        {SOURCE_ACTION_KINDS.map((kind) => {
+        {sourceActionKinds(actions).map((kind) => {
           const rule = actions?.find(({ action }) => action.kind === kind);
           const enabled = isActionEnabled(source.config, kind);
           return (
             <li key={kind} className={classes.ruleSummary}>
               <Group gap="xs">
-                <Text size="sm" fw={500}>{t(`jobKind.${kind}`)}</Text>
+                <Text size="sm" fw={500}>{sourceActionLabel(t, kind)}</Text>
+                {isLegacyArchiveKind(kind) ? <Badge color="gray" variant="outline">{t('musicArchive.automationLegacy')}</Badge> : null}
                 <RuleStatus
                   kind={kind}
                   enabled={enabled}
@@ -196,7 +202,24 @@ function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStar
                   watch={kind === 'scan' && watch ? true : undefined}
                   onDiscovery={rule?.on_discovery}
                 />
+                {rule && (kind === 'archive_music' || isLegacyArchiveKind(kind)) ? (
+                  <Button
+                    variant="default"
+                    size="compact-sm"
+                    disabled={runRule.isPending && runRule.variables?.kind !== kind}
+                    loading={runRule.isPending && runRule.variables?.kind === kind}
+                    onClick={() => runRule.mutate({ id: source.id, kind })}
+                  >
+                    {t('musicArchive.automationRun', { action: sourceActionLabel(t, kind) })}
+                  </Button>
+                ) : null}
               </Group>
+              {rule?.action.kind === 'archive_music' ? (
+                <Stack gap={4}>
+                  <Text size="xs" c="dimmed">{t('musicArchive.automationManualScope')}</Text>
+                  <SourceArchiveSummary form={toMusicArchiveForm(rule.action.archive_music)} />
+                </Stack>
+              ) : null}
               {rule?.schedules?.map(({ time, timezone = 'UTC' }) => (
                 <Text key={`${time}:${timezone}`} size="sm" c="dimmed">
                   {t(enabled ? 'sources.scheduleDaily' : 'sources.schedulePaused', { time, timezone })}

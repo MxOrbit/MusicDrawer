@@ -29,6 +29,7 @@ import type {
   RefinementRequest,
   SelectionReview,
   Source,
+  SourceActionKind,
   SourceConfig,
   TaggingPreferences,
 } from './types';
@@ -147,6 +148,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async scanSource(id: string): Promise<Job> {
       return unwrap(await client.POST('/api/sources/{id}/scan', { params: { path: { id } } }));
+    },
+
+    async runSource(id: string, kind: SourceActionKind): Promise<Job> {
+      return unwrap(await client.POST('/api/sources/{id}/run/{kind}', { params: { path: { id, kind } } }));
     },
 
     async backfillSource(id: string): Promise<Job> {

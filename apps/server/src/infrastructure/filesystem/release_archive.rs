@@ -93,7 +93,7 @@ impl Inventory {
 }
 
 mod destination;
-pub(crate) use destination::{Destination, probe_destination};
+pub(crate) use destination::{Destination, disc_directories, probe_destination};
 
 pub(super) fn lookup_attachment(
     directory: &PinnedDirectory,

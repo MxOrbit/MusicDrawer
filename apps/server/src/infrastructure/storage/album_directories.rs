@@ -16,6 +16,29 @@ pub struct AlbumDirectory {
     pub revision: String,
 }
 
+#[derive(Deserialize)]
+struct DirectoryScope {
+    container: Option<String>,
+}
+
+fn registry_key(release: &str, container: Option<&str>) -> String {
+    match container {
+        Some(id) => format!("set:{}:{release}", blake3::hash(id.as_bytes())),
+        None => release.to_owned(),
+    }
+}
+
+impl AlbumDirectory {
+    fn registry_key(&self) -> String {
+        let container = self
+            .evidence
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<DirectoryScope>(json).ok())
+            .and_then(|scope| scope.container);
+        registry_key(&self.release_key, container.as_deref())
+    }
+}
+
 const ALBUM_BY_KEY: &str = "SELECT destination, release_key, directory, normalized_path,
     evidence, normalized_title, revision FROM album_directories
     WHERE root_key = $1 AND destination = $2 AND release_key = $3";
@@ -61,7 +84,7 @@ macro_rules! release_directory {
         sqlx::query(RELEASE_DIRECTORY)
             .bind($root)
             .bind(&$mapping.destination)
-            .bind(&$mapping.release_key)
+            .bind($mapping.registry_key())
             .bind(&$mapping.directory)
             .bind(&$mapping.normalized_path)
             .bind($mapping.evidence.as_deref())
@@ -130,10 +153,22 @@ impl Store {
         destination: &str,
         release_key: &str,
     ) -> Result<Option<AlbumDirectory>> {
+        self.album_by_container(root_key, destination, release_key, None)
+            .await
+    }
+
+    pub async fn album_by_container(
+        &self,
+        root_key: &str,
+        destination: &str,
+        release_key: &str,
+        container: Option<&str>,
+    ) -> Result<Option<AlbumDirectory>> {
+        let key = registry_key(release_key, container);
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let row: Option<AlbumDirectoryRow> =
-                album_by_key!(&mut *tx, root_key, destination, release_key);
+                album_by_key!(&mut *tx, root_key, destination, &key);
             tx.commit().await?;
             Ok(row.map(AlbumDirectory::from))
         })
@@ -153,6 +188,35 @@ impl Store {
                 .await?;
             tx.commit().await?;
             Ok(row.map(AlbumDirectory::from))
+        })
+    }
+
+    pub(crate) async fn album_ancestors(
+        &self,
+        root_key: &str,
+        normalized_paths: &[String],
+    ) -> Result<Vec<AlbumDirectory>> {
+        if normalized_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        with_pool!(&self.pool, pool, {
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT destination, release_key, directory, normalized_path,
+                 evidence, normalized_title, revision FROM album_directories WHERE root_key = ",
+            );
+            query.push_bind(root_key).push(" AND normalized_path IN (");
+            let mut list = query.separated(", ");
+            for path in normalized_paths {
+                list.push_bind(path);
+            }
+            query.push(") ORDER BY length(directory) DESC");
+            let mut tx = pool.begin().await?;
+            let rows = query
+                .build_query_as::<AlbumDirectoryRow>()
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(rows.into_iter().map(AlbumDirectory::from).collect())
         })
     }
 
@@ -204,10 +268,11 @@ impl Store {
             !output.revision.is_empty(),
             "missing album directory revision"
         );
+        let key = output.registry_key();
         begin_write!(&self.pool, pool, tx, {
             lock_album_directories!(self, &mut *tx, root_key);
             let existing: Option<AlbumDirectoryRow> =
-                album_by_key!(&mut *tx, root_key, &output.destination, &output.release_key);
+                album_by_key!(&mut *tx, root_key, &output.destination, &key);
             if let Some(existing) = existing.map(AlbumDirectory::from)
                 && existing.revision == output.revision
             {
@@ -225,7 +290,7 @@ impl Store {
             let confirmed = sqlx::query(CONFIRM_DIRECTORY)
                 .bind(root_key)
                 .bind(&output.destination)
-                .bind(&output.release_key)
+                .bind(&key)
                 .bind(&output.directory)
                 .bind(&output.normalized_path)
                 .bind(output.evidence.as_deref())
@@ -267,6 +332,13 @@ impl From<AlbumDirectoryRow> for AlbumDirectory {
             revision,
         ): AlbumDirectoryRow,
     ) -> Self {
+        let release_key = match release_key
+            .strip_prefix("set:")
+            .and_then(|key| key.split_once(':'))
+        {
+            Some((digest, release)) if blake3::Hash::from_hex(digest).is_ok() => release.to_owned(),
+            _ => release_key,
+        };
         Self {
             destination,
             release_key,

@@ -6,6 +6,7 @@ import {
 import { wavFile } from './support/fixture.ts';
 import { allItems, fileText, musicPath, pathExists, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';
+import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 test('keeps both tracks when album folders merge and opens a duplicate scan for the target', async ({ page, request }) => {
   const source = 'Merge incoming';
@@ -25,24 +26,23 @@ test('keeps both tracks when album folders merge and opens a duplicate scan for 
   writeFileSync(musicPath(`${source}/album.cue`), cue);
 
   await openLibrary(page, source);
-  const form = await openRunPanel(page, 'archive_albums');
-  await expect(form.getByText(text('fileOrganization.audioPolicy'), { exact: true })).toBeVisible();
+  const form = await openRunPanel(page, 'archive_music');
+  const albums = archiveRule(form, 'albums');
+  await chooseArchiveDestination(albums, page, destination);
+  await useOfflineAlbumRule(albums);
+  await openArchiveSection(albums, 'advanced');
+  await expect(albums.getByRole('checkbox', { name: text('musicArchive.merge'), exact: true })).toBeChecked();
   await expect(form.getByText(text('fileOrganization.policyHint.best'), { exact: true })).toBeVisible();
   await expect(form.getByRole('radio', { name: text('fileOrganization.policy.best'), exact: true })).toBeChecked();
   const updateCue = form.getByRole('checkbox', { name: text('fileOrganization.updateCue'), exact: true });
   await expect(updateCue).toBeChecked();
   await updateCue.uncheck();
   await form.getByRole('radio', { name: text('fileOrganization.policy.keep_all'), exact: true }).check();
-  await form.getByRole('button', { name: text('archiveAlbums.chooseDestination'), exact: true }).click();
-  const picker = page.getByRole('dialog', { name: text('archiveAlbums.pickerTitle') });
-  await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: destination }), exact: true }).click();
-  await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: destination }), exact: true }).click();
-
   const before = await knownJobIds(request);
-  await submitAction(form, 'archive_albums');
-  const jobId = await newJobSince(request, before, 'archive_albums');
+  await submitAction(form, 'archive_music');
+  const jobId = await newJobSince(request, before, 'archive_music');
   await waitForCompletion(request, jobId);
-  await expectReasonCounts(request, jobId, { album_collision_kept: 1, album_merged: 1 });
+  await expectReasonCounts(request, jobId, { album_collision_kept: 1, album_joined: 1 });
   const [kept] = await allItems(request, jobId, { reason: 'album_collision_kept' });
   expect(kept?.actual_path).toBe(`${target}/01 Intro (2).wav`);
   expect(pathExists(`${target}/${file}`)).toBe(true);
@@ -56,7 +56,7 @@ test('keeps both tracks when album folders merge and opens a duplicate scan for 
   await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();
   const panel = inspector(page);
   await expect(panel.getByText(text('fileOrganization.cueOff'), { exact: true })).toBeVisible();
-  await expect(panel.getByText(text('fileOrganization.policy.keep_all'), { exact: true })).toBeVisible();
+  await expect(panel.getByText(`${text('fileOrganization.attachmentPolicy')} · ${text('fileOrganization.policy.keep_all')}`, { exact: true })).toBeVisible();
   await panel.getByRole('button', { name: text('inspector.close'), exact: true }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -66,7 +66,7 @@ test('keeps both tracks when album folders merge and opens a duplicate scan for 
   );
   const name = '01 Intro (2).wav';
   const row = fileRow(page, name);
-  for (const code of ['album_merged', 'album_collision_kept']) {
+  for (const code of ['album_joined', 'album_collision_kept']) {
     await reason.selectOption(code);
     await expect(row.getByText(text(`reasons.${code}`), { exact: true })).toBeVisible();
   }
