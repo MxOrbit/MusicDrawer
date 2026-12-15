@@ -124,6 +124,19 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .await
         .context("initializing cleanup scans")?;
     }
+    let cleanup_operations: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cleanup_operations')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !cleanup_operations {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/sqlite/0011_cleanup_operations.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing cleanup operations")?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

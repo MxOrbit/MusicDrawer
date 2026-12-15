@@ -14,12 +14,18 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use lofty::{
+    TextEncoding,
+    config::WriteOptions,
+    id3::v2::{Frame, Id3v2Tag, UnsynchronizedTextFrame},
+    tag::TagExt,
+};
 use musicdrawer::{
     application::Application,
     domain::{
         cleanup::{
             CleanupCandidate, CleanupCategory, CleanupEntry, CleanupFindingKind, CleanupLink,
-            CleanupPreviewKind, CleanupStatus,
+            CleanupOutcome, CleanupPreviewKind, CleanupReason, CleanupStatus, CleanupTrigger,
         },
         jobs::{Job, JobKind, JobStatus},
     },
@@ -28,7 +34,9 @@ use musicdrawer::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const ALL_CATEGORIES: [CleanupCategory; 8] = [
     CleanupCategory::EmptyDirectory,
@@ -45,6 +53,161 @@ const EMPTY_LYRIC: &str = "[ti:Lonely]\n[00:12.00]\n";
 const CUE: &[u8] =
     b"FILE \"disc.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Gone\"\n    INDEX 01 00:00:00\n";
 
+#[tokio::test]
+async fn cleanup_removes_proven_empty_embedded_lyrics_with_an_unreadable_sibling() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let path = "Inbox/Mixed.wav";
+    fixture.wav(path)?;
+    let audio = fixture.root.join(path);
+    let pcm = fs::read(&audio)?[36..].to_vec();
+    let valid = "Words to retain";
+    let unreadable = "\u{fffd}";
+    let mut tagged = Id3v2Tag::new();
+    for (language, text) in [
+        (*b"eng", valid),
+        (*b"jpn", EMPTY_LYRIC),
+        (*b"und", unreadable),
+    ] {
+        tagged.insert(Frame::UnsynchronizedText(UnsynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            language,
+            "",
+            text,
+        )));
+    }
+    tagged.save_to_path(&audio, WriteOptions::default())?;
+
+    let job = fixture
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["empty_embedded_lyrics"],
+                "auto_clean": ["empty_embedded_lyrics"]
+            })),
+        )
+        .await?;
+    let page = fixture.page(&job.id, "").await?;
+    let row = candidate(&page, path);
+    assert_eq!(row.status, CleanupStatus::CleanedAutomatically);
+    assert!(has_finding(row, CleanupFindingKind::LyricUnreadable));
+    assert_eq!(page.summary.cleaned_automatically, 1);
+
+    let cleaned = fs::read(&audio)?;
+    assert!(cleaned.windows(pcm.len()).any(|bytes| bytes == pcm));
+    for retained in [valid, unreadable] {
+        assert!(
+            cleaned
+                .windows(retained.len())
+                .any(|bytes| bytes == retained.as_bytes())
+        );
+    }
+    assert!(
+        !cleaned
+            .windows(EMPTY_LYRIC.len())
+            .any(|bytes| bytes == EMPTY_LYRIC.as_bytes())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_refreshes_group_members_and_filters_their_results() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let album = "Inbox/Album";
+    let first = "Inbox/Album/One.txt";
+    let second = "Inbox/Album/Scans/Two.txt";
+    fixture.write(&format!("{album}/cover.png"), &png_bytes()?)?;
+    fixture.write(first, b"first selected member")?;
+    fixture.write(second, b"second selected member")?;
+    let job = fixture
+        .cleanup(
+            "Inbox",
+            Some(json!({ "categories": ["orphan_album_attachments"] })),
+        )
+        .await?;
+    let page = fixture.page(&job.id, "status=needs_confirmation").await?;
+    let group = candidate(&page, album);
+    let group_id = group.entry.id.as_str();
+    let initial = fixture.members(&job.id, group_id, "").await?;
+    let first_id = member(&initial, first).id.as_str();
+    let second_id = member(&initial, second).id.as_str();
+    let operation = fixture
+        .start_operation(
+            &job.id,
+            &[(group_id, Some(first_id)), (group_id, Some(second_id))],
+        )
+        .await?;
+    assert_eq!((operation.cleaned, operation.invalidated), (2, 0));
+    assert!(!fixture.root.join(first).exists() && !fixture.root.join(second).exists());
+    assert!(fixture.root.join(format!("{album}/cover.png")).is_file());
+    let filtered = fixture.page(&job.id, "status=cleaned_manually").await?;
+    assert_eq!(filtered.total, 1);
+    assert_eq!(candidate(&filtered, album).entry.id, group_id);
+    let items = fixture
+        .members(&job.id, group_id, "status=cleaned_manually")
+        .await?;
+    assert_eq!(items.total, 2);
+    assert!(items.items.iter().all(|entry| {
+        entry.result.as_ref().is_some_and(|outcome| {
+            outcome.trigger == CleanupTrigger::Manual && outcome.outcome == CleanupOutcome::Cleaned
+        })
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_queues_disjoint_confirmations_on_the_same_scan() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(3), 0).await?;
+    let first = "Inbox/One.lrc";
+    let second = "Inbox/Two.lrc";
+    for path in [first, second] {
+        fixture.write(path, ACTUAL_LYRIC.as_bytes())?;
+    }
+    let job = fixture
+        .cleanup("Inbox", Some(json!({ "categories": ["orphan_lyrics"] })))
+        .await?;
+    let page = fixture.page(&job.id, "").await?;
+    let first_id = candidate(&page, first).entry.id.as_str();
+    let second_id = candidate(&page, second).entry.id.as_str();
+    let locked = fs::File::open(fixture.root.join(first))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let first_request = Uuid::new_v4().to_string();
+    let first_run = fixture
+        .begin_operation(&job.id, &first_request, &[(first_id, None)])
+        .await?;
+    fixture
+        .wait_operation_waiting(&job.id, &first_run.id)
+        .await?;
+    let second_run = fixture
+        .begin_operation(&job.id, &Uuid::new_v4().to_string(), &[(second_id, None)])
+        .await?;
+    assert_eq!(second_run.status, JobStatus::Queued);
+    let (overlap, _) = fixture
+        .operation_request(&job.id, &Uuid::new_v4().to_string(), &[(first_id, None)])
+        .await?;
+    assert_eq!(overlap, StatusCode::CONFLICT);
+    drop(locked);
+    assert_eq!(
+        fixture
+            .wait_operation(&job.id, &first_run.id)
+            .await?
+            .cleaned,
+        1
+    );
+    assert_eq!(
+        fixture
+            .wait_operation(&job.id, &second_run.id)
+            .await?
+            .cleaned,
+        1
+    );
+    assert_eq!(fixture.operations(&job.id).await?.total, 2);
+    assert!(!fixture.root.join(first).exists() && !fixture.root.join(second).exists());
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Page {
     items: Vec<CleanupCandidate>,
@@ -59,6 +222,37 @@ struct Summary {
     scan_issues: i64,
     bytes: i64,
     unknown_bytes: i64,
+    found: i64,
+    cleaned_automatically: i64,
+    cleaned_manually: i64,
+    invalidated: i64,
+    failed: i64,
+    freed_bytes: i64,
+    unknown_freed_bytes: i64,
+    automatic: Option<Operation>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Operation {
+    id: String,
+    status: JobStatus,
+    cancel_requested: bool,
+    total: i64,
+    processed: i64,
+    cleaned: i64,
+    failed: i64,
+    invalidated: i64,
+    deferred: i64,
+    freed_bytes: i64,
+    created_at: i64,
+    finished_at: Option<i64>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OperationPage {
+    items: Vec<Operation>,
+    total: i64,
 }
 
 #[derive(Deserialize)]
@@ -90,18 +284,37 @@ enum Preview {
 }
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    _temp: Option<tempfile::TempDir>,
     root: PathBuf,
     app: Router,
 }
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::with_timeouts(Duration::from_secs(2), 86_400_000).await
+    }
+
+    async fn with_timeouts(busy_timeout: Duration, cleanup_grace_ms: i64) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("Music");
+        let database = base.join("jobs.db");
+        let mut fixture = Self::open(root, database, busy_timeout, cleanup_grace_ms).await?;
+        fixture._temp = Some(temp);
+        Ok(fixture)
+    }
+
+    async fn open(
+        root: PathBuf,
+        database: PathBuf,
+        busy_timeout: Duration,
+        cleanup_grace_ms: i64,
+    ) -> Result<Self> {
         fs::create_dir_all(root.join("Inbox"))?;
-        let url = format!("sqlite://{}", base.join("jobs.db").display());
+        let base = database
+            .parent()
+            .context("missing fixture database directory")?;
+        let url = format!("sqlite://{}", database.display());
         let store = Store::connect(&url).await?;
         let loopback = "http://127.0.0.1:0";
         let providers = Providers::with_endpoints(loopback, loopback, loopback)?
@@ -111,16 +324,17 @@ impl Fixture {
             .with_migu(loopback)?
             .with_kuwo(loopback)?;
         let app = router(
-            Application::start_with_file_busy_timeout(
+            Application::start_with_timeouts(
                 root.clone(),
                 store,
                 providers,
-                Duration::from_secs(2),
+                busy_timeout,
+                cleanup_grace_ms,
             ),
             base.join("web"),
         );
         Ok(Self {
-            _temp: temp,
+            _temp: None,
             root,
             app,
         })
@@ -221,6 +435,113 @@ impl Fixture {
             body["cleanup_scan"] = options;
         }
         self.submit(body).await
+    }
+
+    async fn operation_request(
+        &self,
+        job: &str,
+        request_id: &str,
+        items: &[(&str, Option<&str>)],
+    ) -> Result<(StatusCode, Value)> {
+        let items: Vec<_> = items
+            .iter()
+            .map(|(candidate_id, member_id)| {
+                json!({"candidate_id": candidate_id, "member_id": member_id})
+            })
+            .collect();
+        self.request(
+            Method::POST,
+            &format!("/api/jobs/{job}/cleanup/operations"),
+            Some(json!({"request_id": request_id, "items": items})),
+        )
+        .await
+    }
+
+    async fn begin_operation(
+        &self,
+        job: &str,
+        request_id: &str,
+        items: &[(&str, Option<&str>)],
+    ) -> Result<Operation> {
+        let (status, value) = self.operation_request(job, request_id, items).await?;
+        ensure!(
+            status == StatusCode::ACCEPTED,
+            "start cleanup operation: {status} {value}"
+        );
+        Ok(serde_json::from_value(value)?)
+    }
+
+    async fn start_operation(
+        &self,
+        job: &str,
+        items: &[(&str, Option<&str>)],
+    ) -> Result<Operation> {
+        let request_id = Uuid::new_v4().to_string();
+        let operation = self.begin_operation(job, &request_id, items).await?;
+        self.wait_operation(job, &operation.id).await
+    }
+
+    async fn operations(&self, job: &str) -> Result<OperationPage> {
+        let (status, value) = self
+            .get(&format!(
+                "/api/jobs/{job}/cleanup/operations?offset=0&limit=500"
+            ))
+            .await?;
+        ensure!(
+            status == StatusCode::OK,
+            "cleanup operations: {status} {value}"
+        );
+        Ok(serde_json::from_value(value)?)
+    }
+
+    async fn operation(&self, job: &str, id: &str) -> Result<Option<Operation>> {
+        Ok(self
+            .operations(job)
+            .await?
+            .items
+            .into_iter()
+            .find(|operation| operation.id == id))
+    }
+
+    async fn wait_operation(&self, job: &str, id: &str) -> Result<Operation> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(operation) = self.operation(job, id).await?
+                    && operation.status.is_terminal()
+                {
+                    return Ok(operation);
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .context("timed out waiting for cleanup operation")?
+    }
+
+    async fn wait_operation_waiting(&self, job: &str, id: &str) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (status, queue) = self.get("/api/queue").await?;
+                ensure!(status == StatusCode::OK, "queue: {status} {queue}");
+                let waiting = queue.as_array().context("queue list")?.iter().any(|node| {
+                    node["id"] == id
+                        && node["job_id"] == job
+                        && node["cleanup_operation"].as_bool() == Some(true)
+                        && node["file_waiting"].as_i64().unwrap_or_default() > 0
+                });
+                if waiting
+                    && self
+                        .operation(job, id)
+                        .await?
+                        .is_some_and(|operation| operation.status == JobStatus::Running)
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("timed out waiting for a busy cleanup operation")?
     }
 
     async fn page(&self, job: &str, query: &str) -> Result<Page> {
@@ -325,6 +646,16 @@ fn has_finding(candidate: &CleanupCandidate, kind: CleanupFindingKind) -> bool {
         .findings
         .iter()
         .any(|finding| finding.kind == kind)
+}
+
+fn allocated(path: &Path) -> Result<i64> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() || metadata.nlink() > 1 {
+        return Ok(0);
+    }
+    i64::try_from(metadata.blocks())?
+        .checked_mul(512)
+        .context("allocated byte count overflow")
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1181,5 +1512,1030 @@ async fn cleanup_selection_spans_over_500_and_enforces_member_and_job_scope() ->
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["code"], "job_not_found");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_totals() -> Result<()>
+{
+    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let cover = png_bytes()?;
+    let receipt = b"purchase receipt\n";
+    let album_clutter = b"protected album clutter";
+    f.write("Inbox/.DS_Store", b"fixture clutter")?;
+    f.write("Inbox/Lonely.lrc", EMPTY_LYRIC.as_bytes())?;
+    f.write("Inbox/Album/cover.png", &cover)?;
+    f.write("Inbox/Album/disc.cue", CUE)?;
+    f.write("Inbox/Album/Receipt.txt", receipt)?;
+    f.write("Inbox/Album/.DS_Store", album_clutter)?;
+    f.write("Inbox/Album/Ghost.lrc", EMPTY_LYRIC.as_bytes())?;
+    f.dir("Inbox/Album/Empty")?;
+    f.dir("Inbox/Empty")?;
+    for name in ["One", "Two", "Three", "Change"] {
+        f.write(
+            &format!("Inbox/Orphans/{name}.lrc"),
+            ACTUAL_LYRIC.as_bytes(),
+        )?;
+    }
+
+    let clutter_freed = allocated(&f.root.join("Inbox/.DS_Store"))?;
+    let lonely_freed = allocated(&f.root.join("Inbox/Lonely.lrc"))?;
+    let receipt_freed = allocated(&f.root.join("Inbox/Album/Receipt.txt"))?;
+    let one_freed = allocated(&f.root.join("Inbox/Orphans/One.lrc"))?;
+    let automatic_freed = clutter_freed + lonely_freed;
+    let album_bytes =
+        cover.len() + CUE.len() + receipt.len() + album_clutter.len() + EMPTY_LYRIC.len();
+    let expected_bytes =
+        (b"fixture clutter".len() + EMPTY_LYRIC.len() + ACTUAL_LYRIC.len() * 4 + album_bytes)
+            as i64;
+
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": [
+                    "empty_directory",
+                    "system_clutter",
+                    "orphan_lyrics",
+                    "empty_sidecar_lyrics",
+                    "orphan_album_attachments"
+                ],
+                "auto_clean": [
+                    "empty_directory",
+                    "system_clutter",
+                    "empty_sidecar_lyrics",
+                    "orphan_album_attachments"
+                ]
+            })),
+        )
+        .await?;
+    assert_eq!(job.status, JobStatus::Completed);
+    let options = job
+        .cleanup_scan
+        .as_ref()
+        .context("missing cleanup options")?;
+    assert_eq!(options.auto_clean.len(), 4);
+    assert!(!options.force_invalid_symlinks);
+
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/.DS_Store")).is_err());
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Lonely.lrc")).is_err());
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Empty")).is_err());
+    for path in [
+        "Inbox/Album/cover.png",
+        "Inbox/Album/disc.cue",
+        "Inbox/Album/Receipt.txt",
+        "Inbox/Album/.DS_Store",
+        "Inbox/Album/Ghost.lrc",
+        "Inbox/Album/Empty",
+        "Inbox/Orphans/One.lrc",
+        "Inbox/Orphans/Two.lrc",
+        "Inbox/Orphans/Three.lrc",
+        "Inbox/Orphans/Change.lrc",
+    ] {
+        ensure!(f.root.join(path).exists(), "expected {path} to remain");
+    }
+
+    let initial_operations = f.operations(&job.id).await?;
+    assert_eq!(
+        (initial_operations.total, initial_operations.items.len()),
+        (0, 0)
+    );
+
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!((page.total, page.items.len() as i64), (8, 8));
+    assert_eq!(page.summary.found, 8);
+    assert_eq!(page.summary.pending, 4);
+    assert_eq!(page.summary.needs_confirmation, 1);
+    assert_eq!(page.summary.scan_issues, 0);
+    assert_eq!(page.summary.bytes, expected_bytes);
+    assert_eq!(page.summary.unknown_bytes, 0);
+    assert_eq!(page.summary.cleaned_automatically, 3);
+    assert_eq!(page.summary.cleaned_manually, 0);
+    assert_eq!(page.summary.invalidated, 0);
+    assert_eq!(page.summary.failed, 0);
+    assert_eq!(page.summary.freed_bytes, automatic_freed);
+    assert_eq!(page.summary.unknown_freed_bytes, 0);
+    let automatic = page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing automatic stage")?;
+    assert_eq!(automatic.id, job.id);
+    assert_eq!(automatic.status, JobStatus::Completed);
+    assert_eq!(automatic.total, 3);
+    assert_eq!(automatic.processed, 3);
+    assert_eq!(automatic.cleaned, 3);
+    assert_eq!(automatic.failed, 0);
+    assert_eq!(automatic.invalidated, 0);
+    assert_eq!(automatic.deferred, 0);
+    assert_eq!(automatic.freed_bytes, automatic_freed);
+    assert!(!automatic.cancel_requested);
+    assert!(automatic.created_at > 0);
+    assert!(automatic.finished_at.is_some());
+    assert!(automatic.error.is_none());
+
+    let clutter = candidate(&page, "Inbox/.DS_Store");
+    assert_eq!(clutter.status, CleanupStatus::CleanedAutomatically);
+    assert!(!clutter.entry.selectable);
+    let clutter_result = clutter
+        .entry
+        .result
+        .as_ref()
+        .context("missing clutter result")?;
+    assert_eq!(clutter_result.trigger, CleanupTrigger::Automatic);
+    assert_eq!(clutter_result.outcome, CleanupOutcome::Cleaned);
+    assert_eq!(clutter_result.reason, None);
+    assert_eq!(clutter_result.freed_bytes, Some(clutter_freed));
+    assert_eq!(clutter_result.operation_id, job.id);
+
+    let lonely = candidate(&page, "Inbox/Lonely.lrc");
+    assert_eq!(lonely.status, CleanupStatus::CleanedAutomatically);
+    assert_eq!(
+        lonely.categories,
+        [
+            CleanupCategory::OrphanLyrics,
+            CleanupCategory::EmptySidecarLyrics
+        ]
+    );
+    let lonely_result = lonely
+        .entry
+        .result
+        .as_ref()
+        .context("missing multi-hit result")?;
+    assert_eq!(lonely_result.trigger, CleanupTrigger::Automatic);
+    assert_eq!(lonely_result.outcome, CleanupOutcome::Cleaned);
+    assert_eq!(lonely_result.freed_bytes, Some(lonely_freed));
+    assert_eq!(lonely_result.operation_id, job.id);
+
+    let empty = candidate(&page, "Inbox/Empty");
+    assert_eq!(empty.status, CleanupStatus::CleanedAutomatically);
+    assert_eq!(
+        empty
+            .entry
+            .result
+            .as_ref()
+            .context("missing empty-directory result")?
+            .freed_bytes,
+        Some(0)
+    );
+
+    let album = candidate(&page, "Inbox/Album");
+    assert_eq!(album.status, CleanupStatus::NeedsConfirmation);
+    assert!(album.entry.selectable);
+    assert!(album.entry.result.is_none());
+    assert_eq!(album.member_count, 6);
+    assert_eq!(album.entry.bytes, Some(album_bytes as i64));
+    let album_id = album.entry.id.clone();
+
+    let album_members = f.members(&job.id, &album_id, "limit=500").await?;
+    assert_eq!(album_members.total, 6);
+    let receipt_member = member(&album_members, "Inbox/Album/Receipt.txt");
+    assert!(receipt_member.selectable);
+    assert!(receipt_member.result.is_none());
+    let receipt_member_id = receipt_member.id.clone();
+
+    let one_id = candidate(&page, "Inbox/Orphans/One.lrc").entry.id.clone();
+    let change_id = candidate(&page, "Inbox/Orphans/Change.lrc")
+        .entry
+        .id
+        .clone();
+    let two_id = candidate(&page, "Inbox/Orphans/Two.lrc").entry.id.clone();
+
+    let first_request = Uuid::new_v4().to_string();
+    let first_items = [(album_id.as_str(), Some(receipt_member_id.as_str()))];
+    let (status, value) = f
+        .operation_request(&job.id, &first_request, &first_items)
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let first: Operation = serde_json::from_value(value)?;
+    assert_ne!(first.id, job.id);
+    assert_eq!(first.total, 1);
+    assert_eq!(first.processed, 0);
+    assert_eq!(first.cleaned, 0);
+    assert!(!first.cancel_requested);
+    assert!(first.finished_at.is_none());
+    let (status, value) = f
+        .operation_request(&job.id, &first_request, &first_items)
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let repeated: Operation = serde_json::from_value(value)?;
+    assert_eq!(repeated.id, first.id);
+    assert_eq!(repeated.total, 1);
+
+    let first = f.wait_operation(&job.id, &first.id).await?;
+    assert_eq!(first.status, JobStatus::Completed);
+    assert_eq!(first.total, 1);
+    assert_eq!(first.processed, 1);
+    assert_eq!(first.cleaned, 1);
+    assert_eq!(first.failed, 0);
+    assert_eq!(first.invalidated, 0);
+    assert_eq!(first.deferred, 0);
+    assert_eq!(first.freed_bytes, receipt_freed);
+    assert!(first.finished_at.is_some());
+    assert!(first.error.is_none());
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Album/Receipt.txt")).is_err());
+    for path in [
+        "Inbox/Album/cover.png",
+        "Inbox/Album/disc.cue",
+        "Inbox/Album/.DS_Store",
+        "Inbox/Album/Ghost.lrc",
+        "Inbox/Album/Empty",
+    ] {
+        ensure!(f.root.join(path).exists(), "expected {path} to remain");
+    }
+
+    let after_first = f.page(&job.id, "limit=500").await?;
+    assert_eq!(after_first.summary.pending, 4);
+    assert_eq!(after_first.summary.needs_confirmation, 1);
+    assert_eq!(after_first.summary.cleaned_automatically, 3);
+    assert_eq!(after_first.summary.cleaned_manually, 1);
+    assert_eq!(after_first.summary.invalidated, 0);
+    assert_eq!(after_first.summary.failed, 0);
+    assert_eq!(
+        after_first.summary.freed_bytes,
+        automatic_freed + receipt_freed
+    );
+    assert_eq!(after_first.summary.unknown_freed_bytes, 0);
+    let album_after_first = candidate(&after_first, "Inbox/Album");
+    assert_eq!(album_after_first.status, CleanupStatus::NeedsConfirmation);
+    assert!(album_after_first.entry.selectable);
+    assert!(album_after_first.entry.result.is_none());
+    let members_after_first = f.members(&job.id, &album_id, "limit=500").await?;
+    let receipt_after = member(&members_after_first, "Inbox/Album/Receipt.txt");
+    assert!(!receipt_after.selectable);
+    let receipt_result = receipt_after
+        .result
+        .as_ref()
+        .context("missing member result")?;
+    assert_eq!(receipt_result.trigger, CleanupTrigger::Manual);
+    assert_eq!(receipt_result.outcome, CleanupOutcome::Cleaned);
+    assert_eq!(receipt_result.freed_bytes, Some(receipt_freed));
+    assert_eq!(receipt_result.operation_id, first.id);
+    let operations = f.operations(&job.id).await?;
+    assert_eq!((operations.total, operations.items.len()), (1, 1));
+    assert_eq!(operations.items[0].id, first.id);
+
+    let replacement = b"[00:01.00]replacement made after the scan\n";
+    fs::write(f.root.join("Inbox/Orphans/Change.lrc"), replacement)?;
+    let second_request = Uuid::new_v4().to_string();
+    let second_items = [(one_id.as_str(), None), (change_id.as_str(), None)];
+    let (status, value) = f
+        .operation_request(&job.id, &second_request, &second_items)
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let second: Operation = serde_json::from_value(value)?;
+    assert_eq!(second.total, 2);
+    let (status, value) = f
+        .operation_request(&job.id, &second_request, &second_items)
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let repeated_second: Operation = serde_json::from_value(value)?;
+    assert_eq!(repeated_second.id, second.id);
+
+    let second = f.wait_operation(&job.id, &second.id).await?;
+    assert_eq!(second.status, JobStatus::Completed);
+    assert_eq!(second.total, 2);
+    assert_eq!(second.processed, 2);
+    assert_eq!(second.cleaned, 1);
+    assert_eq!(second.failed, 0);
+    assert_eq!(second.invalidated, 1);
+    assert_eq!(second.deferred, 0);
+    assert_eq!(second.freed_bytes, one_freed);
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Orphans/One.lrc")).is_err());
+    assert_eq!(
+        fs::read(f.root.join("Inbox/Orphans/Change.lrc"))?,
+        replacement
+    );
+
+    let final_page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(final_page.summary.found, 8);
+    assert_eq!(final_page.summary.pending, 2);
+    assert_eq!(final_page.summary.needs_confirmation, 1);
+    assert_eq!(final_page.summary.scan_issues, 0);
+    assert_eq!(final_page.summary.bytes, expected_bytes);
+    assert_eq!(final_page.summary.cleaned_automatically, 3);
+    assert_eq!(final_page.summary.cleaned_manually, 2);
+    assert_eq!(final_page.summary.invalidated, 1);
+    assert_eq!(final_page.summary.failed, 0);
+    assert_eq!(
+        final_page.summary.freed_bytes,
+        automatic_freed + receipt_freed + one_freed
+    );
+    assert_eq!(final_page.summary.unknown_freed_bytes, 0);
+    assert_eq!(
+        final_page
+            .summary
+            .automatic
+            .as_ref()
+            .context("missing automatic summary")?
+            .cleaned,
+        3
+    );
+
+    let one = candidate(&final_page, "Inbox/Orphans/One.lrc");
+    assert_eq!(one.status, CleanupStatus::CleanedManually);
+    assert!(!one.entry.selectable);
+    let one_result = one.entry.result.as_ref().context("missing manual result")?;
+    assert_eq!(one_result.trigger, CleanupTrigger::Manual);
+    assert_eq!(one_result.outcome, CleanupOutcome::Cleaned);
+    assert_eq!(one_result.freed_bytes, Some(one_freed));
+    assert_eq!(one_result.operation_id, second.id);
+
+    let changed = candidate(&final_page, "Inbox/Orphans/Change.lrc");
+    assert_eq!(changed.status, CleanupStatus::Invalidated);
+    assert!(!changed.entry.selectable);
+    let changed_result = changed
+        .entry
+        .result
+        .as_ref()
+        .context("missing invalidated result")?;
+    assert_eq!(changed_result.trigger, CleanupTrigger::Manual);
+    assert_eq!(changed_result.outcome, CleanupOutcome::Invalidated);
+    assert_eq!(changed_result.reason, Some(CleanupReason::Changed));
+    assert_eq!(changed_result.freed_bytes, Some(0));
+    assert_eq!(changed_result.operation_id, second.id);
+
+    let invalidated = f
+        .page(&job.id, "status=invalidated&reason=changed&limit=500")
+        .await?;
+    assert_eq!(invalidated.total, 1);
+    assert_eq!(invalidated.items[0].entry.id, change_id);
+
+    let operations = f.operations(&job.id).await?;
+    assert_eq!((operations.total, operations.items.len()), (2, 2));
+    assert_eq!(operations.items[0].id, second.id);
+    assert_eq!(operations.items[0].cleaned, 1);
+    assert_eq!(operations.items[0].invalidated, 1);
+    assert_eq!(operations.items[0].freed_bytes, one_freed);
+    assert_eq!(operations.items[1].id, first.id);
+    assert_eq!(operations.items[1].cleaned, 1);
+    assert_eq!(operations.items[1].freed_bytes, receipt_freed);
+
+    let (status, value) = f
+        .operation_request(&job.id, &second_request, &second_items)
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    let repeated_after: Operation = serde_json::from_value(value)?;
+    assert_eq!(repeated_after.id, second.id);
+    assert_eq!(repeated_after.status, JobStatus::Completed);
+
+    let (status, value) = f
+        .operation_request(&job.id, &second_request, &[(two_id.as_str(), None)])
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["code"], "cleanup_selection_unavailable");
+
+    let (status, value) = f
+        .operation_request(
+            &job.id,
+            &Uuid::new_v4().to_string(),
+            &[(one_id.as_str(), None)],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["code"], "cleanup_selection_unavailable");
+
+    let (status, value) = f
+        .request(
+            Method::POST,
+            &format!(
+                "/api/jobs/{}/cleanup/operations/{}/cancel",
+                job.id, first.id
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["code"], "job_already_finished");
+
+    let (status, value) = f.get("/api/jobs").await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let history: Vec<Job> = serde_json::from_value(value)?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, job.id);
+    assert_eq!(history[0].kind, JobKind::CleanupScan);
+    assert_eq!(history[0].status, JobStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_dual_category_candidate_is_removed_and_counted_once() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    f.write("Inbox/Lonely.lrc", EMPTY_LYRIC.as_bytes())?;
+    let freed = allocated(&f.root.join("Inbox/Lonely.lrc"))?;
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["orphan_lyrics", "empty_sidecar_lyrics"],
+                "auto_clean": ["orphan_lyrics", "empty_sidecar_lyrics"]
+            })),
+        )
+        .await?;
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Lonely.lrc")).is_err());
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.summary.found, 1);
+    assert_eq!(page.summary.pending, 0);
+    assert_eq!(page.summary.cleaned_automatically, 1);
+    assert_eq!(page.summary.freed_bytes, freed);
+    assert_eq!(page.summary.unknown_freed_bytes, 0);
+    let automatic = page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing automatic stage")?;
+    assert_eq!(automatic.total, 1);
+    assert_eq!(automatic.processed, 1);
+    assert_eq!(automatic.cleaned, 1);
+    assert_eq!(automatic.freed_bytes, freed);
+    let lonely = candidate(&page, "Inbox/Lonely.lrc");
+    assert_eq!(
+        lonely.categories,
+        [
+            CleanupCategory::OrphanLyrics,
+            CleanupCategory::EmptySidecarLyrics
+        ]
+    );
+    assert_eq!(lonely.status, CleanupStatus::CleanedAutomatically);
+    let result = lonely
+        .entry
+        .result
+        .as_ref()
+        .context("missing dual-category result")?;
+    assert_eq!(result.outcome, CleanupOutcome::Cleaned);
+    assert_eq!(result.freed_bytes, Some(freed));
+    assert_eq!(result.operation_id, job.id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_manual_revalidation_invalidates_new_contents_association_and_restored_links()
+-> Result<()> {
+    let f = Fixture::new().await?;
+    f.dir("Inbox/LaterEmpty")?;
+    f.write("Inbox/Lyrics/Orphan.lrc", ACTUAL_LYRIC.as_bytes())?;
+    f.dir("Inbox/Targets")?;
+    f.wav("Inbox/Targets/Other.wav")?;
+    f.symlink("../Targets/Restored.wav", "Inbox/Links/Restored.wav")?;
+
+    let link_bytes = fs::symlink_metadata(f.root.join("Inbox/Links/Restored.wav"))?.size() as i64;
+    let expected_bytes = ACTUAL_LYRIC.len() as i64 + link_bytes;
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["empty_directory", "orphan_lyrics", "invalid_symlink"]
+            })),
+        )
+        .await?;
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.total, 3);
+    assert_eq!(page.summary.bytes, expected_bytes);
+    let later_id = candidate(&page, "Inbox/LaterEmpty").entry.id.clone();
+    let lyric_id = candidate(&page, "Inbox/Lyrics/Orphan.lrc").entry.id.clone();
+    let restored = candidate(&page, "Inbox/Links/Restored.wav");
+    assert_eq!(restored.status, CleanupStatus::Pending);
+    assert!(has_finding(restored, CleanupFindingKind::TargetMissing));
+    let link_id = restored.entry.id.clone();
+
+    f.write("Inbox/LaterEmpty/New.txt", b"new occupant")?;
+    f.wav("Inbox/Lyrics/Orphan.wav")?;
+    f.wav("Inbox/Targets/Restored.wav")?;
+
+    let operation = f
+        .start_operation(
+            &job.id,
+            &[
+                (later_id.as_str(), None),
+                (lyric_id.as_str(), None),
+                (link_id.as_str(), None),
+            ],
+        )
+        .await?;
+    assert_eq!(operation.status, JobStatus::Completed);
+    assert_eq!(
+        (
+            operation.total,
+            operation.processed,
+            operation.cleaned,
+            operation.failed,
+            operation.invalidated,
+            operation.deferred,
+            operation.freed_bytes,
+        ),
+        (3, 3, 0, 0, 3, 0, 0)
+    );
+
+    ensure!(f.root.join("Inbox/LaterEmpty/New.txt").exists());
+    ensure!(f.root.join("Inbox/Lyrics/Orphan.lrc").exists());
+    ensure!(f.root.join("Inbox/Lyrics/Orphan.wav").exists());
+    assert!(fs::symlink_metadata(f.root.join("Inbox/Links/Restored.wav"))?.is_symlink());
+    ensure!(f.root.join("Inbox/Targets/Restored.wav").exists());
+
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.summary.found, 3);
+    assert_eq!(page.summary.pending, 0);
+    assert_eq!(page.summary.needs_confirmation, 0);
+    assert_eq!(page.summary.scan_issues, 0);
+    assert_eq!(page.summary.bytes, expected_bytes);
+    assert_eq!(page.summary.cleaned_manually, 0);
+    assert_eq!(page.summary.invalidated, 3);
+    assert_eq!(page.summary.failed, 0);
+    assert_eq!(page.summary.freed_bytes, 0);
+    for (path, reason) in [
+        ("Inbox/LaterEmpty", CleanupReason::NewContents),
+        ("Inbox/Lyrics/Orphan.lrc", CleanupReason::Associated),
+        ("Inbox/Links/Restored.wav", CleanupReason::LinkRestored),
+    ] {
+        let entry = candidate(&page, path);
+        assert_eq!(entry.status, CleanupStatus::Invalidated, "{path}");
+        assert!(!entry.entry.selectable, "{path}");
+        let result = entry.entry.result.as_ref().context("missing result")?;
+        assert_eq!(result.trigger, CleanupTrigger::Manual);
+        assert_eq!(result.outcome, CleanupOutcome::Invalidated);
+        assert_eq!(result.reason, Some(reason));
+        assert_eq!(result.freed_bytes, Some(0));
+        assert_eq!(result.operation_id, operation.id);
+    }
+    for (reason, path) in [
+        ("new_contents", "Inbox/LaterEmpty"),
+        ("associated", "Inbox/Lyrics/Orphan.lrc"),
+        ("link_restored", "Inbox/Links/Restored.wav"),
+    ] {
+        let filtered = f
+            .page(
+                &job.id,
+                &format!("status=invalidated&reason={reason}&limit=500"),
+            )
+            .await?;
+        assert_eq!(filtered.total, 1, "{reason}");
+        assert_eq!(filtered.items[0].entry.path, path);
+    }
+    let operations = f.operations(&job.id).await?;
+    assert_eq!((operations.total, operations.items.len()), (1, 1));
+    assert_eq!(operations.items[0].id, operation.id);
+    assert_eq!(operations.items[0].invalidated, 3);
+    Ok(())
+}
+
+async fn invalid_link_fixture() -> Result<(Fixture, [i64; 2], [i64; 2])> {
+    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    f.dir("Inbox/Targets")?;
+    f.write("Blocked/Track.wav", b"permission-blocked target")?;
+    f.symlink("../Targets/Missing.wav", "Inbox/Links/Missing.wav")?;
+    f.symlink("../Gone/ParentGone.wav", "Inbox/Links/ParentGone.wav")?;
+    f.symlink("../../Blocked/Track.wav", "Inbox/Links/Unverifiable.wav")?;
+    let missing = f.root.join("Inbox/Links/Missing.wav");
+    let parent = f.root.join("Inbox/Links/ParentGone.wav");
+    let bytes = [
+        fs::symlink_metadata(&missing)?.size() as i64,
+        fs::symlink_metadata(&parent)?.size() as i64,
+    ];
+    let freed = [allocated(&missing)?, allocated(&parent)?];
+    Ok((f, bytes, freed))
+}
+
+#[tokio::test]
+async fn cleanup_force_invalid_symlinks_only_expands_missing_parent_targets() -> Result<()> {
+    let (f, bytes, freed) = invalid_link_fixture().await?;
+    let restore = RestoreMode::lock(f.root.join("Blocked"))?;
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["invalid_symlink"],
+                "auto_clean": ["invalid_symlink"]
+            })),
+        )
+        .await?;
+    ensure!(fs::read_link(f.root.join("Inbox/Links/Missing.wav")).is_err());
+    ensure!(fs::read_link(f.root.join("Inbox/Links/ParentGone.wav")).is_ok());
+    ensure!(fs::read_link(f.root.join("Inbox/Links/Unverifiable.wav")).is_ok());
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.total, 3);
+    assert_eq!(page.summary.found, 2);
+    assert_eq!(page.summary.pending, 0);
+    assert_eq!(page.summary.needs_confirmation, 1);
+    assert_eq!(page.summary.scan_issues, 1);
+    assert_eq!(page.summary.bytes, bytes[0] + bytes[1]);
+    assert_eq!(page.summary.cleaned_automatically, 1);
+    assert_eq!(page.summary.freed_bytes, freed[0]);
+    assert_eq!(page.summary.unknown_freed_bytes, 0);
+    let automatic = page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing automatic stage")?;
+    assert_eq!(automatic.total, 1);
+    assert_eq!(automatic.processed, 1);
+    assert_eq!(automatic.cleaned, 1);
+    assert_eq!(automatic.deferred, 0);
+    assert_eq!(automatic.freed_bytes, freed[0]);
+    assert_eq!(
+        candidate(&page, "Inbox/Links/Missing.wav").status,
+        CleanupStatus::CleanedAutomatically
+    );
+    let parent = candidate(&page, "Inbox/Links/ParentGone.wav");
+    assert_eq!(parent.status, CleanupStatus::NeedsConfirmation);
+    assert!(parent.entry.result.is_none());
+    let unverifiable = candidate(&page, "Inbox/Links/Unverifiable.wav");
+    assert_eq!(unverifiable.status, CleanupStatus::ScanIssue);
+    assert!(!unverifiable.entry.selectable);
+    assert!(has_finding(
+        unverifiable,
+        CleanupFindingKind::LinkUnverifiable
+    ));
+    drop(restore);
+
+    let (f, bytes, freed) = invalid_link_fixture().await?;
+    let restore = RestoreMode::lock(f.root.join("Blocked"))?;
+    for body in [
+        json!({
+            "kind": "cleanup_scan",
+            "directory": "Inbox",
+            "cleanup_scan": {
+                "categories": ["invalid_symlink"],
+                "force_invalid_symlinks": true
+            }
+        }),
+        json!({
+            "kind": "cleanup_scan",
+            "directory": "Inbox",
+            "cleanup_scan": {
+                "categories": ["invalid_symlink"],
+                "auto_clean": ["orphan_lyrics"],
+                "force_invalid_symlinks": true
+            }
+        }),
+    ] {
+        let (status, value) = f.request(Method::POST, "/api/jobs", Some(body)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+        assert_eq!(value["code"], "invalid_job");
+    }
+
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["invalid_symlink"],
+                "auto_clean": ["invalid_symlink"],
+                "force_invalid_symlinks": true
+            })),
+        )
+        .await?;
+    assert!(
+        job.cleanup_scan
+            .as_ref()
+            .context("missing cleanup options")?
+            .force_invalid_symlinks
+    );
+    ensure!(fs::read_link(f.root.join("Inbox/Links/Missing.wav")).is_err());
+    ensure!(fs::read_link(f.root.join("Inbox/Links/ParentGone.wav")).is_err());
+    ensure!(fs::read_link(f.root.join("Inbox/Links/Unverifiable.wav")).is_ok());
+    drop(restore);
+    ensure!(f.root.join("Blocked/Track.wav").exists());
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.summary.found, 2);
+    assert_eq!(page.summary.pending, 0);
+    assert_eq!(page.summary.needs_confirmation, 0);
+    assert_eq!(page.summary.scan_issues, 1);
+    assert_eq!(page.summary.bytes, bytes[0] + bytes[1]);
+    assert_eq!(page.summary.cleaned_automatically, 2);
+    assert_eq!(page.summary.freed_bytes, freed[0] + freed[1]);
+    assert_eq!(page.summary.unknown_freed_bytes, 0);
+    let automatic = page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing automatic stage")?;
+    assert_eq!(automatic.total, 2);
+    assert_eq!(automatic.processed, 2);
+    assert_eq!(automatic.cleaned, 2);
+    assert_eq!(automatic.freed_bytes, freed[0] + freed[1]);
+    let parent = candidate(&page, "Inbox/Links/ParentGone.wav");
+    assert_eq!(parent.status, CleanupStatus::CleanedAutomatically);
+    assert_eq!(
+        parent
+            .entry
+            .result
+            .as_ref()
+            .context("missing forced link result")?
+            .freed_bytes,
+        Some(freed[1])
+    );
+    let unverifiable = candidate(&page, "Inbox/Links/Unverifiable.wav");
+    assert_eq!(unverifiable.status, CleanupStatus::ScanIssue);
+    assert!(unverifiable.entry.result.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_grace_defers_recent_automatic_candidates_but_allows_manual_override() -> Result<()>
+{
+    let f = Fixture::new().await?;
+    f.write("Inbox/Recent.lrc", ACTUAL_LYRIC.as_bytes())?;
+    f.write("Inbox/.DS_Store", b"recent clutter")?;
+    let recent_freed = allocated(&f.root.join("Inbox/Recent.lrc"))?;
+    let expected_bytes = (ACTUAL_LYRIC.len() + b"recent clutter".len()) as i64;
+
+    let job = f
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["orphan_lyrics", "system_clutter"],
+                "auto_clean": ["orphan_lyrics", "system_clutter"]
+            })),
+        )
+        .await?;
+    ensure!(f.root.join("Inbox/Recent.lrc").exists());
+    ensure!(f.root.join("Inbox/.DS_Store").exists());
+    let page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(page.summary.found, 2);
+    assert_eq!(page.summary.pending, 2);
+    assert_eq!(page.summary.bytes, expected_bytes);
+    assert_eq!(page.summary.cleaned_automatically, 0);
+    assert_eq!(page.summary.cleaned_manually, 0);
+    assert_eq!(page.summary.freed_bytes, 0);
+    let automatic = page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing automatic stage")?;
+    assert_eq!(automatic.status, JobStatus::Completed);
+    assert_eq!(automatic.total, 2);
+    assert_eq!(automatic.processed, 2);
+    assert_eq!(automatic.cleaned, 0);
+    assert_eq!(automatic.deferred, 2);
+    assert_eq!(automatic.freed_bytes, 0);
+    for path in ["Inbox/Recent.lrc", "Inbox/.DS_Store"] {
+        let entry = candidate(&page, path);
+        assert_eq!(entry.status, CleanupStatus::Pending);
+        assert!(entry.entry.selectable);
+        let result = entry
+            .entry
+            .result
+            .as_ref()
+            .context("missing grace result")?;
+        assert_eq!(result.trigger, CleanupTrigger::Automatic);
+        assert_eq!(result.outcome, CleanupOutcome::Deferred);
+        assert_eq!(result.reason, Some(CleanupReason::GracePeriod));
+        assert_eq!(result.freed_bytes, Some(0));
+        assert_eq!(result.operation_id, job.id);
+    }
+
+    let recent_id = candidate(&page, "Inbox/Recent.lrc").entry.id.clone();
+    let manual = f
+        .start_operation(&job.id, &[(recent_id.as_str(), None)])
+        .await?;
+    assert_eq!(manual.status, JobStatus::Completed);
+    assert_eq!(manual.cleaned, 1);
+    assert_eq!(manual.freed_bytes, recent_freed);
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Recent.lrc")).is_err());
+    ensure!(f.root.join("Inbox/.DS_Store").exists());
+    let after_manual = f.page(&job.id, "limit=500").await?;
+    assert_eq!(after_manual.summary.pending, 1);
+    assert_eq!(after_manual.summary.cleaned_manually, 1);
+    assert_eq!(after_manual.summary.freed_bytes, recent_freed);
+    assert_eq!(
+        candidate(&after_manual, "Inbox/Recent.lrc").status,
+        CleanupStatus::CleanedManually
+    );
+    assert_eq!(
+        candidate(&after_manual, "Inbox/.DS_Store").status,
+        CleanupStatus::Pending
+    );
+
+    let zero_grace = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    zero_grace.write("Inbox/Recent.lrc", ACTUAL_LYRIC.as_bytes())?;
+    zero_grace.write("Inbox/.DS_Store", b"recent clutter")?;
+    let zero_freed = allocated(&zero_grace.root.join("Inbox/Recent.lrc"))?
+        + allocated(&zero_grace.root.join("Inbox/.DS_Store"))?;
+    let zero_job = zero_grace
+        .cleanup(
+            "Inbox",
+            Some(json!({
+                "categories": ["orphan_lyrics", "system_clutter"],
+                "auto_clean": ["orphan_lyrics", "system_clutter"]
+            })),
+        )
+        .await?;
+    ensure!(fs::symlink_metadata(zero_grace.root.join("Inbox/Recent.lrc")).is_err());
+    ensure!(fs::symlink_metadata(zero_grace.root.join("Inbox/.DS_Store")).is_err());
+    let zero_page = zero_grace.page(&zero_job.id, "limit=500").await?;
+    assert_eq!(zero_page.summary.found, 2);
+    assert_eq!(zero_page.summary.pending, 0);
+    assert_eq!(zero_page.summary.cleaned_automatically, 2);
+    assert_eq!(zero_page.summary.freed_bytes, zero_freed);
+    let zero_automatic = zero_page
+        .summary
+        .automatic
+        .as_ref()
+        .context("missing zero-grace automatic stage")?;
+    assert_eq!(zero_automatic.cleaned, 2);
+    assert_eq!(zero_automatic.deferred, 0);
+    assert_eq!(zero_automatic.freed_bytes, zero_freed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_manual_operation_waits_for_a_busy_file_then_succeeds_after_unlock() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_millis(600), 0).await?;
+    f.write("Inbox/Locked.lrc", ACTUAL_LYRIC.as_bytes())?;
+    let freed = allocated(&f.root.join("Inbox/Locked.lrc"))?;
+    let job = f
+        .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
+        .await?;
+    let page = f.page(&job.id, "limit=500").await?;
+    let candidate_id = page.items[0].entry.id.clone();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.root.join("Inbox/Locked.lrc"))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+
+    let request_id = Uuid::new_v4().to_string();
+    let operation = f
+        .begin_operation(&job.id, &request_id, &[(candidate_id.as_str(), None)])
+        .await?;
+    f.wait_operation_waiting(&job.id, &operation.id).await?;
+    let deferred = f.wait_operation(&job.id, &operation.id).await?;
+    assert_eq!(deferred.status, JobStatus::Completed);
+    assert_eq!(deferred.total, 1);
+    assert_eq!(deferred.processed, 1);
+    assert_eq!(deferred.cleaned, 0);
+    assert_eq!(deferred.failed, 0);
+    assert_eq!(deferred.invalidated, 0);
+    assert_eq!(deferred.deferred, 1);
+    assert_eq!(deferred.freed_bytes, 0);
+    ensure!(f.root.join("Inbox/Locked.lrc").exists());
+
+    let after_timeout = f.page(&job.id, "limit=500").await?;
+    let pending = candidate(&after_timeout, "Inbox/Locked.lrc");
+    assert_eq!(pending.status, CleanupStatus::Pending);
+    assert!(pending.entry.selectable);
+    let busy = pending
+        .entry
+        .result
+        .as_ref()
+        .context("missing busy result")?;
+    assert_eq!(busy.trigger, CleanupTrigger::Manual);
+    assert_eq!(busy.outcome, CleanupOutcome::Deferred);
+    assert_eq!(busy.reason, Some(CleanupReason::Busy));
+    assert_eq!(busy.freed_bytes, Some(0));
+    assert_eq!(busy.operation_id, operation.id);
+
+    rustix::fs::flock(&locked, rustix::fs::FlockOperation::Unlock)?;
+    let retried = f
+        .start_operation(&job.id, &[(candidate_id.as_str(), None)])
+        .await?;
+    assert_eq!(retried.status, JobStatus::Completed);
+    assert_eq!(retried.cleaned, 1);
+    assert_eq!(retried.deferred, 0);
+    assert_eq!(retried.freed_bytes, freed);
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Locked.lrc")).is_err());
+    let final_page = f.page(&job.id, "limit=500").await?;
+    assert_eq!(final_page.summary.pending, 0);
+    assert_eq!(final_page.summary.cleaned_manually, 1);
+    assert_eq!(final_page.summary.freed_bytes, freed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_manual_operation_cancels_while_waiting_for_a_busy_file() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(30), 0).await?;
+    f.write("Inbox/Cancel.lrc", ACTUAL_LYRIC.as_bytes())?;
+    let job = f
+        .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
+        .await?;
+    let page = f.page(&job.id, "limit=500").await?;
+    let candidate_id = page.items[0].entry.id.clone();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.root.join("Inbox/Cancel.lrc"))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+
+    let request_id = Uuid::new_v4().to_string();
+    let operation = f
+        .begin_operation(&job.id, &request_id, &[(candidate_id.as_str(), None)])
+        .await?;
+    f.wait_operation_waiting(&job.id, &operation.id).await?;
+    let (status, value) = f
+        .request(
+            Method::POST,
+            &format!(
+                "/api/jobs/{}/cleanup/operations/{}/cancel",
+                job.id, operation.id
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+    let cancelled = f.wait_operation(&job.id, &operation.id).await?;
+    assert_eq!(cancelled.status, JobStatus::Cancelled);
+    assert!(cancelled.cancel_requested);
+    assert_eq!(cancelled.processed, 0);
+    assert_eq!(cancelled.cleaned, 0);
+    assert_eq!(cancelled.freed_bytes, 0);
+    ensure!(f.root.join("Inbox/Cancel.lrc").exists());
+
+    let (status, value) = f
+        .request(
+            Method::POST,
+            &format!(
+                "/api/jobs/{}/cleanup/operations/{}/cancel",
+                job.id, operation.id
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+    rustix::fs::flock(&locked, rustix::fs::FlockOperation::Unlock)?;
+    let retried = f
+        .start_operation(&job.id, &[(candidate_id.as_str(), None)])
+        .await?;
+    assert_eq!(retried.status, JobStatus::Completed);
+    assert_eq!(retried.cleaned, 1);
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Cancel.lrc")).is_err());
+    let operations = f.operations(&job.id).await?;
+    assert_eq!((operations.total, operations.items.len()), (2, 2));
+    assert_eq!(operations.items[0].id, retried.id);
+    assert_eq!(operations.items[1].id, operation.id);
+    assert_eq!(operations.items[1].status, JobStatus::Cancelled);
+    assert!(operations.items[1].cancel_requested);
+    Ok(())
+}
+
+#[test]
+fn cleanup_manual_operation_resumes_after_restart_without_a_second_effect() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("Music");
+    let database = base.join("jobs.db");
+    let first_runtime = Builder::new_multi_thread().enable_all().build()?;
+    let (job_id, operation_id, locked) = first_runtime.block_on(async {
+        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30), 0).await?;
+        f.write("Inbox/Restart.lrc", ACTUAL_LYRIC.as_bytes())?;
+        let job = f
+            .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
+            .await?;
+        let page = f.page(&job.id, "limit=500").await?;
+        let candidate_id = page.items[0].entry.id.clone();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(f.root.join("Inbox/Restart.lrc"))?;
+        rustix::fs::flock(
+            &locked,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )?;
+        let request_id = Uuid::new_v4().to_string();
+        let operation = f
+            .begin_operation(&job.id, &request_id, &[(candidate_id.as_str(), None)])
+            .await?;
+        let operation_id = operation.id.clone();
+        f.wait_operation_waiting(&job.id, &operation_id).await?;
+        Ok::<_, anyhow::Error>((job.id, operation_id, locked))
+    })?;
+    drop(first_runtime);
+
+    let second_runtime = Builder::new_multi_thread().enable_all().build()?;
+    second_runtime.block_on(async {
+        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30), 0).await?;
+        f.wait_operation_waiting(&job_id, &operation_id).await?;
+        let before = f
+            .operation(&job_id, &operation_id)
+            .await?
+            .context("restarted cleanup operation disappeared")?;
+        assert_eq!(before.status, JobStatus::Running);
+        assert_eq!(before.processed, 0);
+        assert_eq!(before.cleaned, 0);
+
+        rustix::fs::flock(&locked, rustix::fs::FlockOperation::Unlock)?;
+        let completed = f.wait_operation(&job_id, &operation_id).await?;
+        assert_eq!(completed.status, JobStatus::Completed);
+        assert_eq!(completed.total, 1);
+        assert_eq!(completed.processed, 1);
+        assert_eq!(completed.cleaned, 1);
+        assert_eq!(completed.failed, 0);
+        assert_eq!(completed.invalidated, 0);
+        assert_eq!(completed.deferred, 0);
+        ensure!(fs::symlink_metadata(f.root.join("Inbox/Restart.lrc")).is_err());
+        let operations = f.operations(&job_id).await?;
+        assert_eq!((operations.total, operations.items.len()), (1, 1));
+        assert_eq!(operations.items[0].id, operation_id);
+        let (_, history) = f.get("/api/jobs").await?;
+        let history: Vec<Job> = serde_json::from_value(history)?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, job_id);
+        Ok::<_, anyhow::Error>(())
+    })?;
     Ok(())
 }

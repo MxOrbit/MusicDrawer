@@ -49,6 +49,9 @@ mod selection;
 pub use selection::TagBusy;
 pub(crate) use selection::{Inspection, inspect as inspect_selected};
 use selection::{Report, front_cover, has_sidecar, present_fields, tag_read_error};
+mod strip_lyrics;
+pub(super) use strip_lyrics::removable_lyric_evidence;
+pub(crate) use strip_lyrics::strip_empty_embedded_lyrics;
 
 pub(super) fn embedded_fields(file: &TaggedFile, lyrics: &EmbeddedLyrics<'_>) -> Vec<TagField> {
     present_fields(file, lyrics.protected(), &TagField::ALL)
@@ -916,6 +919,20 @@ fn copy_security(source: &File, temp: &File) -> Result<()> {
     Ok(())
 }
 
+/// Carry over ownership, mode, ACLs and extended attributes to a staged audio file.
+pub(crate) fn preserve_staged_audio_metadata(source: &File, edited: &File) -> Result<()> {
+    copy_permissions(source, edited).context("copy source ownership and mode")?;
+    copy_security(source, edited).context("copy source security metadata")?;
+    let original = source.metadata()?;
+    let staged = edited.metadata()?;
+    ensure!(
+        (original.uid(), original.gid(), original.mode())
+            == (staged.uid(), staged.gid(), staged.mode()),
+        "cannot preserve music file permissions"
+    );
+    Ok(())
+}
+
 fn stage_provider(
     source: &mut File,
     temp: &mut File,
@@ -1012,14 +1029,7 @@ fn stage(
     if changed.is_none() {
         return Ok(None);
     }
-    copy_permissions(source, temp).context("copy source ownership and mode")?;
-    copy_security(source, temp).context("copy source security metadata")?;
-    let a = source.metadata()?;
-    let b = temp.metadata()?;
-    ensure!(
-        (a.uid(), a.gid(), a.mode()) == (b.uid(), b.gid(), b.mode()),
-        "cannot preserve music file permissions"
-    );
+    preserve_staged_audio_metadata(source, temp)?;
     temp.sync_all().context("sync staged audio")?;
     Ok(changed)
 }

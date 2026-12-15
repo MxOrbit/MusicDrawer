@@ -1,5 +1,5 @@
 import createClient from 'openapi-fetch';
-import type { CleanupFilters } from './cleanup';
+import type { CleanupFilters, CleanupRequest } from './cleanup';
 import { apiErrorFrom } from './errors';
 import { queryFields, type ListQuery } from './query';
 import {
@@ -73,7 +73,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/queue', { signal, cache: 'no-store' }));
     },
 
-    async cancelQueuedDeletion(id: string): Promise<void> {
+    async cancelQueueNode(id: string): Promise<void> {
       const result = await client.POST('/api/queue/{id}/cancel', { params: { path: { id } } });
       if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
     },
@@ -102,7 +102,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}/cleanup/selection', { params: { path: { id }, query }, signal, cache: 'no-store' }));
     },
 
-    async listCleanupMembers(id: string, candidate: string, query: { offset: number; limit: number }, signal?: AbortSignal) {
+    async listCleanupMembers(id: string, candidate: string, query: Pick<CleanupFilters, 'status' | 'reason'> & { offset: number; limit: number }, signal?: AbortSignal) {
       return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates/{candidate}/members', { params: { path: { id, candidate }, query }, signal, cache: 'no-store' }));
     },
 
@@ -110,6 +110,25 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates/{candidate}/preview', {
         params: { path: { id, candidate }, query: { member_id: memberId } }, signal, cache: 'no-store',
       }));
+    },
+
+    async startCleanupOperation(id: string, body: CleanupRequest) {
+      return unwrap(await client.POST('/api/jobs/{id}/cleanup/operations', { params: { path: { id } }, body }));
+    },
+
+    async listCleanupOperations(id: string, query: { offset: number; limit: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/operations', { params: { path: { id }, query }, signal, cache: 'no-store' }));
+    },
+
+    async listCleanupOperationItems(id: string, operation: string, query: { offset: number; limit: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/operations/{operation}/items', {
+        params: { path: { id, operation }, query }, signal, cache: 'no-store',
+      }));
+    },
+
+    async cancelCleanupOperation(id: string, operation: string): Promise<void> {
+      const result = await client.POST('/api/jobs/{id}/cleanup/operations/{operation}/cancel', { params: { path: { id, operation } } });
+      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
     },
 
     async listDuplicateGroups(

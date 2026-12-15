@@ -53,6 +53,10 @@ export function isJobActive(job: Pick<Job, 'status'>): boolean {
   return ACTIVE_JOB_STATUSES.includes(job.status);
 }
 
+export function isMainQueueNode(node: QueueNode): boolean {
+  return !node.deletion && !node.cleanup_operation;
+}
+
 export function processedCount(job: Job): number {
   return job.updated + job.unchanged + job.skipped + job.failed;
 }

@@ -68,6 +68,7 @@ pub struct Application {
     providers: Arc<Providers>,
     album_lookups: tagging_match::AlbumLookups,
     refinement_reads: Arc<Semaphore>,
+    cleanup_grace_ms: i64,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     // An event from a move or tag replacement may arrive before the result is
     // committed. Serialize watch submissions with the filesystem+receipt step.
@@ -82,8 +83,18 @@ impl Application {
     pub fn start_with_file_busy_timeout(
         root: PathBuf,
         store: Store,
+        providers: Providers,
+        file_busy_timeout: Duration,
+    ) -> Self {
+        Self::start_with_timeouts(root, store, providers, file_busy_timeout, 86_400_000)
+    }
+
+    pub fn start_with_timeouts(
+        root: PathBuf,
+        store: Store,
         mut providers: Providers,
         file_busy_timeout: Duration,
+        cleanup_grace_ms: i64,
     ) -> Self {
         providers.use_cooldown_store(store.clone());
         providers.use_cache(store.clone(), root.clone());
@@ -99,6 +110,7 @@ impl Application {
             providers: Arc::new(providers),
             album_lookups: Default::default(),
             refinement_reads: Arc::new(Semaphore::new(4)),
+            cleanup_grace_ms: cleanup_grace_ms.max(0),
             reload_sources,
             mutation: Arc::new(Mutex::new(())),
         };
@@ -139,6 +151,9 @@ impl Application {
     async fn run(&self, job: &Job) -> Result<()> {
         queue::check_cancelled()?;
         tracing::info!(job = %job.id, kind = ?job.kind, "processing job");
+        if job.kind == JobKind::CleanupScan {
+            return self.run_cleanup_scan(job).boxed().await;
+        }
         if let Some(expected) = self.store.root_key(&job.id).await? {
             let checked = root_key(&self.root).and_then(|actual| {
                 anyhow::ensure!(
@@ -155,9 +170,6 @@ impl Application {
         }
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;
-        }
-        if job.kind == JobKind::CleanupScan {
-            return self.run_cleanup_scan(job).boxed().await;
         }
         if job.kind != JobKind::FindDuplicates {
             // A previous writer may have moved the file but lost access to

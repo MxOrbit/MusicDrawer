@@ -133,6 +133,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/cleanup/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cleanup_operations"];
+        put?: never;
+        post: operations["start_cleanup_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cleanup/operations/{operation}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_cleanup_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cleanup/operations/{operation}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cleanup_operation_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/cleanup/selection": {
         parameters: {
             query?: never;
@@ -898,6 +946,7 @@ export interface components {
             /** @description Relative to the music root. */
             path: string;
             preview?: null | components["schemas"]["CleanupPreviewKind"];
+            result?: null | components["schemas"]["CleanupResult"];
             /**
              * @description Whether this path itself can be selected. A protected root can still
              *     have individually selectable members.
@@ -925,10 +974,55 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        CleanupOperation: {
+            cancel_requested: boolean;
+            /** Format: int64 */
+            cleaned: number;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            deferred: number;
+            error?: string | null;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** Format: int64 */
+            freed_bytes: number;
+            id: string;
+            /** Format: int64 */
+            invalidated: number;
+            /** Format: int64 */
+            processed: number;
+            status: components["schemas"]["JobStatus"];
+            /** Format: int64 */
+            total: number;
+        };
+        CleanupOperationItem: {
+            path: string;
+            result?: null | components["schemas"]["CleanupResult"];
+            target: components["schemas"]["CleanupTarget"];
+        };
+        CleanupOperationItemPage: {
+            items: components["schemas"]["CleanupOperationItem"][];
+            /** Format: int64 */
+            total: number;
+        };
+        CleanupOperationPage: {
+            items: components["schemas"]["CleanupOperation"][];
+            /** Format: int64 */
+            total: number;
+        };
         CleanupOptions: {
+            /** @description A category may be cleaned automatically only when it is also scanned. */
+            auto_clean?: components["schemas"]["CleanupCategory"][];
             /** @description Omit to scan all categories. Select at least one category. */
             categories?: components["schemas"]["CleanupCategory"][];
+            /** @description Allow automatic removal of broken links whose parent target is missing. */
+            force_invalid_symlinks?: boolean;
         };
+        /** @enum {string} */
+        CleanupOutcome: "cleaned" | "deferred" | "invalidated" | "failed";
         CleanupPage: {
             items: components["schemas"]["CleanupCandidate"][];
             summary: components["schemas"]["CleanupSummary"];
@@ -955,14 +1049,47 @@ export interface components {
         };
         /** @enum {string} */
         CleanupPreviewKind: "lyrics" | "cover" | "symlink" | "embedded_lyrics";
+        /** @enum {string} */
+        CleanupReason: "grace_period" | "missing" | "changed" | "associated" | "link_restored" | "link_unverifiable" | "link_parent_missing" | "new_contents" | "protected" | "busy" | "io" | "interrupted";
+        CleanupRequest: {
+            items: components["schemas"]["CleanupTarget"][];
+            request_id: string;
+        };
+        CleanupResult: {
+            /** Format: int64 */
+            at: number;
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description Bytes from verified removals and rewrites, even if the whole item failed.
+             */
+            freed_bytes?: number | null;
+            operation_id: string;
+            outcome: components["schemas"]["CleanupOutcome"];
+            reason?: null | components["schemas"]["CleanupReason"];
+            trigger: components["schemas"]["CleanupTrigger"];
+        };
         CleanupSelection: {
             ids: string[];
         };
         /** @enum {string} */
-        CleanupStatus: "pending" | "needs_confirmation" | "scan_issue";
+        CleanupStatus: "pending" | "needs_confirmation" | "scan_issue" | "cleaned_automatically" | "cleaned_manually" | "invalidated" | "failed";
         CleanupSummary: {
+            automatic?: null | components["schemas"]["CleanupOperation"];
             /** Format: int64 */
             bytes: number;
+            /** Format: int64 */
+            cleaned_automatically: number;
+            /** Format: int64 */
+            cleaned_manually: number;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            found: number;
+            /** Format: int64 */
+            freed_bytes: number;
+            /** Format: int64 */
+            invalidated: number;
             /** Format: int64 */
             needs_confirmation: number;
             /** Format: int64 */
@@ -971,7 +1098,15 @@ export interface components {
             scan_issues: number;
             /** Format: int64 */
             unknown_bytes: number;
+            /** Format: int64 */
+            unknown_freed_bytes: number;
         };
+        CleanupTarget: {
+            candidate_id: string;
+            member_id?: string | null;
+        };
+        /** @enum {string} */
+        CleanupTrigger: "automatic" | "manual";
         /** @enum {string} */
         Confidence: "manual" | "strict" | "relaxed";
         CreateJob: {
@@ -1402,6 +1537,8 @@ export interface components {
         /** @description A flat graph keeps shared predecessors and their live waits in one place. */
         QueueNode: {
             blockers: components["schemas"]["QueueBlocker"][];
+            /** @description A queued manual cleanup shown under its original scan. */
+            cleanup_operation: boolean;
             deletion: boolean;
             /** Format: int64 */
             file_waiting: number;
@@ -1970,6 +2107,7 @@ export interface operations {
                 search?: string;
                 category?: components["schemas"]["CleanupCategory"];
                 status?: components["schemas"]["CleanupStatus"];
+                reason?: components["schemas"]["CleanupReason"];
             };
             header?: never;
             path: {
@@ -2010,6 +2148,8 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
+                status?: components["schemas"]["CleanupStatus"];
+                reason?: components["schemas"]["CleanupReason"];
             };
             header?: never;
             path: {
@@ -2094,12 +2234,179 @@ export interface operations {
             };
         };
     };
+    list_cleanup_operations: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupOperationPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_cleanup_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanupRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupOperation"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_cleanup_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                operation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_cleanup_operation_items: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                operation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupOperationItemPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     select_cleanup_candidates: {
         parameters: {
             query?: {
                 search?: string;
                 category?: components["schemas"]["CleanupCategory"];
                 status?: components["schemas"]["CleanupStatus"];
+                reason?: components["schemas"]["CleanupReason"];
             };
             header?: never;
             path: {
@@ -2872,7 +3179,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Cancelled a queued duplicate deletion */
+            /** @description Cancelled a queued duplicate deletion or requested cancellation of manual cleanup */
             204: {
                 headers: {
                     [name: string]: unknown;

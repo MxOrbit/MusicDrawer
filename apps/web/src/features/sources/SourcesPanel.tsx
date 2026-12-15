@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react
 import { Link, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import type { Job, Source, SourceConfig } from '../../api/types';
+import { isMainQueueNode, type Job, type Source, type SourceConfig } from '../../api/types';
 import { archiveDecisionRisks, toMusicArchiveForm } from '../musicArchive/options';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -274,7 +274,7 @@ function SourceQueue({ sourceId }: { sourceId: string }) {
   const { graph, jobs } = useQueue();
   const entries = graph.nodes.flatMap((node) => {
     const job = jobs.get(node.job_id);
-    return job?.origin?.source_id === sourceId && !node.deletion ? [{ node, job }] : [];
+    return job?.origin?.source_id === sourceId && isMainQueueNode(node) ? [{ node, job }] : [];
   });
   if (entries.length === 0) return null;
   return (

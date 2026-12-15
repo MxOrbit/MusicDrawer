@@ -23,6 +23,8 @@ pub(crate) struct QueueNode {
     pub kind: JobKind,
     pub status: JobStatus,
     pub deletion: bool,
+    /// A queued manual cleanup shown under its original scan.
+    pub cleanup_operation: bool,
     pub blockers: Vec<QueueBlocker>,
     pub provider_waiting: Vec<ProviderWaiting>,
     pub file_waiting: i64,
@@ -66,6 +68,14 @@ pub(crate) fn normalized_path(path: &str) -> PathBuf {
 impl Scope {
     pub(crate) fn for_job(job: &Job, single_edit: bool, paths: Option<&[String]>) -> Self {
         let access = match job.kind {
+            JobKind::CleanupScan
+                if job
+                    .cleanup_scan
+                    .as_ref()
+                    .is_some_and(|options| !options.auto_clean.is_empty()) =>
+            {
+                Access::Move
+            }
             JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates => Access::Read,
             JobKind::Refine if single_edit => Access::SingleEdit,
             JobKind::Tag | JobKind::Refine => Access::Tag,
@@ -109,6 +119,13 @@ impl Scope {
         for path in paths {
             scope.add_file(path);
         }
+        scope.compact();
+        scope
+    }
+
+    pub(crate) fn cleanup(directory: &str, extra_paths: &[String]) -> Self {
+        let mut scope = Self::deletion(extra_paths);
+        scope.add_directory(directory);
         scope.compact();
         scope
     }

@@ -4,6 +4,8 @@ pub(crate) mod source_assets;
 pub mod tagging;
 pub(crate) mod viewer;
 
+pub(crate) use tagging::{preserve_staged_audio_metadata, strip_empty_embedded_lyrics};
+
 use std::fs::File;
 use std::io::{BufReader, Seek};
 use std::path::Path;
@@ -138,7 +140,7 @@ pub(super) fn parse_snapshot(
     }
 }
 
-/// Count individual proven empty tags, including tags that coexist with usable lyrics.
+/// Count individually removable empty tags, including those alongside usable lyrics.
 /// The caller supplies a locked, checked file.
 pub(crate) fn embedded_lyric_evidence(file: &File, path: &str) -> Result<(usize, bool)> {
     let options = ParseOptions::new()
@@ -146,7 +148,11 @@ pub(crate) fn embedded_lyric_evidence(file: &File, path: &str) -> Result<(usize,
         .read_cover_art(false);
     let (tagged, _) = parse_snapshot(file, path, options)?;
     let lyrics = tagging::EmbeddedLyrics::read(&tagged);
-    Ok((lyrics.empty_tags(), lyrics.unknown()))
+    let (removable, opaque_comments) = tagging::removable_lyric_evidence(file, tagged.file_type())?;
+    Ok((
+        removable,
+        lyrics.unknown() || opaque_comments || lyrics.empty_count() > removable,
+    ))
 }
 
 fn mp4_snapshot(mut file: Mp4File) -> TaggedFile {

@@ -1,12 +1,21 @@
-import { ActionIcon, Badge, Checkbox, Text, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { ActionIcon, Badge, Button, Checkbox, Text, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CleanupCandidate, CleanupEntry, CleanupStatus } from '../../api/cleanup';
 import { useFormatters } from '../../i18n/format';
+import { CleanupItemResult } from './CleanupItemResult';
 import classes from './Cleanup.module.css';
 
-const STATUS_COLORS: Record<CleanupStatus, string> = { pending: 'gray', needs_confirmation: 'yellow', scan_issue: 'red' };
+const STATUS_COLORS: Record<CleanupStatus, string> = {
+  pending: 'gray',
+  needs_confirmation: 'yellow',
+  scan_issue: 'red',
+  cleaned_automatically: 'green',
+  cleaned_manually: 'green',
+  invalidated: 'orange',
+  failed: 'red',
+};
 
 export function CleanupFindings({ findings, compact = false }: { findings: CleanupCandidate['findings']; compact?: boolean }) {
   const { t } = useTranslation();
@@ -31,9 +40,10 @@ interface CleanupRowProps {
   selection?: { checked: boolean; indeterminate?: boolean; covered?: boolean; onChange: (checked: boolean) => void };
   expansion?: { open: boolean; controls?: string; onChange: () => void };
   onOpen: () => void;
+  onCleanup?: () => void;
 }
 
-export function CleanupRow({ entry, candidate, selection, expansion, onOpen }: CleanupRowProps) {
+export function CleanupRow({ entry, candidate, selection, expansion, onOpen, onCleanup }: CleanupRowProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const coveredId = useId();
@@ -73,17 +83,24 @@ export function CleanupRow({ entry, candidate, selection, expansion, onOpen }: C
         </div>
         {selection?.covered ? <VisuallyHidden id={coveredId}>{t('cleanup.includedWithDirectory')}</VisuallyHidden> : null}
         {candidate ? <CleanupFindings findings={candidate.findings} compact /> : null}
+        {entry.result ? <CleanupItemResult result={entry.result} path={entry.path} /> : null}
       </div>
-      {expansion ? <ActionIcon
-        variant="subtle"
-        size="lg"
-        aria-expanded={expansion.open}
-        aria-controls={expansion.controls}
-        aria-label={t(expansion.open ? 'cleanup.hideMembers' : 'cleanup.showMembers', { path: labelPath })}
-        onClick={expansion.onChange}
-      >
-        {expansion.open ? <IconChevronDown size={18} aria-hidden /> : <IconChevronRight size={18} aria-hidden />}
-      </ActionIcon> : null}
+      <div className={classes.rowActions}>
+        {onCleanup ? (
+          <Button size="compact-xs" variant="subtle" color="red" aria-label={t('cleanup.cleanPath', { path: labelPath })}
+            onClick={onCleanup} aria-haspopup="dialog">{t('cleanup.cleanItem')}</Button>
+        ) : null}
+        {expansion ? <ActionIcon
+          variant="subtle"
+          size="lg"
+          aria-expanded={expansion.open}
+          aria-controls={expansion.controls}
+          aria-label={t(expansion.open ? 'cleanup.hideMembers' : 'cleanup.showMembers', { path: labelPath })}
+          onClick={expansion.onChange}
+        >
+          {expansion.open ? <IconChevronDown size={18} aria-hidden /> : <IconChevronRight size={18} aria-hidden />}
+        </ActionIcon> : null}
+      </div>
     </div>
   );
 }

@@ -4,11 +4,27 @@ use super::{Pool, Store};
 use crate::domain::admission::Scope;
 
 impl Store {
-    /// A staged removal can temporarily leave the original name empty.
-    /// A quick scan must not publish a disappearance during that window.
+    /// A quick scan must wait for the receipt if a removal or replacement
+    /// can have changed the visible name before committing inventory updates.
     pub(crate) async fn deletion_in_progress(&self, root: &str, path: &str) -> Result<bool> {
         let selected: Vec<String> = with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
+            let cleanup_pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM cleanup_targets t JOIN jobs j ON j.id = t.job_id
+                    WHERE j.root_key = $1 AND t.checkpoint IS NOT NULL
+                      AND (t.path = $2 OR SUBSTR($2, 1, LENGTH(t.path) + 1) = t.path || '/'
+                           OR EXISTS (SELECT 1 FROM managed_links l WHERE l.root_key = $1
+                               AND l.target_path = t.path AND l.link_path = $2)))",
+            )
+            .bind(root)
+            .bind(path)
+            .fetch_one(&mut *tx)
+            .await?;
+            if cleanup_pending {
+                tx.commit().await?;
+                return Ok(true);
+            }
             let paths = sqlx::query_scalar(
                 "SELECT d.paths FROM duplicate_queue d JOIN jobs j ON j.id = d.job_id
                  WHERE d.started AND j.root_key = $1",

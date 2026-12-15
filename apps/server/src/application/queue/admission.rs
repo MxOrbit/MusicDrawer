@@ -27,6 +27,9 @@ impl Application {
                 if node.kind == JobKind::CleanupScan {
                     node.file_waiting = self.activity.observed_wait_count(&node.id);
                 }
+                if node.cleanup_operation {
+                    continue;
+                }
                 node.provider_waiting = self.telemetry.provider_waits(&node.id);
                 if let Some(wait) = self.queue.other_job_wait(&node.id) {
                     node.work_waiting.push(wait);
@@ -74,9 +77,15 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     for entry in entries {
         let job = entry.job;
         let deletion = entry.deletion.is_some();
-        let id = entry.deletion.unwrap_or_else(|| job.id.clone());
+        let cleanup_operation = entry.cleanup_operation.is_some();
+        let id = entry
+            .deletion
+            .or(entry.cleanup_operation)
+            .unwrap_or_else(|| job.id.clone());
         let scope = if deletion {
             Scope::deletion(entry.paths.as_deref().expect("deletion paths"))
+        } else if cleanup_operation {
+            Scope::cleanup(&job.directory, &entry.extra_paths)
         } else {
             Scope::for_job(&job, entry.single_edit, entry.paths.as_deref())
                 .with_extra_paths(&entry.extra_paths)
@@ -111,6 +120,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             kind: job.kind,
             status: job.status,
             deletion,
+            cleanup_operation,
             blockers,
             provider_waiting: Vec::new(),
             file_waiting: 0,

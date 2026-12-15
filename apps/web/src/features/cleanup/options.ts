@@ -1,4 +1,4 @@
-import type { CleanupCategory, CleanupStatus } from '../../api/cleanup';
+import type { CleanupCategory, CleanupOptions, CleanupReason, CleanupStatus } from '../../api/cleanup';
 
 export const CLEANUP_CATEGORIES = [
   'empty_directory',
@@ -11,8 +11,33 @@ export const CLEANUP_CATEGORIES = [
   'empty_embedded_lyrics',
 ] as const satisfies readonly CleanupCategory[];
 
-export const CLEANUP_STATUSES = ['pending', 'needs_confirmation', 'scan_issue'] as const satisfies readonly CleanupStatus[];
+export const CLEANUP_STATUSES = [
+  'pending', 'needs_confirmation', 'scan_issue', 'cleaned_automatically', 'cleaned_manually', 'invalidated', 'failed',
+] as const satisfies readonly CleanupStatus[];
+
+export const CLEANUP_REASONS = [
+  'grace_period', 'missing', 'changed', 'associated', 'link_restored', 'link_unverifiable', 'link_parent_missing',
+  'new_contents', 'protected', 'busy', 'io', 'interrupted',
+] as const satisfies readonly CleanupReason[];
 
 export function cleanupCategories(saved?: readonly CleanupCategory[] | null): CleanupCategory[] {
   return CLEANUP_CATEGORIES.filter((category) => saved == null || saved.includes(category));
+}
+
+export interface CleanupForm {
+  categories: CleanupCategory[];
+  autoClean: CleanupCategory[];
+  forceInvalidSymlinks: boolean;
+}
+
+export function newCleanupForm(saved?: readonly CleanupCategory[]): CleanupForm {
+  return { categories: cleanupCategories(saved), autoClean: [], forceInvalidSymlinks: false };
+}
+
+export function cleanupOptions(form: CleanupForm): CleanupOptions {
+  return {
+    categories: form.categories,
+    ...(form.autoClean.length > 0 ? { auto_clean: form.autoClean } : {}),
+    ...(form.forceInvalidSymlinks ? { force_invalid_symlinks: true } : {}),
+  };
 }

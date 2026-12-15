@@ -22,6 +22,7 @@ fn input(root: &Path, categories: &[CleanupCategory]) -> ScanInput {
         directory: String::new(),
         options: CleanupOptions {
             categories: categories.to_vec(),
+            ..CleanupOptions::default()
         },
         protected_dirs: Vec::new(),
         ignored_paths: Vec::new(),
@@ -243,11 +244,11 @@ fn only_physical_empty_subtrees_qualify_and_merge_with_album_evidence() -> Resul
         [
             "album",
             "contains-clutter/Thumbs.db",
-            "empty/child",
             "empty",
             "protected/source/in"
         ]
     );
+    assert_eq!(find(&records, "empty").members[0].entry.path, "empty/child");
     let album = find(&records, "album");
     assert_eq!(
         album.candidate.categories,
@@ -883,5 +884,75 @@ fn cancellation_retains_delivered_results_and_checks_before_a_group_is_emitted()
     assert_eq!(result.unwrap_err().to_string(), "test cancellation");
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].candidate.entry.path, "a");
+    Ok(())
+}
+
+#[test]
+fn automatic_empty_ancestors_require_every_exact_child_to_be_authorized() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    for folder in ["ready/child", "mixed", "weak", "configured"] {
+        fs::create_dir_all(root.join(folder))?;
+        fs::write(root.join(folder).join(".DS_Store"), b"clutter")?;
+    }
+    fs::write(root.join("mixed/receipt.txt"), b"keep")?;
+    fs::write(root.join("weak/cover.jpg"), b"cover")?;
+
+    let mut job = input(
+        &root,
+        &[EmptyDirectory, SystemClutter, OrphanAlbumAttachments],
+    );
+    job.options.auto_clean = vec![EmptyDirectory, SystemClutter];
+    job.protected_dirs.push("configured".into());
+    let records = collect(job)?;
+    for (directory, child) in [
+        ("ready", "ready/child"),
+        ("ready/child", "ready/child/.DS_Store"),
+    ] {
+        let dir = find(&records, directory);
+        let expected = find(&records, child);
+        let proof = super::ScanProof::decode(dir.stamp.as_deref().expect("directory proof"))
+            .expect("encoded scan proof");
+        assert_eq!(dir.candidate.categories, [EmptyDirectory]);
+        assert_eq!(dir.candidate.member_count, 0);
+        assert_eq!(proof.dependencies.len(), 1);
+        assert_eq!(proof.dependencies[0].path, child);
+        assert_eq!(
+            proof.dependencies[0].stamp,
+            super::exact_stamp(expected.stamp.as_deref().expect("child proof"))
+        );
+    }
+    assert!(
+        !records
+            .iter()
+            .any(|record| record.candidate.entry.path == "mixed"
+                || record.candidate.entry.path == "configured")
+    );
+    assert_eq!(find(&records, "weak").candidate.status, NeedsConfirmation);
+    Ok(())
+}
+
+#[test]
+fn live_album_probe_detects_a_newly_protected_ancestor() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("album/ordinary"))?;
+    fs::write(root.join("album/ordinary/.DS_Store"), b"clutter")?;
+    let evidence = RecoveryEvidence::default();
+    let path = "album/ordinary/.DS_Store";
+    assert_eq!(
+        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        None
+    );
+    fs::write(root.join("album/cover.jpg"), b"cover")?;
+    assert_eq!(
+        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        Some("album".into())
+    );
+    fs::write(root.join("album/single.flac"), b"audio entry")?;
+    assert_eq!(
+        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        None
+    );
     Ok(())
 }

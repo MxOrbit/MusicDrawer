@@ -299,6 +299,7 @@ async fn interrupted_album_copy_retains_proven_abandoned_stage() -> Result<()> {
                     CleanupCategory::TemporaryArtifact,
                     CleanupCategory::EmptyDirectory,
                 ],
+                ..CleanupOptions::default()
             },
             protected_dirs: vec![String::new()],
             ignored_paths: Vec::new(),

@@ -209,8 +209,12 @@ impl fmt::Display for Cancelled {
 impl std::error::Error for Cancelled {}
 
 tokio::task_local! {
-    static CANCEL: watch::Receiver<bool>;
+    pub(super) static CANCEL: watch::Receiver<bool>;
     pub(super) static DISPATCH_ABORT: watch::Receiver<bool>;
+}
+
+pub(super) fn is_cancellation(error: &anyhow::Error) -> bool {
+    error.is::<Cancelled>()
 }
 
 pub(crate) fn check_cancelled() -> Result<()> {
@@ -316,12 +320,16 @@ impl Application {
     pub(crate) async fn cancel_job(&self, id: &str) -> Result<bool> {
         let accepted = self.store.request_cancel(id).await?;
         if accepted {
-            if let Some(stop) = self.queue.cancellations.lock().unwrap().get(id) {
-                stop.send_replace(true);
-            }
-            self.wake.notify_one();
+            self.signal_cancellation(id);
         }
         Ok(accepted)
+    }
+
+    pub(super) fn signal_cancellation(&self, id: &str) {
+        if let Some(stop) = self.queue.cancellations.lock().unwrap().get(id) {
+            stop.send_replace(true);
+        }
+        self.wake.notify_one();
     }
 
     pub(crate) async fn resume_job(&self, id: &str) -> Result<Option<Job>> {
@@ -413,6 +421,36 @@ impl Application {
                             tasks.insert(handle.id(), id);
                             continue;
                         }
+                        if node.cleanup_operation {
+                            let parent = match self.store.claim_cleanup_operation(&id).await {
+                                Ok(Some(parent)) => parent,
+                                Ok(None) => continue,
+                                Err(err) => {
+                                    tracing::warn!(%id, %err, "could not start cleanup operation");
+                                    continue;
+                                }
+                            };
+                            let (stop, signal) = watch::channel(false);
+                            self.queue
+                                .cancellations
+                                .lock()
+                                .unwrap()
+                                .insert(id.clone(), stop);
+                            active.insert(id.clone());
+                            let operation = id.clone();
+                            let handle = workers.spawn(async move {
+                                let result = CANCEL
+                                    .scope(signal, app.run_manual_cleanup(&parent, &operation).boxed())
+                                    .await;
+                                app.activity.forget_job(&operation);
+                                if let Err(error) = result {
+                                    tracing::warn!(%operation, %error, "cleanup operation will retry");
+                                    tokio::time::sleep(Duration::from_secs(2)).await;
+                                }
+                            });
+                            tasks.insert(handle.id(), id);
+                            continue;
+                        }
                         let job = match app.claim_job(&id, node.position).boxed().await {
                             Ok(Some(job)) => job,
                             Ok(None) => continue,
@@ -485,6 +523,7 @@ impl Application {
 
     async fn finish_cancelled(&self, job: &Job) -> Result<()> {
         if job.kind == JobKind::CleanupScan {
+            self.cancel_automatic_cleanup(job).boxed().await?;
             return self
                 .store
                 .set_status(&job.id, JobStatus::Cancelled, None)

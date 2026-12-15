@@ -8,6 +8,7 @@ import type { CleanupCandidate, CleanupEntry, CleanupPreview } from '../../api/c
 import { ApiError } from '../../api/errors';
 import { useFormatters } from '../../i18n/format';
 import { errorLabel } from '../jobs/labels';
+import { CleanupItemResult } from './CleanupItemResult';
 import { CleanupFindings } from './CleanupRow';
 import classes from './Cleanup.module.css';
 
@@ -107,6 +108,7 @@ export function CleanupPreviewDialog({ jobId, target, onClose }: { jobId: string
             ))}</Group>
           ) : null}
           {target.memberId === undefined ? <CleanupFindings findings={target.candidate.findings} /> : null}
+          {entry.result ? <CleanupItemResult result={entry.result} path={entry.path} /> : null}
           {entry.preview ? <LivePreview jobId={jobId} target={target} /> : null}
         </Stack>
       ) : null}

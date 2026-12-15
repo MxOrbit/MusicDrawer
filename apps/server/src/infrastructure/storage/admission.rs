@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
-use super::{Pool, Store, decode_job};
+use super::{Pool, Store, decode_job, queue::cleanup_checkpoint_pending};
 use crate::{
     domain::{
         admission::{Scope, normalized_path},
@@ -29,6 +29,7 @@ pub struct AdmissionEntry {
     pub companion_folders: Vec<String>,
     pub wait_for: Option<String>,
     pub deletion: Option<String>,
+    pub cleanup_operation: Option<String>,
 }
 
 #[derive(Default)]
@@ -161,6 +162,29 @@ fn updates_aliases(job: &Job) -> bool {
     matches!(job.kind, JobKind::Tag | JobKind::Refine) || moves_files(job)
 }
 
+fn cleanup_writes(job: &Job) -> bool {
+    job.cleanup_scan
+        .as_ref()
+        .is_some_and(|options| !options.auto_clean.is_empty())
+}
+
+pub(super) fn cleanup_alias_paths(directory: &str, links: &[(String, String)]) -> Vec<String> {
+    let directory = normalized_path(directory);
+    let mut paths = Vec::new();
+    for (target, link) in links {
+        let target_in = normalized_path(target).starts_with(&directory);
+        let link_in = normalized_path(link).starts_with(&directory);
+        match (target_in, link_in) {
+            (true, false) => paths.push(link.clone()),
+            (false, true) => paths.push(target.clone()),
+            _ => {}
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
 fn extra_paths(
     job: &Job,
     selected: Option<&[String]>,
@@ -283,7 +307,10 @@ where
         .map(decode_job)
         .collect::<Result<Vec<_>>>()?;
     let mut aliases = Aliases::default();
-    if matches!(&barrier, Barrier::Job(job, ..) if updates_aliases(job))
+    let mut cleanup_links = Vec::new();
+    let cleanup = matches!(&barrier, Barrier::Job(job, ..) if cleanup_writes(job));
+    if cleanup
+        || matches!(&barrier, Barrier::Job(job, ..) if updates_aliases(job))
         || jobs.iter().any(updates_aliases)
     {
         let links =
@@ -292,12 +319,24 @@ where
                 .fetch_all(&mut *conn)
                 .await?;
         for row in links {
-            aliases.insert(row.try_get("target_path")?, row.try_get("link_path")?);
+            let target: String = row.try_get("target_path")?;
+            let link: String = row.try_get("link_path")?;
+            aliases.insert(&target, link.clone());
+            if cleanup {
+                cleanup_links.push((target, link));
+            }
         }
     }
     let expanded;
     let scope = match barrier {
         Barrier::Known(scope) => scope,
+        Barrier::Job(job, ..) if cleanup => {
+            expanded = Scope::cleanup(
+                &job.directory,
+                &cleanup_alias_paths(&job.directory, &cleanup_links),
+            );
+            &expanded
+        }
         Barrier::Job(job, paths, relocated) => {
             let mut companions = Vec::new();
             if job.uses_shared_sheets() {
@@ -398,14 +437,18 @@ impl Store {
             let rows = sqlx::query(
                 "WITH active AS (
                     SELECT j.id AS job_id, q.position, q.single_edit, q.trigger_count,
-                           CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started
+                           CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started,
+                           CAST(NULL AS TEXT) AS cleanup_operation
                     FROM jobs j JOIN queue_entries q ON q.job_id = j.id
                     WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
                     UNION ALL
-                    SELECT job_id, position, FALSE, 1, id, paths, started FROM duplicate_queue
+                    SELECT job_id, position, FALSE, 1, id, paths, started, NULL FROM duplicate_queue
+                    UNION ALL
+                    SELECT job_id, position, FALSE, 1, NULL, NULL, status = 'running', id
+                    FROM cleanup_operations WHERE position IS NOT NULL AND status IN ('queued', 'running')
                  )
                  SELECT j.*, a.position, a.single_edit, a.trigger_count, a.deletion, a.paths, a.started,
-                        r.wait_for, e.failure
+                        a.cleanup_operation, r.wait_for, e.failure
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN source_runs r ON r.job_id = j.id
                  LEFT JOIN job_failures e ON e.job_id = j.id ORDER BY a.position",
@@ -417,14 +460,20 @@ impl Store {
             for row in rows {
                 let mut job = decode_job(&row)?;
                 let deletion: Option<String> = row.try_get("deletion")?;
-                let paths = if deletion.is_some() {
+                let cleanup_operation: Option<String> = row.try_get("cleanup_operation")?;
+                let child = deletion.is_some() || cleanup_operation.is_some();
+                let paths = if child {
                     job.status = if row.try_get("started")? {
                         JobStatus::Running
                     } else {
                         JobStatus::Queued
                     };
                     job.selection = None;
-                    Some(serde_json::from_str(row.try_get("paths")?)?)
+                    if deletion.is_some() {
+                        Some(serde_json::from_str(row.try_get("paths")?)?)
+                    } else {
+                        None
+                    }
                 } else {
                     let paths = selected_paths(&mut job);
                     if paths.is_some()
@@ -444,12 +493,13 @@ impl Store {
                     paths,
                     extra_paths: Vec::new(),
                     companion_folders: Vec::new(),
-                    wait_for: if deletion.is_some() {
+                    wait_for: if child {
                         None
                     } else {
                         row.try_get("wait_for")?
                     },
                     deletion,
+                    cleanup_operation,
                 });
             }
             if !bound_jobs.is_empty() {
@@ -512,19 +562,34 @@ impl Store {
                 }
             }
             let mut aliases = HashMap::<String, Aliases>::new();
+            let mut cleanup_aliases = HashMap::<String, Vec<(String, String)>>::new();
+            let cleanup_roots: BTreeSet<_> = queue
+                .iter()
+                .filter(|entry| entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
+                .filter_map(|entry| entry.root_key.as_deref())
+                .collect();
             if queue
                 .iter()
                 .any(|entry| !entry.single_edit && updates_aliases(&entry.job))
+                || !cleanup_roots.is_empty()
             {
                 let links: Vec<(String, String, String)> = sqlx::query_as(
                     "SELECT root_key, target_path, link_path FROM managed_links
                      WHERE root_key IN (SELECT root_key FROM jobs
                          WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND kind IN ('archive_music', 'tag', 'refine'))",
+                           AND (kind IN ('archive_music', 'tag', 'refine') OR cleanup_scan IS NOT NULL)
+                         UNION SELECT j.root_key FROM jobs j JOIN cleanup_operations o ON o.job_id = j.id
+                         WHERE o.position IS NOT NULL AND o.status IN ('queued', 'running'))",
                 )
                 .fetch_all(&mut *tx)
                 .await?;
                 for (root, target, link) in links {
+                    if cleanup_roots.contains(root.as_str()) {
+                        cleanup_aliases
+                            .entry(root.clone())
+                            .or_default()
+                            .push((target.clone(), link.clone()));
+                    }
                     aliases.entry(root).or_default().insert(&target, link);
                 }
             }
@@ -551,6 +616,16 @@ impl Store {
                     links,
                     &entry.companion_folders,
                 );
+                if (entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
+                    && let Some(links) = entry
+                        .root_key
+                        .as_ref()
+                        .and_then(|root| cleanup_aliases.get(root))
+                {
+                    entry
+                        .extra_paths
+                        .extend(cleanup_alias_paths(&entry.job.directory, links));
+                }
             }
             Ok(queue)
         })
@@ -565,6 +640,8 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM queue_entries WHERE job_id = $1 AND position = $2)
                    AND (cancel_requested = 0 OR status = 'running' OR ",
                 pending_publication!(),
+                " OR ",
+                cleanup_checkpoint_pending!(),
                 ")"
             ))
             .bind(id)

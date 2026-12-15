@@ -10,7 +10,7 @@ use super::*;
 pub(in crate::infrastructure::audio) struct EmbeddedLyrics<'a> {
     plain: Vec<&'a TagItem>,
     timed: Vec<SynchronizedTextFrame<'static>>,
-    empty_tags: usize,
+    empty: usize,
     unknown: bool,
 }
 
@@ -34,9 +34,9 @@ impl<'a> EmbeddedLyrics<'a> {
                     result.unknown = true;
                     continue;
                 }
-                match item.value().text().map(|text| classify(text, "lrc")) {
+                match item.value().text().map(text_state) {
                     Some(LyricState::Valid) => result.plain.push(item),
-                    Some(LyricState::Empty) => result.empty_tags += 1,
+                    Some(LyricState::Empty) => result.empty += 1,
                     Some(LyricState::Unknown) | None => result.unknown = true,
                 }
             }
@@ -46,7 +46,7 @@ impl<'a> EmbeddedLyrics<'a> {
                         Frame::Binary(binary) if binary.id() == &sync_id() => {
                             match parse_sync(&binary) {
                                 Some((LyricState::Valid, timed)) => result.timed.push(timed),
-                                Some((LyricState::Empty, _)) => result.empty_tags += 1,
+                                Some((LyricState::Empty, _)) => result.empty += 1,
                                 _ => result.unknown = true,
                             }
                         }
@@ -65,8 +65,8 @@ impl<'a> EmbeddedLyrics<'a> {
         self.unknown
     }
 
-    pub(in crate::infrastructure::audio) fn empty_tags(&self) -> usize {
-        self.empty_tags
+    pub(in crate::infrastructure::audio) fn empty_count(&self) -> usize {
+        self.empty
     }
 
     pub(super) fn protected(&self) -> bool {
@@ -153,6 +153,10 @@ fn mirrors(item: &TagItem, timed: &SynchronizedTextFrame<'_>) -> bool {
         })
 }
 
+pub(super) fn text_state(text: &str) -> LyricState {
+    classify(text, "lrc")
+}
+
 pub(in crate::infrastructure::audio) fn parse_sync(
     binary: &BinaryFrame<'_>,
 ) -> Option<(LyricState, SynchronizedTextFrame<'static>)> {
@@ -167,13 +171,88 @@ pub(in crate::infrastructure::audio) fn parse_sync(
     }
     let mut state = LyricState::Empty;
     for (_, line) in &timed.content {
-        match classify(line, "lrc") {
+        match text_state(line) {
             LyricState::Unknown => return None,
             LyricState::Valid => state = LyricState::Valid,
             LyricState::Empty => {}
         }
     }
     Some((state, timed))
+}
+
+pub(super) fn id3_lyric_is_empty(id: &[u8], body: &[u8], version: Id3v2Version) -> bool {
+    let sync = matches!(id, b"SYLT" | b"SLT");
+    let Some(&encoding) = body.first() else {
+        return false;
+    };
+    if version != Id3v2Version::V4 && encoding > 1 {
+        return false;
+    }
+    let prefix = if sync { 6 } else { 4 };
+    if matches!(encoding, 1 | 2)
+        && !body
+            .get(prefix..)
+            .is_some_and(|text| unambiguous_utf16(text, encoding, sync))
+    {
+        return false;
+    }
+    if sync {
+        parse_sync(&BinaryFrame::new(sync_id(), body.to_vec()))
+            .is_some_and(|(state, _)| state == LyricState::Empty)
+    } else {
+        body.len() >= 5
+            && parse_uslt(body, version).and_then(|item| item.value().text().map(text_state))
+                == Some(LyricState::Empty)
+    }
+}
+
+// Lofty strips both byte orders of the BOM even in the middle of a UTF-16
+// string. Require unambiguous fields before using its decoded text to delete.
+fn unambiguous_utf16(bytes: &[u8], encoding: u8, sync: bool) -> bool {
+    fn cut(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        let index = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|unit| *unit == [0, 0])?
+            * 2;
+        Some((&bytes[..index], &bytes[index + 2..]))
+    }
+
+    let clean = |field: &[u8]| {
+        let field = match (encoding, field) {
+            (1, [0xff, 0xfe, rest @ ..]) | (_, [0xfe, 0xff, rest @ ..]) => rest,
+            _ => field,
+        };
+        let (units, remainder) = field.as_chunks::<2>();
+        remainder.is_empty()
+            && !units
+                .iter()
+                .any(|unit| matches!(unit, [0xff, 0xfe] | [0xfe, 0xff]))
+    };
+    let Some((description, mut bytes)) = cut(bytes) else {
+        return false;
+    };
+    if !clean(description) {
+        return false;
+    }
+    if !sync {
+        return clean(bytes);
+    }
+    // Subsequent strings are followed by four-byte timestamps.
+    while !bytes.is_empty() {
+        let Some((text, tail)) = cut(bytes) else {
+            return false;
+        };
+        if !clean(text) {
+            return false;
+        }
+        let Some(rest) = tail.get(4..) else {
+            return false;
+        };
+        bytes = rest;
+    }
+    true
 }
 
 fn terminated(encoding: u8, description: &[u8]) -> bool {

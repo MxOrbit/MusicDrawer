@@ -14,6 +14,14 @@ struct Retry {
 
 pub(super) use super::statistics::finalize_job_statistics as record_job_end;
 
+macro_rules! cleanup_checkpoint_pending {
+    () => {
+        "EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.operation_id = $1
+                 AND t.checkpoint IS NOT NULL AND t.result IS NULL)"
+    };
+}
+pub(super) use cleanup_checkpoint_pending;
+
 impl Store {
     pub(crate) async fn archive_selections(&self, job: &str) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
@@ -388,9 +396,9 @@ impl Store {
             let now = Timestamp::now().as_millisecond();
             let status: Option<String> = sqlx::query_scalar(concat!(
                 "UPDATE jobs SET cancel_requested = 1, status = CASE
-                     WHEN status = 'waiting_for_writes' OR (status = 'queued' AND NOT ",
+                     WHEN status = 'waiting_for_writes' OR (status = 'queued' AND NOT (",
                 pending_publication!(),
-                ")
+                " OR ", cleanup_checkpoint_pending!(), "))
                      THEN 'cancelled' ELSE status END
                  WHERE id = $1 AND status IN ('waiting_for_writes', 'queued', 'running', 'cancelled')
                  RETURNING status",
@@ -472,12 +480,64 @@ impl Store {
             .bind(root)
             .execute(&mut *tx)
             .await?;
+            // A current cleanup scan may start over before sealing. After
+            // sealing, the same queue entry resumes its stored targets.
+            sqlx::query(
+                "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
+                 WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
+                   AND kind = 'scan' AND cleanup_scan IS NOT NULL",
+            )
+            .bind(root)
+            .execute(&mut *tx)
+            .await?;
+            // Keep cancelled work dispatchable only to reconcile its published
+            // checkpoint. A terminal parent with open proof can also reach this
+            // path after the worker stopped before reconciling.
+            sqlx::query(
+                "UPDATE jobs SET status = 'running', cancel_requested = 1, reason = NULL, ended_at = NULL
+                 WHERE root_key = $1 AND kind = 'scan' AND cleanup_scan IS NOT NULL
+                   AND (cancel_requested = 1 OR status IN ('failed', 'cancelled', 'interrupted'))
+                   AND EXISTS (SELECT 1 FROM cleanup_operations o JOIN cleanup_targets t ON t.operation_id = o.id
+                               WHERE o.id = jobs.id AND o.status = 'running'
+                                 AND t.checkpoint IS NOT NULL AND t.result IS NULL)",
+            )
+            .bind(root)
+            .execute(&mut *tx)
+            .await?;
+            // An automatic phase sealed before cancellation can have zero
+            // outstanding publications. Close it with the parent at startup.
+            let cancelled_automatic: Vec<String> = sqlx::query_scalar(
+                "UPDATE jobs SET revision = revision + 1
+                 WHERE root_key = $1 AND cancel_requested = 1 AND EXISTS (
+                     SELECT 1 FROM cleanup_operations o WHERE o.id = jobs.id AND o.status = 'running'
+                 ) AND NOT EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.operation_id = jobs.id
+                                   AND t.checkpoint IS NOT NULL AND t.result IS NULL)
+                 RETURNING id",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            for id in cancelled_automatic {
+                sqlx::query(
+                    "UPDATE cleanup_operations
+                     SET status = CASE WHEN error IS NULL THEN 'cancelled' ELSE 'interrupted' END,
+                         cancel_requested = TRUE, finished_at = $2
+                     WHERE id = $1 AND status = 'running'",
+                )
+                .bind(id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
             let terminal: Vec<(String, String)> = sqlx::query_as(
                 "UPDATE jobs SET status = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
                     reason = CASE WHEN cancel_requested = 1 THEN NULL ELSE 'service_restarted' END,
                     ended_at = $2
                  WHERE root_key = $1 AND (status = 'running'
                     OR (status IN ('queued', 'waiting_for_writes') AND cancel_requested = 1))
+                   AND NOT EXISTS (SELECT 1 FROM cleanup_operations o JOIN cleanup_targets t ON t.operation_id = o.id
+                                   WHERE o.id = jobs.id AND o.status = 'running'
+                                     AND t.checkpoint IS NOT NULL AND t.result IS NULL)
                  RETURNING id, status",
             )
             .bind(root)
@@ -552,6 +612,9 @@ impl Store {
                         WHERE d.job_id = j.id AND d.recovering)
                     AND NOT EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = j.id AND d.action IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = j.id)
+                    AND NOT EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = j.id
+                        AND o.status IN ('queued', 'running'))
+                    AND NOT EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
                         WHERE r.wait_for = j.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
                     AND NOT EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = j.id AND child.id <> j.id)

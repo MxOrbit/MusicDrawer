@@ -1,9 +1,12 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{StatusCode, header},
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -12,7 +15,10 @@ use super::{ApiError, ErrorBody, internal, lookup};
 use crate::{
     application::{Application, cleanup::PreviewError},
     domain::{
-        cleanup::{CleanupFilter, CleanupMemberPage, CleanupPage, CleanupPreview},
+        cleanup::{
+            CleanupFilter, CleanupMemberPage, CleanupOperation, CleanupOperationItemPage,
+            CleanupOperationPage, CleanupPage, CleanupPreview, CleanupReason, CleanupRequest,
+        },
         jobs::{Job, JobKind},
     },
 };
@@ -42,6 +48,16 @@ pub(super) struct ListQuery {
     search: Option<String>,
     category: Option<crate::domain::cleanup::CleanupCategory>,
     status: Option<crate::domain::cleanup::CleanupStatus>,
+    reason: Option<CleanupReason>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct MemberQuery {
+    offset: Option<u32>,
+    limit: Option<u32>,
+    status: Option<crate::domain::cleanup::CleanupStatus>,
+    reason: Option<CleanupReason>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -60,6 +76,18 @@ pub(super) fn routes() -> Router<Application> {
         .route("/jobs/{id}/cleanup/candidates", get(candidates))
         .route("/jobs/{id}/cleanup/selection", get(selection))
         .route(
+            "/jobs/{id}/cleanup/operations",
+            get(operations).post(start_operation),
+        )
+        .route(
+            "/jobs/{id}/cleanup/operations/{operation}/items",
+            get(operation_items),
+        )
+        .route(
+            "/jobs/{id}/cleanup/operations/{operation}/cancel",
+            post(cancel_operation),
+        )
+        .route(
             "/jobs/{id}/cleanup/candidates/{candidate}/members",
             get(members),
         )
@@ -71,6 +99,121 @@ pub(super) fn routes() -> Router<Application> {
 
 fn invalid_query() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "invalid_cleanup_query")
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/cleanup/operations", operation_id="list_cleanup_operations",
+    params(("id"=String, Path), Paging), responses(
+    (status=200, body=CleanupOperationPage), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+pub(super) async fn operations(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    query: Result<Query<Paging>, QueryRejection>,
+) -> Result<Json<CleanupOperationPage>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid_query())?;
+    let (offset, limit) = query.bounds()?;
+    cleanup_job(&app, &id).await?;
+    app.store
+        .cleanup_operations(&id, offset, limit)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/cleanup/operations/{operation}/items", operation_id="list_cleanup_operation_items",
+    params(("id"=String, Path), ("operation"=String, Path), Paging),
+    responses((status=200, body=CleanupOperationItemPage), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+pub(super) async fn operation_items(
+    State(app): State<Application>,
+    Path((id, operation)): Path<(String, String)>,
+    query: Result<Query<Paging>, QueryRejection>,
+) -> Result<Json<CleanupOperationItemPage>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid_query())?;
+    let (offset, limit) = query.bounds()?;
+    cleanup_job(&app, &id).await?;
+    if app
+        .store
+        .cleanup_operation(&id, &operation)
+        .await
+        .map_err(internal)?
+        .is_none()
+    {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "cleanup_operation_not_found",
+        ));
+    }
+    app.store
+        .cleanup_operation_items(&id, &operation, offset, limit)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/cleanup/operations", operation_id="start_cleanup_operation",
+    params(("id"=String, Path)), request_body=CleanupRequest, responses(
+    (status=202, body=CleanupOperation), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=409, body=ErrorBody)))]
+pub(super) async fn start_operation(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    payload: Result<Json<CleanupRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<CleanupOperation>), ApiError> {
+    let Json(mut request) = payload.map_err(|_| invalid_query())?;
+    request.request_id = uuid::Uuid::parse_str(&request.request_id)
+        .map_err(|_| invalid_query())?
+        .to_string();
+    if request.items.is_empty() {
+        return Err(invalid_query());
+    }
+    for item in &request.items {
+        check_id(&item.candidate_id)?;
+        if let Some(member) = &item.member_id {
+            check_id(member)?;
+        }
+    }
+    request.items.sort_unstable();
+    request.items.dedup();
+    let job = cleanup_job(&app, &id).await?;
+    let operation = app
+        .submit_cleanup_operation(&job, &request)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(
+            StatusCode::CONFLICT,
+            "cleanup_selection_unavailable",
+        ))?;
+    Ok((StatusCode::ACCEPTED, Json(operation)))
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/cleanup/operations/{operation}/cancel", operation_id="cancel_cleanup_operation",
+    params(("id"=String, Path), ("operation"=String, Path)), responses(
+    (status=204), (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn cancel_operation(
+    State(app): State<Application>,
+    Path((id, operation)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    cleanup_job(&app, &id).await?;
+    if operation == id
+        || app
+            .store
+            .cleanup_operation(&id, &operation)
+            .await
+            .map_err(internal)?
+            .is_none()
+    {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "cleanup_operation_not_found",
+        ));
+    }
+    if !app
+        .cancel_cleanup_operation(&operation)
+        .await
+        .map_err(internal)?
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "job_already_finished"));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn check_id(id: &str) -> Result<(), ApiError> {
@@ -116,6 +259,7 @@ pub(super) async fn candidates(
         search: query.search,
         category: query.category,
         status: query.status,
+        reason: query.reason,
     };
     check_filter(&filter)?;
     cleanup_job(&app, &id).await?;
@@ -147,15 +291,24 @@ pub(super) async fn selection(
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}/cleanup/candidates/{candidate}/members", operation_id="list_cleanup_members",
-    params(("id"=String, Path), ("candidate"=String, Path), Paging), responses(
+    params(("id"=String, Path), ("candidate"=String, Path), MemberQuery), responses(
     (status=200, body=CleanupMemberPage), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
 pub(super) async fn members(
     State(app): State<Application>,
     Path((id, candidate)): Path<(String, String)>,
-    query: Result<Query<Paging>, QueryRejection>,
+    query: Result<Query<MemberQuery>, QueryRejection>,
 ) -> Result<Json<CleanupMemberPage>, ApiError> {
     let Query(query) = query.map_err(|_| invalid_query())?;
-    let (offset, limit) = query.bounds()?;
+    let (offset, limit) = Paging {
+        offset: query.offset,
+        limit: query.limit,
+    }
+    .bounds()?;
+    let filter = CleanupFilter {
+        status: query.status,
+        reason: query.reason,
+        ..Default::default()
+    };
     check_id(&candidate)?;
     cleanup_job(&app, &id).await?;
     app.store
@@ -167,7 +320,7 @@ pub(super) async fn members(
             "cleanup_candidate_not_found",
         ))?;
     app.store
-        .cleanup_members(&id, &candidate, offset, limit)
+        .cleanup_members(&id, &candidate, offset, limit, &filter)
         .await
         .map(Json)
         .map_err(internal)

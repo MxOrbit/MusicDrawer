@@ -1,6 +1,9 @@
 use super::*;
 use crate::domain::{
-    cleanup::{CleanupEntryKind, CleanupFinding, CleanupFindingKind, CleanupPreviewKind, entry_id},
+    cleanup::{
+        CleanupEntryKind, CleanupFinding, CleanupFindingKind, CleanupOptions, CleanupOutcome,
+        CleanupPreviewKind, CleanupRequest, CleanupResult, CleanupTarget, CleanupTrigger, entry_id,
+    },
     jobs::{Job, JobKind, JobStatus, JobTrigger},
 };
 
@@ -48,6 +51,7 @@ fn entry(path: &str, bytes: Option<i64>) -> CleanupEntry {
         modified_at: Some(123),
         preview: Some(CleanupPreviewKind::Lyrics),
         link: None,
+        result: None,
     }
 }
 
@@ -195,11 +199,17 @@ async fn cleanup_storage_contract() -> Result<()> {
         1
     );
 
-    let members = store.cleanup_members(JOB, &group_id, 0, 1).await?;
+    let members = store
+        .cleanup_members(JOB, &group_id, 0, 1, &CleanupFilter::default())
+        .await?;
     assert_eq!(members.total, 2);
     assert_eq!(members.items[0].id, member_a);
     assert_eq!(
-        store.cleanup_members(JOB, &group_id, 1, 1).await?.items[0].id,
+        store
+            .cleanup_members(JOB, &group_id, 1, 1, &CleanupFilter::default())
+            .await?
+            .items[0]
+            .id,
         member_z
     );
     let candidate = store.cleanup_entry(JOB, &group_id, None).await?.unwrap();
@@ -242,7 +252,13 @@ async fn cleanup_storage_contract() -> Result<()> {
             .await?
             .is_none()
     );
-    assert_eq!(store.cleanup_members(JOB, &group_id, 0, 3).await?.total, 2);
+    assert_eq!(
+        store
+            .cleanup_members(JOB, &group_id, 0, 3, &CleanupFilter::default())
+            .await?
+            .total,
+        2
+    );
     assert_eq!(
         store
             .cleanup_entry(JOB, &group_id, None)
@@ -259,7 +275,13 @@ async fn cleanup_storage_contract() -> Result<()> {
     };
     replacement.candidate.entry.selectable = false;
     store.save_cleanup_records(JOB, &[replacement]).await?;
-    assert_eq!(store.cleanup_members(JOB, &group_id, 0, 3).await?.total, 0);
+    assert_eq!(
+        store
+            .cleanup_members(JOB, &group_id, 0, 3, &CleanupFilter::default())
+            .await?
+            .total,
+        0
+    );
     assert!(
         store
             .cleanup_selection(JOB, &needs_confirmation)
@@ -301,7 +323,13 @@ async fn cleanup_storage_contract() -> Result<()> {
     let cancelled_attempt = revision(&store, JOB).await?;
     store.clear_cleanup_records(JOB).await?;
     assert_eq!(revision(&store, JOB).await?, cancelled_attempt);
-    assert_eq!(store.cleanup_members(JOB, &group_id, 0, 1).await?.total, 1);
+    assert_eq!(
+        store
+            .cleanup_members(JOB, &group_id, 0, 1, &CleanupFilter::default())
+            .await?
+            .total,
+        1
+    );
     store.recover_queue(ROOT, 10).await?;
     assert_eq!(
         store.snapshot(JOB).await?.unwrap().status,
@@ -309,12 +337,24 @@ async fn cleanup_storage_contract() -> Result<()> {
     );
     assert!(!store.resume(JOB, ROOT).await?);
     store.clear_cleanup_records(JOB).await?;
-    assert_eq!(store.cleanup_members(JOB, &group_id, 0, 1).await?.total, 1);
+    assert_eq!(
+        store
+            .cleanup_members(JOB, &group_id, 0, 1, &CleanupFilter::default())
+            .await?
+            .total,
+        1
+    );
 
     assert_eq!(store.prune_job_history(11, 1).await?, 1);
     assert!(store.snapshot(JOB).await?.is_none());
     assert!(store.cleanup_entry(JOB, &group_id, None).await?.is_none());
-    assert_eq!(store.cleanup_members(JOB, &group_id, 0, 1).await?.total, 0);
+    assert_eq!(
+        store
+            .cleanup_members(JOB, &group_id, 0, 1, &CleanupFilter::default())
+            .await?
+            .total,
+        0
+    );
     assert_eq!(
         store
             .cleanup_candidates(JOB, &CleanupFilter::default(), 0, 1)
@@ -322,5 +362,872 @@ async fn cleanup_storage_contract() -> Result<()> {
             .total,
         0
     );
+    Ok(())
+}
+
+fn cleanup_job(auto_clean: Vec<CleanupCategory>) -> Job {
+    let mut job = job(&uuid::Uuid::new_v4().to_string(), JobKind::CleanupScan);
+    job.cleanup_scan = Some(CleanupOptions {
+        auto_clean,
+        ..Default::default()
+    });
+    job
+}
+
+fn selection(candidate: &str, member: Option<&str>) -> CleanupTarget {
+    CleanupTarget {
+        candidate_id: entry_id(candidate),
+        member_id: member.map(entry_id),
+    }
+}
+
+fn request(items: Vec<CleanupTarget>) -> CleanupRequest {
+    CleanupRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        items,
+    }
+}
+
+fn outcome(
+    operation: &str,
+    trigger: CleanupTrigger,
+    outcome: CleanupOutcome,
+    reason: Option<CleanupReason>,
+    freed_bytes: Option<i64>,
+) -> CleanupResult {
+    CleanupResult {
+        operation_id: operation.into(),
+        trigger,
+        outcome,
+        reason,
+        freed_bytes,
+        detail: None,
+        at: 1,
+    }
+}
+
+#[tokio::test]
+async fn cleanup_manual_operations_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let job = cleanup_job(Vec::new());
+    let id = job.id.as_str();
+    store.create_scoped(&job, &root).await?;
+    let album = "Inbox/Album";
+    let disc = "Inbox/Album/Disc";
+    let cover = "Inbox/Album/Disc/cover.jpg";
+    let sibling = "Inbox/Album/Discography.jpg";
+    let mut group = record(album, Some(10));
+    group.candidate.entry.kind = CleanupEntryKind::Directory;
+    group.candidate.categories = vec![CleanupCategory::OrphanAlbumAttachments];
+    group.candidate.status = CleanupStatus::NeedsConfirmation;
+    let mut directory = entry(disc, Some(6));
+    directory.kind = CleanupEntryKind::Directory;
+    group.members = [directory, entry(cover, Some(6)), entry(sibling, Some(4))]
+        .into_iter()
+        .map(|entry| CleanupMember {
+            entry,
+            stamp: Some("scan-proof".into()),
+        })
+        .collect();
+    let case = "Inbox/Case.lrc";
+    let other_case = "Inbox/case.lrc";
+    store
+        .save_cleanup_records(
+            id,
+            &[group, record(case, Some(5)), record(other_case, Some(6))],
+        )
+        .await?;
+    let select = request(vec![
+        selection(album, Some(cover)),
+        selection(album, Some(disc)),
+        selection(case, None),
+    ]);
+    assert!(store.enqueue_cleanup(id, &root, &select).await?.is_none());
+    store.set_status(id, JobStatus::Completed, None).await?;
+    assert!(
+        store
+            .enqueue_cleanup(id, "foreign-root", &select)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .enqueue_cleanup(
+                id,
+                &root,
+                &request(vec![selection(album, Some(other_case))])
+            )
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .enqueue_cleanup(id, &root, &request(Vec::new()))
+            .await?
+            .is_none()
+    );
+
+    let earlier = cleanup_job(Vec::new());
+    store.create_scoped(&earlier, &root).await?;
+    let alias = crate::infrastructure::storage::ManagedLink {
+        link_path: "Aliases/Case.lrc".into(),
+        target_path: case.into(),
+        receipt: "proof".into(),
+    };
+    assert!(store.save_managed_link(&root, &alias, None).await?);
+    let (left, right) = tokio::join!(
+        store.enqueue_cleanup(id, &root, &select),
+        store.enqueue_cleanup(id, &root, &select)
+    );
+    let first = left?.unwrap();
+    assert_eq!(right?.unwrap().id, first.id);
+    assert_eq!(first.total, 2);
+    let op = first.id.as_str();
+    let mut reversed = CleanupRequest {
+        request_id: select.request_id.clone(),
+        items: select.items.clone(),
+    };
+    reversed.items.reverse();
+    assert_eq!(
+        store
+            .enqueue_cleanup(id, &root, &reversed)
+            .await?
+            .unwrap()
+            .id,
+        op
+    );
+    reversed.items.pop();
+    assert!(store.enqueue_cleanup(id, &root, &reversed).await?.is_none());
+    assert!(
+        store
+            .enqueue_cleanup(id, &root, &request(vec![selection(case, None)]))
+            .await?
+            .is_none()
+    );
+
+    let later = cleanup_job(Vec::new());
+    store.create_scoped(&later, &root).await?;
+    let queue: Vec<_> = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .filter(|entry| entry.root_key.as_deref() == Some(&root))
+        .collect();
+    assert_eq!(
+        queue
+            .iter()
+            .map(|entry| entry.job.id.as_str())
+            .collect::<Vec<_>>(),
+        [earlier.id.as_str(), id, later.id.as_str()]
+    );
+    let node = &queue[1];
+    assert_eq!(node.cleanup_operation.as_deref(), Some(op));
+    assert_eq!(node.deletion, None);
+    assert_eq!(node.job.status, JobStatus::Queued);
+    assert_eq!(node.paths, None);
+    assert_eq!(node.extra_paths, ["Aliases/Case.lrc"]);
+    store.prune_job_history(i64::MAX, 50).await?;
+    assert!(store.snapshot(id).await?.is_some());
+
+    assert_eq!(
+        store.claim_cleanup_operation(op).await?.as_deref(),
+        Some(id)
+    );
+    let work = store.next_cleanup_target(op, None, false).await?.unwrap();
+    assert_eq!(work.entry.entry.path, disc);
+    assert_eq!(
+        work.members
+            .iter()
+            .map(|member| member.entry.path.as_str())
+            .collect::<Vec<_>>(),
+        [cover, disc, sibling]
+    );
+    let cleaned = outcome(
+        op,
+        CleanupTrigger::Manual,
+        CleanupOutcome::Cleaned,
+        None,
+        Some(6),
+    );
+    store
+        .checkpoint_cleanup_target(op, work.ordinal, "directory-receipt")
+        .await?;
+    store
+        .record_cleanup_result(id, op, work.ordinal, &cleaned)
+        .await?;
+    store
+        .record_cleanup_result(id, op, work.ordinal, &cleaned)
+        .await?;
+    let work = store
+        .next_cleanup_target(op, Some(work.ordinal), false)
+        .await?
+        .unwrap();
+    assert_eq!(work.entry.entry.path, case);
+    let changed = outcome(
+        op,
+        CleanupTrigger::Manual,
+        CleanupOutcome::Invalidated,
+        Some(CleanupReason::Changed),
+        None,
+    );
+    store
+        .record_cleanup_result(id, op, work.ordinal, &changed)
+        .await?;
+    store
+        .finish_cleanup_operation(op, JobStatus::Completed, None)
+        .await?;
+
+    let page = store
+        .cleanup_candidates(
+            id,
+            &CleanupFilter {
+                reason: Some(CleanupReason::Changed),
+                ..Default::default()
+            },
+            0,
+            10,
+        )
+        .await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].status, CleanupStatus::Invalidated);
+    assert!(!page.items[0].entry.selectable);
+    assert_eq!(page.summary.cleaned_manually, 1);
+    assert_eq!(page.summary.freed_bytes, 6);
+    assert_eq!(
+        store.cleanup_operations(id, 0, 1).await?.items[0].processed,
+        2
+    );
+    let item = store.cleanup_operation_items(id, op, 1, 1).await?;
+    assert_eq!(item.total, 2);
+    assert_eq!(item.items[0].path, case);
+    assert_eq!(item.items[0].result.as_ref(), Some(&changed));
+    let members = store
+        .cleanup_members(id, &entry_id(album), 0, 10, &CleanupFilter::default())
+        .await?;
+    assert!(
+        members
+            .items
+            .iter()
+            .find(|entry| entry.path == sibling)
+            .unwrap()
+            .selectable
+    );
+    assert!(
+        !members
+            .items
+            .iter()
+            .find(|entry| entry.path == cover)
+            .unwrap()
+            .selectable
+    );
+    assert!(
+        store
+            .enqueue_cleanup(id, &root, &request(vec![selection(album, Some(cover))]))
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .enqueue_cleanup(id, &root, &request(vec![selection(case, None)]))
+            .await?
+            .is_none()
+    );
+
+    let queued = store
+        .enqueue_cleanup(id, &root, &request(vec![selection(other_case, None)]))
+        .await?
+        .unwrap();
+    assert!(store.request_cleanup_cancel(&queued.id).await?);
+    assert!(store.claim_cleanup_operation(&queued.id).await?.is_none());
+    assert_eq!(
+        store.cleanup_operations(id, 0, 1).await?.items[0].status,
+        JobStatus::Cancelled
+    );
+    let running = store
+        .enqueue_cleanup(id, &root, &request(vec![selection(other_case, None)]))
+        .await?
+        .unwrap();
+    assert_eq!(
+        store.claim_cleanup_operation(&running.id).await?.as_deref(),
+        Some(id)
+    );
+    let work = store
+        .next_cleanup_target(&running.id, None, false)
+        .await?
+        .unwrap();
+    store
+        .checkpoint_cleanup_target(&running.id, work.ordinal, "repair-before-cancel")
+        .await?;
+    assert!(store.request_cleanup_cancel(&running.id).await?);
+    store.recover_queue(&root, 10).await?;
+    assert_eq!(
+        store.claim_cleanup_operation(&running.id).await?.as_deref(),
+        Some(id)
+    );
+    assert!(
+        store
+            .cleanup_operation(id, &running.id)
+            .await?
+            .unwrap()
+            .cancel_requested
+    );
+    let work = store
+        .next_cleanup_target(&running.id, None, true)
+        .await?
+        .unwrap();
+    let deferred = outcome(
+        &running.id,
+        CleanupTrigger::Manual,
+        CleanupOutcome::Deferred,
+        Some(CleanupReason::Interrupted),
+        None,
+    );
+    store
+        .record_cleanup_result(id, &running.id, work.ordinal, &deferred)
+        .await?;
+    store
+        .finish_cleanup_operation(&running.id, JobStatus::Cancelled, None)
+        .await?;
+    assert!(store.pending_cleanup_checkpoints(&root).await?.is_empty());
+    let pending = store
+        .cleanup_entry(id, &entry_id(other_case), None)
+        .await?
+        .unwrap()
+        .entry;
+    assert!(pending.selectable);
+    assert_eq!(pending.result, Some(deferred));
+    store.prune_job_history(i64::MAX, 50).await?;
+    assert!(store.cleanup_operation(id, op).await?.is_none());
+    assert_eq!(store.cleanup_operation_items(id, op, 0, 1).await?.total, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let automatic = CleanupCategory::OrphanLyrics;
+    let jobs = std::array::from_fn::<_, 4, _>(|_| cleanup_job(vec![automatic]));
+    let [open, idle, finished, unsealed] = &jobs;
+    let base = "Inbox/B.lrc";
+    let deep = "Inbox/Nested/A.lrc";
+    for job in &jobs {
+        store.create_scoped(job, &root).await?;
+        store
+            .save_cleanup_records(&job.id, &[record(base, Some(7)), record(deep, Some(5))])
+            .await?;
+    }
+    for job in [open, idle, finished] {
+        assert!(store.begin_cleanup_automatic(&job.id, &[automatic]).await?);
+        store.clear_cleanup_records(&job.id).await?;
+        assert!(
+            store
+                .save_cleanup_records(&job.id, &[record("Inbox/New.lrc", None)])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .cleanup_operation(&job.id, &job.id)
+                .await?
+                .unwrap()
+                .total,
+            2
+        );
+        assert_eq!(store.cleanup_operations(&job.id, 0, 10).await?.total, 0);
+    }
+    let open_work = store
+        .next_cleanup_target(&open.id, None, false)
+        .await?
+        .unwrap();
+    assert_eq!(open_work.entry.entry.path, deep);
+    store
+        .checkpoint_cleanup_target(&open.id, open_work.ordinal, "open-delete-proof")
+        .await?;
+    assert!(store.request_cancel(&open.id).await?);
+    assert!(store.request_cancel(&idle.id).await?);
+    assert!(
+        store
+            .checkpoint_cleanup_target(&open.id, open_work.ordinal + 1, "new-after-cancel")
+            .await
+            .is_err()
+    );
+    store
+        .finish_cleanup_operation(&finished.id, JobStatus::Interrupted, None)
+        .await?;
+
+    drop(store);
+    let store = Store::connect(&url).await?;
+    store.recover_queue(&root, 5).await?;
+    assert_eq!(
+        store.snapshot(&open.id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    assert!(store.cancel_requested(&open.id).await?);
+    assert_eq!(
+        store.snapshot(&idle.id).await?.unwrap().status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        store
+            .cleanup_operation(&idle.id, &idle.id)
+            .await?
+            .unwrap()
+            .status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        store.snapshot(&unsealed.id).await?.unwrap().status,
+        JobStatus::Queued
+    );
+    assert!(
+        store
+            .cleanup_operation(&unsealed.id, &unsealed.id)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        store.snapshot(&finished.id).await?.unwrap().status,
+        JobStatus::Queued
+    );
+    assert_eq!(
+        store
+            .cleanup_operation(&finished.id, &finished.id)
+            .await?
+            .unwrap()
+            .status,
+        JobStatus::Interrupted
+    );
+    let queue = store.admission_queue().await?;
+    let known = queue.iter().find(|entry| entry.job.id == open.id).unwrap();
+    assert!(known.cleanup_operation.is_none());
+    assert!(store.claim_dispatch(&open.id, known.position).await?);
+    assert!(
+        store
+            .finish_cleanup_operation(&open.id, JobStatus::Interrupted, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .next_cleanup_target(&open.id, None, true)
+            .await?
+            .unwrap()
+            .checkpoint
+            .as_deref(),
+        Some("open-delete-proof")
+    );
+
+    let mut failed = outcome(
+        &open.id,
+        CleanupTrigger::Automatic,
+        CleanupOutcome::Failed,
+        Some(CleanupReason::Interrupted),
+        Some(3),
+    );
+    failed.detail = Some("unexpected replacement".into());
+    store
+        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed)
+        .await?;
+    failed.detail = Some("retry must not overwrite".into());
+    store
+        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed)
+        .await?;
+    assert!(
+        store
+            .next_cleanup_target(&open.id, None, false)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .finish_cleanup_operation(&open.id, JobStatus::Failed, None)
+            .await
+            .is_err()
+    );
+    store
+        .finish_cleanup_operation(&open.id, JobStatus::Interrupted, None)
+        .await?;
+    let saved = store.cleanup_operation(&open.id, &open.id).await?.unwrap();
+    assert_eq!(saved.error.as_deref(), Some("unexpected replacement"));
+    assert_eq!(saved.status, JobStatus::Interrupted);
+    assert_eq!((saved.failed, saved.freed_bytes), (1, 3));
+    assert_eq!(
+        store.pending_cleanup_checkpoints(&root).await?,
+        [(open.id.clone(), "open-delete-proof".into())]
+    );
+    store
+        .set_status(&open.id, JobStatus::Cancelled, None)
+        .await?;
+    assert!(
+        store
+            .enqueue_cleanup(&open.id, &root, &request(vec![selection(base, None)]))
+            .await?
+            .is_none()
+    );
+    store.prune_job_history(i64::MAX, 50).await?;
+    assert!(store.snapshot(&open.id).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_automatic_force_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    for force in [false, true] {
+        let category = CleanupCategory::InvalidSymlink;
+        let authorization = [category, CleanupCategory::OrphanAlbumAttachments];
+        let mut job = cleanup_job(authorization.to_vec());
+        job.cleanup_scan.as_mut().unwrap().force_invalid_symlinks = force;
+        store.create_scoped(&job, &root).await?;
+        let path = "Inbox/broken";
+        let mut link = record(path, None);
+        link.candidate.entry.kind = CleanupEntryKind::Symlink;
+        link.candidate.categories = vec![category];
+        link.candidate.status = CleanupStatus::NeedsConfirmation;
+        link.candidate.findings.push(CleanupFinding {
+            kind: CleanupFindingKind::TargetParentMissing,
+            path: path.into(),
+            detail: None,
+        });
+        let mut group = record("Inbox/Protected", Some(1));
+        group.candidate.entry.kind = CleanupEntryKind::Directory;
+        group.candidate.categories = vec![CleanupCategory::OrphanAlbumAttachments];
+        group.candidate.status = CleanupStatus::NeedsConfirmation;
+        store.save_cleanup_records(&job.id, &[link, group]).await?;
+        assert!(
+            store
+                .begin_cleanup_automatic(&job.id, &authorization)
+                .await?
+        );
+        let operation = store.cleanup_operation(&job.id, &job.id).await?.unwrap();
+        assert_eq!(operation.total, i64::from(force));
+        let work = store.next_cleanup_target(&job.id, None, false).await?;
+        assert_eq!(
+            work.as_ref().map(|work| work.entry.entry.path.as_str()),
+            force.then_some(path)
+        );
+        if let Some(work) = work {
+            let cleaned = outcome(
+                &job.id,
+                CleanupTrigger::Automatic,
+                CleanupOutcome::Cleaned,
+                None,
+                None,
+            );
+            store
+                .record_cleanup_result(&job.id, &job.id, work.ordinal, &cleaned)
+                .await?;
+        }
+        let stamps = store
+            .cleaned_cleanup_entries(&job.id, &[path.into(), "Inbox/Broken".into()])
+            .await?;
+        assert_eq!(
+            stamps,
+            if force {
+                vec![(path.into(), "candidate-stamp".into())]
+            } else {
+                Vec::new()
+            }
+        );
+    }
+    Ok(())
+}
+
+fn directory_group(path: &str, status: CleanupStatus, entries: Vec<CleanupEntry>) -> CleanupRecord {
+    let mut group = record(path, None);
+    group.candidate.entry.kind = CleanupEntryKind::Directory;
+    group.candidate.categories = vec![CleanupCategory::OrphanAlbumAttachments];
+    group.candidate.status = status;
+    group.members = entries
+        .into_iter()
+        .map(|entry| CleanupMember {
+            entry,
+            stamp: Some("member-proof".into()),
+        })
+        .collect();
+    group
+}
+
+#[tokio::test]
+async fn cleanup_member_result_filter_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let job = cleanup_job(Vec::new());
+    let id = job.id.as_str();
+    store.create_scoped(&job, &root).await?;
+
+    let review = "Inbox/Review";
+    let disc = "Inbox/Review/Disc";
+    let cover = "Inbox/Review/Disc/cover.jpg";
+    let changed = "Inbox/Review/changed.lrc";
+    let untouched = "Inbox/Review/untouched.lrc";
+    let ordinary = "Inbox/Ordinary";
+    let busy = "Inbox/Ordinary/busy.lrc";
+    let mut directory = entry(disc, None);
+    directory.kind = CleanupEntryKind::Directory;
+    let group = directory_group(
+        review,
+        CleanupStatus::NeedsConfirmation,
+        vec![
+            directory,
+            entry(cover, Some(2)),
+            entry(changed, Some(1)),
+            entry(untouched, Some(1)),
+        ],
+    );
+    let other = directory_group(ordinary, CleanupStatus::Pending, vec![entry(busy, Some(1))]);
+    store.save_cleanup_records(id, &[group, other]).await?;
+    store.set_status(id, JobStatus::Completed, None).await?;
+    let request = request(vec![
+        selection(review, Some(disc)),
+        selection(review, Some(changed)),
+        selection(ordinary, Some(busy)),
+    ]);
+    let op = store
+        .enqueue_cleanup(id, &root, &request)
+        .await?
+        .unwrap()
+        .id;
+    assert_eq!(
+        store.claim_cleanup_operation(&op).await?.as_deref(),
+        Some(id)
+    );
+    let mut after = None;
+    while let Some(work) = store.next_cleanup_target(&op, after, false).await? {
+        let (result, reason) = match work.entry.entry.path.as_str() {
+            path if path == disc => (CleanupOutcome::Cleaned, None),
+            path if path == changed => (CleanupOutcome::Invalidated, Some(CleanupReason::Changed)),
+            path if path == busy => (CleanupOutcome::Deferred, Some(CleanupReason::Busy)),
+            path => panic!("unexpected target {path}"),
+        };
+        let result = outcome(&op, CleanupTrigger::Manual, result, reason, None);
+        store
+            .record_cleanup_result(id, &op, work.ordinal, &result)
+            .await?;
+        after = Some(work.ordinal);
+    }
+    store
+        .finish_cleanup_operation(&op, JobStatus::Completed, None)
+        .await?;
+    let review_id = entry_id(review);
+    let changed_filter = CleanupFilter {
+        status: Some(CleanupStatus::Invalidated),
+        reason: Some(CleanupReason::Changed),
+        ..Default::default()
+    };
+    let page = store.cleanup_candidates(id, &changed_filter, 0, 1).await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].entry.id, review_id);
+    assert_eq!(page.items[0].status, CleanupStatus::NeedsConfirmation);
+    let members = store
+        .cleanup_members(id, &review_id, 0, 1, &changed_filter)
+        .await?;
+    assert_eq!(members.total, 1);
+    assert_eq!(members.items[0].path, changed);
+    assert!(
+        store
+            .cleanup_selection(id, &changed_filter)
+            .await?
+            .is_empty()
+    );
+
+    let cleaned = CleanupFilter {
+        status: Some(CleanupStatus::CleanedManually),
+        ..Default::default()
+    };
+    let page = store.cleanup_candidates(id, &cleaned, 0, 1).await?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].entry.id, review_id);
+    let members = store
+        .cleanup_members(id, &review_id, 1, 1, &cleaned)
+        .await?;
+    assert_eq!(members.total, 2);
+    assert_eq!(members.items[0].path, cover);
+    assert_eq!(
+        store
+            .cleanup_members(id, &review_id, 0, 1, &CleanupFilter::default())
+            .await?
+            .total,
+        4
+    );
+
+    // Neither the parent status nor another child's outcome can be paired with this child's reason.
+    for status in [
+        CleanupStatus::CleanedManually,
+        CleanupStatus::NeedsConfirmation,
+    ] {
+        let mixed = CleanupFilter {
+            status: Some(status),
+            reason: Some(CleanupReason::Changed),
+            ..Default::default()
+        };
+        assert_eq!(store.cleanup_candidates(id, &mixed, 0, 1).await?.total, 0);
+        assert_eq!(
+            store
+                .cleanup_members(id, &review_id, 0, 1, &mixed)
+                .await?
+                .total,
+            0
+        );
+    }
+    let busy_filter = CleanupFilter {
+        reason: Some(CleanupReason::Busy),
+        ..Default::default()
+    };
+    assert_eq!(
+        store
+            .cleanup_candidates(id, &busy_filter, 0, 1)
+            .await?
+            .items[0]
+            .entry
+            .path,
+        ordinary
+    );
+    assert!(store.cleanup_selection(id, &busy_filter).await?.is_empty());
+    assert_eq!(
+        store
+            .cleanup_selection(id, &CleanupFilter::default())
+            .await?,
+        [entry_id(ordinary)]
+    );
+    let explicit = CleanupFilter {
+        status: Some(CleanupStatus::NeedsConfirmation),
+        ..Default::default()
+    };
+    assert_eq!(store.cleanup_selection(id, &explicit).await?, [review_id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_disjoint_queue_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let job = cleanup_job(Vec::new());
+    let id = job.id.as_str();
+    store.create_scoped(&job, &root).await?;
+
+    let album = "Inbox/Album";
+    let disc = "Inbox/Album/Disc";
+    let cover = "Inbox/Album/Disc/cover.jpg";
+    let sibling = "Inbox/Album/Discography.jpg";
+    let separate = "Inbox/Other.lrc";
+    let mut directory = entry(disc, None);
+    directory.kind = CleanupEntryKind::Directory;
+    let group = directory_group(
+        album,
+        CleanupStatus::NeedsConfirmation,
+        vec![directory, entry(cover, Some(2)), entry(sibling, Some(1))],
+    );
+    store
+        .save_cleanup_records(id, &[group, record(separate, Some(1))])
+        .await?;
+    store.set_status(id, JobStatus::Completed, None).await?;
+
+    let first_request = request(vec![selection(album, Some(disc))]);
+    let first = store
+        .enqueue_cleanup(id, &root, &first_request)
+        .await?
+        .unwrap();
+    let retried = store
+        .enqueue_cleanup(id, &root, &first_request)
+        .await?
+        .unwrap();
+    assert_eq!(retried.id, first.id);
+    let overlapping = [
+        selection(album, Some(disc)),
+        selection(album, Some(cover)),
+        selection(album, None),
+    ];
+    for target in overlapping {
+        assert!(
+            store
+                .enqueue_cleanup(id, &root, &request(vec![target]))
+                .await?
+                .is_none()
+        );
+    }
+
+    let second = store
+        .enqueue_cleanup(id, &root, &request(vec![selection(album, Some(sibling))]))
+        .await?
+        .unwrap();
+    assert_eq!(
+        store.claim_cleanup_operation(&first.id).await?.as_deref(),
+        Some(id)
+    );
+    let work = store
+        .next_cleanup_target(&first.id, None, false)
+        .await?
+        .unwrap();
+    store
+        .checkpoint_cleanup_target(&first.id, work.ordinal, "live-checkpoint")
+        .await?;
+    let third = store
+        .enqueue_cleanup(id, &root, &request(vec![selection(separate, None)]))
+        .await?
+        .unwrap();
+    let active: Vec<_> = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .filter(|entry| entry.job.id == id)
+        .map(|entry| (entry.cleanup_operation.unwrap(), entry.job.status))
+        .collect();
+    assert_eq!(
+        active,
+        [
+            (first.id.clone(), JobStatus::Running),
+            (second.id.clone(), JobStatus::Queued),
+            (third.id.clone(), JobStatus::Queued),
+        ]
+    );
+    assert!(store.claim_cleanup_operation(&second.id).await?.is_none());
+    assert!(store.claim_cleanup_operation(&third.id).await?.is_none());
+
+    let cleaned = outcome(
+        &first.id,
+        CleanupTrigger::Manual,
+        CleanupOutcome::Cleaned,
+        None,
+        Some(2),
+    );
+    store
+        .record_cleanup_result(id, &first.id, work.ordinal, &cleaned)
+        .await?;
+    store
+        .finish_cleanup_operation(&first.id, JobStatus::Completed, None)
+        .await?;
+    assert_eq!(
+        store.claim_cleanup_operation(&second.id).await?.as_deref(),
+        Some(id)
+    );
+    assert!(store.claim_cleanup_operation(&third.id).await?.is_none());
+    store
+        .finish_cleanup_operation(&second.id, JobStatus::Cancelled, None)
+        .await?;
+    assert_eq!(
+        store.claim_cleanup_operation(&third.id).await?.as_deref(),
+        Some(id)
+    );
+    store
+        .finish_cleanup_operation(&third.id, JobStatus::Cancelled, None)
+        .await?;
     Ok(())
 }

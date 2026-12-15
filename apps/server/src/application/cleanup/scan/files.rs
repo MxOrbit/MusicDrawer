@@ -97,7 +97,7 @@ pub(super) struct FileOutcome {
     pub(super) busy: bool,
 }
 
-pub(super) struct LinkProbe(Result<LinkObservation>);
+pub(super) struct LinkProbe(pub(super) Result<LinkObservation>);
 
 impl LinkProbe {
     pub(super) fn may_own_lyrics(&self) -> bool {
@@ -254,11 +254,19 @@ where
                     outcome.node.member.entry.preview = Some(EmbeddedLyrics);
                 }
                 if unknown {
-                    outcome.problem(
-                        LyricUnreadable,
-                        Some("Some embedded lyric tags could not be decoded".into()),
-                        false,
-                    );
+                    if empty_tags == 0 {
+                        outcome.node.status = ScanIssue;
+                    }
+                    // The shared writer has verified the removable frames.
+                    // Opaque sibling frames still warrant a visible finding.
+                    outcome.node.findings.push(CleanupFinding {
+                        kind: LyricUnreadable,
+                        path: entry.path.clone(),
+                        detail: Some(
+                            "Some embedded lyric tags could not be verified for safe cleanup"
+                                .into(),
+                        ),
+                    });
                 }
             }
             Ok(Content::Lyric(LyricState::Empty, _)) if self.enabled(EmptySidecarLyrics) => {
@@ -336,6 +344,12 @@ where
         }
         match probe.0 {
             Ok(LinkObservation { link, target, .. }) => {
+                if let Some(encoded) = &mut outcome.node.member.stamp
+                    && let Some(mut proof) = super::ScanProof::decode(encoded)
+                {
+                    proof.link_finding = target.finding();
+                    *encoded = proof.encode();
+                }
                 outcome.music =
                     entry.is_audio_name() && matches!(target, Resolved(FileType::RegularFile));
                 outcome.node.member.entry.preview = Some(Symlink);

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, processedCount, type Job, type JobOutcome } from '../../api/types';
+import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { CleanupResults } from '../cleanup/CleanupResults';
 import { jobView, useViewState } from '../console/viewStore';
@@ -37,7 +37,7 @@ export function JobPage() {
   const { graph } = useQueue();
 
   if (job.data !== undefined) {
-    const node = graph.byJob.get(id)?.find((entry) => !entry.deletion);
+    const node = graph.byJob.get(id)?.find(isMainQueueNode);
     const current = node && isJobActive(job.data) ? { ...job.data, status: node.status } : job.data;
     return (
       <JobFrame key={current.id} job={current}>

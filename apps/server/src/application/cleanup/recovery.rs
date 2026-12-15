@@ -27,14 +27,14 @@ use crate::{
     },
 };
 
-pub(super) use links::inspect_link;
 pub(super) use links::{LinkObservation, LinkTarget, observe_link};
+pub(super) use links::{inspect_link, inspect_staged_link};
 
 pub(super) fn is_private_staging_path(path: &str) -> bool {
     is_staging_path(path) || path.split('/').any(is_rescue_workspace_name)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct RecoveryEvidence {
     protected: ProtectedPaths,
     managed: HashMap<String, disk_links::Receipt>,
@@ -43,9 +43,31 @@ pub(super) struct RecoveryEvidence {
 
 impl RecoveryEvidence {
     pub(super) async fn load(app: &Application, scope: &str) -> Result<Self> {
+        Self::load_except(app, scope, None).await
+    }
+
+    pub(super) async fn load_for_execution(
+        app: &Application,
+        scope: &str,
+        operation: &str,
+    ) -> Result<Self> {
+        Self::load_except(app, scope, Some(operation)).await
+    }
+
+    async fn load_except(app: &Application, scope: &str, operation: Option<&str>) -> Result<Self> {
         let key = app.inventory_root_key()?;
         let mut evidence = Self::default();
         let protection = &mut evidence.protected;
+        for (owner, payload) in app.store.pending_cleanup_checkpoints(key).await? {
+            if operation == Some(owner.as_str()) {
+                continue;
+            }
+            for path in super::execute::recovery_paths(&payload)
+                .with_context(|| format!("Read pending cleanup operation {owner:?}"))?
+            {
+                protection.tree(&path);
+            }
+        }
         for entry in app.store.admission_queue().await? {
             if entry.job.status != JobStatus::Running
                 || entry.root_key.as_deref() != Some(key)
@@ -197,6 +219,17 @@ impl RecoveryEvidence {
         self.protected.contains(path)
     }
 
+    pub(super) fn protects_directory(&self, path: &str) -> bool {
+        let normalized = normalized_path(path);
+        self.protects(path)
+            || self
+                .protected
+                .files
+                .iter()
+                .chain(&self.protected.trees)
+                .any(|pending| pending.starts_with(&normalized))
+    }
+
     pub(super) fn managed(&self, root: &Path, path: &str) -> bool {
         self.managed
             .get(path)
@@ -213,7 +246,7 @@ impl RecoveryEvidence {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ProtectedPaths {
     files: HashSet<PathBuf>,
     trees: HashSet<PathBuf>,

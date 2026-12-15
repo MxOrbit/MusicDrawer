@@ -65,9 +65,56 @@ pub(in crate::application::cleanup) fn observe_link(
         "Cleanup entry is no longer a symlink"
     );
     let raw = fs::readlinkat(&directory, name, Vec::new()).context("Read cleanup symlink")?;
+    let (link, target) = resolve_link(root, path, &directory, raw.as_bytes(), managed);
+
+    let (current, _) = open_parent(root, path)?;
+    let before = stamp(&before);
+    ensure!(
+        current.ancestors == directory.ancestors && stamp(&observe(&current)?) == before,
+        "Symlink changed during cleanup inspection"
+    );
+    Ok(LinkObservation {
+        link,
+        target,
+        parent_ancestors: current.ancestors,
+        stamp: before,
+    })
+}
+
+pub(in crate::application::cleanup) fn inspect_staged_link(
+    root: &Path,
+    path: &str,
+    parent: &PinnedDirectory,
+    stage: &PinnedDirectory,
+    slot: &str,
+    managed: bool,
+) -> Result<(CleanupLink, Option<Finding>)> {
+    let initial = fs::statat(stage, slot, AtFlags::SYMLINK_NOFOLLOW)?;
+    ensure!(
+        FileType::from_raw_mode(initial.st_mode) == FileType::Symlink,
+        "staged cleanup link changed"
+    );
+    let raw = fs::readlinkat(stage, slot, Vec::new())?;
+    // Relative targets keep their original basis after the link enters staging.
+    let (link, target) = resolve_link(root, path, parent, raw.as_bytes(), managed);
+    ensure!(
+        stamp(&fs::statat(stage, slot, AtFlags::SYMLINK_NOFOLLOW)?) == stamp(&initial)
+            && open_parent(root, path)?.0.ancestors == parent.ancestors,
+        "staged cleanup link changed during inspection"
+    );
+    Ok((link, target.finding()))
+}
+
+fn resolve_link(
+    root: &Path,
+    path: &str,
+    directory: &PinnedDirectory,
+    raw: &[u8],
+    managed: bool,
+) -> (CleanupLink, LinkTarget) {
     let parent = root.join(path.rsplit_once('/').map_or("", |(parent, _)| parent));
     let mut target = Target {
-        directory: &directory,
+        directory,
         lookup: PathBuf::new(),
         display: parent.clone(),
         active: Vec::new(),
@@ -77,8 +124,8 @@ pub(in crate::application::cleanup) fn observe_link(
     // Ask the filesystem to resolve the original spelling in one lookup. When
     // it fails, resolving individual components distinguishes a missing leaf
     // from a missing parent and a cycle from an acyclic chain beyond its limit.
-    let raw_path = Path::new(OsStr::from_bytes(raw.as_bytes()));
-    let metadata = fs::statat(&directory, raw_path, AtFlags::empty());
+    let raw_path = Path::new(OsStr::from_bytes(raw));
+    let metadata = fs::statat(directory, raw_path, AtFlags::empty());
     let (state, detail) = match metadata {
         Ok(stat) => {
             if target.resolve(raw_path, false).is_err() {
@@ -113,23 +160,15 @@ pub(in crate::application::cleanup) fn observe_link(
         }
     };
 
-    let (current, _) = open_parent(root, path)?;
-    let before = stamp(&before);
-    ensure!(
-        current.ancestors == directory.ancestors && stamp(&observe(&current)?) == before,
-        "Symlink changed during cleanup inspection"
-    );
-    Ok(LinkObservation {
-        link: CleanupLink {
-            raw_target: raw.to_string_lossy().into_owned(),
+    (
+        CleanupLink {
+            raw_target: raw_path.to_string_lossy().into_owned(),
             resolved_target: target.display.to_string_lossy().into_owned(),
             managed,
             detail,
         },
-        target: state,
-        parent_ancestors: current.ancestors,
-        stamp: before,
-    })
+        state,
+    )
 }
 
 struct Target<'a> {

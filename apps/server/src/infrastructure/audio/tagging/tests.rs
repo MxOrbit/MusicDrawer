@@ -156,7 +156,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 
 // FFmpeg-generated mono 8 kHz silence. Keep actual encoded frames in the
 // tests so cargo test needs neither a decoder executable nor a network fetch.
-fn fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
     if name == "audio.flac" {
         let mut file = bytes(
             "664c6143000000220280028000000000051501f400f000000000000000000000000000000000000000008400000e0600000066666d70656700000000",

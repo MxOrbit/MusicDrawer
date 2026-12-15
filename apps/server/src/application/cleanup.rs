@@ -1,3 +1,5 @@
+mod execute;
+mod operations;
 mod recovery;
 mod scan;
 
@@ -45,11 +47,31 @@ impl std::error::Error for PreviewError {}
 
 impl Application {
     pub(super) async fn run_cleanup_scan(&self, job: &Job) -> Result<()> {
-        let key = self.inventory_root_key()?;
         let options = job
             .cleanup_scan
             .clone()
             .context("missing cleanup scan options")?;
+        if !options.auto_clean.is_empty()
+            && self
+                .store
+                .cleanup_operation(&job.id, &job.id)
+                .await?
+                .is_some()
+        {
+            return self.run_automatic_cleanup(job).await;
+        }
+        let key = self.inventory_root_key()?;
+        if root_key(&self.root).ok().as_deref() != Some(key)
+            || self.store.root_key(&job.id).await?.as_deref() != Some(key)
+        {
+            let error = anyhow::anyhow!(
+                "The music root points to a different directory than when this job was queued"
+            );
+            return self
+                .fail_job(job, "music_root_changed", FileErrorStage::Discover, &error)
+                .await;
+        }
+        let auto_clean = options.auto_clean.clone();
         let mut protected_dirs: Vec<_> = self
             .store
             .sources_for_root(key)
@@ -109,6 +131,16 @@ impl Application {
                 .fail_job(job, "cleanup_scan_failed", FileErrorStage::Discover, &error)
                 .await;
         }
+        if !auto_clean.is_empty() {
+            if self
+                .store
+                .begin_cleanup_automatic(&job.id, &auto_clean)
+                .await?
+            {
+                return self.run_automatic_cleanup(job).await;
+            }
+            queue::check_cancelled()?;
+        }
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await
@@ -161,7 +193,7 @@ impl Application {
     }
 }
 
-fn visible_stamp(root: &Path, path: &str) -> Result<String> {
+fn verify_visible_stamp(root: &Path, path: &str, expected: &str) -> Result<()> {
     let (parent, name) = open_parent(root, path).map_err(|error| {
         if error
             .downcast_ref::<rustix::io::Errno>()
@@ -177,8 +209,13 @@ fn visible_stamp(root: &Path, path: &str) -> Result<String> {
             error
         }
     })?;
+    let proof = scan::ScanProof::decode(expected).ok_or(PreviewError::Changed)?;
+    ensure!(proof.parents == parent.ancestors, PreviewError::Changed);
     match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => Ok(stamp(&stat)),
+        Ok(stat) => {
+            ensure!(stamp(&stat) == proof.version.exact, PreviewError::Changed);
+            Ok(())
+        }
         Err(rustix::io::Errno::NOENT) => Err(PreviewError::Changed.into()),
         Err(error) => Err(error.into()),
     }
@@ -188,17 +225,15 @@ fn preview(root: &Path, record: CleanupMember) -> Result<CleanupPreview> {
     let kind = record.entry.preview.ok_or(PreviewError::Unavailable)?;
     let expected = record.stamp.ok_or(PreviewError::Unavailable)?;
     let path = &record.entry.path;
-    ensure!(
-        visible_stamp(root, path)? == expected,
-        PreviewError::Changed
-    );
+    verify_visible_stamp(root, path, &expected)?;
     if kind == CleanupPreviewKind::Symlink {
         let snapshot = record.entry.link.ok_or(PreviewError::Unavailable)?;
         let (link, finding) = recovery::inspect_link(root, path, snapshot.managed)?;
         ensure!(
-            link.raw_target == snapshot.raw_target && visible_stamp(root, path)? == expected,
+            link.raw_target == snapshot.raw_target,
             PreviewError::Changed
         );
+        verify_visible_stamp(root, path, &expected)?;
         return Ok(CleanupPreview::Symlink { link, finding });
     }
 
@@ -208,7 +243,7 @@ fn preview(root: &Path, record: CleanupMember) -> Result<CleanupPreview> {
         GuardResult::Changed => return Err(PreviewError::Changed.into()),
     };
     ensure!(
-        stamp(&fs::fstat(guard.file())?) == expected,
+        stamp(&fs::fstat(guard.file())?) == scan::exact_stamp(&expected),
         PreviewError::Changed
     );
     let extension = Path::new(path)
@@ -242,6 +277,7 @@ fn preview(root: &Path, record: CleanupMember) -> Result<CleanupPreview> {
         CleanupPreviewKind::Symlink => unreachable!("symlink previews use link metadata"),
     };
     ensure!(guard.recheck()?, PreviewError::Changed);
+    verify_visible_stamp(root, path, &expected)?;
     result
 }
 

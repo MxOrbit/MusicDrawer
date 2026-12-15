@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, isMainQueueNode, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
 import { archivePreferenceKey } from '../archive/preferences';
 import { taggingPreferenceKey } from '../tagging/preferences';
 
@@ -122,7 +122,7 @@ export function useCancelQueuedDeletion(id: string) {
   const mutationKey = jobKeys.cancelDeletion(id);
   const mutation = useMutation({
     mutationKey,
-    mutationFn: () => api.cancelQueuedDeletion(id),
+    mutationFn: () => api.cancelQueueNode(id),
     onSuccess: async () => {
       await queryClient.cancelQueries({ queryKey: jobKeys.queue });
       removeQueueNodes(queryClient, (node) => node.id === id);
@@ -171,7 +171,7 @@ export function applyJobSnapshot(queryClient: QueryClient, job: Job, resumed = f
   const previous = queryClient.getQueryData<Job>(jobKeys.detail(job.id));
   if (previous === undefined || previous.revision <= job.revision) {
     if (!isJobActive(job)) {
-      removeQueueNodes(queryClient, (node) => !node.deletion && node.job_id === job.id);
+      removeQueueNodes(queryClient, (node) => isMainQueueNode(node) && node.job_id === job.id);
     }
     if (resumed || previous?.status !== job.status) {
       void queryClient.invalidateQueries({ queryKey: jobKeys.queue });

@@ -133,6 +133,18 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .await
         .context("initializing cleanup scans")?;
     }
+    let cleanup_operations: bool =
+        sqlx::query_scalar("SELECT to_regclass('cleanup_operations') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if !cleanup_operations {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/postgres/0011_cleanup_operations.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing cleanup operations")?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

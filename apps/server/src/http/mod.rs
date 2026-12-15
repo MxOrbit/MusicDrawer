@@ -73,7 +73,7 @@ struct CreateJob {
     archive_music: Option<MusicArchiveOptions>,
     /// Optional for `find_duplicates` jobs. Defaults to strict matching.
     duplicates: Option<DuplicateOptions>,
-    /// Categories for a read-only cleanup scan. Omit to scan every category.
+    /// Scanned categories and optional automatic cleanup authorization.
     cleanup_scan: Option<CleanupOptions>,
     selection: Option<JobSelection>,
 }
@@ -237,7 +237,7 @@ async fn create_job(
             .cleanup_scan
             .get_or_insert_with(CleanupOptions::default);
         options.normalize();
-        if options.categories.is_empty() {
+        if !options.valid() {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
         }
         app.normalize_directory_paths([&mut input.directory])
@@ -437,13 +437,15 @@ async fn queue(State(app): State<Application>) -> Result<Json<Vec<QueueNode>>, A
 }
 
 #[utoipa::path(post, path="/api/queue/{id}/cancel", params(("id"=String, Path)), responses(
-    (status=204, description="Cancelled a queued duplicate deletion"),
+    (status=204, description="Cancelled a queued duplicate deletion or requested cancellation of manual cleanup"),
     (status=409, body=ErrorBody)))]
 async fn cancel_deletion(
     State(app): State<Application>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if app.cancel_deletion(&id).await.map_err(internal)? {
+    if app.cancel_cleanup_operation(&id).await.map_err(internal)?
+        || app.cancel_deletion(&id).await.map_err(internal)?
+    {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(StatusCode::CONFLICT, "job_already_finished"))
@@ -667,6 +669,10 @@ async fn resume(
         cleanup::selection,
         cleanup::members,
         cleanup::preview,
+        cleanup::operations,
+        cleanup::operation_items,
+        cleanup::start_operation,
+        cleanup::cancel_operation,
         duplicates::list,
         duplicates::preview,
         duplicates::delete,

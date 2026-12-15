@@ -24,6 +24,72 @@ pub(super) fn protection_finding(path: &str) -> CleanupFinding {
     }
 }
 
+pub(in crate::application::cleanup) fn protected_album_now(
+    root: &std::path::Path,
+    path: &str,
+    recovery: &RecoveryEvidence,
+    own_workspace: Option<&str>,
+    check_cancelled: impl Fn() -> Result<()>,
+) -> Result<Option<String>> {
+    let selected = parent_path(path);
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let bound = open_directory(root, selected)?;
+    let mut scanner = Scanner {
+        input: ScanInput {
+            root: root.to_owned(),
+            directory: selected.to_owned(),
+            options: CleanupOptions {
+                categories: vec![OrphanAlbumAttachments],
+                ..CleanupOptions::default()
+            },
+            protected_dirs: Vec::new(),
+            ignored_paths: Vec::new(),
+            busy_timeout: Duration::ZERO,
+            active_files: None,
+            live_activity: None,
+            recovery: recovery.clone(),
+        },
+        selected_ancestors: bound.ancestors,
+        protected_roots: Vec::new(),
+        selected_layout: false,
+        context_remaining: Some(Cell::new(CONTEXT_ENTRY_LIMIT)),
+        context_file: false,
+        inherited_protection: None,
+        own_workspace: own_workspace.map(str::to_owned),
+        live_check: true,
+        emit: |_| Ok(()),
+        check_cancelled,
+        busy_since: HashMap::new(),
+        retries: Vec::new(),
+        retrying: false,
+    };
+    let mut layout = Layout::Ordinary;
+    for (end, _) in path.match_indices('/') {
+        let directory = &path[..end];
+        layout = layout.child(basename(directory));
+        if layout.is_album_layout() {
+            continue;
+        }
+        if let Some((pinned, observed)) = scanner.probe_ancestor(directory, layout)? {
+            let inspected = scanner.directory(&pinned, observed, layout, true, false, false)?;
+            let node = inspected.node.expect("retained album observation");
+            if let Some(finding) = &inspected.coverage.gap
+                && finding.kind == Busy
+            {
+                return Err(crate::infrastructure::filesystem::activity::MoveBusy::at(
+                    &finding.path,
+                ));
+            }
+            if inspected.coverage.gap.is_some() || node.suppress_descendants {
+                return Ok(Some(directory.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 impl<Emit, Cancel> Scanner<Emit, Cancel>
 where
     Emit: FnMut(CleanupRecord) -> Result<()>,
@@ -44,7 +110,12 @@ where
         if let Some(node) = context? {
             self.deliver(node)?;
         } else {
-            self.directory(selected, observed, layout, false, artifact)?;
+            if let Some(node) = self
+                .directory(selected, observed, layout, false, artifact, false)?
+                .node
+            {
+                self.deliver(node)?;
+            }
         }
         Ok(())
     }
@@ -52,7 +123,7 @@ where
     pub(super) fn check_listing_entry(&self, path: &str) -> Result<()> {
         (self.check_cancelled)()?;
         if let Some(remaining) = &self.context_remaining
-            && !in_scope(&self.input.directory, path)
+            && (self.live_check || !in_scope(&self.input.directory, path))
         {
             remaining.set(remaining.get().checked_sub(1).ok_or(ContextLimit)?);
         }
@@ -96,7 +167,7 @@ where
     ) -> Result<Option<(PinnedDirectory, Observation)>> {
         (self.check_cancelled)()?;
         let directory = self.bound_directory(path)?;
-        let observed = Observation::new(path.to_owned(), fs::fstat(&directory)?);
+        let observed = Observation::directory(path.to_owned(), &directory)?;
         let listing =
             DirectoryEntries::read(&directory, &observed, || self.check_listing_entry(path))?;
         let current = self.bound_directory(path)?;
@@ -126,7 +197,7 @@ where
         layout: Layout,
         selected: &Observation,
     ) -> Result<Option<Node>> {
-        let result = self.directory(directory, observed.clone(), layout, true, false)?;
+        let result = self.directory(directory, observed.clone(), layout, true, false, false)?;
         ensure!(
             !result.coverage.busy && result.coverage.gap.is_none(),
             "incomplete ancestor coverage"
@@ -163,7 +234,7 @@ where
             return Ok(None);
         };
         ensure!(
-            node.member.stamp.as_deref() == Some(selected.stamp.as_str()),
+            node.member.stamp.as_deref().map(exact_stamp) == Some(selected.stamp.as_str()),
             changed(&selected.path)
         );
         node.findings = findings;

@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CLEANUP_CATEGORIES } from '../src/features/cleanup/options.ts';
 import { inspector, openJob, openLibrary, openRunPanel, submitAction } from './support/console.ts';
-import { fileText, musicPath, waitForCompletion } from './support/jobs.ts';
+import { fileText, musicPath, pathExists, waitForCompletion, type ApiJob } from './support/jobs.ts';
+import type { components } from '../src/api/schema';
 import { text } from './support/text.ts';
 
 async function submitScan(page: Page, panel: Locator, directory: string, categories: readonly string[]) {
@@ -41,8 +42,10 @@ test('reviews read-only cleanup results across pages and confirms a protected fo
   await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: directory }), exact: true }).click();
   await expect(panel.getByRole('textbox', { name: text('newJob.directory') })).toHaveValue(`/${directory}`);
 
-  const categorySwitch = (category: string) => panel.getByRole('switch', { name: text(`cleanup.category.${category}`), exact: true });
-  await expect(panel.getByRole('switch')).toHaveCount(8);
+  const categorySwitch = (category: string) => panel.getByRole('switch', {
+    name: text('cleanup.scanCategory', { category: text(`cleanup.category.${category}`) }), exact: true,
+  });
+  await expect(panel.getByRole('switch')).toHaveCount(16);
   for (const category of CLEANUP_CATEGORIES) {
     await expect(categorySwitch(category)).toBeChecked();
     await categorySwitch(category).uncheck();
@@ -159,4 +162,103 @@ test('reviews read-only cleanup results across pages and confirms a protected fo
   await results.getByRole('button', { name: text('cleanup.showMembers', { path: album }) }).click();
   await checkbox(cover).check();
   await expect(count(1)).toBeVisible();
+});
+
+test('runs automatic cleanup and records two confirmations under the original scan', async ({ page, request }) => {
+  const directory = 'T07 cleanup';
+  const clutter = `${directory}/.DS_Store`;
+  const album = `${directory}/Album leftovers`;
+  const attachment = `${album}/Purchase receipt.txt`;
+  const untouched = `${album}/cover.jpg`;
+  const selected = [`${directory}/orphan-one.lrc`, `${directory}/orphan-two.lrc`];
+  const changed = `${directory}/orphan-changed.lrc`;
+  mkdirSync(musicPath(album), { recursive: true });
+  writeFileSync(musicPath(clutter), 'clutter');
+  writeFileSync(musicPath(attachment), 'Only this member may be removed');
+  writeFileSync(musicPath(untouched), 'Cover fixture');
+  for (const path of [...selected, changed]) writeFileSync(musicPath(path), 'Original lyrics');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await openLibrary(page, directory);
+  const panel = await openRunPanel(page, 'cleanup_scan');
+  const field = (kind: 'scanCategory' | 'autoCleanCategory', category: string) => panel.getByRole('switch', {
+    name: text(`cleanup.${kind}`, { category: text(`cleanup.category.${category}`) }), exact: true,
+  });
+  const scanClutter = field('scanCategory', 'system_clutter');
+  const autoClutter = field('autoCleanCategory', 'system_clutter');
+  await expect(autoClutter).not.toBeChecked();
+  await autoClutter.check();
+  await scanClutter.uncheck();
+  await expect(autoClutter).not.toBeChecked();
+  await expect(autoClutter).toBeDisabled();
+  await scanClutter.check();
+  await expect(autoClutter).not.toBeChecked();
+  await autoClutter.check();
+  const [created] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/jobs'),
+    panel.getByRole('button', { name: text('cleanup.scanAndClean'), exact: true }).click(),
+  ]);
+  expect(created.status()).toBe(202);
+  expect(created.request().postDataJSON().cleanup_scan.auto_clean).toEqual(['system_clutter']);
+  const jobId = (await created.json()).id as string;
+  await waitForCompletion(request, jobId);
+  expect(pathExists(clutter)).toBe(false);
+  await openJob(page, jobId);
+  const results = page.getByRole('region', { name: text('cleanup.results') });
+  const operations = page.getByRole('region', { name: text('cleanup.manualOperations') });
+  type Operation = components['schemas']['CleanupOperation'];
+  async function operationRows(): Promise<Operation[]> {
+    const response = await request.get(`/api/jobs/${jobId}/cleanup/operations`);
+    expect(response.ok()).toBe(true);
+    return (await response.json()).items;
+  }
+  expect(await operationRows()).toHaveLength(0);
+  const automatic = page.getByText(text('cleanup.automaticStage'), { exact: true });
+  await expect(automatic).toBeVisible();
+  const confirm = page.getByRole('dialog', { name: text('cleanup.confirmTitle') });
+  const confirmButton = confirm.getByRole('button', { name: text('cleanup.confirmSubmit'), exact: true });
+  const status = results.getByRole('combobox', { name: text('cleanup.filterStatus'), exact: true });
+  const checkbox = (path: string) => results.getByRole('checkbox', { name: text('cleanup.selectPath', { path }), exact: true });
+  const openMember = results.getByRole('button', { name: text('cleanup.showMembers', { path: album }) });
+  const cleanPath = (path: string) => results.getByRole('button', { name: text('cleanup.cleanPath', { path }), exact: true });
+
+  await openMember.click();
+  await cleanPath(attachment).click();
+  await expect(confirm).toBeVisible();
+  expect(pathExists(attachment)).toBe(true);
+  await confirmButton.click();
+  await expect(confirm).toBeHidden();
+  await expect.poll(async () => (await operationRows()).map((item) => [item.status, item.cleaned])).toEqual([['completed', 1]]);
+  expect(pathExists(attachment)).toBe(false);
+  expect(fileText(untouched)).toBe('Cover fixture');
+  await status.selectOption('cleaned_manually');
+  await openMember.click();
+  const filteredMembers = results.getByRole('group', { name: text('cleanup.directoryMembers', { path: album }) });
+  await expect(filteredMembers.getByRole('button', { name: text('cleanup.openPath', { path: attachment }), exact: true })).toBeVisible();
+  await expect(filteredMembers.getByRole('button', { name: text('cleanup.openPath', { path: untouched }), exact: true })).toHaveCount(0);
+  await status.selectOption('');
+
+  writeFileSync(musicPath(changed), 'User replacement after the scan');
+  for (const path of [...selected, changed]) await checkbox(path).check();
+  await results.getByRole('button', { name: text('cleanup.cleanSelected') }).click();
+  await confirmButton.click();
+  await expect(confirm).toBeHidden();
+  await expect.poll(async () => (await operationRows()).map((item) => [item.status, item.cleaned, item.invalidated]).sort())
+    .toEqual([['completed', 1, 0], ['completed', 2, 1]]);
+  for (const path of selected) expect(pathExists(path)).toBe(false);
+  expect(fileText(changed)).toBe('User replacement after the scan');
+  await expect(operations).toBeVisible();
+  await status.selectOption('invalidated');
+  await results.getByRole('combobox', { name: text('cleanup.filterReason'), exact: true }).selectOption('changed');
+  await expect(results.getByRole('button', { name: text('cleanup.openPath', { path: changed }), exact: true })).toBeVisible();
+  await operations.getByRole('button', { name: text('cleanup.operationItems'), exact: true }).first().click();
+  await expect(operations.getByText(changed, { exact: true })).toBeVisible();
+  const jobs = (await (await request.get('/api/jobs')).json()) as ApiJob[];
+  expect(jobs.filter((job) => job.kind === 'cleanup_scan' && job.directory === directory).map((job) => job.id)).toEqual([jobId]);
+
+  await page.getByRole('button', { name: text('cleanup.scanAgain'), exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 740 });
+  for (const category of CLEANUP_CATEGORIES) await expect(field('autoCleanCategory', category)).not.toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

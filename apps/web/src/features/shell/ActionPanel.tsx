@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { ConsoleJobKind, CreateJobRequest, Job } from '../../api/types';
-import { CleanupFields } from '../cleanup/CleanupFields';
-import { cleanupCategories } from '../cleanup/options';
+import { AutomaticCleanupNotice, CleanupFields } from '../cleanup/CleanupFields';
+import { cleanupOptions, newCleanupForm } from '../cleanup/options';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { FILES_JOB_DIRECTORY, ScopeSummary } from '../files/ScopeSummary';
 import { errorLabel } from '../jobs/labels';
@@ -34,10 +34,11 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);
   const [attempted, setAttempted] = useState(false);
   const [includeWeak, setIncludeWeak] = useState(false);
-  const [categories, setCategories] = useState(() => cleanupCategories(target.kind === 'folder' ? target.cleanupCategories : undefined));
+  const [cleanupForm, setCleanupForm] = useState(() => newCleanupForm(target.kind === 'folder' ? target.cleanupCategories : undefined));
   const tagging = useTaggingOptions(action === 'tag');
   const archiving = action === 'archive_music';
   const cleanup = action === 'cleanup_scan';
+  const automaticCleanup = cleanup && cleanupForm.autoClean.length > 0;
   const sourceDirectory = target.kind === 'folder' ? directory : undefined;
   const archive = useMusicArchiveForm(archiving, sourceDirectory, directory);
   function chooseSource(nextDirectory: string) {
@@ -48,7 +49,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
   }
 
   const noRule = !archive.form.albums.enabled && !archive.form.tracks.enabled;
-  const invalidCleanup = cleanup && (target.kind !== 'folder' || categories.length === 0);
+  const invalidCleanup = cleanup && (target.kind !== 'folder' || cleanupForm.categories.length === 0);
   const emptySelection = target.kind === 'files' && target.scope.ids.length === 0;
   const createJob = useCreateJob(onCreated);
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
@@ -70,7 +71,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       ...(archiving ? { ...archive.rememberRequest, archive_music: archive.options } : {}),
-      ...(cleanup ? { cleanup_scan: { categories } } : {}),
+      ...(cleanup ? { cleanup_scan: cleanupOptions(cleanupForm) } : {}),
     });
   }
 
@@ -87,7 +88,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
         <Stack gap={archiving ? 'xs' : 'md'}>
           {archiving ? (
             <Text size="sm" fw={600}>{t(target.kind === 'folder' ? 'musicArchive.folderScope' : 'musicArchive.selectedScope')}</Text>
-          ) : <Text size="sm" c="dimmed">{t(`newJob.kindDescription.${action}`)}</Text>}
+          ) : <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>}
 
           {target.kind === 'files' ? <ScopeSummary scope={target.scope} /> : null}
           {archiving && target.kind === 'files' ? <Text size="xs" c="dimmed">{t('musicArchive.selectedHint')}</Text> : null}
@@ -122,7 +123,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
             />
           ) : null}
           {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
-          {cleanup ? <CleanupFields categories={categories} onChange={setCategories} /> : null}
+          {cleanup ? <CleanupFields value={cleanupForm} onChange={setCleanupForm} /> : null}
           {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
             <MusicArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember}
               sourceDirectory={sourceDirectory} scopeDirectory={directory} />
@@ -138,6 +139,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
       </div>
       <div className={classes.footer}>
         {archiving && !archive.pending ? <AutomaticDecisionNotice {...archiveDecisionRisks(archive.form)} /> : null}
+        {automaticCleanup ? <AutomaticCleanupNotice categories={cleanupForm.autoClean} /> : null}
         <Button variant="default" onClick={onCancel}>{t('controls.cancel')}</Button>
         <Button
           type={archiving ? 'button' : 'submit'}
@@ -148,7 +150,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
             || (archiving && (!archive.ready || noRule))
           }
         >
-          {t(archiving ? 'musicArchive.submit' : `newJob.submit.${action}`)}
+          {t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}
         </Button>
       </div>
       <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={chooseSource} />

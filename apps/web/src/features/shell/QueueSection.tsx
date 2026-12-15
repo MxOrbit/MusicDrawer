@@ -3,6 +3,7 @@ import { IconCalendarTime, IconEye, IconHandStop, IconX } from '@tabler/icons-re
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, type Job, type QueueNode } from '../../api/types';
+import { useCancelCleanupOperation } from '../cleanup/queries';
 import { progressLabel } from '../jobs/labels';
 import { useCancelJob, useCancelQueuedDeletion } from '../jobs/queries';
 import { CollectingLine } from '../queue/JobStateLine';
@@ -36,11 +37,12 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
   const status = node === undefined ? job.status : node.status;
   const cancel = useCancelJob(id);
   const deletion = useCancelQueuedDeletion(node?.id ?? '');
+  const cleanup = useCancelCleanupOperation(id, node?.id ?? '', true);
+  const cancellingAction = node?.cleanup_operation ? cleanup : node?.deletion ? deletion : cancel;
   const active = node !== undefined;
-  const cancelling = node?.deletion ? deletion.pending : active && (cancel.pending || cancel.requested);
+  const cancelling = active && (cancellingAction.pending || (!node.deletion && (node.cleanup_operation ? cleanup.requested : cancel.requested)));
   const cancellable = active && !cancelling && (!node.deletion || status === 'queued');
-  const cancelError = node?.deletion ? deletion.isError : cancel.isError;
-  const kindName = t(node?.deletion ? 'queue.duplicateDeletion' : `jobKind.${kind}`);
+  const kindName = t(node?.cleanup_operation ? 'cleanup.manualOperation' : node?.deletion ? 'queue.duplicateDeletion' : `jobKind.${kind}`);
   const cancelLabel = t('queue.cancelJob', { kind: kindName });
   const directory = job?.directory;
   const folderName = job?.selected_count != null ? t('actions.scope', { count: job.selected_count })
@@ -70,7 +72,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
         {cancellable ? (
           <span className={classes.cancelControl}>
             <Tooltip label={cancelLabel} withArrow events={{ hover: true, focus: true, touch: false }}>
-              <ActionIcon className={classes.rowCancel} variant="subtle" color="red" aria-label={cancelLabel} onClick={() => { if (node?.deletion) deletion.mutate(); else cancel.mutate(); }}>
+              <ActionIcon className={classes.rowCancel} variant="subtle" color="red" aria-label={cancelLabel} onClick={() => cancellingAction.mutate()}>
                 <IconX size={14} aria-hidden />
               </ActionIcon>
             </Tooltip>
@@ -83,7 +85,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
           {cancelling ? <span role="status">{t('queue.cancelling')}</span> : <CollectingLine batch={job?.watch_batch} compact />}
         </div>
       ) : null}
-      {cancelError && active ? <div className={classes.stateLine} role="alert">{t('jobControl.cancelFailed')}</div> : null}
+      {cancellingAction.isError && active ? <div className={classes.stateLine} role="alert">{t('jobControl.cancelFailed')}</div> : null}
       {node ? <QueueWaits node={node} compact onNavigate={onNavigate} className={classes.waitDetails} /> : null}
     </li>
   );
@@ -93,6 +95,13 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
 export function QueueSection({ selectedId, onNavigate }: { selectedId: string | null; onNavigate: () => void }) {
   const { t } = useTranslation();
   const { graph, jobs, error, pending, refresh } = useQueue();
+  const cleanupScans = new Set<string>();
+  const visibleNodes = graph.nodes.filter((node) => {
+    if (!node.cleanup_operation) return true;
+    if (cleanupScans.has(node.job_id)) return false;
+    cleanupScans.add(node.job_id);
+    return true;
+  });
   const recent = [...jobs.values()].filter((job) => !isJobActive(job) && !graph.byJob.get(job.id)?.some((node) => !node.deletion)).slice(0, RECENT_FINISHED);
 
   return (
@@ -108,7 +117,7 @@ export function QueueSection({ selectedId, onNavigate }: { selectedId: string | 
         {pending ? <div className={classes.stateLine} role="status">{t('jobControl.loading')}</div> : null}
         {!pending && !error && graph.nodes.length === 0 && recent.length === 0 ? <div className={classes.stateLine}>{t('queue.summaryIdle')}</div> : null}
         <ul className={classes.queueList}>
-          {graph.nodes.map((node) => (
+          {visibleNodes.map((node) => (
             <QueueRow key={node.id} node={node} job={jobs.get(node.job_id)} selected={!node.deletion && node.job_id === selectedId} onNavigate={onNavigate} />
           ))}
           {recent.map((job) => <QueueRow key={job.id} job={job} selected={job.id === selectedId} onNavigate={onNavigate} />)}

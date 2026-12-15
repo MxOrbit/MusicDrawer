@@ -15,11 +15,11 @@ use crate::{
     infrastructure::{
         audio::is_music,
         discovery::{in_scope, valid_segment},
-        filesystem::cleanup::stamp,
+        filesystem::{DirectoryId, PinnedDirectory, cleanup::stamp},
     },
 };
 
-use super::basename;
+use super::{basename, proof::ScanProof};
 
 #[derive(Clone)]
 pub(super) struct Observation {
@@ -27,10 +27,11 @@ pub(super) struct Observation {
     pub(super) kind: CleanupEntryKind,
     pub(super) stamp: String,
     pub(super) stat: Stat,
+    ancestors: Vec<DirectoryId>,
 }
 
 impl Observation {
-    pub(super) fn new(path: String, stat: Stat) -> Self {
+    fn new(path: String, stat: Stat, ancestors: &[DirectoryId]) -> Self {
         let kind = match FileType::from_raw_mode(stat.st_mode) {
             FileType::Directory => CleanupEntryKind::Directory,
             FileType::RegularFile => CleanupEntryKind::File,
@@ -42,7 +43,13 @@ impl Observation {
             kind,
             stamp: stamp(&stat),
             stat,
+            ancestors: ancestors.to_vec(),
         }
+    }
+
+    pub(super) fn directory(path: String, directory: &PinnedDirectory) -> Result<Self> {
+        let ancestors = &directory.ancestors[..directory.ancestors.len() - 1];
+        Ok(Self::new(path, fs::fstat(directory)?, ancestors))
     }
 
     pub(super) fn name(&self) -> &str {
@@ -89,8 +96,9 @@ impl Observation {
                 selectable: true,
                 preview: None,
                 link: None,
+                result: None,
             },
-            stamp: Some(self.stamp.clone()),
+            stamp: Some(ScanProof::capture(&self.stat, &self.ancestors).encode()),
         }
     }
 }
@@ -125,7 +133,7 @@ pub(super) struct DirectoryEntries {
 
 impl DirectoryEntries {
     pub(super) fn read(
-        directory: impl AsFd,
+        directory: &PinnedDirectory,
         observed: &Observation,
         check_cancelled: impl Fn() -> Result<()>,
     ) -> Result<Self> {
@@ -133,8 +141,8 @@ impl DirectoryEntries {
 
         let mut listing = Self::default();
         let opened = observed
-            .verify_open(&directory)
-            .and_then(|()| Dir::read_from(&directory).context("Open directory enumeration"));
+            .verify_open(directory)
+            .and_then(|()| Dir::read_from(directory).context("Open directory enumeration"));
         let entries = match opened {
             Ok(entries) => entries,
             Err(error) => {
@@ -186,7 +194,7 @@ impl DirectoryEntries {
             } else {
                 format!("{}/{name}", observed.path)
             };
-            let visible = stat_child(&directory, name).and_then(|stat| {
+            let visible = stat_child(directory, name).and_then(|stat| {
                 // A mountpoint can have a different directory entry inode from
                 // the root on the mounted device. On the same device, a
                 // mismatch means the enumerated entry cannot be established.
@@ -198,7 +206,11 @@ impl DirectoryEntries {
                 Ok(stat)
             });
             match visible {
-                Ok(stat) => listing.children.push(Observation::new(path, stat)),
+                Ok(stat) => {
+                    listing
+                        .children
+                        .push(Observation::new(path, stat, &directory.ancestors))
+                }
                 Err(error) => listing.findings.push(diagnostic(
                     IncompleteCoverage,
                     &path,

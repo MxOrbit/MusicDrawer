@@ -17,6 +17,7 @@ export function JobSettings({ job }: { job: Job }) {
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const archive = job.kind === 'archive_music' ? job.archive_music : null;
+  const autoClean = job.cleanup_scan?.auto_clean ?? [];
 
   return (
   <dl className={classes.facts}>
@@ -55,10 +56,24 @@ export function JobSettings({ job }: { job: Job }) {
       </div>
     ) : null}
     {job.kind === 'cleanup_scan' ? (
-      <div>
-        <dt>{t('cleanup.scanCategories')}</dt>
-        <dd>{formatList.format(cleanupCategories(job.cleanup_scan?.categories).map((category) => t(`cleanup.category.${category}`)))}</dd>
-      </div>
+      <>
+        <div>
+          <dt>{t('cleanup.scanCategories')}</dt>
+          <dd>{formatList.format(cleanupCategories(job.cleanup_scan?.categories).map((category) => t(`cleanup.category.${category}`)))}</dd>
+        </div>
+        {autoClean.length > 0 ? (
+          <div>
+            <dt>{t('cleanup.automaticStage')}</dt>
+            <dd>{formatList.format(autoClean.map((category) => t(`cleanup.category.${category}`)))}</dd>
+          </div>
+        ) : null}
+        {job.cleanup_scan?.force_invalid_symlinks ? (
+          <div>
+            <dt>{t('cleanup.forceInvalidSymlinks')}</dt>
+            <dd>{t('cleanup.forceInvalidSymlinksWarning')}</dd>
+          </div>
+        ) : null}
+      </>
     ) : null}
     {job.kind === 'tag' ? (
       <>

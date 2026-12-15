@@ -85,6 +85,7 @@ export function makeQueueNode(job: Job, overrides: Partial<QueueNode> = {}): Que
     kind: job.kind,
     status: job.status,
     deletion: false,
+    cleanup_operation: false,
     blockers: [],
     provider_waiting: [],
     file_waiting: 0,
@@ -604,7 +605,7 @@ export function createFakeApi(state: FakeApiState) {
       if (state.queue) return state.queue;
       return state.jobs.filter(isJobActive).sort((left, right) => left.created_at - right.created_at).map((job) => makeQueueNode(job));
     },
-    async cancelQueuedDeletion(id) {
+    async cancelQueueNode(id) {
       if (state.cancelQueuedDeletion) {
         state.cancelQueuedDeletion(id);
       } else if (Array.isArray(state.queue)) {
@@ -616,7 +617,14 @@ export function createFakeApi(state: FakeApiState) {
     },
     async listCleanupCandidates(id) {
       getJob(id);
-      return { items: [], total: 0, summary: { pending: 0, needs_confirmation: 0, scan_issues: 0, bytes: 0, unknown_bytes: 0 } };
+      return {
+        items: [], total: 0,
+        summary: {
+          pending: 0, needs_confirmation: 0, scan_issues: 0, bytes: 0, unknown_bytes: 0,
+          found: 0, cleaned_automatically: 0, cleaned_manually: 0, invalidated: 0, failed: 0,
+          freed_bytes: 0, unknown_freed_bytes: 0, automatic: null,
+        },
+      };
     },
     async selectCleanupCandidates(id) {
       getJob(id);
@@ -627,6 +635,19 @@ export function createFakeApi(state: FakeApiState) {
     },
     async getCleanupPreview() {
       throw new ApiError(404, 'cleanup_preview_unavailable', 'Preview unavailable');
+    },
+    async startCleanupOperation() {
+      throw new ApiError(409, 'cleanup_selection_unavailable', 'Selection unavailable');
+    },
+    async listCleanupOperations(id) {
+      getJob(id);
+      return { items: [], total: 0 };
+    },
+    async listCleanupOperationItems() {
+      throw new ApiError(404, 'cleanup_operation_not_found', 'Operation unavailable');
+    },
+    async cancelCleanupOperation() {
+      throw new ApiError(404, 'cleanup_operation_not_found', 'Operation unavailable');
     },
     async getJobStats(id) {
       const { updated, unchanged, skipped, failed, missing_tags } = getJob(id);

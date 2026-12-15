@@ -27,11 +27,11 @@ describe('job control endpoints', () => {
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/queue' });
 
     fetchStub.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await expect(api.cancelQueuedDeletion('delete-1')).resolves.toBeUndefined();
+    await expect(api.cancelQueueNode('delete-1')).resolves.toBeUndefined();
     expect(fetchStub.mock.calls[1]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/queue/delete-1/cancel' });
 
     fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'job_already_finished' }, 409));
-    await expect(api.cancelQueuedDeletion('delete-1')).rejects.toMatchObject({ status: 409, code: 'job_already_finished' });
+    await expect(api.cancelQueueNode('delete-1')).rejects.toMatchObject({ status: 409, code: 'job_already_finished' });
   });
 
   it('fetches stats and returns the cancellation snapshot from a 202 response', async () => {

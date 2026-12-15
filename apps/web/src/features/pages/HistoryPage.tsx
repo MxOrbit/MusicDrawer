@@ -3,7 +3,7 @@ import { IconChevronRight } from '@tabler/icons-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
+import { isJobActive, isMainQueueNode, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { jobScopeLabel, progressLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
@@ -90,10 +90,11 @@ export function HistoryPage() {
     KINDS.includes(kindValue) && (kind === '' || kindValue === kind)
     && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
   const pinned = graph.nodes
+    .filter((node) => !node.cleanup_operation)
     .map((node) => ({ node, job: jobs.get(node.job_id) }))
     .filter(({ node, job }) => matches(node.kind, node.status, node.deletion ? undefined : job?.trigger));
   const finished = (history.data?.pages.flat() ?? [])
-    .filter((job) => !isJobActive(job) && !graph.byJob.get(job.id)?.some((node) => !node.deletion) && matches(job.kind, job.status, job.trigger))
+    .filter((job) => !isJobActive(job) && !graph.byJob.get(job.id)?.some(isMainQueueNode) && matches(job.kind, job.status, job.trigger))
     .map((job) => ({ job }));
 
   return (

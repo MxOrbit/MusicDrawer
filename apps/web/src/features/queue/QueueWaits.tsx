@@ -16,7 +16,7 @@ const PREVIEW_SIZE = 2;
 
 export function QueueJobLink({ node, onNavigate, reference = false }: { node: QueueNode; onNavigate?: () => void; reference?: boolean }) {
   const { t } = useTranslation();
-  const kind = t(node.deletion ? 'queue.duplicateDeletion' : `jobKind.${node.kind}`);
+  const kind = t(node.cleanup_operation ? 'cleanup.manualOperation' : node.deletion ? 'queue.duplicateDeletion' : `jobKind.${node.kind}`);
 
   return (
     <Link className={classes.link} to={`/jobs/${encodeURIComponent(node.job_id)}`} onClick={onNavigate} title={`${kind} · ${node.id}`}>
@@ -198,7 +198,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
 export function JobQueueDetails({ jobId }: { jobId: string }) {
   const { t } = useTranslation();
   const { graph } = useQueue();
-  return (graph.byJob.get(jobId) ?? []).map((node) => node.deletion ? (
+  return (graph.byJob.get(jobId) ?? []).filter((node) => !node.cleanup_operation).map((node) => node.deletion ? (
     <section key={node.id} className={classes.deletion}>
       <Group justify="space-between">
         <Text size="sm" fw={500}>{t('queue.duplicateDeletion')} · {t(`jobStatus.${node.status}`)}</Text>

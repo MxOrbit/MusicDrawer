@@ -329,6 +329,14 @@
             "schema": {
               "$ref": "#/components/schemas/CleanupStatus"
             }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupReason"
+            }
           }
         ],
         "responses": {
@@ -406,6 +414,22 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupStatus"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupReason"
             }
           }
         ],
@@ -519,6 +543,273 @@
         }
       }
     },
+    "/api/jobs/{id}/cleanup/operations": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "list_cleanup_operations",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupOperationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "start_cleanup_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupOperation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cleanup/operations/{operation}/cancel": {
+      "post": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "cancel_cleanup_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cleanup/operations/{operation}/items": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "list_cleanup_operation_items",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupOperationItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/cleanup/selection": {
       "get": {
         "tags": [
@@ -557,6 +848,14 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/CleanupStatus"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupReason"
             }
           }
         ],
@@ -1880,7 +2179,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Cancelled a queued duplicate deletion"
+            "description": "Cancelled a queued duplicate deletion or requested cancellation of manual cleanup"
           },
           "409": {
             "description": "",
@@ -3853,6 +4152,17 @@
               }
             ]
           },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupResult",
+                "description": "Latest execution result for this exact entry."
+              }
+            ]
+          },
           "selectable": {
             "type": "boolean",
             "description": "Whether this path itself can be selected. A protected root can still\nhave individually selectable members."
@@ -3950,18 +4260,173 @@
           }
         }
       },
+      "CleanupOperation": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "cancel_requested",
+          "total",
+          "processed",
+          "cleaned",
+          "failed",
+          "invalidated",
+          "deferred",
+          "freed_bytes",
+          "created_at"
+        ],
+        "properties": {
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "cleaned": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deferred": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "freed_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invalidated": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "processed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CleanupOperationItem": {
+        "type": "object",
+        "required": [
+          "target",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupResult"
+              }
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/CleanupTarget"
+          }
+        }
+      },
+      "CleanupOperationItemPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupOperationItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CleanupOperationPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupOperation"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "CleanupOptions": {
         "type": "object",
         "properties": {
+          "auto_clean": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupCategory"
+            },
+            "description": "A category may be cleaned automatically only when it is also scanned."
+          },
           "categories": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CleanupCategory"
             },
             "description": "Omit to scan all categories. Select at least one category."
+          },
+          "force_invalid_symlinks": {
+            "type": "boolean",
+            "description": "Allow automatic removal of broken links whose parent target is missing."
           }
         },
         "additionalProperties": false
+      },
+      "CleanupOutcome": {
+        "type": "string",
+        "enum": [
+          "cleaned",
+          "deferred",
+          "invalidated",
+          "failed"
+        ]
       },
       "CleanupPage": {
         "type": "object",
@@ -4081,6 +4546,90 @@
           "embedded_lyrics"
         ]
       },
+      "CleanupReason": {
+        "type": "string",
+        "enum": [
+          "grace_period",
+          "missing",
+          "changed",
+          "associated",
+          "link_restored",
+          "link_unverifiable",
+          "link_parent_missing",
+          "new_contents",
+          "protected",
+          "busy",
+          "io",
+          "interrupted"
+        ]
+      },
+      "CleanupRequest": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupTarget"
+            }
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CleanupResult": {
+        "type": "object",
+        "required": [
+          "trigger",
+          "outcome",
+          "at",
+          "operation_id"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "freed_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes from verified removals and rewrites, even if the whole item failed."
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CleanupOutcome"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupReason"
+              }
+            ]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CleanupTrigger"
+          }
+        }
+      },
       "CleanupSelection": {
         "type": "object",
         "required": [
@@ -4100,7 +4649,11 @@
         "enum": [
           "pending",
           "needs_confirmation",
-          "scan_issue"
+          "scan_issue",
+          "cleaned_automatically",
+          "cleaned_manually",
+          "invalidated",
+          "failed"
         ]
       },
       "CleanupSummary": {
@@ -4110,10 +4663,51 @@
           "needs_confirmation",
           "scan_issues",
           "bytes",
-          "unknown_bytes"
+          "unknown_bytes",
+          "found",
+          "cleaned_automatically",
+          "cleaned_manually",
+          "invalidated",
+          "failed",
+          "freed_bytes",
+          "unknown_freed_bytes"
         ],
         "properties": {
+          "automatic": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupOperation"
+              }
+            ]
+          },
           "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cleaned_automatically": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cleaned_manually": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "found": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "freed_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "invalidated": {
             "type": "integer",
             "format": "int64"
           },
@@ -4132,8 +4726,37 @@
           "unknown_bytes": {
             "type": "integer",
             "format": "int64"
+          },
+          "unknown_freed_bytes": {
+            "type": "integer",
+            "format": "int64"
           }
         }
+      },
+      "CleanupTarget": {
+        "type": "object",
+        "required": [
+          "candidate_id"
+        ],
+        "properties": {
+          "candidate_id": {
+            "type": "string"
+          },
+          "member_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CleanupTrigger": {
+        "type": "string",
+        "enum": [
+          "automatic",
+          "manual"
+        ]
       },
       "Confidence": {
         "type": "string",
@@ -4166,7 +4789,7 @@
               },
               {
                 "$ref": "#/components/schemas/CleanupOptions",
-                "description": "Categories for a read-only cleanup scan. Omit to scan every category."
+                "description": "Scanned categories and optional automatic cleanup authorization."
               }
             ]
           },
@@ -5787,6 +6410,7 @@
           "kind",
           "status",
           "deletion",
+          "cleanup_operation",
           "blockers",
           "provider_waiting",
           "file_waiting",
@@ -5798,6 +6422,10 @@
             "items": {
               "$ref": "#/components/schemas/QueueBlocker"
             }
+          },
+          "cleanup_operation": {
+            "type": "boolean",
+            "description": "A queued manual cleanup shown under its original scan."
           },
           "deletion": {
             "type": "boolean"

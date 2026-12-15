@@ -33,6 +33,16 @@ pub struct CleanupOptions {
     /// Omit to scan all categories. Select at least one category.
     #[serde(default = "all_categories")]
     pub categories: Vec<CleanupCategory>,
+    /// A category may be cleaned automatically only when it is also scanned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_clean: Vec<CleanupCategory>,
+    /// Allow automatic removal of broken links whose parent target is missing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force_invalid_symlinks: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn all_categories() -> Vec<CleanupCategory> {
@@ -43,6 +53,8 @@ impl Default for CleanupOptions {
     fn default() -> Self {
         Self {
             categories: all_categories(),
+            auto_clean: Vec::new(),
+            force_invalid_symlinks: false,
         }
     }
 }
@@ -53,6 +65,20 @@ impl CleanupOptions {
             .into_iter()
             .filter(|category| self.categories.contains(category))
             .collect();
+        self.auto_clean = CleanupCategory::ALL
+            .into_iter()
+            .filter(|category| self.auto_clean.contains(category))
+            .collect();
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        !self.categories.is_empty()
+            && self
+                .auto_clean
+                .iter()
+                .all(|kind| self.categories.contains(kind))
+            && (!self.force_invalid_symlinks
+                || self.auto_clean.contains(&CleanupCategory::InvalidSymlink))
     }
 }
 
@@ -62,6 +88,10 @@ pub enum CleanupStatus {
     Pending,
     NeedsConfirmation,
     ScanIssue,
+    CleanedAutomatically,
+    CleanedManually,
+    Invalidated,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
@@ -106,6 +136,113 @@ pub struct CleanupEntry {
     pub modified_at: Option<i64>,
     pub preview: Option<CleanupPreviewKind>,
     pub link: Option<CleanupLink>,
+    /// Latest execution result for this exact entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<CleanupResult>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupTrigger {
+    Automatic,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupOutcome {
+    Cleaned,
+    Deferred,
+    Invalidated,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupReason {
+    GracePeriod,
+    Missing,
+    Changed,
+    Associated,
+    LinkRestored,
+    LinkUnverifiable,
+    LinkParentMissing,
+    NewContents,
+    Protected,
+    Busy,
+    Io,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, ToSchema)]
+pub struct CleanupResult {
+    pub trigger: CleanupTrigger,
+    pub outcome: CleanupOutcome,
+    pub reason: Option<CleanupReason>,
+    pub detail: Option<String>,
+    pub at: i64,
+    /// Bytes from verified removals and rewrites, even if the whole item failed.
+    pub freed_bytes: Option<i64>,
+    pub operation_id: String,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CleanupTarget {
+    pub(crate) candidate_id: String,
+    pub(crate) member_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CleanupRequest {
+    pub(crate) request_id: String,
+    pub(crate) items: Vec<CleanupTarget>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub(crate) struct CleanupOperation {
+    pub(crate) id: String,
+    pub(crate) status: super::jobs::JobStatus,
+    pub(crate) cancel_requested: bool,
+    pub(crate) total: i64,
+    pub(crate) processed: i64,
+    pub(crate) cleaned: i64,
+    pub(crate) failed: i64,
+    pub(crate) invalidated: i64,
+    pub(crate) deferred: i64,
+    pub(crate) freed_bytes: i64,
+    pub(crate) created_at: i64,
+    pub(crate) finished_at: Option<i64>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct CleanupOperationPage {
+    pub(crate) items: Vec<CleanupOperation>,
+    pub(crate) total: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct CleanupOperationItem {
+    pub(crate) target: CleanupTarget,
+    pub(crate) path: String,
+    pub(crate) result: Option<CleanupResult>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct CleanupOperationItemPage {
+    pub(crate) items: Vec<CleanupOperationItem>,
+    pub(crate) total: i64,
+}
+
+pub(crate) struct CleanupWork {
+    pub(crate) ordinal: i64,
+    pub(crate) target: CleanupTarget,
+    pub(crate) entry: CleanupMember,
+    pub(crate) candidate: CleanupCandidate,
+    pub(crate) members: Vec<CleanupMember>,
+    pub(crate) checkpoint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
@@ -161,6 +298,7 @@ pub(crate) struct CleanupFilter {
     pub(crate) search: Option<String>,
     pub(crate) category: Option<CleanupCategory>,
     pub(crate) status: Option<CleanupStatus>,
+    pub(crate) reason: Option<CleanupReason>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -177,6 +315,14 @@ pub(crate) struct CleanupSummary {
     pub(crate) scan_issues: i64,
     pub(crate) bytes: i64,
     pub(crate) unknown_bytes: i64,
+    pub(crate) found: i64,
+    pub(crate) cleaned_automatically: i64,
+    pub(crate) cleaned_manually: i64,
+    pub(crate) invalidated: i64,
+    pub(crate) failed: i64,
+    pub(crate) freed_bytes: i64,
+    pub(crate) unknown_freed_bytes: i64,
+    pub(crate) automatic: Option<CleanupOperation>,
 }
 
 #[derive(Serialize, ToSchema)]

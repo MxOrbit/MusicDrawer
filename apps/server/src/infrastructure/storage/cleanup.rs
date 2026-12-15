@@ -1,10 +1,14 @@
+mod operations;
+mod targets;
+
 use anyhow::{Result, ensure};
 use sqlx::{QueryBuilder, Row};
 
 use super::{Pool, Store};
 use crate::domain::cleanup::{
     CleanupCandidate, CleanupCategory, CleanupEntry, CleanupFilter, CleanupMember,
-    CleanupMemberPage, CleanupPage, CleanupRecord, CleanupStatus, CleanupSummary,
+    CleanupMemberPage, CleanupPage, CleanupReason, CleanupRecord, CleanupStatus, CleanupSummary,
+    entry_id,
 };
 
 // Ten parameters per candidate, below SQLite's 999-parameter limit.
@@ -29,6 +33,27 @@ fn status_name(status: &CleanupStatus) -> &'static str {
         CleanupStatus::Pending => "pending",
         CleanupStatus::NeedsConfirmation => "needs_confirmation",
         CleanupStatus::ScanIssue => "scan_issue",
+        CleanupStatus::CleanedAutomatically => "cleaned_automatically",
+        CleanupStatus::CleanedManually => "cleaned_manually",
+        CleanupStatus::Invalidated => "invalidated",
+        CleanupStatus::Failed => "failed",
+    }
+}
+
+fn reason_name(reason: CleanupReason) -> &'static str {
+    match reason {
+        CleanupReason::GracePeriod => "grace_period",
+        CleanupReason::Missing => "missing",
+        CleanupReason::Changed => "changed",
+        CleanupReason::Associated => "associated",
+        CleanupReason::LinkRestored => "link_restored",
+        CleanupReason::LinkUnverifiable => "link_unverifiable",
+        CleanupReason::LinkParentMissing => "link_parent_missing",
+        CleanupReason::NewContents => "new_contents",
+        CleanupReason::Protected => "protected",
+        CleanupReason::Busy => "busy",
+        CleanupReason::Io => "io",
+        CleanupReason::Interrupted => "interrupted",
     }
 }
 
@@ -44,21 +69,111 @@ fn search_pattern(search: &str) -> String {
     pattern
 }
 
-macro_rules! candidate_filter {
+macro_rules! candidate_scope_filter {
     () => {
         "(CAST($2 AS TEXT) IS NULL OR search_path LIKE $2 ESCAPE '!')
-         AND (CAST($3 AS BIGINT) IS NULL OR (categories & $3) <> 0)
-         AND (CAST($4 AS TEXT) IS NULL OR status = $4)"
+         AND (CAST($3 AS BIGINT) IS NULL OR (categories & $3) <> 0)"
+    };
+}
+
+macro_rules! result_filter {
+    ($status:literal, $reason:literal, $status_param:literal, $reason_param:literal) => {
+        concat!(
+            "(CAST(",
+            $status_param,
+            " AS TEXT) IS NULL OR ",
+            $status,
+            " = ",
+            $status_param,
+            ")",
+            " AND (CAST(",
+            $reason_param,
+            " AS TEXT) IS NULL OR ",
+            $reason,
+            " = ",
+            $reason_param,
+            ")",
+        )
+    };
+}
+
+macro_rules! candidate_result_filter {
+    () => {
+        result_filter!(
+            "COALESCE(execution_status, status)",
+            "execution_reason",
+            "$4",
+            "$5"
+        )
+    };
+}
+
+macro_rules! candidate_filter {
+    () => {
+        concat!(
+            candidate_scope_filter!(),
+            " AND ((", candidate_result_filter!(), ") OR EXISTS (
+                SELECT 1 FROM cleanup_members m
+                WHERE m.job_id = cleanup_candidates.job_id AND m.candidate_id = cleanup_candidates.id
+                  AND m.execution_status IS NOT NULL AND ",
+                result_filter!("m.execution_status", "m.execution_reason", "$4", "$5"),
+            "))",
+        )
+    };
+}
+
+macro_rules! member_filter {
+    () => {
+        result_filter!("m.execution_status", "m.execution_reason", "$3", "$4")
     };
 }
 
 impl Store {
+    pub(crate) async fn cleaned_cleanup_entries(
+        &self,
+        job_id: &str,
+        paths: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
+            let mut cleaned = Vec::new();
+            for page in paths.chunks(256) {
+                let mut query =
+                    QueryBuilder::new("SELECT path, stamp FROM cleanup_candidates WHERE job_id = ");
+                query.push_bind(job_id).push(
+                    " AND execution_status IN ('cleaned_automatically', 'cleaned_manually')
+                      AND stamp IS NOT NULL AND id IN (",
+                );
+                let mut ids = query.separated(", ");
+                for path in page {
+                    ids.push_bind(entry_id(path));
+                }
+                ids.push_unseparated(")");
+                cleaned.extend(
+                    query
+                        .build_query_as::<(String, String)>()
+                        .persistent(false)
+                        .fetch_all(&mut *tx)
+                        .await?,
+                );
+            }
+            tx.commit().await?;
+            cleaned.sort_unstable();
+            cleaned.dedup();
+            Ok(cleaned)
+        })
+    }
+
     pub(crate) async fn clear_cleanup_records(&self, job_id: &str) -> Result<()> {
         begin_write!(&self.pool, pool, tx, {
             let running = sqlx::query(
                 "UPDATE jobs SET revision = revision
                  WHERE id = $1 AND kind = 'scan' AND cleanup_scan IS NOT NULL
-                   AND status = 'running' AND cancel_requested = 0",
+                   AND status = 'running' AND cancel_requested = 0
+                   AND NOT EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = jobs.id)",
             )
             .bind(job_id)
             .execute(&mut *tx)
@@ -93,14 +208,15 @@ impl Store {
             // batches and keep the revision in the same commit as the records.
             let updated = sqlx::query(
                 "UPDATE jobs SET revision = revision + 1
-                 WHERE id = $1 AND kind = 'scan' AND cleanup_scan IS NOT NULL",
+                 WHERE id = $1 AND kind = 'scan' AND cleanup_scan IS NOT NULL AND status = 'running'
+                   AND NOT EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = jobs.id)",
             )
             .bind(job_id)
             .execute(&mut *tx)
             .await?;
             ensure!(
                 updated.rows_affected() == 1,
-                "cleanup scan {job_id} does not exist"
+                "cleanup scan {job_id} is unavailable for snapshot writes"
             );
 
             for batch in records.chunks(WRITE_BATCH) {
@@ -192,15 +308,17 @@ impl Store {
         let search = filter.search.as_deref().map(search_pattern);
         let category = filter.category.as_ref().map(category_bit);
         let status = filter.status.as_ref().map(status_name);
+        let reason = filter.reason.map(reason_name);
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
             // Only candidate rows contribute to the summary. Grouped candidates
             // carry their measured size on the parent entry.
             let counts = sqlx::query(concat!(
                 "SELECT COUNT(*) FILTER (WHERE ", candidate_filter!(), ") AS total,
-                        COUNT(*) FILTER (WHERE status = 'pending') AS pending,
-                        COUNT(*) FILTER (WHERE status = 'needs_confirmation') AS needs_confirmation,
+                        COUNT(*) FILTER (WHERE COALESCE(execution_status, status) = 'pending') AS pending,
+                        COUNT(*) FILTER (WHERE COALESCE(execution_status, status) = 'needs_confirmation') AS needs_confirmation,
                         COUNT(*) FILTER (WHERE status = 'scan_issue') AS scan_issues,
+                        COUNT(*) FILTER (WHERE status <> 'scan_issue') AS found,
                         CAST(COALESCE(SUM(bytes) FILTER (WHERE status <> 'scan_issue'), 0) AS BIGINT) AS bytes,
                         COUNT(*) FILTER (WHERE status <> 'scan_issue' AND bytes IS NULL) AS unknown_bytes
                  FROM cleanup_candidates WHERE job_id = $1",
@@ -209,21 +327,41 @@ impl Store {
             .bind(search.as_deref())
             .bind(category)
             .bind(status)
+            .bind(reason)
             .fetch_one(&mut *tx)
             .await?;
             let payloads: Vec<String> = sqlx::query_scalar(concat!(
                 "SELECT payload FROM cleanup_candidates WHERE job_id = $1 AND ",
                 candidate_filter!(),
-                " ORDER BY path, id LIMIT $5 OFFSET $6",
+                " ORDER BY path, id LIMIT $6 OFFSET $7",
             ))
             .bind(job_id)
             .bind(search.as_deref())
             .bind(category)
             .bind(status)
+            .bind(reason)
             .bind(limit)
             .bind(offset)
             .fetch_all(&mut *tx)
             .await?;
+            let effects = sqlx::query(
+                "SELECT CAST(COALESCE(SUM(cleaned) FILTER (WHERE position IS NULL), 0) AS BIGINT) AS automatic,
+                        CAST(COALESCE(SUM(cleaned) FILTER (WHERE position IS NOT NULL), 0) AS BIGINT) AS manual,
+                        CAST(COALESCE(SUM(invalidated), 0) AS BIGINT) AS invalidated,
+                        CAST(COALESCE(SUM(failed), 0) AS BIGINT) AS failed,
+                        CAST(COALESCE(SUM(freed_bytes), 0) AS BIGINT) AS freed_bytes,
+                        CAST(COALESCE(SUM(unknown_freed_bytes), 0) AS BIGINT) AS unknown_freed_bytes
+                 FROM cleanup_operations WHERE job_id = $1",
+            )
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let automatic = sqlx::query_as(operations::AUTOMATIC_OPERATION)
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(operations::decode_operation)
+                .transpose()?;
             tx.commit().await?;
             Ok(CleanupPage {
                 items: payloads
@@ -237,6 +375,14 @@ impl Store {
                     scan_issues: counts.try_get("scan_issues")?,
                     bytes: counts.try_get("bytes")?,
                     unknown_bytes: counts.try_get("unknown_bytes")?,
+                    found: counts.try_get("found")?,
+                    cleaned_automatically: effects.try_get("automatic")?,
+                    cleaned_manually: effects.try_get("manual")?,
+                    invalidated: effects.try_get("invalidated")?,
+                    failed: effects.try_get("failed")?,
+                    freed_bytes: effects.try_get("freed_bytes")?,
+                    unknown_freed_bytes: effects.try_get("unknown_freed_bytes")?,
+                    automatic,
                 },
             })
         })
@@ -248,23 +394,28 @@ impl Store {
         filter: &CleanupFilter,
     ) -> Result<Vec<String>> {
         let status = match filter.status.as_ref() {
-            Some(CleanupStatus::ScanIssue) => return Ok(Vec::new()),
             Some(CleanupStatus::NeedsConfirmation) => "needs_confirmation",
             None | Some(CleanupStatus::Pending) => "pending",
+            _ => return Ok(Vec::new()),
         };
         let search = filter.search.as_deref().map(search_pattern);
         let category = filter.category.as_ref().map(category_bit);
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
+            // A matching member can reveal its group in the list. Confirming
+            // that group still requires the parent itself to match the filter.
             let ids = sqlx::query_scalar(concat!(
                 "SELECT id FROM cleanup_candidates WHERE job_id = $1 AND ",
-                candidate_filter!(),
+                candidate_scope_filter!(),
+                " AND ",
+                candidate_result_filter!(),
                 " AND selectable ORDER BY path, id",
             ))
             .bind(job_id)
             .bind(search.as_deref())
             .bind(category)
             .bind(status)
+            .bind(filter.reason.map(reason_name))
             .fetch_all(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -278,23 +429,33 @@ impl Store {
         candidate_id: &str,
         offset: i64,
         limit: i64,
+        filter: &CleanupFilter,
     ) -> Result<CleanupMemberPage> {
         ensure!(offset >= 0 && limit >= 0, "invalid cleanup pagination");
+        let status = filter.status.as_ref().map(status_name);
+        let reason = filter.reason.map(reason_name);
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
-            let total = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM cleanup_members WHERE job_id = $1 AND candidate_id = $2",
-            )
+            let total = sqlx::query_scalar(concat!(
+                "SELECT COUNT(*) FROM cleanup_members m WHERE m.job_id = $1 AND m.candidate_id = $2 AND ",
+                member_filter!(),
+            ))
             .bind(job_id)
             .bind(candidate_id)
+            .bind(status)
+            .bind(reason)
             .fetch_one(&mut *tx)
             .await?;
-            let payloads: Vec<String> = sqlx::query_scalar(
-                "SELECT payload FROM cleanup_members WHERE job_id = $1 AND candidate_id = $2
-                 ORDER BY path, id LIMIT $3 OFFSET $4",
-            )
+            let payloads: Vec<(String, bool)> = sqlx::query_as(concat!(
+                "SELECT m.payload, COALESCE(c.execution_status, c.status) IN ('pending', 'needs_confirmation')
+                 FROM cleanup_members m JOIN cleanup_candidates c ON c.job_id = m.job_id AND c.id = m.candidate_id
+                 WHERE m.job_id = $1 AND m.candidate_id = $2 AND ",
+                member_filter!(), " ORDER BY m.path, m.id LIMIT $5 OFFSET $6",
+            ))
             .bind(job_id)
             .bind(candidate_id)
+            .bind(status)
+            .bind(reason)
             .bind(limit)
             .bind(offset)
             .fetch_all(&mut *tx)
@@ -303,7 +464,7 @@ impl Store {
             Ok(CleanupMemberPage {
                 items: payloads
                     .iter()
-                    .map(|payload| serde_json::from_str(payload))
+                    .map(|(payload, selectable)| member_entry(payload, *selectable))
                     .collect::<serde_json::Result<_>>()?,
                 total,
             })
@@ -319,17 +480,18 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let entry = if let Some(member_id) = member_id {
-                let row: Option<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT payload, stamp FROM cleanup_members
-                     WHERE job_id = $1 AND candidate_id = $2 AND id = $3",
+                let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
+                    "SELECT m.payload, m.stamp, COALESCE(c.execution_status, c.status) IN ('pending', 'needs_confirmation')
+                     FROM cleanup_members m JOIN cleanup_candidates c ON c.job_id = m.job_id AND c.id = m.candidate_id
+                     WHERE m.job_id = $1 AND m.candidate_id = $2 AND m.id = $3",
                 )
                 .bind(job_id)
                 .bind(candidate_id)
                 .bind(member_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                row.map(|(payload, stamp)| -> Result<CleanupMember> {
-                    let entry: CleanupEntry = serde_json::from_str(&payload)?;
+                row.map(|(payload, stamp, selectable)| -> Result<CleanupMember> {
+                    let entry = member_entry(&payload, selectable)?;
                     Ok(CleanupMember { entry, stamp })
                 })
                 .transpose()?
@@ -361,6 +523,12 @@ impl Store {
             Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
         }
     }
+}
+
+fn member_entry(payload: &str, parent_selectable: bool) -> serde_json::Result<CleanupEntry> {
+    let mut entry: CleanupEntry = serde_json::from_str(payload)?;
+    entry.selectable &= parent_selectable;
+    Ok(entry)
 }
 
 #[cfg(test)]
