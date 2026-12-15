@@ -9,6 +9,7 @@ export function jobScopeLabel(t: TFunction, job: Job): string {
 
 /** Music archiving can also have a folder result for recovered attachments. */
 export function progressLabel(t: TFunction, job: Job, sidebar = false): string {
+  if (job.kind === 'cleanup_scan') return t(job.status === 'running' ? 'cleanup.scanning' : `jobStatus.${job.status}`);
   const count = processedCount(job);
   if (job.kind === 'archive_music') {
     return t('detail.resultCount', { count });

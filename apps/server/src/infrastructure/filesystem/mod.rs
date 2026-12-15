@@ -2,6 +2,7 @@ pub mod activity;
 pub mod album_copy;
 pub mod archive;
 pub(crate) mod attachments;
+pub(crate) mod cleanup;
 pub(crate) mod cue;
 mod directory;
 pub mod duplicate_delete;

@@ -17,7 +17,7 @@ use super::{
     DirectoryId, FileIdentity, PinnedDirectory, denied_path, lyrics, open_directory, open_parent,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct EntryStamp {
     inode: DirectoryId,
     mode: u32,

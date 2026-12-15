@@ -111,6 +111,11 @@ impl LinkWork {
         paths
     }
 
+    pub(in crate::application) fn recovery_stage(&self) -> Option<String> {
+        let slot = self.current.as_ref()?.staging_path();
+        Some(slot.rsplit_once('/')?.0.to_owned())
+    }
+
     fn source_path(&self) -> &str {
         self.source_path.as_deref().unwrap_or(&self.item.path)
     }

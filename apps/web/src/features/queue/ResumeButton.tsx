@@ -26,7 +26,7 @@ export function ResumeButton({ job, onResumed, compact = false }: { job: Job; on
     },
   });
 
-  if (!job.can_resume || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
+  if (job.kind === 'cleanup_scan' || !job.can_resume || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
     return null;
   }
   return (

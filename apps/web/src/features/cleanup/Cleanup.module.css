@@ -1,0 +1,229 @@
+.categories {
+  min-width: 0;
+  margin: 0;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.categories legend {
+  padding-inline: 4px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+.category {
+  padding: var(--mantine-spacing-xs) 2px;
+}
+
+.category + .category {
+  border-top: 1px solid var(--md-rule);
+}
+
+.category :global(.mantine-Switch-body) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.category :global(.mantine-Switch-label) {
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.results {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+}
+
+.summary, .metadata, .rowHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--mantine-spacing-xs);
+}
+
+.summary {
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  gap: var(--mantine-spacing-xs);
+}
+
+.selection, .members {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+.list {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--md-rule);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) 0;
+  border-block-end: 1px solid var(--md-rule);
+}
+
+.rowControls {
+  min-width: 1.25rem;
+  padding-top: 2px;
+}
+
+.rowHeading {
+  margin-bottom: 2px;
+}
+
+.entryName {
+  max-width: 100%;
+  color: inherit;
+  font-weight: 600;
+  font-size: var(--mantine-font-size-sm);
+  border-radius: var(--mantine-radius-sm);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.entryName:hover {
+  color: var(--md-accent);
+  text-decoration: underline;
+}
+
+.entryName:focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 2px;
+}
+
+.parentPath, .detailPath, .lyrics {
+  font-family: var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
+.parentPath, .metadata, .findings {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.parentPath {
+  margin-bottom: 4px;
+}
+
+.badge {
+  height: auto;
+  min-height: var(--badge-height);
+  max-width: 100%;
+  padding-block: 2px;
+  line-height: 1.15;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.badge :global(.mantine-Badge-label) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.findings {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.members {
+  padding: var(--mantine-spacing-xs);
+  margin-inline-start: var(--mantine-spacing-sm);
+  background: var(--md-hover);
+  border-inline-start: 2px solid var(--md-rule);
+  border-end-start-radius: var(--mantine-radius-sm);
+}
+
+.members li:last-child .row {
+  border-block-end: 0;
+}
+
+.row[data-member] .entryName {
+  font-weight: 500;
+}
+
+.empty {
+  padding: var(--mantine-spacing-md);
+  border: 1px dashed var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  text-align: center;
+}
+
+.detailPath, .lyrics, .coverFrame {
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-hover);
+}
+
+.detailPath, .lyrics {
+  padding: var(--mantine-spacing-xs);
+}
+
+.lyrics {
+  margin: 0;
+  max-height: 55dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.facts dt {
+  color: var(--md-ink-muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.coverFrame {
+  display: grid;
+  place-items: center;
+  padding: var(--mantine-spacing-xs);
+}
+
+.cover {
+  display: block;
+  max-width: 100%;
+  max-height: 55dvh;
+  object-fit: contain;
+}
+
+@container main (max-width: 36rem) {
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filters > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .members {
+    margin-inline-start: var(--mantine-spacing-xs);
+  }
+}

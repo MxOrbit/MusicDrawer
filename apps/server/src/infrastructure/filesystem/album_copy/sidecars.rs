@@ -67,6 +67,22 @@ fn bare_lrc(audio: &str, name: &str) -> bool {
 }
 
 impl CopyProof {
+    pub(crate) fn recovery_lyrics(&self, target: &str) -> Vec<String> {
+        let Some((parent, name)) = split_path(target) else {
+            return Vec::new();
+        };
+        match &self.lyrics {
+            None => Vec::new(),
+            Some(LyricsProof::Legacy(_)) => {
+                vec![relative_path(parent, &format!("{}.lrc", stem(name)))]
+            }
+            Some(LyricsProof::Named(lyrics)) => lyrics
+                .iter()
+                .flat_map(|lyric| [lyric.source.clone(), relative_path(parent, &lyric.name)])
+                .collect(),
+        }
+    }
+
     pub(crate) fn copied_lyric(&self, name: &str, source: &str) -> Option<&CopyFileProof> {
         let Some(LyricsProof::Named(entries)) = &self.lyrics else {
             return None;

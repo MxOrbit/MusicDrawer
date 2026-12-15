@@ -63,7 +63,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
               {job ? <TriggerIcon job={job} /> : null}
               {folderName ? <span className={classes.folder} title={job?.selected_count != null ? folderName : directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
               {job && !node?.deletion ? <TriggerCount job={job} /> : null}
-              {job && !active && (status === 'completed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
+              {job && job.kind !== 'cleanup_scan' && !active && (status === 'completed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
             </span>
           </span>
         </Link>

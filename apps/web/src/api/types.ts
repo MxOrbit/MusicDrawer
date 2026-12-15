@@ -16,7 +16,8 @@ export type SelectionReview = components['schemas']['SelectionReview'];
 export type RefinementPreview = components['schemas']['RefinementPreview'];
 export type RefinementRequest = components['schemas']['RefinementRequest'];
 export type JobKind = Job['kind'];
-export type ConsoleJobKind = Extract<JobKind, 'scan' | 'tag' | 'find_duplicates' | 'archive_music'>;
+export type FileJobKind = Extract<JobKind, 'scan' | 'tag' | 'find_duplicates' | 'archive_music'>;
+export type ConsoleJobKind = FileJobKind | Extract<JobKind, 'cleanup_scan'>;
 export type JobStatus = Job['status'];
 export type ItemStatus = components['schemas']['ItemStatus'];
 export type JobOutcome = components['schemas']['JobOutcome'];
@@ -58,7 +59,7 @@ export function processedCount(job: Job): number {
 
 export type Source = components['schemas']['Source'];
 export type SourceConfig = components['schemas']['SourceConfig'];
-export type SourceAction = Extract<components['schemas']['SourceAction'], { kind: ConsoleJobKind }>;
+export type SourceAction = Extract<components['schemas']['SourceAction'], { kind: FileJobKind }>;
 export type SourceActionKind = SourceAction['kind'];
 
 export function hasMetadata(media: MediaSummary | null | undefined): media is MediaSummary {

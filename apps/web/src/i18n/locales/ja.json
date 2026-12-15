@@ -200,7 +200,97 @@
       "detailsUnavailable": "詳細を取得できない"
     }
   },
+  "cleanup": {
+    "scanCategories": "スキャン対象のカテゴリ",
+    "chooseCategory": "カテゴリを1つ以上選択してください。",
+    "scanning": "整理の候補をスキャンしています…",
+    "scanAgain": "再スキャン",
+    "results": "整理スキャンの結果",
+    "scanSummary": "スキャン概要",
+    "knownSize": "既知のサイズ · {{size}}",
+    "unknownCount": "サイズ不明 · {{number, number}} 件",
+    "filters": "整理結果の絞り込み",
+    "search": "パスを検索",
+    "filterCategory": "カテゴリ",
+    "allCategories": "すべてのカテゴリ",
+    "filterStatus": "状態",
+    "allStatuses": "すべての状態",
+    "selectMatching": "一致する項目をすべて選択",
+    "selectedCount": "選択中 · {{number, number}} 件",
+    "confirmationSelection": "全選択では確認が必要な項目を除外します。それらを一括選択するには「要確認」で絞り込んでください。",
+    "noneSelectable": "選択できる項目がありません。",
+    "selectionFailed": "一致する項目を選択できませんでした。",
+    "copyVisible": "表示中のパスをコピー",
+    "range": "{{start, number}}～{{end, number}} 件目 / {{total, number}} 件",
+    "matchCount": "一致 · {{total, number}} 件",
+    "pageNumber": "ページ {{number, number}}",
+    "resultPages": "結果のページ",
+    "memberPages": "フォルダー内のページ",
+    "noResults": "整理の候補は見つかりませんでした。",
+    "directoryMembers": "{{path}} の内容",
+    "memberCount": "内容 · {{number, number}} 件",
+    "selectPath": "{{path}} を選択",
+    "openPath": "{{path}} を確認",
+    "showMembers": "{{path}} の内容を表示",
+    "hideMembers": "{{path}} の内容を非表示",
+    "includedWithDirectory": "選択したフォルダーに含まれます",
+    "moreFindings": "その他の検出内容 · {{number, number}} 件",
+    "unknownSize": "サイズ不明",
+    "entryDetails": "項目の詳細",
+    "type": "種類",
+    "size": "サイズ",
+    "modified": "更新日時",
+    "coverFor": "{{path}} のカバー画像",
+    "lyricPreview": "歌詞のプレビュー",
+    "emptyPreview": "表示できるテキストがありません。",
+    "embeddedPreview": "この音声ファイルの埋め込み歌詞は空です。",
+    "rawTarget": "リンクに記録された参照先",
+    "resolvedTarget": "解決後の参照先",
+    "linkOwnership": "リンクの管理",
+    "managedLink": "MusicDrawer が管理",
+    "unmanagedLink": "管理対象外",
+    "linkResolves": "現在、リンク先を参照できます。",
+    "pagination": {
+      "previous": "前のページ",
+      "next": "次のページ"
+    },
+    "category": {
+      "empty_directory": "空のフォルダー",
+      "invalid_symlink": "無効なシンボリックリンク",
+      "temporary_artifact": "MusicDrawer の一時ファイルの残り",
+      "orphan_lyrics": "対応する曲のない歌詞",
+      "orphan_album_attachments": "対応する曲のないアルバム添付ファイル",
+      "system_clutter": "システムの不要ファイル",
+      "empty_sidecar_lyrics": "空の外部歌詞ファイル",
+      "empty_embedded_lyrics": "空の埋め込み歌詞"
+    },
+    "status": {
+      "pending": "未処理",
+      "needs_confirmation": "要確認",
+      "scan_issue": "スキャンの問題"
+    },
+    "kind": {
+      "directory": "フォルダー",
+      "file": "ファイル",
+      "symlink": "シンボリックリンク",
+      "other": "その他"
+    },
+    "finding": {
+      "weak_album_evidence": "アルバムフォルダーと判断する根拠が弱い",
+      "unknown_album_contents": "用途を特定できないアルバムの内容",
+      "protected_directory": "保護されたフォルダー",
+      "incomplete_coverage": "フォルダーの一部だけをスキャンできました",
+      "target_missing": "リンク先が見つかりません",
+      "target_parent_missing": "リンク先の親フォルダーが見つかりません",
+      "link_loop": "シンボリックリンクが循環しています",
+      "link_unverifiable": "リンク先を確認できませんでした",
+      "lyric_unreadable": "歌詞を読み込めませんでした",
+      "busy": "スキャン時に項目が使用中でした",
+      "read_error": "項目を読み込めませんでした"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "ライブラリの整理",
     "scan": "ライブラリをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "タグを付ける",
@@ -225,6 +315,7 @@
     "deleted": "削除済み"
   },
   "reasons": {
+    "cleanup_scan_failed": "整理スキャンを完了できませんでした",
     "archive_peer_changed": "この曲を同じリリースに結び付ける情報が変わったため、ファイルは元の場所に残しました。",
     "album_assignment_ambiguous": "曲の所属アルバムを特定できません。手動で指定するか、同じリリースのアルバムの統合を有効にしてください。",
     "filename_preserved": "タグが不足しているため元のファイル名を保持しました",
@@ -307,6 +398,10 @@
     "archive_units_combined": "トラックの内容を統合済み"
   },
   "errors": {
+    "invalid_cleanup_query": "整理結果の絞り込み条件またはページが無効です。",
+    "cleanup_preview_unavailable": "この項目はプレビューできません。",
+    "cleanup_candidate_not_found": "この項目はスキャン結果にありません。",
+    "cleanup_candidate_changed": "スキャン後にこの項目が変更されたか、見つからなくなりました。再スキャンして現在の結果を確認してください。",
     "directory_unavailable": "フォルダーを利用できません。",
     "invalid_template": "フォルダー名またはファイル名のテンプレートが無効です。",
     "invalid_page_size": "指定されたページあたりの件数が無効です。",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "このフォルダーとその配下から確認対象を探します。スキャンは読み取り専用です。",
       "find_duplicates": "このフォルダーとサブフォルダーから、同じ録音のファイルを探します。スキャンではファイルを削除しません。スキャン後にグループごとに確認し、削除するファイルを選びます。",
       "scan": "このフォルダーとサブフォルダーにある音声ファイルから、既存のタグ、ジャケット画像、歌詞を読み取ります。ファイルは変更しません。",
       "tag": "このフォルダーとサブフォルダーにある音声ファイルをオンラインで照合し、見つかったタグを書き込みます。既定では不足しているタグだけを補います。"
@@ -360,6 +456,7 @@
     "sourceDirectory": "処理元フォルダー",
     "browse": "参照…",
     "submit": {
+      "cleanup_scan": "スキャン",
       "scan": "スキャンを開始",
       "find_duplicates": "重複スキャンを開始",
       "tag": "タグ付けを開始"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_one": "{{count, number}} 件は利用できないためスキップされます。"
   },
   "actionTitle": {
+    "cleanup_scan": "ライブラリの整理",
     "scan": "ファイルをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "ソースからタグ付け",

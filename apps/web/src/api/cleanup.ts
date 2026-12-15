@@ -1,0 +1,15 @@
+import type { components } from './schema';
+
+type Schemas = components['schemas'];
+export type CleanupCategory = Schemas['CleanupCategory'];
+export type CleanupStatus = Schemas['CleanupStatus'];
+export type CleanupCandidate = Schemas['CleanupCandidate'];
+export type CleanupEntry = Schemas['CleanupEntry'];
+export type CleanupPreview = Schemas['CleanupPreview'];
+export type CleanupSummary = Schemas['CleanupPage']['summary'];
+
+export interface CleanupFilters {
+  search?: string;
+  category?: CleanupCategory;
+  status?: CleanupStatus;
+}

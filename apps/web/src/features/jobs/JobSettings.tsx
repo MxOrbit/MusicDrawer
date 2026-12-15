@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { cleanupCategories } from '../cleanup/options';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
@@ -51,6 +52,12 @@ export function JobSettings({ job }: { job: Job }) {
       <div>
         <dt>{t('detail.matching')}</dt>
         <dd>{job.duplicates?.include_weak ? t('detail.matchingWeak') : t('detail.matchingStrict')}</dd>
+      </div>
+    ) : null}
+    {job.kind === 'cleanup_scan' ? (
+      <div>
+        <dt>{t('cleanup.scanCategories')}</dt>
+        <dd>{formatList.format(cleanupCategories(job.cleanup_scan?.categories).map((category) => t(`cleanup.category.${category}`)))}</dd>
       </div>
     ) : null}
     {job.kind === 'tag' ? (

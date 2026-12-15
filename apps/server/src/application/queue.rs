@@ -484,6 +484,12 @@ impl Application {
     }
 
     async fn finish_cancelled(&self, job: &Job) -> Result<()> {
+        if job.kind == JobKind::CleanupScan {
+            return self
+                .store
+                .set_status(&job.id, JobStatus::Cancelled, None)
+                .await;
+        }
         self.telemetry.flush_usage(&job.id).await;
         // Keep the job running (and thus blocking followers) through this
         // final verification. An unresolved receipt remains fenced for repair.

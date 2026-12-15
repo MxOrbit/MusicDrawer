@@ -56,13 +56,13 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
   const { title, subtitle } = useHeading(request);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const archive = request.mode === 'action' && request.kind === 'archive_music';
+  const focusForm = request.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan');
 
   useEffect(() => {
-    if (!archive) return;
+    if (!focusForm) return;
     const frame = requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [archive, actionInstance]);
+  }, [focusForm, actionInstance]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

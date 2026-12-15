@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
 import { TAG_FILTER_FIELDS, type TagCondition } from '../../api/query';
+import { parseCleanupView, type CleanupView } from '../cleanup/view';
 import { JOB_OUTCOMES, type OutcomeChoice } from '../jobs/outcomes';
 
 /** What a view remembers while the user visits another view. Selections hold file IDs. */
@@ -13,6 +14,7 @@ export interface ViewState {
   reason: string;
   selected: readonly string[];
   selectedOnly: boolean;
+  cleanup?: CleanupView;
   /** Only the console remembers whether its queue section is collapsed. Null follows queue activity. */
   queueCollapsed: boolean | null;
 }
@@ -67,6 +69,7 @@ function parseState(raw: string | null): ViewState {
         ? stored.selected.filter((id): id is string => typeof id === 'string')
         : [],
       selectedOnly: stored.selectedOnly === true,
+      cleanup: parseCleanupView(stored.cleanup),
       queueCollapsed: typeof stored.queueCollapsed === 'boolean' ? stored.queueCollapsed : null,
     };
   } catch {

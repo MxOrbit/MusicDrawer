@@ -92,9 +92,14 @@ fn matching_audio(
 
 /// Also works on a removal notification where the lyric itself is already gone.
 pub(crate) fn owners(directory: &PinnedDirectory, lyric: &str) -> Result<Vec<String>> {
-    let mut owners = matching_audio(directory, |audio| matches(audio, lyric))?;
-    let exact = stem_key(stem(lyric));
-    if language_base(stem(lyric)).is_some() {
+    let Some((exact, alternate)) = owner_stems(lyric) else {
+        return Ok(Vec::new());
+    };
+    let mut owners = matching_audio(directory, |audio| {
+        let key = stem_key(stem(audio));
+        key == exact || alternate.as_ref() == Some(&key)
+    })?;
+    if alternate.is_some() {
         for name in &owners {
             if stem_key(stem(name)) == exact && literal_owner(directory, name)? {
                 owners.retain(|name| stem_key(stem(name)) == exact);
@@ -104,6 +109,22 @@ pub(crate) fn owners(directory: &PinnedDirectory, lyric: &str) -> Result<Vec<Str
     }
     owners.sort_unstable();
     Ok(owners)
+}
+
+fn owner_stems(lyric: &str) -> Option<(String, Option<String>)> {
+    if !is_lyric(lyric) || Path::new(lyric).file_name()? != lyric {
+        return None;
+    }
+    let name = stem(lyric);
+    Some((stem_key(name), language_base(name).map(stem_key)))
+}
+
+/// When only presence matters, use the audio stems in the caller's complete
+/// directory snapshot. Literal ownership changes which track claims the lyric.
+pub(crate) fn has_owner(lyric: &str, audio_stems: &HashSet<String>) -> bool {
+    owner_stems(lyric).is_some_and(|(exact, alternate)| {
+        audio_stems.contains(&exact) || alternate.is_some_and(|key| audio_stems.contains(&key))
+    })
 }
 
 /// A literal language-suffixed audio path can take a lyric from a shorter

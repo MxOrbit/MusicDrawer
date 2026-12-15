@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
-import type { ConsoleJobKind, Job, JobKind } from '../../api/types';
+import type { FileJobKind, Job, JobKind } from '../../api/types';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
@@ -284,7 +284,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     };
   }
 
-  const openAction = (kind: ConsoleJobKind, scope = actionScope()) => {
+  const openAction = (kind: FileJobKind, scope = actionScope()) => {
     const target: ActionTarget = { kind: 'files', scope, selection: selection.ids };
     open({ mode: 'action', kind, target });
   };

@@ -654,6 +654,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             tagging: Default::default(),
             duplicates: None,
             archive_music: None,
+            cleanup_scan: None,
             origin: None,
             trigger: Default::default(),
             watch_batch: None,

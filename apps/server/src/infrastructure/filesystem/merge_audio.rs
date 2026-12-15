@@ -430,6 +430,14 @@ impl Intent {
         self.0.affected_paths()
     }
 
+    pub(crate) fn recovery_stages(&self) -> impl Iterator<Item = String> + '_ {
+        self.settings()
+            .shared
+            .iter()
+            .filter(|entry| entry.valid_stage_name())
+            .map(|entry| relative_path(&self.0.parent, &entry.stage))
+    }
+
     pub(crate) fn renamed(&self) -> bool {
         self.settings().renamed
     }

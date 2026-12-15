@@ -1,6 +1,23 @@
 use anyhow::Result;
+use sqlx::Row;
 
 use super::{Pool, Store};
+
+pub(crate) struct CleanupFileIntent {
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) source: Option<String>,
+    pub(crate) target: Option<String>,
+    pub(crate) payload: String,
+}
+
+pub(crate) struct CleanupPendingWork {
+    pub(crate) files: Vec<CleanupFileIntent>,
+    pub(crate) copies: Vec<(String, String)>,
+    pub(crate) attachments: Vec<(String, String, String)>,
+    pub(crate) dispositions: Vec<String>,
+    pub(crate) deletions: Vec<String>,
+}
 
 // Full paths can exceed PostgreSQL's B-tree entry size. The digest locates the
 // row, and every exact-path read or mutation still checks both original paths.
@@ -13,6 +30,76 @@ pub(super) fn work_key(source: &str, target: &str) -> String {
 }
 
 impl Store {
+    pub(crate) async fn cleanup_pending_work(&self, root: &str) -> Result<CleanupPendingWork> {
+        let begin = match &self.pool {
+            Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            Pool::Sqlite(_) => "BEGIN",
+        };
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(begin).await?;
+            // A journal can name an alias or stage outside its input directory.
+            // Filter its paths after decoding the journal for this music root.
+            let files = sqlx::query(
+                "SELECT j.kind, f.path, f.inventory_source AS source,
+                        f.inventory_target AS target, f.payload
+                 FROM file_intents f JOIN jobs j ON j.id = f.job_id WHERE j.root_key = $1",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(CleanupFileIntent {
+                    kind: row.try_get("kind")?,
+                    path: row.try_get("path")?,
+                    source: row.try_get("source")?,
+                    target: row.try_get("target")?,
+                    payload: row.try_get("payload")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+            let copies = sqlx::query_as(
+                "SELECT c.target, c.proof FROM album_copy_proofs c
+                 JOIN jobs j ON j.id = c.job_id WHERE j.root_key = $1",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            let attachments = sqlx::query_as(
+                "SELECT kind, source_path, payload FROM album_work
+                 WHERE root_key = $1 AND payload <> 'null'
+                 UNION ALL
+                 SELECT 'job_sidecars', s.directory, s.checkpoint FROM job_sidecars s
+                 JOIN jobs j ON j.id = s.job_id
+                 WHERE j.root_key = $1 AND s.checkpoint IS NOT NULL AND s.checkpoint <> 'null'",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            let dispositions = sqlx::query_scalar(
+                "SELECT payload FROM archive_disposition_work WHERE root_key = $1 AND recovering",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            let deletions = sqlx::query_scalar(
+                "SELECT d.action FROM duplicate_groups d JOIN jobs j ON j.id = d.job_id
+                 WHERE j.root_key = $1 AND d.action IS NOT NULL",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(CleanupPendingWork {
+                files,
+                copies,
+                attachments,
+                dispositions,
+                deletions,
+            })
+        })
+    }
+
     /// A later job can finish an album's attachments after all audio was
     /// moved. Its one history row describes the source folder.
     pub(crate) async fn put_album_recovery(

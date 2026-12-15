@@ -200,7 +200,97 @@
       "detailsUnavailable": "Details nicht verfügbar"
     }
   },
+  "cleanup": {
+    "scanCategories": "Suchkategorien",
+    "chooseCategory": "Wähle mindestens eine Kategorie aus.",
+    "scanning": "Elemente für die Bereinigung werden gesucht…",
+    "scanAgain": "Erneut scannen",
+    "results": "Bereinigungsergebnisse",
+    "scanSummary": "Scanübersicht",
+    "knownSize": "Bekannte Größe · {{size}}",
+    "unknownCount": "Unbekannte Größen · {{number, number}}",
+    "filters": "Bereinigungsfilter",
+    "search": "Pfade suchen",
+    "filterCategory": "Kategorie",
+    "allCategories": "Alle Kategorien",
+    "filterStatus": "Status",
+    "allStatuses": "Alle Statuswerte",
+    "selectMatching": "Alle Treffer auswählen",
+    "selectedCount": "Ausgewählt · {{number, number}}",
+    "confirmationSelection": "Bei der Gesamtauswahl werden zu bestätigende Einträge übersprungen. Wähle den Filter Bestätigung nötig, um diese Treffer gesammelt auszuwählen.",
+    "noneSelectable": "Keine auswählbaren Treffer.",
+    "selectionFailed": "Die Treffer konnten nicht ausgewählt werden.",
+    "copyVisible": "Sichtbare Pfade kopieren",
+    "range": "{{start, number}}–{{end, number}} von {{total, number}}",
+    "matchCount": "Treffer · {{total, number}}",
+    "pageNumber": "Seite {{number, number}}",
+    "resultPages": "Ergebnisseiten",
+    "memberPages": "Seiten des Ordnerinhalts",
+    "noResults": "Beim Scan wurden keine Einträge zur Bereinigung gefunden.",
+    "directoryMembers": "Inhalt von {{path}}",
+    "memberCount": "Einträge · {{number, number}}",
+    "selectPath": "{{path}} auswählen",
+    "openPath": "{{path}} prüfen",
+    "showMembers": "Inhalt von {{path}} anzeigen",
+    "hideMembers": "Inhalt von {{path}} ausblenden",
+    "includedWithDirectory": "Im ausgewählten Ordner enthalten",
+    "moreFindings": "Weitere Befunde · {{number, number}}",
+    "unknownSize": "Größe unbekannt",
+    "entryDetails": "Eintragsdetails",
+    "type": "Typ",
+    "size": "Größe",
+    "modified": "Geändert am",
+    "coverFor": "Cover für {{path}}",
+    "lyricPreview": "Liedtextvorschau",
+    "emptyPreview": "Kein Text zum Anzeigen.",
+    "embeddedPreview": "Der eingebettete Liedtext dieser Audiodatei ist leer.",
+    "rawTarget": "Gespeichertes Linkziel",
+    "resolvedTarget": "Aufgelöstes Ziel",
+    "linkOwnership": "Linkverwaltung",
+    "managedLink": "Von MusicDrawer verwaltet",
+    "unmanagedLink": "Nicht verwaltet",
+    "linkResolves": "Das Linkziel lässt sich derzeit auflösen.",
+    "pagination": {
+      "previous": "Vorherige Seite",
+      "next": "Nächste Seite"
+    },
+    "category": {
+      "empty_directory": "Leere Ordner",
+      "invalid_symlink": "Ungültige symbolische Links",
+      "temporary_artifact": "Zurückgebliebene temporäre Dateien von MusicDrawer",
+      "orphan_lyrics": "Verwaiste Liedtexte",
+      "orphan_album_attachments": "Verwaiste Albumanhänge",
+      "system_clutter": "Überflüssige Systemdateien",
+      "empty_sidecar_lyrics": "Leere externe Liedtexte",
+      "empty_embedded_lyrics": "Leere eingebettete Liedtexte"
+    },
+    "status": {
+      "pending": "Ausstehend",
+      "needs_confirmation": "Bestätigung nötig",
+      "scan_issue": "Scanproblem"
+    },
+    "kind": {
+      "directory": "Ordner",
+      "file": "Datei",
+      "symlink": "Symbolischer Link",
+      "other": "Sonstiges"
+    },
+    "finding": {
+      "weak_album_evidence": "Wenige Hinweise auf einen Albumordner",
+      "unknown_album_contents": "Nicht erkannte Albuminhalte",
+      "protected_directory": "Geschützter Ordner",
+      "incomplete_coverage": "Der Ordner konnte nur teilweise gescannt werden",
+      "target_missing": "Das Linkziel fehlt",
+      "target_parent_missing": "Der übergeordnete Ordner des Linkziels fehlt",
+      "link_loop": "Schleife symbolischer Links",
+      "link_unverifiable": "Das Linkziel konnte nicht geprüft werden",
+      "lyric_unreadable": "Der Liedtext konnte nicht gelesen werden",
+      "busy": "Der Eintrag war beim Scan in Benutzung",
+      "read_error": "Der Eintrag konnte nicht gelesen werden"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Bibliothek bereinigen",
     "scan": "Musiksammlung durchsuchen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Tags schreiben",
@@ -225,6 +315,7 @@
     "deleted": "Gelöscht"
   },
   "reasons": {
+    "cleanup_scan_failed": "Der Bereinigungsscan konnte nicht abgeschlossen werden",
     "archive_peer_changed": "Die Angaben, die den Titel derselben Veröffentlichung zugeordnet haben, haben sich geändert. Die Datei bleibt am bisherigen Ort.",
     "album_assignment_ambiguous": "Das Album lässt sich nicht eindeutig zuordnen. Weise den Titel manuell zu oder führe Alben derselben Veröffentlichung zusammen.",
     "filename_preserved": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
@@ -307,6 +398,10 @@
     "archive_units_combined": "Titelinhalte zusammengeführt"
   },
   "errors": {
+    "invalid_cleanup_query": "Die Bereinigungsfilter oder die Seite sind ungültig.",
+    "cleanup_preview_unavailable": "Für diesen Eintrag ist keine Vorschau verfügbar.",
+    "cleanup_candidate_not_found": "Der Eintrag ist nicht mehr in den Scanergebnissen.",
+    "cleanup_candidate_changed": "Der Eintrag wurde nach dem Scan geändert oder ist nicht mehr vorhanden. Scanne erneut, um aktuelle Ergebnisse zu sehen.",
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
     "invalid_template": "Eine Ordner- oder Dateinamenvorlage ist ungültig.",
     "invalid_page_size": "Die angeforderte Seitengröße ist ungültig.",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Sucht in diesem Ordner und seinen Unterordnern nach Einträgen zur Prüfung. Der Scan erfolgt schreibgeschützt.",
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt."
@@ -360,6 +456,7 @@
     "sourceDirectory": "Quellordner",
     "browse": "Durchsuchen…",
     "submit": {
+      "cleanup_scan": "Scannen",
       "scan": "Scan starten",
       "find_duplicates": "Duplikatsuche starten",
       "tag": "Tags schreiben"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_other": "{{count, number}} Dateien sind nicht mehr verfügbar und werden übersprungen."
   },
   "actionTitle": {
+    "cleanup_scan": "Bibliothek bereinigen",
     "scan": "Dateien scannen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Aus Quellen taggen",

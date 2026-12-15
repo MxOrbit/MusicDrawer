@@ -1,11 +1,12 @@
 import { Alert, Button, Group, Loader, SegmentedControl, Text } from '@mantine/core';
 import { IconArrowLeft, IconInfoCircle, IconTag } from '@tabler/icons-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { CleanupResults } from '../cleanup/CleanupResults';
 import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
@@ -38,7 +39,11 @@ export function JobPage() {
   if (job.data !== undefined) {
     const node = graph.byJob.get(id)?.find((entry) => !entry.deletion);
     const current = node && isJobActive(job.data) ? { ...job.data, status: node.status } : job.data;
-    return <JobResults key={job.data.id} job={current} />;
+    return (
+      <JobFrame key={current.id} job={current}>
+        {current.kind === 'cleanup_scan' ? <CleanupResults job={current} /> : <JobResults job={current} />}
+      </JobFrame>
+    );
   }
   if (job.isError) {
     const notFound = job.error instanceof ApiError && job.error.status === 404;
@@ -61,9 +66,59 @@ export function JobPage() {
   );
 }
 
-function JobResults({ job }: { job: Job }) {
+function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
   const { t } = useTranslation();
   const format = useFormatters();
+  const { open } = useShell();
+  const active = isJobActive(job);
+  const cleanup = job.kind === 'cleanup_scan';
+  const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
+
+  return (
+    <div className={classes.page}>
+      {active ? <JobStream jobId={job.id} /> : null}
+      <div className={classes.header}>
+        <div className={classes.jobTitle}>
+          <Link className={classes.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
+          <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
+          <StatusBadge status={job.status} />
+          <TriggerChip job={job} />
+          <span className={classes.meta}>
+            {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
+          </span>
+        </div>
+        <div className={classes.actions}>
+          <JobCancelButton job={job} />
+          {cleanup ? null : <ResumeButton job={job} />}
+          {!active && (cleanup || (job.kind === 'scan' && !job.can_resume)) ? (
+            <Button
+              variant="default"
+              size="compact-sm"
+              onClick={() => open({
+                mode: 'action',
+                kind: cleanup ? 'cleanup_scan' : 'scan',
+                target: { kind: 'folder', directory: job.directory, cleanupCategories: job.cleanup_scan?.categories ?? undefined },
+              })}
+            >
+              {cleanup ? t('cleanup.scanAgain') : t('jobState.scanAgain', { folder })}
+            </Button>
+          ) : null}
+          <Button variant="default" size="compact-sm" leftSection={<IconInfoCircle size={14} aria-hidden />} onClick={() => open({ mode: 'job', jobId: job.id })}>
+            {t('inspector.details')}
+          </Button>
+        </div>
+      </div>
+
+      <JobStateLine job={job} />
+      <JobFailureAlert job={job} />
+      <JobQueueDetails jobId={job.id} />
+      {children}
+    </div>
+  );
+}
+
+function JobResults({ job }: { job: Job }) {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { open } = useShell();
   const view = jobView(job.id);
@@ -91,7 +146,6 @@ function JobResults({ job }: { job: Job }) {
   const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])
     && !state.search && state.conditions.length === 0 && !state.selectedOnly
     && (job.kind !== 'find_duplicates' || duplicatesView === 'files');
-  const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
 
   // New results arrive with the job's revision, even when no count changes.
   const seen = useRef(job.revision);
@@ -112,40 +166,7 @@ function JobResults({ job }: { job: Job }) {
     : undefined;
 
   return (
-    <div className={classes.page}>
-      {active ? <JobStream jobId={job.id} /> : null}
-      <div className={classes.header}>
-        <div className={classes.jobTitle}>
-          <Link className={classes.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
-          <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
-          <StatusBadge status={job.status} />
-          <TriggerChip job={job} />
-          <span className={classes.meta}>
-            {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
-          </span>
-        </div>
-        <div className={classes.actions}>
-          <JobCancelButton job={job} />
-          <ResumeButton job={job} />
-          {job.kind === 'scan' && !active && !job.can_resume ? (
-            <Button
-              variant="default"
-              size="compact-sm"
-              onClick={() => open({ mode: 'action', kind: 'scan', target: { kind: 'folder', directory: job.directory } })}
-            >
-              {t('jobState.scanAgain', { folder: folder })}
-            </Button>
-          ) : null}
-          <Button variant="default" size="compact-sm" leftSection={<IconInfoCircle size={14} aria-hidden />} onClick={() => open({ mode: 'job', jobId: job.id })}>
-            {t('inspector.details')}
-          </Button>
-        </div>
-      </div>
-
-      <JobStateLine job={job} />
-      <JobFailureAlert job={job} />
-      <JobQueueDetails jobId={job.id} />
-
+    <>
       {reviewCopies && state.reason !== reviewCopies ? (
         <div className={classes.notice}>
           <Button size="compact-sm" variant="light" onClick={() => {
@@ -241,6 +262,6 @@ function JobResults({ job }: { job: Job }) {
           }
         />
       )}
-    </div>
+    </>
   );
 }

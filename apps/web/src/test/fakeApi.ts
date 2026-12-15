@@ -614,6 +614,20 @@ export function createFakeApi(state: FakeApiState) {
     async getJob(id) {
       return getJob(id);
     },
+    async listCleanupCandidates(id) {
+      getJob(id);
+      return { items: [], total: 0, summary: { pending: 0, needs_confirmation: 0, scan_issues: 0, bytes: 0, unknown_bytes: 0 } };
+    },
+    async selectCleanupCandidates(id) {
+      getJob(id);
+      return { ids: [] };
+    },
+    async listCleanupMembers() {
+      throw new ApiError(404, 'cleanup_candidate_not_found', 'Candidate unavailable');
+    },
+    async getCleanupPreview() {
+      throw new ApiError(404, 'cleanup_preview_unavailable', 'Preview unavailable');
+    },
     async getJobStats(id) {
       const { updated, unchanged, skipped, failed, missing_tags } = getJob(id);
       const recordedResults = state.items[id]?.length;

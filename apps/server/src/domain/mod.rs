@@ -1,4 +1,5 @@
 pub(crate) mod admission;
+pub mod cleanup;
 pub mod diagnostics;
 pub mod duplicates;
 pub mod inventory;

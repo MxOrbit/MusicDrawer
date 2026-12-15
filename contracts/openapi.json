@@ -271,6 +271,329 @@
         }
       }
     },
+    "/api/jobs/{id}/cleanup/candidates": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "list_cleanup_candidates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupCategory"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cleanup/candidates/{candidate}/members": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "list_cleanup_members",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "candidate",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupMemberPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cleanup/candidates/{candidate}/preview": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "get_cleanup_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "candidate",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cleanup/selection": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "summary": "Select candidates across all matching pages. Scan issues are never selectable.",
+        "operationId": "select_cleanup_candidates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupCategory"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CleanupStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupSelection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/duplicates": {
       "get": {
         "tags": [
@@ -3425,6 +3748,393 @@
           "kuwo"
         ]
       },
+      "CleanupCandidate": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CleanupEntry"
+          },
+          {
+            "type": "object",
+            "required": [
+              "categories",
+              "status",
+              "findings",
+              "member_count"
+            ],
+            "properties": {
+              "categories": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CleanupCategory"
+                }
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CleanupFinding"
+                }
+              },
+              "member_count": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "status": {
+                "$ref": "#/components/schemas/CleanupStatus"
+              }
+            }
+          }
+        ]
+      },
+      "CleanupCategory": {
+        "type": "string",
+        "enum": [
+          "empty_directory",
+          "invalid_symlink",
+          "temporary_artifact",
+          "orphan_lyrics",
+          "orphan_album_attachments",
+          "system_clutter",
+          "empty_sidecar_lyrics",
+          "empty_embedded_lyrics"
+        ]
+      },
+      "CleanupEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "kind",
+          "selectable"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "description": "ID scoped to this scan, or to the directory candidate for a member."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CleanupEntryKind"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupLink"
+              }
+            ]
+          },
+          "modified_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last modification in UTC epoch milliseconds, when observable."
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to the music root."
+          },
+          "preview": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupPreviewKind"
+              }
+            ]
+          },
+          "selectable": {
+            "type": "boolean",
+            "description": "Whether this path itself can be selected. A protected root can still\nhave individually selectable members."
+          }
+        }
+      },
+      "CleanupEntryKind": {
+        "type": "string",
+        "enum": [
+          "directory",
+          "file",
+          "symlink",
+          "other"
+        ]
+      },
+      "CleanupFinding": {
+        "type": "object",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CleanupFindingKind"
+          },
+          "path": {
+            "type": "string",
+            "description": "The path that supplied the evidence or could not be examined."
+          }
+        }
+      },
+      "CleanupFindingKind": {
+        "type": "string",
+        "enum": [
+          "weak_album_evidence",
+          "unknown_album_contents",
+          "protected_directory",
+          "incomplete_coverage",
+          "target_missing",
+          "target_parent_missing",
+          "link_loop",
+          "link_unverifiable",
+          "lyric_unreadable",
+          "busy",
+          "read_error"
+        ]
+      },
+      "CleanupLink": {
+        "type": "object",
+        "required": [
+          "raw_target",
+          "resolved_target",
+          "managed"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "raw_target": {
+            "type": "string"
+          },
+          "resolved_target": {
+            "type": "string"
+          }
+        }
+      },
+      "CleanupMemberPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupEntry"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CleanupOptions": {
+        "type": "object",
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupCategory"
+            },
+            "description": "Omit to scan all categories. Select at least one category."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CleanupPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "summary"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CleanupCandidate"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/CleanupSummary"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CleanupPreview": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "lyrics"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "mime",
+              "data",
+              "kind"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cover"
+                ]
+              },
+              "mime": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "link",
+              "kind"
+            ],
+            "properties": {
+              "finding": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CleanupFindingKind"
+                  }
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "symlink"
+                ]
+              },
+              "link": {
+                "$ref": "#/components/schemas/CleanupLink"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "embedded_lyrics"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CleanupPreviewKind": {
+        "type": "string",
+        "enum": [
+          "lyrics",
+          "cover",
+          "symlink",
+          "embedded_lyrics"
+        ]
+      },
+      "CleanupSelection": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CleanupStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "needs_confirmation",
+          "scan_issue"
+        ]
+      },
+      "CleanupSummary": {
+        "type": "object",
+        "required": [
+          "pending",
+          "needs_confirmation",
+          "scan_issues",
+          "bytes",
+          "unknown_bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "needs_confirmation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "scan_issues": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknown_bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "Confidence": {
         "type": "string",
         "enum": [
@@ -3446,6 +4156,17 @@
               },
               {
                 "$ref": "#/components/schemas/MusicArchiveOptions"
+              }
+            ]
+          },
+          "cleanup_scan": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupOptions",
+                "description": "Categories for a read-only cleanup scan. Omit to scan every category."
               }
             ]
           },
@@ -4183,6 +4904,16 @@
           "can_resume": {
             "type": "boolean"
           },
+          "cleanup_scan": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupOptions"
+              }
+            ]
+          },
           "created_at": {
             "type": "integer",
             "format": "int64",
@@ -4406,6 +5137,7 @@
         "type": "string",
         "enum": [
           "scan",
+          "cleanup_scan",
           "find_duplicates",
           "tag",
           "refine",

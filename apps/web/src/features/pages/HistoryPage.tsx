@@ -15,7 +15,7 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
-const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'refine'];
+const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine'];
 const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
 const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
 
@@ -58,7 +58,7 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
                   <div className={classes.progressText}>
                     {job && !node?.deletion ? (
                       <>
-                        {status === 'cancelled' || status === 'interrupted' ? (
+                        {job.kind !== 'cleanup_scan' && (status === 'cancelled' || status === 'interrupted') ? (
                           <Text size="xs">{progressLabel(t, job)}</Text>
                         ) : null}
                         <JobStateLine job={{ ...job, status }} compact />

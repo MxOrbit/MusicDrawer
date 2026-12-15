@@ -173,6 +173,47 @@ fn utf16_boms_and_legacy_encoding_use_exact_mapping() {
 }
 
 #[test]
+fn audio_inspection_retains_safe_references_when_another_file_is_unsafe() {
+    for bad_reference in ["/elsewhere/outside.wav", "../../outside.wav"] {
+        let sheet = format!(
+            "FILE \"gone.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n\
+             FILE \"{bad_reference}\" WAVE\r\n  TRACK 02 AUDIO\r\n\
+             FILE \"gone again.wav\" WAVE\r\n  TRACK 03 AUDIO\r\n"
+        );
+        let inspected = inspect_audio(sheet.as_bytes(), "album").unwrap();
+        assert_eq!(
+            inspected.references,
+            ["album/gone.wav", "album/gone again.wav"]
+        );
+        assert_eq!(
+            inspected.issue.as_deref(),
+            Some("CUE FILE on line 3 has an unsafe or invalid reference"),
+        );
+        assert!(text::references(sheet.as_bytes(), "album").is_err());
+    }
+}
+
+#[test]
+fn audio_inspection_keeps_ambiguous_references_and_malformed_files_for_review() {
+    let legacy = b"FILE \"\xa4\x40.wav\" WAVE\n  TRACK 01 AUDIO\n";
+    let inspected = inspect_audio(legacy, "album").unwrap();
+    assert_eq!(
+        inspected.issue.as_deref(),
+        Some("Ambiguous CUE encoding or FILE references")
+    );
+    assert!(inspected.references.is_empty());
+
+    let malformed = b"FILE \"gone.wav\" WAVE\n  TRACK 01 AUDIO\nFILE \"no closing quote\n";
+    let inspected = inspect_audio(malformed, "album").unwrap();
+    assert_eq!(inspected.references, ["album/gone.wav"]);
+    assert_eq!(
+        inspected.issue.as_deref(),
+        Some("CUE FILE on line 3 cannot be parsed")
+    );
+    assert!(inspect_audio(b"TRACK 01 AUDIO\n", "album").is_none());
+}
+
+#[test]
 fn malformed_unsafe_or_unmapped_references_leave_whole_cue() {
     let (_dir, root) = root();
     fs::create_dir(root.join("B")).unwrap();

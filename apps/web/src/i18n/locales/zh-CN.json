@@ -200,7 +200,97 @@
       "detailsUnavailable": "详细信息不可用"
     }
   },
+  "cleanup": {
+    "scanCategories": "扫描类别",
+    "chooseCategory": "请至少选择一个类别。",
+    "scanning": "正在扫描清理候选项…",
+    "scanAgain": "重新扫描",
+    "results": "清理结果",
+    "scanSummary": "扫描摘要",
+    "knownSize": "已知大小 · {{size}}",
+    "unknownCount": "大小未知 · {{number, number}} 项",
+    "filters": "清理筛选",
+    "search": "搜索路径",
+    "filterCategory": "类别",
+    "allCategories": "所有类别",
+    "filterStatus": "状态",
+    "allStatuses": "所有状态",
+    "selectMatching": "全选匹配项",
+    "selectedCount": "已选 · {{number, number}} 项",
+    "confirmationSelection": "全选会跳过需要确认的项目。选择「需要确认」状态即可全选这类匹配项。",
+    "noneSelectable": "没有可选择的匹配项。",
+    "selectionFailed": "无法选中匹配项。",
+    "copyVisible": "复制可见路径",
+    "range": "第 {{start, number}}–{{end, number}} 项，共 {{total, number}} 项",
+    "matchCount": "匹配项 · {{total, number}}",
+    "pageNumber": "第 {{number, number}} 页",
+    "resultPages": "结果分页",
+    "memberPages": "目录内容分页",
+    "noResults": "没有找到清理候选项。",
+    "directoryMembers": "{{path}} 的内容",
+    "memberCount": "内容 · {{number, number}} 项",
+    "selectPath": "选择 {{path}}",
+    "openPath": "查看 {{path}}",
+    "showMembers": "展开 {{path}} 的内容",
+    "hideMembers": "收起 {{path}} 的内容",
+    "includedWithDirectory": "随所选目录一并选中",
+    "moreFindings": "其他发现 · {{number, number}} 条",
+    "unknownSize": "大小未知",
+    "entryDetails": "项目详情",
+    "type": "类型",
+    "size": "大小",
+    "modified": "修改时间",
+    "coverFor": "{{path}} 的封面",
+    "lyricPreview": "歌词预览",
+    "emptyPreview": "没有可显示的文本。",
+    "embeddedPreview": "此音频文件中的内嵌歌词为空。",
+    "rawTarget": "链接的原始目标",
+    "resolvedTarget": "解析后的目标",
+    "linkOwnership": "链接归属",
+    "managedLink": "由 MusicDrawer 管理",
+    "unmanagedLink": "未受管",
+    "linkResolves": "链接当前可解析。",
+    "pagination": {
+      "previous": "上一页",
+      "next": "下一页"
+    },
+    "category": {
+      "empty_directory": "空目录",
+      "invalid_symlink": "无效软链接",
+      "temporary_artifact": "MusicDrawer 残留临时文件和目录",
+      "orphan_lyrics": "孤立歌词",
+      "orphan_album_attachments": "孤立专辑附件",
+      "system_clutter": "系统杂项",
+      "empty_sidecar_lyrics": "外挂空歌词",
+      "empty_embedded_lyrics": "内嵌空歌词"
+    },
+    "status": {
+      "pending": "待处理",
+      "needs_confirmation": "需要确认",
+      "scan_issue": "扫描异常"
+    },
+    "kind": {
+      "directory": "目录",
+      "file": "文件",
+      "symlink": "软链接",
+      "other": "其他"
+    },
+    "finding": {
+      "weak_album_evidence": "专辑目录证据不足",
+      "unknown_album_contents": "存在无法识别的专辑内容",
+      "protected_directory": "受保护的目录",
+      "incomplete_coverage": "目录仅完成部分扫描",
+      "target_missing": "链接目标不存在",
+      "target_parent_missing": "链接目标的上级目录不存在",
+      "link_loop": "软链接循环",
+      "link_unverifiable": "无法验证链接目标",
+      "lyric_unreadable": "无法读取歌词",
+      "busy": "扫描时项目正被占用",
+      "read_error": "无法读取项目"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "音乐库清理",
     "scan": "扫描音乐库",
     "find_duplicates": "查找重复音频",
     "tag": "补全标签",
@@ -225,6 +315,7 @@
     "deleted": "已删除"
   },
   "reasons": {
+    "cleanup_scan_failed": "清理扫描未能完成",
     "archive_peer_changed": "用于确认此曲目属于同一发行版本的依据已变更，文件已留在原处。",
     "album_assignment_ambiguous": "无法确定曲目所属专辑。请手动指定专辑，或启用同一发行版本合并。",
     "filename_preserved": "因缺少标签而保留原文件名",
@@ -307,6 +398,10 @@
     "archive_units_combined": "已合并曲目内容"
   },
   "errors": {
+    "invalid_cleanup_query": "清理筛选条件或页码无效。",
+    "cleanup_preview_unavailable": "无法预览此项目。",
+    "cleanup_candidate_not_found": "该项目已不在扫描结果中。",
+    "cleanup_candidate_changed": "该项目在扫描后已变化或消失。请重新扫描以查看当前结果。",
     "directory_unavailable": "此文件夹不可用。",
     "invalid_template": "文件夹或文件名模板无效。",
     "invalid_page_size": "每页条数无效。",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "查找此目录及其子目录中需要查看的项目。扫描为只读操作。",
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
       "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。"
@@ -360,6 +456,7 @@
     "sourceDirectory": "来源文件夹",
     "browse": "浏览…",
     "submit": {
+      "cleanup_scan": "扫描",
       "scan": "开始扫描",
       "find_duplicates": "开始查重",
       "tag": "开始补全标签"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_one": "{{count, number}} 个文件已不可用，将被跳过。"
   },
   "actionTitle": {
+    "cleanup_scan": "音乐库清理",
     "scan": "扫描文件",
     "find_duplicates": "查找重复项",
     "tag": "从来源打标签",

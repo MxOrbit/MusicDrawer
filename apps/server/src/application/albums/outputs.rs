@@ -91,7 +91,7 @@ impl Application {
         source: &str,
         identity: &FileIdentity,
         destination: &AlbumDestination,
-        copy: album_copy::CopyProof,
+        mut copy: album_copy::CopyProof,
         assembly: Option<super::music::content::Receipt>,
     ) -> Result<()> {
         let key = self.inventory_root_key()?;
@@ -104,14 +104,16 @@ impl Application {
         let root = self.root.clone();
         let path = source.to_owned();
         let input = identity.clone();
-        let physical_id = spawn_blocking(move || {
+        let (physical_id, copy) = spawn_blocking(move || {
             let scan = discovery::ScanRoot::open(&root)?;
-            Ok::<_, anyhow::Error>(match scan.exact(&path)? {
+            let physical_id = match scan.exact(&path)? {
                 discovery::ScanPath::Audio(stamp) if stamp.file_identity() == &input => {
                     Some(stamp.physical_identity())
                 }
                 _ => None,
-            })
+            };
+            copy.stages.retain(|stage| stage.attached(&root));
+            Ok::<_, anyhow::Error>((physical_id, copy))
         })
         .await??;
         let Some(physical_id) = physical_id else {

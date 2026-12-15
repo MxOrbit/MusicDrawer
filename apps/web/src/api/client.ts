@@ -1,4 +1,5 @@
 import createClient from 'openapi-fetch';
+import type { CleanupFilters } from './cleanup';
 import { apiErrorFrom } from './errors';
 import { queryFields, type ListQuery } from './query';
 import {
@@ -91,6 +92,24 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
     async createJob(body: CreateJobRequest): Promise<Job> {
       return unwrap(await client.POST('/api/jobs', { body: body as components['schemas']['CreateJob'] }));
+    },
+
+    async listCleanupCandidates(id: string, query: CleanupFilters & { offset: number; limit: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates', { params: { path: { id }, query }, signal, cache: 'no-store' }));
+    },
+
+    async selectCleanupCandidates(id: string, query: CleanupFilters, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/selection', { params: { path: { id }, query }, signal, cache: 'no-store' }));
+    },
+
+    async listCleanupMembers(id: string, candidate: string, query: { offset: number; limit: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates/{candidate}/members', { params: { path: { id, candidate }, query }, signal, cache: 'no-store' }));
+    },
+
+    async getCleanupPreview(id: string, candidate: string, memberId: string | undefined, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates/{candidate}/preview', {
+        params: { path: { id, candidate }, query: { member_id: memberId } }, signal, cache: 'no-store',
+      }));
     },
 
     async listDuplicateGroups(

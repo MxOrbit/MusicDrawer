@@ -10,6 +10,7 @@ use super::*;
 pub(in crate::infrastructure::audio) struct EmbeddedLyrics<'a> {
     plain: Vec<&'a TagItem>,
     timed: Vec<SynchronizedTextFrame<'static>>,
+    empty_tags: usize,
     unknown: bool,
 }
 
@@ -35,7 +36,7 @@ impl<'a> EmbeddedLyrics<'a> {
                 }
                 match item.value().text().map(|text| classify(text, "lrc")) {
                     Some(LyricState::Valid) => result.plain.push(item),
-                    Some(LyricState::Empty) => {}
+                    Some(LyricState::Empty) => result.empty_tags += 1,
                     Some(LyricState::Unknown) | None => result.unknown = true,
                 }
             }
@@ -45,7 +46,7 @@ impl<'a> EmbeddedLyrics<'a> {
                         Frame::Binary(binary) if binary.id() == &sync_id() => {
                             match parse_sync(&binary) {
                                 Some((LyricState::Valid, timed)) => result.timed.push(timed),
-                                Some((LyricState::Empty, _)) => {}
+                                Some((LyricState::Empty, _)) => result.empty_tags += 1,
                                 _ => result.unknown = true,
                             }
                         }
@@ -62,6 +63,10 @@ impl<'a> EmbeddedLyrics<'a> {
 
     pub(in crate::infrastructure::audio) fn unknown(&self) -> bool {
         self.unknown
+    }
+
+    pub(in crate::infrastructure::audio) fn empty_tags(&self) -> usize {
+        self.empty_tags
     }
 
     pub(super) fn protected(&self) -> bool {

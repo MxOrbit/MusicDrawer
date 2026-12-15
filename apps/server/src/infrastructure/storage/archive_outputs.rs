@@ -23,6 +23,30 @@ impl From<(String, String, String, String)> for ArchiveOutputRecord {
 }
 
 impl Store {
+    pub(crate) async fn cleanup_copy_receipts(
+        &self,
+        root: &str,
+        directory: &str,
+    ) -> Result<Vec<(String, String, String)>> {
+        let parent_prefix = directory
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| &directory[..parent.len() + 1]);
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_as(
+                "SELECT source, target, proof FROM archive_outputs
+                 WHERE root_key = $1 AND proof LIKE '%\"stages\":%'
+                   AND ($2 = '' OR substr(target, 1, length($2) + 1) = $2 || '/'
+                        OR (substr(target, 1, length($3)) = $3
+                            AND substr(target, length($3) + 1) NOT LIKE '%/%'))",
+            )
+            .bind(root)
+            .bind(directory)
+            .bind(parent_prefix)
+            .fetch_all(pool)
+            .await?)
+        })
+    }
+
     pub async fn archive_outputs(
         &self,
         root: &str,

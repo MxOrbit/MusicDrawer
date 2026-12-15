@@ -201,7 +201,97 @@
       "detailsUnavailable": "Dettagli non disponibili"
     }
   },
+  "cleanup": {
+    "scanCategories": "Categorie da analizzare",
+    "chooseCategory": "Scegli almeno una categoria.",
+    "scanning": "Ricerca degli elementi da esaminare…",
+    "scanAgain": "Ripeti scansione",
+    "results": "Risultati della pulizia",
+    "scanSummary": "Riepilogo della scansione",
+    "knownSize": "Dimensione nota · {{size}}",
+    "unknownCount": "Dimensioni sconosciute · {{number, number}}",
+    "filters": "Filtri di pulizia",
+    "search": "Cerca percorsi",
+    "filterCategory": "Categoria",
+    "allCategories": "Tutte le categorie",
+    "filterStatus": "Stato",
+    "allStatuses": "Tutti gli stati",
+    "selectMatching": "Seleziona tutti i risultati",
+    "selectedCount": "Selezionati · {{number, number}}",
+    "confirmationSelection": "La selezione globale salta gli elementi da confermare. Scegli il filtro Da confermare per selezionarli insieme.",
+    "noneSelectable": "Non ci sono risultati selezionabili.",
+    "selectionFailed": "Impossibile selezionare i risultati.",
+    "copyVisible": "Copia percorsi visibili",
+    "range": "{{start, number}}–{{end, number}} di {{total, number}}",
+    "matchCount": "Risultati · {{total, number}}",
+    "pageNumber": "Pagina {{number, number}}",
+    "resultPages": "Pagine dei risultati",
+    "memberPages": "Pagine del contenuto della cartella",
+    "noResults": "La scansione non ha trovato elementi da esaminare.",
+    "directoryMembers": "Contenuto di {{path}}",
+    "memberCount": "Elementi · {{number, number}}",
+    "selectPath": "Seleziona {{path}}",
+    "openPath": "Esamina {{path}}",
+    "showMembers": "Mostra il contenuto di {{path}}",
+    "hideMembers": "Nascondi il contenuto di {{path}}",
+    "includedWithDirectory": "Incluso nella cartella selezionata",
+    "moreFindings": "Altri rilievi · {{number, number}}",
+    "unknownSize": "Dimensione sconosciuta",
+    "entryDetails": "Dettagli dell’elemento",
+    "type": "Tipo",
+    "size": "Dimensione",
+    "modified": "Ultima modifica",
+    "coverFor": "Copertina di {{path}}",
+    "lyricPreview": "Anteprima del testo",
+    "emptyPreview": "Nessun testo da mostrare.",
+    "embeddedPreview": "Il testo incorporato in questo file audio è vuoto.",
+    "rawTarget": "Destinazione salvata del collegamento",
+    "resolvedTarget": "Destinazione risolta",
+    "linkOwnership": "Gestione del collegamento",
+    "managedLink": "Gestito da MusicDrawer",
+    "unmanagedLink": "Non gestito",
+    "linkResolves": "Il collegamento si risolve correttamente.",
+    "pagination": {
+      "previous": "Pagina precedente",
+      "next": "Pagina successiva"
+    },
+    "category": {
+      "empty_directory": "Cartelle vuote",
+      "invalid_symlink": "Collegamenti simbolici non validi",
+      "temporary_artifact": "File temporanei residui di MusicDrawer",
+      "orphan_lyrics": "Testi orfani",
+      "orphan_album_attachments": "Allegati di album orfani",
+      "system_clutter": "File di sistema superflui",
+      "empty_sidecar_lyrics": "Testi esterni vuoti",
+      "empty_embedded_lyrics": "Testi incorporati vuoti"
+    },
+    "status": {
+      "pending": "In attesa",
+      "needs_confirmation": "Da confermare",
+      "scan_issue": "Problema di scansione"
+    },
+    "kind": {
+      "directory": "Cartella",
+      "file": "File",
+      "symlink": "Collegamento simbolico",
+      "other": "Altro"
+    },
+    "finding": {
+      "weak_album_evidence": "Indizi insufficienti per identificare una cartella di album",
+      "unknown_album_contents": "Contenuto dell’album non riconosciuto",
+      "protected_directory": "Cartella protetta",
+      "incomplete_coverage": "È stato possibile analizzare solo parte della cartella",
+      "target_missing": "La destinazione del collegamento è assente",
+      "target_parent_missing": "La cartella che contiene la destinazione è assente",
+      "link_loop": "Ciclo di collegamenti simbolici",
+      "link_unverifiable": "Impossibile verificare la destinazione del collegamento",
+      "lyric_unreadable": "Impossibile leggere il testo",
+      "busy": "L’elemento era in uso durante la scansione",
+      "read_error": "Impossibile leggere l’elemento"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Pulizia della libreria",
     "scan": "Scansione della libreria",
     "find_duplicates": "Ricerca duplicati",
     "tag": "Compilazione dei tag",
@@ -226,6 +316,7 @@
     "deleted": "Eliminato"
   },
   "reasons": {
+    "cleanup_scan_failed": "Impossibile completare la scansione di pulizia",
     "archive_peer_changed": "Le informazioni che associavano questa traccia alla stessa edizione sono cambiate. Il file è rimasto nella posizione originale.",
     "album_assignment_ambiguous": "Impossibile stabilire a quale album appartiene la traccia. Assegnala a mano o attiva l’unione degli album della stessa edizione.",
     "filename_preserved": "Nome file originale mantenuto perché mancano alcuni tag",
@@ -308,6 +399,10 @@
     "archive_units_combined": "Contenuto della traccia unito"
   },
   "errors": {
+    "invalid_cleanup_query": "I filtri di pulizia o la pagina non sono validi.",
+    "cleanup_preview_unavailable": "Anteprima non disponibile per questo elemento.",
+    "cleanup_candidate_not_found": "L’elemento non è più presente nei risultati della scansione.",
+    "cleanup_candidate_changed": "L’elemento è cambiato o scomparso dopo la scansione. Ripeti la scansione per vedere i risultati attuali.",
     "directory_unavailable": "La cartella non è disponibile.",
     "invalid_template": "Un modello per cartelle o nomi di file non è valido.",
     "invalid_page_size": "Il numero di risultati per pagina richiesto non è valido.",
@@ -353,6 +448,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Cerca gli elementi da esaminare in questa cartella e nelle sottocartelle. La scansione è in sola lettura.",
       "find_duplicates": "Cerca copie della stessa registrazione nella cartella e nelle sottocartelle. Potrai esaminare ogni gruppo e scegliere quali copie eliminare. La scansione non elimina nulla.",
       "scan": "Legge tag, copertine e testi già presenti nei file audio della cartella e delle sottocartelle. Non modifica i file.",
       "tag": "Cerca online i tag di ogni file audio nella cartella e nelle sottocartelle e salva quelli trovati. Per impostazione predefinita compila solo i tag mancanti."
@@ -361,6 +457,7 @@
     "sourceDirectory": "Cartella di origine",
     "browse": "Sfoglia…",
     "submit": {
+      "cleanup_scan": "Scansiona",
       "scan": "Avvia scansione",
       "find_duplicates": "Avvia ricerca duplicati",
       "tag": "Avvia compilazione dei tag"
@@ -1029,6 +1126,7 @@
     "skippedUnavailable_other": "{{count, number}} file non sono più disponibili e saranno saltati."
   },
   "actionTitle": {
+    "cleanup_scan": "Pulizia della libreria",
     "scan": "Scansiona i file",
     "find_duplicates": "Trova duplicati",
     "tag": "Tagga da fonti",

@@ -1,4 +1,4 @@
-use std::str;
+use std::{borrow::Cow, str};
 
 use encoding_rs::{
     BIG5, EUC_JP, EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252,
@@ -9,26 +9,56 @@ use super::{LyricAnalysis, LyricIssue, LyricState, parse, supported_extension};
 const UNDECODABLE: LyricIssue = LyricIssue::Undecodable;
 
 pub(super) fn analyze(bytes: &[u8], extension: &str) -> Result<LyricAnalysis, LyricIssue> {
-    let extension = supported_extension(extension)?;
+    analyze_with_text(bytes, extension).map(|(_, analysis)| analysis)
+}
+
+pub(super) fn preview_text<'a>(
+    bytes: &'a [u8],
+    extension: &str,
+) -> Result<Cow<'a, str>, LyricIssue> {
+    if let Some(text) = unicode_text(bytes) {
+        return text;
+    }
+    analyze_with_text(bytes, extension).map(|(text, _)| text)
+}
+
+fn unicode_text(bytes: &[u8]) -> Option<Result<Cow<'_, str>, LyricIssue>> {
     for (bom, little_endian) in [(&b"\xff\xfe\0\0"[..], true), (&b"\0\0\xfe\xff"[..], false)] {
         if let Some(body) = bytes.strip_prefix(bom) {
-            return parse::analyze(&utf32(body, little_endian)?, extension);
+            return Some(utf32(body, little_endian).map(Cow::Owned));
         }
     }
     if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
         let body = &bytes[bom_len..];
         if encoding == UTF_8 {
-            return parse::analyze(str::from_utf8(body).map_err(|_| UNDECODABLE)?, extension);
+            return Some(
+                str::from_utf8(body)
+                    .map(Cow::Borrowed)
+                    .map_err(|_| UNDECODABLE),
+            );
         }
-        return parse::analyze(&utf16(body, encoding == UTF_16LE)?, extension);
+        return Some(utf16(body, encoding == UTF_16LE).map(Cow::Owned));
     }
     if let Ok(text) = str::from_utf8(bytes)
         && !text.contains('\0')
     {
-        return parse::analyze(text, extension);
+        return Some(Ok(Cow::Borrowed(text)));
     }
     if let Some(little_endian) = unmarked_utf16(bytes) {
-        return parse::analyze(&utf16(bytes, little_endian)?, extension);
+        return Some(utf16(bytes, little_endian).map(Cow::Owned));
+    }
+    None
+}
+
+fn analyze_with_text<'a>(
+    bytes: &'a [u8],
+    extension: &str,
+) -> Result<(Cow<'a, str>, LyricAnalysis), LyricIssue> {
+    let extension = supported_extension(extension)?;
+    if let Some(text) = unicode_text(bytes) {
+        let text = text?;
+        let analysis = parse::analyze(&text, extension)?;
+        return Ok((text, analysis));
     }
     if let Some(label) = declared_encoding(bytes, extension) {
         let encoding = Encoding::for_label_no_replacement(label).ok_or(UNDECODABLE)?;
@@ -38,7 +68,8 @@ pub(super) fn analyze(bytes: &[u8], extension: &str) -> Result<LyricAnalysis, Ly
         let text = encoding
             .decode_without_bom_handling_and_without_replacement(bytes)
             .ok_or(UNDECODABLE)?;
-        return parse::analyze(&text, extension);
+        let analysis = parse::analyze(&text, extension)?;
+        return Ok((text, analysis));
     }
     let mut accepted = None;
     for encoding in [GB18030, BIG5, SHIFT_JIS, EUC_JP, EUC_KR, WINDOWS_1252] {
@@ -52,22 +83,22 @@ pub(super) fn analyze(bytes: &[u8], extension: &str) -> Result<LyricAnalysis, Ly
         if replaced || encoded != bytes {
             continue;
         }
-        let digest = blake3::hash(text.as_bytes());
-        if let Some((first, _)) = &accepted {
-            if *first != digest {
+        if let Some(first) = &accepted {
+            if first != &text {
                 return Err(LyricIssue::AmbiguousEncoding);
             }
         } else {
-            accepted = Some((digest, parse::analyze(&text, extension)));
+            accepted = Some(text);
         }
     }
-    let analysis = accepted.ok_or(UNDECODABLE)?.1?;
+    let text = accepted.ok_or(UNDECODABLE)?;
+    let analysis = parse::analyze(&text, extension)?;
     // A guess at a BOM-less legacy encoding can establish a visible body.
     // Metadata decoded by guesswork is insufficient evidence for empty cleanup.
     if analysis.state == LyricState::Empty {
         Err(LyricIssue::AmbiguousEncoding)
     } else {
-        Ok(analysis)
+        Ok((text, analysis))
     }
 }
 

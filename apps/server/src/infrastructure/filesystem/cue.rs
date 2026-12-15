@@ -23,6 +23,7 @@ use publish::Prepared;
 
 pub(crate) use files::resolve_parent;
 pub(crate) use publish::{advance, reconsider};
+pub(crate) use text::{AudioSheet, inspect_audio};
 
 /// Discover direct regular CUE siblings of the supplied music paths.
 pub(crate) fn discover(root: &Path, tracks: &[String]) -> Result<Vec<String>> {

@@ -322,6 +322,10 @@ pub fn analyze_bytes(bytes: &[u8], extension: &str) -> LyricAnalysis {
     encoding::analyze(bytes, extension).unwrap_or_else(LyricAnalysis::unknown)
 }
 
+pub(crate) fn preview_text(bytes: &[u8], extension: &str) -> Result<String, LyricIssue> {
+    encoding::preview_text(bytes, extension).map(std::borrow::Cow::into_owned)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LyricSide {
     Source,

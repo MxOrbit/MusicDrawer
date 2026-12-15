@@ -201,7 +201,97 @@
       "detailsUnavailable": "Detalhes indisponíveis"
     }
   },
+  "cleanup": {
+    "scanCategories": "Categorias da verificação",
+    "chooseCategory": "Escolha pelo menos uma categoria.",
+    "scanning": "Buscando itens para revisão…",
+    "scanAgain": "Verificar novamente",
+    "results": "Resultados da limpeza",
+    "scanSummary": "Resumo da verificação",
+    "knownSize": "Tamanho conhecido · {{size}}",
+    "unknownCount": "Tamanhos desconhecidos · {{number, number}}",
+    "filters": "Filtros de limpeza",
+    "search": "Buscar caminhos",
+    "filterCategory": "Categoria",
+    "allCategories": "Todas as categorias",
+    "filterStatus": "Status",
+    "allStatuses": "Todos os status",
+    "selectMatching": "Selecionar todos os resultados",
+    "selectedCount": "Selecionados · {{number, number}}",
+    "confirmationSelection": "A seleção geral ignora os itens que precisam de confirmação. Use o filtro Requer confirmação para selecioná-los em grupo.",
+    "noneSelectable": "Nenhum resultado pode ser selecionado.",
+    "selectionFailed": "Não foi possível selecionar os resultados.",
+    "copyVisible": "Copiar caminhos visíveis",
+    "range": "{{start, number}}–{{end, number}} de {{total, number}}",
+    "matchCount": "Resultados · {{total, number}}",
+    "pageNumber": "Página {{number, number}}",
+    "resultPages": "Páginas de resultados",
+    "memberPages": "Páginas do conteúdo da pasta",
+    "noResults": "A verificação não encontrou itens para revisar.",
+    "directoryMembers": "Conteúdo de {{path}}",
+    "memberCount": "Itens · {{number, number}}",
+    "selectPath": "Selecionar {{path}}",
+    "openPath": "Inspecionar {{path}}",
+    "showMembers": "Mostrar conteúdo de {{path}}",
+    "hideMembers": "Ocultar conteúdo de {{path}}",
+    "includedWithDirectory": "Incluído na pasta selecionada",
+    "moreFindings": "Outras ocorrências · {{number, number}}",
+    "unknownSize": "Tamanho desconhecido",
+    "entryDetails": "Detalhes do item",
+    "type": "Tipo",
+    "size": "Tamanho",
+    "modified": "Última modificação",
+    "coverFor": "Capa de {{path}}",
+    "lyricPreview": "Prévia da letra",
+    "emptyPreview": "Nenhum texto para exibir.",
+    "embeddedPreview": "A letra incorporada neste arquivo de áudio está vazia.",
+    "rawTarget": "Destino salvo do link",
+    "resolvedTarget": "Destino resolvido",
+    "linkOwnership": "Gerenciamento do link",
+    "managedLink": "Gerenciado pelo MusicDrawer",
+    "unmanagedLink": "Não gerenciado",
+    "linkResolves": "O destino do link está disponível.",
+    "pagination": {
+      "previous": "Página anterior",
+      "next": "Próxima página"
+    },
+    "category": {
+      "empty_directory": "Pastas vazias",
+      "invalid_symlink": "Links simbólicos inválidos",
+      "temporary_artifact": "Arquivos temporários deixados pelo MusicDrawer",
+      "orphan_lyrics": "Letras órfãs",
+      "orphan_album_attachments": "Anexos de álbuns órfãos",
+      "system_clutter": "Arquivos de sistema desnecessários",
+      "empty_sidecar_lyrics": "Arquivos de letras vazios",
+      "empty_embedded_lyrics": "Letras incorporadas vazias"
+    },
+    "status": {
+      "pending": "Pendente",
+      "needs_confirmation": "Requer confirmação",
+      "scan_issue": "Problema de verificação"
+    },
+    "kind": {
+      "directory": "Pasta",
+      "file": "Arquivo",
+      "symlink": "Link simbólico",
+      "other": "Outro"
+    },
+    "finding": {
+      "weak_album_evidence": "Indícios insuficientes de que seja uma pasta de álbum",
+      "unknown_album_contents": "Conteúdo do álbum não identificado",
+      "protected_directory": "Pasta protegida",
+      "incomplete_coverage": "Só foi possível verificar parte da pasta",
+      "target_missing": "O destino do link está ausente",
+      "target_parent_missing": "A pasta que contém o destino está ausente",
+      "link_loop": "Ciclo de links simbólicos",
+      "link_unverifiable": "Não foi possível verificar o destino do link",
+      "lyric_unreadable": "Não foi possível ler a letra",
+      "busy": "O item estava em uso durante a verificação",
+      "read_error": "Não foi possível ler o item"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Limpeza da biblioteca",
     "scan": "Verificar biblioteca",
     "find_duplicates": "Encontrar duplicatas",
     "tag": "Preencher tags",
@@ -226,6 +316,7 @@
     "deleted": "Excluído"
   },
   "reasons": {
+    "cleanup_scan_failed": "A verificação de limpeza não pôde ser concluída",
     "archive_peer_changed": "As informações que associavam esta faixa à mesma edição mudaram. O arquivo ficou onde estava.",
     "album_assignment_ambiguous": "Não foi possível identificar o álbum da faixa. Atribua a faixa manualmente ou ative a mesclagem de álbuns da mesma edição.",
     "filename_preserved": "Nome de arquivo original mantido por falta de tags",
@@ -308,6 +399,10 @@
     "archive_units_combined": "Conteúdo da faixa combinado"
   },
   "errors": {
+    "invalid_cleanup_query": "Os filtros de limpeza ou a página são inválidos.",
+    "cleanup_preview_unavailable": "Não há prévia disponível para este item.",
+    "cleanup_candidate_not_found": "Este item não está mais nos resultados da verificação.",
+    "cleanup_candidate_changed": "Este item foi alterado ou desapareceu após a verificação. Verifique novamente para ver os resultados atuais.",
     "directory_unavailable": "A pasta está indisponível.",
     "invalid_template": "Um modelo de pasta ou de nome de arquivo é inválido.",
     "invalid_page_size": "O tamanho de página solicitado é inválido.",
@@ -353,6 +448,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Busca itens para revisar nesta pasta e em suas subpastas. A verificação é somente leitura.",
       "find_duplicates": "Encontra cópias da mesma gravação na pasta e nas subpastas. Depois, você revisa cada grupo e escolhe o que excluir. A busca não exclui nada.",
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
       "tag": "Busca tags on-line para cada arquivo de áudio da pasta e das subpastas e grava as tags encontradas. Por padrão, preenche apenas as tags ausentes."
@@ -361,6 +457,7 @@
     "sourceDirectory": "Pasta de origem",
     "browse": "Procurar…",
     "submit": {
+      "cleanup_scan": "Verificar",
       "scan": "Iniciar verificação",
       "find_duplicates": "Buscar duplicatas",
       "tag": "Começar a preencher tags"
@@ -1029,6 +1126,7 @@
     "skippedUnavailable_other": "{{count, number}} arquivos não estão mais disponíveis e serão ignorados."
   },
   "actionTitle": {
+    "cleanup_scan": "Limpeza da biblioteca",
     "scan": "Verificar arquivos",
     "find_duplicates": "Encontrar duplicatas",
     "tag": "Etiquetar a partir de fontes",

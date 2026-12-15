@@ -145,6 +145,15 @@ pub struct TagIntent {
 }
 
 impl TagIntent {
+    pub(crate) fn recovery_stage(&self) -> Result<String> {
+        let parent = Path::new(&self.path).parent().context("invalid tag path")?;
+        let token = uuid::Uuid::parse_str(&self.token)?;
+        Ok(parent
+            .join(format!(".musicdrawer-{token}.tmp"))
+            .to_string_lossy()
+            .into_owned())
+    }
+
     pub(crate) fn is_unstarted(&self) -> bool {
         matches!(self.phase, Phase::Planned)
     }

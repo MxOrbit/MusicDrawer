@@ -175,6 +175,7 @@ jobs:
             unset MUSICDRAWER_TEST_POSTGRES_URL
           fi
           cargo test --locked --test storage
+          cargo test --locked --lib cleanup_storage_contract
 
   container:
     runs-on: ubuntu-24.04

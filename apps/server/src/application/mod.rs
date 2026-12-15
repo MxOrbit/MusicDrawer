@@ -2,6 +2,7 @@ mod activity;
 mod album_naming;
 mod album_planning;
 mod albums;
+pub(crate) mod cleanup;
 mod companions;
 pub(crate) mod diagnostics;
 mod duplicates;
@@ -154,6 +155,9 @@ impl Application {
         }
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;
+        }
+        if job.kind == JobKind::CleanupScan {
+            return self.run_cleanup_scan(job).boxed().await;
         }
         if job.kind != JobKind::FindDuplicates {
             // A previous writer may have moved the file but lost access to
@@ -375,6 +379,7 @@ impl Application {
         match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
+            JobKind::CleanupScan => anyhow::bail!("expected cleanup scan executor"),
             JobKind::ArchiveMusic => {
                 archive_run
                     .context("music archive scope missing")?
@@ -480,7 +485,7 @@ impl Operation {
             })
         }
         match kind {
-            JobKind::Scan | JobKind::FindDuplicates => {
+            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates => {
                 Err(serde::de::Error::custom("scans have no file intents"))
             }
             JobKind::ArchiveMusic => decode(payload, Self::Group),
@@ -504,6 +509,7 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         tagging: TaggingOptions::default(),
         duplicates: None,
         archive_music: None,
+        cleanup_scan: None,
         selected_count: None,
         selection: None,
         origin: None,

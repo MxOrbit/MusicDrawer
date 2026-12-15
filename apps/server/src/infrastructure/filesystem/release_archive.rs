@@ -359,11 +359,11 @@ impl Branch {
     }
 }
 
-pub(super) fn disc_directory(name: &str) -> bool {
+pub(crate) fn disc_directory(name: &str) -> bool {
     album_root_for(&relative_path(name, "track")).is_empty()
 }
 
-pub(super) fn artwork_directory(name: &str) -> bool {
+pub(crate) fn artwork_directory(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "art"
@@ -381,7 +381,7 @@ pub(super) fn artwork_directory(name: &str) -> bool {
     )
 }
 
-pub(super) fn scan_resolution_directory(name: &str) -> bool {
+pub(crate) fn scan_resolution_directory(name: &str) -> bool {
     name.to_ascii_lowercase()
         .strip_suffix("dpi")
         .is_some_and(|resolution| {
@@ -389,7 +389,7 @@ pub(super) fn scan_resolution_directory(name: &str) -> bool {
         })
 }
 
-pub(super) fn extension(path: &str) -> String {
+pub(crate) fn extension(path: &str) -> String {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -398,25 +398,19 @@ pub(super) fn extension(path: &str) -> String {
 }
 
 pub(super) fn companion(path: &str) -> bool {
-    is_lyric(path)
-        || matches!(
-            extension(path).as_str(),
-            "jpg"
-                | "jpeg"
-                | "png"
-                | "gif"
-                | "webp"
-                | "bmp"
-                | "tif"
-                | "tiff"
-                | "avif"
-                | "heic"
-                | "pdf"
-                | "cue"
-                | "log"
-                | "nfo"
-                | "txt"
-        )
+    if is_lyric(path) {
+        return true;
+    }
+    let extension = extension(path);
+    image_extension(&extension)
+        || matches!(extension.as_str(), "pdf" | "cue" | "log" | "nfo" | "txt")
+}
+
+pub(crate) fn image_extension(extension: &str) -> bool {
+    matches!(
+        extension,
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "heic"
+    )
 }
 
 fn scan_contents(

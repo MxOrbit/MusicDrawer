@@ -1,0 +1,253 @@
+mod links;
+mod pending;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+use crate::{
+    application::{Application, Operation},
+    domain::{
+        admission::normalized_path,
+        jobs::{JobKind, JobStatus},
+    },
+    infrastructure::{
+        filesystem::{
+            album_copy::{CopyProof, CopyStageReceipt},
+            attachments::is_rescue_workspace_name,
+            links as disk_links,
+        },
+        monitor::is_staging_path,
+    },
+};
+
+pub(super) use links::inspect_link;
+pub(super) use links::{LinkObservation, LinkTarget, observe_link};
+
+pub(super) fn is_private_staging_path(path: &str) -> bool {
+    is_staging_path(path) || path.split('/').any(is_rescue_workspace_name)
+}
+
+#[derive(Default)]
+pub(super) struct RecoveryEvidence {
+    protected: ProtectedPaths,
+    managed: HashMap<String, disk_links::Receipt>,
+    stages: HashMap<String, CopyStageReceipt>,
+}
+
+impl RecoveryEvidence {
+    pub(super) async fn load(app: &Application, scope: &str) -> Result<Self> {
+        let key = app.inventory_root_key()?;
+        let mut evidence = Self::default();
+        let protection = &mut evidence.protected;
+        for entry in app.store.admission_queue().await? {
+            if entry.job.status != JobStatus::Running
+                || entry.root_key.as_deref() != Some(key)
+                || (entry.deletion.is_none()
+                    && !matches!(
+                        entry.job.kind,
+                        JobKind::ArchiveMusic | JobKind::Tag | JobKind::Refine
+                    ))
+            {
+                continue;
+            }
+            if let Some(paths) = &entry.paths {
+                for path in paths {
+                    protection.file(path);
+                }
+            } else {
+                protection.tree(&entry.job.directory);
+            }
+            for path in &entry.extra_paths {
+                protection.file(path);
+            }
+            for folder in &entry.companion_folders {
+                protection.tree(folder);
+            }
+            if let Some(archive) = &entry.job.archive_music {
+                for folder in archive.target_directories() {
+                    protection.tree(folder);
+                }
+            }
+        }
+
+        let work = app.store.cleanup_pending_work(key).await?;
+        for row in work.files {
+            protection.file(&row.path);
+            for path in [row.source, row.target].into_iter().flatten() {
+                protection.file(&path);
+            }
+            let kind = match row.kind.as_str() {
+                "archive_music" => JobKind::ArchiveMusic,
+                "tag" => JobKind::Tag,
+                "refine" => JobKind::Refine,
+                _ => anyhow::bail!(
+                    "Unknown recovery operation {:?} at {:?}",
+                    row.kind,
+                    row.path
+                ),
+            };
+            match Operation::restore(kind, &row.payload)
+                .with_context(|| format!("Read pending operation at {:?}", row.path))?
+            {
+                Operation::Links { album_links } => {
+                    for path in album_links.affected_paths() {
+                        protection.file(&path);
+                    }
+                    if let Some(path) = album_links.recovery_stage() {
+                        protection.tree(&path);
+                    }
+                }
+                Operation::Group(plan) => {
+                    for path in plan
+                        .affected_paths()
+                        .into_iter()
+                        .chain(plan.recovery_stages())
+                    {
+                        protection.file(&path);
+                    }
+                }
+                Operation::Tag(intent) => {
+                    protection.file(intent.source_path());
+                    protection.file(&intent.recovery_stage()?);
+                }
+            }
+        }
+        for (target, payload) in work.copies {
+            protection.file(&target);
+            let copy: CopyProof = serde_json::from_str(&payload)
+                .with_context(|| format!("Read pending copy at {target:?}"))?;
+            for path in copy.recovery_lyrics(&target) {
+                protection.file(&path);
+            }
+            for stage in copy.stages {
+                protection.tree(stage.directory());
+            }
+        }
+        for (kind, source, payload) in work.attachments {
+            pending::attachment(protection, &kind, &source, &payload)
+                .with_context(|| format!("Read pending attachment work at {source:?}"))?;
+        }
+        for payload in work.dispositions {
+            pending::disposition(protection, &payload)
+                .context("Read pending archive disposition")?;
+        }
+        for payload in work.deletions {
+            pending::deletion(protection, &payload).context("Read pending duplicate deletion")?;
+        }
+
+        let mut after = String::new();
+        loop {
+            let page = app
+                .store
+                .managed_links_in_scope(key, scope, &after, 256)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after.clone_from(&last.link_path);
+            for row in page {
+                if !Path::new(&row.link_path).starts_with(scope) {
+                    continue;
+                }
+                if protection.contains(&row.target_path) {
+                    protection.file(&row.link_path);
+                }
+                if let Some(receipt) = row.proven_receipt() {
+                    evidence.managed.insert(row.link_path, receipt);
+                }
+            }
+        }
+
+        #[derive(Deserialize)]
+        struct VerifiedCopy {
+            copy: CopyProof,
+        }
+        // The verified output and its stage are siblings. A scan scoped
+        // directly inside a stage still needs the sibling output's receipt.
+        for (source, target, payload) in app.store.cleanup_copy_receipts(key, scope).await? {
+            if protection.contains(&source) || protection.contains(&target) {
+                continue;
+            }
+            let Ok(VerifiedCopy { copy }) = serde_json::from_str(&payload) else {
+                continue;
+            };
+            if copy.acknowledged_lyrics.is_none() {
+                continue;
+            }
+            for stage in copy.stages {
+                let path = Path::new(stage.directory());
+                if path.starts_with(scope)
+                    && path.parent() == Path::new(&target).parent()
+                    && !protection.contains(stage.directory())
+                    && !stage.slot_paths().any(|path| protection.contains(&path))
+                {
+                    evidence.stages.insert(stage.directory().to_owned(), stage);
+                }
+            }
+        }
+        Ok(evidence)
+    }
+
+    pub(super) fn protects(&self, path: &str) -> bool {
+        self.protected.contains(path)
+    }
+
+    pub(super) fn managed(&self, root: &Path, path: &str) -> bool {
+        self.managed
+            .get(path)
+            .is_some_and(|receipt| disk_links::owns_alias(root, receipt).unwrap_or(false))
+    }
+
+    pub(super) fn artifact(&self, root: &Path, path: &str) -> bool {
+        let stage = self.stages.get(path).or_else(|| {
+            let (parent, _) = path.rsplit_once('/')?;
+            self.stages.get(parent)
+        });
+        !self.protects(path)
+            && stage.is_some_and(|stage| stage.matches(root, path).unwrap_or(false))
+    }
+}
+
+#[derive(Default)]
+struct ProtectedPaths {
+    files: HashSet<PathBuf>,
+    trees: HashSet<PathBuf>,
+}
+
+impl ProtectedPaths {
+    fn file(&mut self, path: &str) {
+        if relative(path) {
+            self.files.insert(normalized_path(path));
+        }
+    }
+
+    fn tree(&mut self, path: &str) {
+        if path.is_empty() || relative(path) {
+            self.trees.insert(normalized_path(path));
+        }
+    }
+
+    fn link_stage(&mut self, slot: &str) {
+        if let Some((directory, _)) = slot.rsplit_once('/') {
+            self.tree(directory);
+        }
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        let path = normalized_path(path);
+        self.files.contains(&path)
+            || path
+                .ancestors()
+                .any(|ancestor| self.trees.contains(ancestor))
+    }
+}
+
+fn relative(path: &str) -> bool {
+    path.split('/')
+        .all(|part| !part.is_empty() && !matches!(part, "." | "..") && !part.contains(['\\', '\0']))
+}

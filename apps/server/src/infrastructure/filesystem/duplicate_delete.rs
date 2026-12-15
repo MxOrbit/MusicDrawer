@@ -940,6 +940,19 @@ impl Intent {
             .map(|entry| entry.path.as_str())
     }
 
+    pub(crate) fn recovery_paths(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .skip(self.removed_entry_count())
+            .chain(&self.keepers)
+            .map(|entry| entry.path.as_str())
+            .chain(
+                self.keeper_lyrics
+                    .iter()
+                    .flat_map(|lyrics| lyrics.files.keys().map(String::as_str)),
+            )
+    }
+
     pub fn staging_path(&self) -> Option<String> {
         if matches!(self.phase, Phase::Planned) {
             return None;

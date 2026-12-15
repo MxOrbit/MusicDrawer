@@ -69,6 +69,12 @@ impl PinnedDirectory {
         Ok(())
     }
 
+    pub(crate) fn open_child(&self, name: &OsStr) -> Result<Self> {
+        let mut child = self.duplicate()?;
+        child.descend(name)?;
+        Ok(child)
+    }
+
     pub(super) fn try_lock_exclusive(&self) -> rustix::io::Result<()> {
         self.lock(FlockOperation::NonBlockingLockExclusive)
     }

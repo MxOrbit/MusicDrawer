@@ -1,0 +1,266 @@
+mod recovery;
+mod scan;
+
+use std::{io::Read, path::Path};
+
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rustix::fs::{self, AtFlags};
+use tokio::{sync::mpsc, task::spawn_blocking};
+
+use super::{Application, queue, root_key};
+use crate::{
+    domain::{
+        cleanup::{CleanupMember, CleanupPreview, CleanupPreviewKind},
+        diagnostics::FileErrorStage,
+        jobs::{Job, JobStatus},
+        lyrics,
+    },
+    infrastructure::filesystem::{
+        activity::{GuardResult, try_guard},
+        cleanup::stamp,
+        image_quality, open_parent,
+    },
+};
+
+const RESULT_BATCH: usize = 64;
+const LYRICS_PREVIEW_BYTES: u64 = 1024 * 1024;
+const COVER_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(crate) enum PreviewError {
+    Unavailable,
+    Changed,
+}
+
+impl std::fmt::Display for PreviewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "cleanup preview unavailable",
+            Self::Changed => "cleanup item changed since scanning",
+        })
+    }
+}
+impl std::error::Error for PreviewError {}
+
+impl Application {
+    pub(super) async fn run_cleanup_scan(&self, job: &Job) -> Result<()> {
+        let key = self.inventory_root_key()?;
+        let options = job
+            .cleanup_scan
+            .clone()
+            .context("missing cleanup scan options")?;
+        let mut protected_dirs: Vec<_> = self
+            .store
+            .sources_for_root(key)
+            .await?
+            .into_iter()
+            .map(|source| source.config.directory)
+            .collect();
+        protected_dirs.push(String::new());
+        protected_dirs.push(job.directory.clone());
+        let recovery = recovery::RecoveryEvidence::load(self, &job.directory).await?;
+        queue::check_cancelled()?;
+        self.store.clear_cleanup_records(&job.id).await?;
+
+        let input = scan::ScanInput {
+            root: self.root.as_ref().clone(),
+            directory: job.directory.clone(),
+            options,
+            protected_dirs,
+            ignored_paths: Vec::new(),
+            busy_timeout: self.queue.file_busy_timeout,
+            active_files: Some(self.queue.active_files.clone()),
+            live_activity: Some((self.activity.clone(), job.id.clone())),
+            recovery,
+        };
+        let (send, mut receive) = mpsc::channel(RESULT_BATCH);
+        let work = queue::spawn_publication(move || {
+            scan::scan(
+                input,
+                |record| {
+                    send.blocking_send(record)
+                        .context("save cleanup scan results")
+                },
+                || {
+                    queue::check_cancelled()?;
+                    ensure!(!send.is_closed(), "cleanup scan result writer stopped");
+                    Ok(())
+                },
+            )
+        });
+        let mut batch = Vec::with_capacity(RESULT_BATCH);
+        let mut saved = Ok(());
+        while receive.recv_many(&mut batch, RESULT_BATCH).await != 0 {
+            saved = self.store.save_cleanup_records(&job.id, &batch).await;
+            if saved.is_err() {
+                receive.close();
+                break;
+            }
+            batch.clear();
+        }
+        let scanned = work.await;
+        self.activity.forget_job(&job.id);
+        let scanned = scanned?;
+        saved?;
+        queue::check_cancelled()?;
+        if let Err(error) = scanned {
+            return self
+                .fail_job(job, "cleanup_scan_failed", FileErrorStage::Discover, &error)
+                .await;
+        }
+        self.store
+            .set_status(&job.id, JobStatus::Completed, None)
+            .await
+    }
+
+    pub(crate) async fn cleanup_preview(
+        &self,
+        job: &Job,
+        candidate: &str,
+        member: Option<&str>,
+    ) -> Result<CleanupPreview> {
+        let record = self
+            .store
+            .cleanup_entry(&job.id, candidate, member)
+            .await?
+            .ok_or(PreviewError::Unavailable)?;
+        let key = self
+            .store
+            .root_key(&job.id)
+            .await?
+            .ok_or(PreviewError::Unavailable)?;
+        ensure!(self.inventory_root_key()? == key, PreviewError::Changed);
+        ensure!(
+            Path::new(&record.entry.path).starts_with(Path::new(&job.directory)),
+            PreviewError::Unavailable
+        );
+        let root = self.root.clone();
+        let permit = self.refinement_reads.clone().acquire_owned().await?;
+        spawn_blocking(move || {
+            let _permit = permit;
+            ensure!(
+                root_key(&root).ok().as_deref() == Some(key.as_str()),
+                PreviewError::Changed
+            );
+            let preview = preview(&root, record);
+            ensure!(
+                root_key(&root).ok().as_deref() == Some(key.as_str()),
+                PreviewError::Changed
+            );
+            preview.map_err(|error| {
+                if error.is::<PreviewError>() {
+                    error
+                } else {
+                    tracing::debug!(%error, "could not read cleanup preview");
+                    PreviewError::Unavailable.into()
+                }
+            })
+        })
+        .await?
+    }
+}
+
+fn visible_stamp(root: &Path, path: &str) -> Result<String> {
+    let (parent, name) = open_parent(root, path).map_err(|error| {
+        if error
+            .downcast_ref::<rustix::io::Errno>()
+            .is_some_and(|errno| {
+                matches!(
+                    *errno,
+                    rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP
+                )
+            })
+        {
+            PreviewError::Changed.into()
+        } else {
+            error
+        }
+    })?;
+    match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(stamp(&stat)),
+        Err(rustix::io::Errno::NOENT) => Err(PreviewError::Changed.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn preview(root: &Path, record: CleanupMember) -> Result<CleanupPreview> {
+    let kind = record.entry.preview.ok_or(PreviewError::Unavailable)?;
+    let expected = record.stamp.ok_or(PreviewError::Unavailable)?;
+    let path = &record.entry.path;
+    ensure!(
+        visible_stamp(root, path)? == expected,
+        PreviewError::Changed
+    );
+    if kind == CleanupPreviewKind::Symlink {
+        let snapshot = record.entry.link.ok_or(PreviewError::Unavailable)?;
+        let (link, finding) = recovery::inspect_link(root, path, snapshot.managed)?;
+        ensure!(
+            link.raw_target == snapshot.raw_target && visible_stamp(root, path)? == expected,
+            PreviewError::Changed
+        );
+        return Ok(CleanupPreview::Symlink { link, finding });
+    }
+
+    let guard = match try_guard(root, path, None)? {
+        GuardResult::Ready(guard) => guard,
+        GuardResult::Busy => return Err(PreviewError::Unavailable.into()),
+        GuardResult::Changed => return Err(PreviewError::Changed.into()),
+    };
+    ensure!(
+        stamp(&fs::fstat(guard.file())?) == expected,
+        PreviewError::Changed
+    );
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    let result = match kind {
+        CleanupPreviewKind::Lyrics => {
+            let mut bytes = Vec::new();
+            guard
+                .file()
+                .take(LYRICS_PREVIEW_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() as u64 <= LYRICS_PREVIEW_BYTES,
+                PreviewError::Unavailable
+            );
+            lyrics::preview_text(&bytes, extension)
+                .map(|text| CleanupPreview::Lyrics { text })
+                .map_err(|_| PreviewError::Unavailable.into())
+        }
+        CleanupPreviewKind::Cover => {
+            let mut bytes = Vec::new();
+            guard
+                .file()
+                .take(COVER_PREVIEW_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            cover_preview(bytes, extension)
+        }
+        CleanupPreviewKind::EmbeddedLyrics => Ok(CleanupPreview::EmbeddedLyrics),
+        CleanupPreviewKind::Symlink => unreachable!("symlink previews use link metadata"),
+    };
+    ensure!(guard.recheck()?, PreviewError::Changed);
+    result
+}
+
+fn cover_preview(bytes: Vec<u8>, extension: &str) -> Result<CleanupPreview> {
+    ensure!(
+        image_quality::pixels(&bytes, extension)?.is_some(),
+        PreviewError::Unavailable
+    );
+    let format = image::guess_format(&bytes)?;
+    let (mime, bytes) = if format == image::ImageFormat::Tiff {
+        let image = image::load_from_memory_with_format(&bytes, format)?.thumbnail(1024, 1024);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        ("image/png", png.into_inner())
+    } else {
+        (format.to_mime_type(), bytes)
+    };
+    Ok(CleanupPreview::Cover {
+        mime: mime.into(),
+        data: STANDARD.encode(bytes),
+    })
+}

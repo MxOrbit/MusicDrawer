@@ -22,6 +22,7 @@ mod proof;
 mod target;
 
 use operation::Operation;
+pub(crate) use operation::is_rescue_workspace_name;
 use proof::{Checked, Proof, Stamp};
 pub(crate) use target::{DiscLayout, TargetGuard};
 

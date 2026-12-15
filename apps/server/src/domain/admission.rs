@@ -66,7 +66,7 @@ pub(crate) fn normalized_path(path: &str) -> PathBuf {
 impl Scope {
     pub(crate) fn for_job(job: &Job, single_edit: bool, paths: Option<&[String]>) -> Self {
         let access = match job.kind {
-            JobKind::Scan | JobKind::FindDuplicates => Access::Read,
+            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates => Access::Read,
             JobKind::Refine if single_edit => Access::SingleEdit,
             JobKind::Tag | JobKind::Refine => Access::Tag,
             JobKind::ArchiveMusic => Access::Move,

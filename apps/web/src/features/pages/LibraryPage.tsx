@@ -13,7 +13,7 @@ import { libraryHref } from '../shell/FolderTree';
 import { useShell } from '../shell/ShellContext';
 import classes from './Page.module.css';
 
-const RUNNABLE: readonly ConsoleJobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates'];
+const RUNNABLE: readonly ConsoleJobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan'];
 
 const covers = (jobDirectory: string, directory: string) => jobDirectory === '' || directory === jobDirectory || directory.startsWith(`${jobDirectory}/`);
 

@@ -21,6 +21,7 @@ export function JobStateLine({ job, compact = false }: { job: Job; compact?: boo
   if (job.status === 'interrupted') {
     return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('jobState.interrupted')}</Text>;
   }
+  if (job.kind === 'cleanup_scan') return null;
   return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{progressLabel(t, job)}</Text>;
 }
 

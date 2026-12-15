@@ -200,7 +200,97 @@
       "detailsUnavailable": "विवरण उपलब्ध नहीं हैं"
     }
   },
+  "cleanup": {
+    "scanCategories": "स्कैन की श्रेणियाँ",
+    "chooseCategory": "कम से कम एक श्रेणी चुनें।",
+    "scanning": "सफ़ाई के लिए आइटम खोजे जा रहे हैं…",
+    "scanAgain": "फिर से स्कैन करें",
+    "results": "सफ़ाई के नतीजे",
+    "scanSummary": "स्कैन का सारांश",
+    "knownSize": "ज्ञात आकार · {{size}}",
+    "unknownCount": "अज्ञात आकार · {{number, number}}",
+    "filters": "सफ़ाई फ़िल्टर",
+    "search": "पाथ खोजें",
+    "filterCategory": "श्रेणी",
+    "allCategories": "सभी श्रेणियाँ",
+    "filterStatus": "स्थिति",
+    "allStatuses": "सभी स्थितियाँ",
+    "selectMatching": "सभी मिलते आइटम चुनें",
+    "selectedCount": "चुने गए · {{number, number}}",
+    "confirmationSelection": "सभी को चुनने पर पुष्टि की ज़रूरत वाले आइटम छूट जाते हैं। उन्हें एक साथ चुनने के लिए ‘पुष्टि ज़रूरी’ फ़िल्टर चुनें।",
+    "noneSelectable": "चुनने के लिए कोई मेल खाता आइटम नहीं है।",
+    "selectionFailed": "मिलते आइटम नहीं चुने जा सके।",
+    "copyVisible": "दिख रहे पाथ कॉपी करें",
+    "range": "{{total, number}} में से {{start, number}}–{{end, number}}",
+    "matchCount": "मेल खाते आइटम · {{total, number}}",
+    "pageNumber": "पेज {{number, number}}",
+    "resultPages": "नतीजों के पेज",
+    "memberPages": "फ़ोल्डर की सामग्री के पेज",
+    "noResults": "स्कैन में सफ़ाई के लिए कोई आइटम नहीं मिला।",
+    "directoryMembers": "{{path}} की सामग्री",
+    "memberCount": "आइटम · {{number, number}}",
+    "selectPath": "{{path}} चुनें",
+    "openPath": "{{path}} की जाँच करें",
+    "showMembers": "{{path}} की सामग्री दिखाएँ",
+    "hideMembers": "{{path}} की सामग्री छिपाएँ",
+    "includedWithDirectory": "चुने गए फ़ोल्डर में शामिल",
+    "moreFindings": "अन्य निष्कर्ष · {{number, number}}",
+    "unknownSize": "आकार अज्ञात",
+    "entryDetails": "आइटम की जानकारी",
+    "type": "प्रकार",
+    "size": "आकार",
+    "modified": "बदलने का समय",
+    "coverFor": "{{path}} का कवर",
+    "lyricPreview": "गीत के बोल का पूर्वावलोकन",
+    "emptyPreview": "दिखाने के लिए कोई टेक्स्ट नहीं है।",
+    "embeddedPreview": "इस ऑडियो फ़ाइल में एम्बेड किए गए बोल खाली हैं।",
+    "rawTarget": "लिंक में सहेजा गया लक्ष्य",
+    "resolvedTarget": "पता लगाया गया लक्ष्य",
+    "linkOwnership": "लिंक का प्रबंधन",
+    "managedLink": "MusicDrawer प्रबंधित करता है",
+    "unmanagedLink": "प्रबंधित नहीं है",
+    "linkResolves": "लिंक का लक्ष्य अभी उपलब्ध है।",
+    "pagination": {
+      "previous": "पिछला पेज",
+      "next": "अगला पेज"
+    },
+    "category": {
+      "empty_directory": "खाली फ़ोल्डर",
+      "invalid_symlink": "अमान्य सिंबॉलिक लिंक",
+      "temporary_artifact": "MusicDrawer की बची हुई अस्थायी फ़ाइलें",
+      "orphan_lyrics": "बिना संबंधित गाने के बोल",
+      "orphan_album_attachments": "बिना गानों के एल्बम की अटैचमेंट",
+      "system_clutter": "ग़ैरज़रूरी सिस्टम फ़ाइलें",
+      "empty_sidecar_lyrics": "बोलों की खाली बाहरी फ़ाइलें",
+      "empty_embedded_lyrics": "खाली एम्बेड किए गए बोल"
+    },
+    "status": {
+      "pending": "लंबित",
+      "needs_confirmation": "पुष्टि ज़रूरी",
+      "scan_issue": "स्कैन की समस्या"
+    },
+    "kind": {
+      "directory": "फ़ोल्डर",
+      "file": "फ़ाइल",
+      "symlink": "सिंबॉलिक लिंक",
+      "other": "अन्य"
+    },
+    "finding": {
+      "weak_album_evidence": "एल्बम फ़ोल्डर होने के पर्याप्त संकेत नहीं हैं",
+      "unknown_album_contents": "एल्बम की कुछ सामग्री पहचानी नहीं गई",
+      "protected_directory": "संरक्षित फ़ोल्डर",
+      "incomplete_coverage": "फ़ोल्डर के केवल एक हिस्से का स्कैन हो सका",
+      "target_missing": "लिंक का लक्ष्य मौजूद नहीं है",
+      "target_parent_missing": "लिंक के लक्ष्य का मूल फ़ोल्डर मौजूद नहीं है",
+      "link_loop": "सिंबॉलिक लिंक का चक्र",
+      "link_unverifiable": "लिंक के लक्ष्य की पुष्टि नहीं हो सकी",
+      "lyric_unreadable": "गीत के बोल नहीं पढ़े जा सके",
+      "busy": "स्कैन के समय आइटम इस्तेमाल में था",
+      "read_error": "आइटम नहीं पढ़ा जा सका"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "लाइब्रेरी की सफ़ाई",
     "scan": "लाइब्रेरी स्कैन",
     "find_duplicates": "डुप्लिकेट ढूँढना",
     "tag": "फ़ाइलों में टैग लगाना",
@@ -225,6 +315,7 @@
     "deleted": "मिटाई गई"
   },
   "reasons": {
+    "cleanup_scan_failed": "सफ़ाई का स्कैन पूरा नहीं हो सका",
     "archive_peer_changed": "इस ट्रैक को उसी संस्करण से जोड़ने वाली जानकारी बदल गई। फ़ाइल अपनी जगह पर छोड़ दी गई।",
     "album_assignment_ambiguous": "ट्रैक का एल्बम तय नहीं हो सका। एल्बम खुद चुनें या एक ही संस्करण के एल्बम मिलाने का विकल्प चालू करें।",
     "filename_preserved": "ज़रूरी टैग न मिलने पर मूल फ़ाइल नाम रखा गया",
@@ -307,6 +398,10 @@
     "archive_units_combined": "ट्रैक की सामग्री मिला दी गई"
   },
   "errors": {
+    "invalid_cleanup_query": "सफ़ाई का फ़िल्टर या पेज अमान्य है।",
+    "cleanup_preview_unavailable": "इस आइटम का पूर्वावलोकन उपलब्ध नहीं है।",
+    "cleanup_candidate_not_found": "यह आइटम अब स्कैन के नतीजों में नहीं है।",
+    "cleanup_candidate_changed": "स्कैन के बाद यह आइटम बदल गया या हट गया। मौजूदा नतीजे देखने के लिए फिर से स्कैन करें।",
     "directory_unavailable": "फ़ोल्डर उपलब्ध नहीं है।",
     "invalid_template": "फ़ोल्डर या फ़ाइल नाम का टेम्पलेट अमान्य है।",
     "invalid_page_size": "प्रति पेज माँगी गई आइटम की संख्या अमान्य है।",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "इस फ़ोल्डर और उसके सबफ़ोल्डर में जाँचने के लिए आइटम खोजता है। स्कैन केवल पढ़ता है।",
       "find_duplicates": "इस फ़ोल्डर और इसके सबफ़ोल्डरों में एक ही रिकॉर्डिंग की कॉपियाँ ढूँढता है। स्कैन के बाद हर समूह की समीक्षा करें और चुनें कि क्या मिटाना है। स्कैन से कुछ भी नहीं मिटता।",
       "scan": "इस फ़ोल्डर और इसके सबफ़ोल्डरों की ऑडियो फ़ाइलों से मौजूदा टैग, कवर और बोल पढ़ता है। कोई बदलाव नहीं होता।",
       "tag": "इस फ़ोल्डर और इसके सबफ़ोल्डरों की हर ऑडियो फ़ाइल को ऑनलाइन खोजकर मिले टैग लिखता है। डिफ़ॉल्ट रूप से सिर्फ़ खाली टैग भरे जाते हैं।"
@@ -360,6 +456,7 @@
     "sourceDirectory": "स्रोत फ़ोल्डर",
     "browse": "ब्राउज़ करें…",
     "submit": {
+      "cleanup_scan": "स्कैन करें",
       "scan": "स्कैन शुरू करें",
       "find_duplicates": "डुप्लिकेट स्कैन शुरू करें",
       "tag": "टैग लगाना शुरू करें"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_other": "{{count, number}} फ़ाइलें अब उपलब्ध नहीं हैं और छोड़ दी जाएँगी।"
   },
   "actionTitle": {
+    "cleanup_scan": "लाइब्रेरी की सफ़ाई",
     "scan": "फ़ाइलें स्कैन करें",
     "find_duplicates": "डुप्लिकेट खोजें",
     "tag": "स्रोतों से टैग लगाएँ",

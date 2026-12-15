@@ -97,43 +97,51 @@ impl Document<'_> {
     }
 }
 
-struct Reference<'a> {
+struct FileDirective<'a> {
     argument: &'a str,
     span: Range<usize>,
-    source: String,
     line: usize,
     quoted: bool,
 }
 
-fn references_in<'a>(text: &'a str, parent: &str) -> Result<Vec<Reference<'a>>> {
-    ensure!(!text.contains('\0'), "CUE contains NUL characters");
-    let mut references = Vec::new();
+impl FileDirective<'_> {
+    fn resolve(&self, parent: &str) -> Result<String> {
+        resolve(parent, self.argument).with_context(|| format!("CUE FILE on line {}", self.line))
+    }
+}
+
+fn cue_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     let mut offset = 0;
     let mut line_number = 1;
     let mut after_cr = false;
-    for line in text.split_inclusive(['\r', '\n']) {
-        if after_cr && line == "\n" {
-            offset += 1;
-            after_cr = false;
-            continue;
-        }
-        if let Some(reference) = parse_line(line, offset, line_number, parent)? {
-            references.push(reference);
-        }
-        after_cr = line.ends_with('\r');
+    text.split_inclusive(['\r', '\n']).filter_map(move |line| {
+        let start = offset;
         offset += line.len();
+        let skip = after_cr && line == "\n";
+        after_cr = line.ends_with('\r');
+        if skip {
+            return None;
+        }
+        let number = line_number;
         line_number += 1;
+        Some((line, start, number))
+    })
+}
+
+fn references_in<'a>(text: &'a str, parent: &str) -> Result<Vec<(FileDirective<'a>, String)>> {
+    ensure!(!text.contains('\0'), "CUE contains NUL characters");
+    let mut references = Vec::new();
+    for (line, offset, number) in cue_lines(text) {
+        if let Some(file) = parse_file(line, offset, number)? {
+            let source = file.resolve(parent)?;
+            references.push((file, source));
+        }
     }
     ensure!(!references.is_empty(), "CUE has no FILE directives");
     Ok(references)
 }
 
-fn parse_line<'a>(
-    line: &'a str,
-    offset: usize,
-    number: usize,
-    parent: &str,
-) -> Result<Option<Reference<'a>>> {
+fn parse_file(line: &str, offset: usize, number: usize) -> Result<Option<FileDirective<'_>>> {
     let content = line.trim_ascii_start();
     let (keyword, rest) = first_word(content);
     ensure!(
@@ -168,11 +176,9 @@ fn parse_line<'a>(
     );
     let start = offset + line.len() - argument.len();
     let end = start + name.len() + if quoted { 2 } else { 0 };
-    let source = resolve(parent, name).with_context(|| format!("CUE FILE on line {number}"))?;
-    Ok(Some(Reference {
+    Ok(Some(FileDirective {
         argument: name,
         span: start..end,
-        source,
         line: number,
         quoted,
     }))
@@ -269,9 +275,76 @@ pub(super) fn references(bytes: &[u8], parent: &str) -> Result<Vec<String>> {
     choose(bytes, |doc| {
         Ok(references_in(&doc.text, parent)?
             .into_iter()
-            .map(|reference| reference.source)
+            .map(|(_, source)| source)
             .collect())
     })
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct AudioSheet {
+    pub(crate) references: Vec<String>,
+    pub(crate) issue: Option<String>,
+}
+
+/// Observe album evidence from captured CUE bytes without opening referenced paths.
+pub(crate) fn inspect_audio(bytes: &[u8], parent: &str) -> Option<AudioSheet> {
+    let mut candidates = documents(bytes)
+        .ok()?
+        .into_iter()
+        .filter_map(|doc| inspect_audio_document(&doc.text, parent));
+    let sheet = candidates.next()?;
+    if candidates.any(|other| other != sheet) {
+        return Some(AudioSheet {
+            issue: Some("Ambiguous CUE encoding or FILE references".into()),
+            ..AudioSheet::default()
+        });
+    }
+    Some(sheet)
+}
+
+fn inspect_audio_document(text: &str, parent: &str) -> Option<AudioSheet> {
+    let mut sheet = AudioSheet::default();
+    let mut has_file = false;
+    let mut has_audio = false;
+    for (line, offset, number) in cue_lines(text) {
+        let issue = match parse_file(line, offset, number) {
+            Ok(Some(file)) => match file.resolve(parent) {
+                Ok(path) => {
+                    sheet.references.push(path);
+                    None
+                }
+                Err(_) => Some("has an unsafe or invalid reference"),
+            },
+            Ok(None) => {
+                has_audio |= is_audio_track(line);
+                continue;
+            }
+            Err(_) => Some("cannot be parsed"),
+        };
+        has_file = true;
+        if let Some(issue) = issue {
+            sheet
+                .issue
+                .get_or_insert_with(|| format!("CUE FILE on line {number} {issue}"));
+        }
+    }
+    if text.contains('\0') {
+        sheet
+            .issue
+            .get_or_insert_with(|| "CUE contains NUL characters".into());
+    }
+    (has_file && has_audio).then_some(sheet)
+}
+
+fn is_audio_track(line: &str) -> bool {
+    let mut words = line.split_ascii_whitespace();
+    let (Some(track), Some(number), Some(kind)) = (words.next(), words.next(), words.next()) else {
+        return false;
+    };
+    track.eq_ignore_ascii_case("TRACK")
+        && number.parse::<u8>().is_ok_and(|number| number > 0)
+        && kind.eq_ignore_ascii_case("AUDIO")
+        && words.next().is_none()
 }
 
 pub(super) fn rewrite(
@@ -284,11 +357,11 @@ pub(super) fn rewrite(
         let references = references_in(&doc.text, source_parent)?;
         let mut rewritten = String::with_capacity(doc.text.len());
         let mut position = 0;
-        for reference in &references {
-            let target = paths.get(&reference.source).with_context(|| {
+        for (reference, source) in &references {
+            let target = paths.get(source).with_context(|| {
                 format!(
                     "No confirmed final path for CUE FILE {:?} on line {}",
-                    reference.source, reference.line
+                    source, reference.line
                 )
             })?;
             ensure!(
@@ -296,7 +369,7 @@ pub(super) fn rewrite(
                     && !target.contains(['"', ':'])
                     && !target.chars().any(char::is_control),
                 "Unsafe final path for CUE FILE {:?} on line {}",
-                reference.source,
+                source,
                 reference.line
             );
             if resolve(target_parent, reference.argument).as_ref().ok() == Some(target) {
@@ -328,7 +401,7 @@ pub(super) fn rewrite(
         Ok((
             references
                 .into_iter()
-                .map(|reference| reference.source)
+                .map(|(_, source)| source)
                 .collect::<Vec<_>>(),
             output,
         ))

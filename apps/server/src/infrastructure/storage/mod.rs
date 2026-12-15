@@ -244,9 +244,9 @@ macro_rules! insert_job_unchecked_barrier {
                 id, kind, directory, archive_music, created_at, status, reason, root_key,
                 tagging, selection, origin, duplicates,
                 trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count,
-                selected_count
+                selected_count, cleanup_scan
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                       $16, $17, $18)",
+                       $16, $17, $18, $19)",
         )
         .bind(&job.id)
         .bind($crate::infrastructure::storage::kind_name(job.kind))
@@ -282,6 +282,7 @@ macro_rules! insert_job_unchecked_barrier {
         .bind(job.selection.as_ref().map(|selection| match selection {
             $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
         }))
+        .bind($crate::infrastructure::storage::encode_cleanup_scan(job)?)
         .execute($conn)
         .await?;
         sqlx::query(
@@ -312,6 +313,7 @@ mod album_work;
 mod archive_disposition;
 mod archive_outputs;
 mod archive_scope;
+mod cleanup;
 mod duplicates;
 pub(crate) mod inventory;
 mod managed_links;
@@ -387,7 +389,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query(
-                "SELECT id, kind, directory, archive_music, tagging, origin,
+                "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin,
                         duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
                         updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
                         watch_last_event_at, watch_file_count, revision, inputs_sealed,
@@ -415,7 +417,7 @@ impl Store {
     /// Read the public job state without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT id, kind, directory, archive_music, tagging, origin, duplicates,
+            "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin, duplicates,
                     CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
                     trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
@@ -789,9 +791,24 @@ fn encode_archive_music(job: &Job) -> Result<Option<String>> {
     }
 }
 
+fn encode_cleanup_scan(job: &Job) -> Result<Option<String>> {
+    if job.kind == JobKind::CleanupScan {
+        return Ok(Some(serde_json::to_string(
+            &job.cleanup_scan.clone().unwrap_or_default(),
+        )?));
+    }
+    ensure!(
+        job.cleanup_scan.is_none(),
+        "unexpected cleanup scan options"
+    );
+    Ok(None)
+}
+
 fn kind_name(kind: JobKind) -> &'static str {
     match kind {
-        JobKind::Scan => "scan",
+        // Both read-only scans share a storage family. The persisted options
+        // distinguish cleanup discovery from an inventory scan.
+        JobKind::Scan | JobKind::CleanupScan => "scan",
         JobKind::Tag => "tag",
         JobKind::ArchiveMusic => "archive_music",
         JobKind::FindDuplicates => "find_duplicates",
@@ -853,6 +870,12 @@ where
     for<'r> bool: Decode<'r, R::Database> + Type<R::Database>,
 {
     let kind: JobKind = enum_value(row.try_get("kind")?)?;
+    let cleanup_scan: Option<&str> = row.try_get("cleanup_scan")?;
+    let kind = if kind == JobKind::Scan && cleanup_scan.is_some() {
+        JobKind::CleanupScan
+    } else {
+        kind
+    };
     let status: JobStatus = enum_value(row.try_get("status")?)?;
     let first: Option<i64> = row.try_get("watch_first_event_at")?;
     let last: Option<i64> = row.try_get("watch_last_event_at")?;
@@ -875,6 +898,7 @@ where
         kind,
         directory: row.try_get("directory")?,
         archive_music: archive_music.map(serde_json::from_str).transpose()?,
+        cleanup_scan: cleanup_scan.map(serde_json::from_str).transpose()?,
         tagging: tagging
             .map(serde_json::from_str)
             .transpose()?
@@ -888,7 +912,10 @@ where
         watch_batch,
         can_resume: sealed
             && matches!(status, JobStatus::Cancelled | JobStatus::Interrupted)
-            && !matches!(kind, JobKind::Scan | JobKind::FindDuplicates),
+            && !matches!(
+                kind,
+                JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates
+            ),
         revision: row.try_get("revision")?,
         created_at: row.try_get("created_at")?,
         status,

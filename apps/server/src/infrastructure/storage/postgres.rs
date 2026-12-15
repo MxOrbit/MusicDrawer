@@ -119,6 +119,20 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     .execute(&mut *tx)
     .await
     .context("initializing music archive selections")?;
+    let cleanup_scan: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+         WHERE attrelid = 'jobs'::regclass AND attname = 'cleanup_scan' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !cleanup_scan {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/postgres/0010_cleanup_scan.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing cleanup scans")?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

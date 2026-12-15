@@ -141,6 +141,13 @@ impl GroupPlan {
         paths.extend(self.others.iter().map(|request| request.path.clone()));
         paths
     }
+
+    pub(super) fn recovery_stages(&self) -> Vec<String> {
+        match &self.physical {
+            GroupFile::Merge(intent) => intent.recovery_stages().collect(),
+            GroupFile::InPlace(_) => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

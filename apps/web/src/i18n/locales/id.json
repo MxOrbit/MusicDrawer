@@ -200,7 +200,97 @@
       "detailsUnavailable": "Detail tidak tersedia"
     }
   },
+  "cleanup": {
+    "scanCategories": "Kategori pemindaian",
+    "chooseCategory": "Pilih setidaknya satu kategori.",
+    "scanning": "Mencari item untuk ditinjau…",
+    "scanAgain": "Pindai lagi",
+    "results": "Hasil pembersihan",
+    "scanSummary": "Ringkasan pemindaian",
+    "knownSize": "Ukuran diketahui · {{size}}",
+    "unknownCount": "Ukuran tidak diketahui · {{number, number}}",
+    "filters": "Filter pembersihan",
+    "search": "Cari jalur",
+    "filterCategory": "Kategori",
+    "allCategories": "Semua kategori",
+    "filterStatus": "Status",
+    "allStatuses": "Semua status",
+    "selectMatching": "Pilih semua yang cocok",
+    "selectedCount": "Dipilih · {{number, number}}",
+    "confirmationSelection": "Pilih semua melewati item yang perlu dikonfirmasi. Gunakan filter Perlu konfirmasi untuk memilih item tersebut sekaligus.",
+    "noneSelectable": "Tidak ada hasil yang dapat dipilih.",
+    "selectionFailed": "Hasil yang cocok tidak dapat dipilih.",
+    "copyVisible": "Salin jalur yang terlihat",
+    "range": "{{start, number}}–{{end, number}} dari {{total, number}}",
+    "matchCount": "Hasil yang cocok · {{total, number}}",
+    "pageNumber": "Halaman {{number, number}}",
+    "resultPages": "Halaman hasil",
+    "memberPages": "Halaman isi folder",
+    "noResults": "Pemindaian tidak menemukan item untuk ditinjau.",
+    "directoryMembers": "Isi {{path}}",
+    "memberCount": "Item · {{number, number}}",
+    "selectPath": "Pilih {{path}}",
+    "openPath": "Periksa {{path}}",
+    "showMembers": "Tampilkan isi {{path}}",
+    "hideMembers": "Sembunyikan isi {{path}}",
+    "includedWithDirectory": "Termasuk dalam folder yang dipilih",
+    "moreFindings": "Temuan lainnya · {{number, number}}",
+    "unknownSize": "Ukuran tidak diketahui",
+    "entryDetails": "Detail item",
+    "type": "Jenis",
+    "size": "Ukuran",
+    "modified": "Waktu perubahan",
+    "coverFor": "Sampul untuk {{path}}",
+    "lyricPreview": "Pratinjau lirik",
+    "emptyPreview": "Tidak ada teks untuk ditampilkan.",
+    "embeddedPreview": "Lirik yang tertanam dalam berkas audio ini kosong.",
+    "rawTarget": "Target yang tersimpan di tautan",
+    "resolvedTarget": "Target setelah resolusi",
+    "linkOwnership": "Pengelolaan tautan",
+    "managedLink": "Dikelola oleh MusicDrawer",
+    "unmanagedLink": "Tidak dikelola",
+    "linkResolves": "Target tautan saat ini tersedia.",
+    "pagination": {
+      "previous": "Halaman sebelumnya",
+      "next": "Halaman berikutnya"
+    },
+    "category": {
+      "empty_directory": "Folder kosong",
+      "invalid_symlink": "Tautan simbolis tidak valid",
+      "temporary_artifact": "Berkas sementara yang ditinggalkan MusicDrawer",
+      "orphan_lyrics": "Lirik tanpa lagu terkait",
+      "orphan_album_attachments": "Lampiran album tanpa lagu",
+      "system_clutter": "Berkas sistem yang tidak diperlukan",
+      "empty_sidecar_lyrics": "Berkas lirik eksternal kosong",
+      "empty_embedded_lyrics": "Lirik tertanam kosong"
+    },
+    "status": {
+      "pending": "Menunggu",
+      "needs_confirmation": "Perlu konfirmasi",
+      "scan_issue": "Masalah pemindaian"
+    },
+    "kind": {
+      "directory": "Folder",
+      "file": "Berkas",
+      "symlink": "Tautan simbolis",
+      "other": "Lainnya"
+    },
+    "finding": {
+      "weak_album_evidence": "Bukti bahwa ini folder album belum cukup",
+      "unknown_album_contents": "Isi album tidak dikenali",
+      "protected_directory": "Folder terlindungi",
+      "incomplete_coverage": "Hanya sebagian folder yang dapat dipindai",
+      "target_missing": "Target tautan tidak ada",
+      "target_parent_missing": "Folder induk target tautan tidak ada",
+      "link_loop": "Siklus tautan simbolis",
+      "link_unverifiable": "Target tautan tidak dapat diverifikasi",
+      "lyric_unreadable": "Lirik tidak dapat dibaca",
+      "busy": "Item sedang digunakan saat dipindai",
+      "read_error": "Item tidak dapat dibaca"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Pembersihan pustaka",
     "scan": "Pemindaian pustaka",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag pada file",
@@ -225,6 +315,7 @@
     "deleted": "Dihapus"
   },
   "reasons": {
+    "cleanup_scan_failed": "Pemindaian pembersihan tidak dapat diselesaikan",
     "archive_peer_changed": "Informasi yang mengaitkan trek ini dengan edisi yang sama telah berubah. Berkas tetap di lokasi semula.",
     "album_assignment_ambiguous": "Album trek tidak dapat dipastikan. Tentukan albumnya secara manual atau aktifkan penggabungan album dari edisi yang sama.",
     "filename_preserved": "Nama berkas asli dipertahankan karena tag tidak lengkap",
@@ -307,6 +398,10 @@
     "archive_units_combined": "Isi trek digabungkan"
   },
   "errors": {
+    "invalid_cleanup_query": "Filter pembersihan atau halaman tidak valid.",
+    "cleanup_preview_unavailable": "Pratinjau untuk item ini tidak tersedia.",
+    "cleanup_candidate_not_found": "Item ini sudah tidak ada dalam hasil pemindaian.",
+    "cleanup_candidate_changed": "Item ini berubah atau hilang setelah pemindaian. Pindai lagi untuk melihat hasil terkini.",
     "directory_unavailable": "Folder tidak tersedia.",
     "invalid_template": "Templat folder atau nama file tidak valid.",
     "invalid_page_size": "Ukuran halaman yang diminta tidak valid.",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Mencari item untuk ditinjau di folder ini dan subfoldernya. Pemindaian bersifat hanya baca.",
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi."
@@ -360,6 +456,7 @@
     "sourceDirectory": "Folder sumber",
     "browse": "Telusuri…",
     "submit": {
+      "cleanup_scan": "Pindai",
       "scan": "Mulai pemindaian",
       "find_duplicates": "Mulai pindai duplikat",
       "tag": "Mulai beri tag"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_one": "{{count, number}} file tidak tersedia lagi dan akan dilewati."
   },
   "actionTitle": {
+    "cleanup_scan": "Pembersihan pustaka",
     "scan": "Pindai file",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag dari sumber",

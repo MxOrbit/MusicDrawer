@@ -121,6 +121,20 @@ impl Activity {
             .map_or(0, |paths| paths.len() as i64)
     }
 
+    pub(super) fn note_file_busy(&self, job: &str, path: &str, now: Instant) {
+        self.busy_for(job, path, &BTreeSet::from([PathBuf::from(path)]), now);
+    }
+
+    pub(super) fn observed_wait_count(&self, job: &str) -> i64 {
+        self.busy
+            .lock()
+            .expect("file busy timers")
+            .get(job)
+            .map_or(0, |inputs| {
+                inputs.values().map(HashMap::len).sum::<usize>() as i64
+            })
+    }
+
     pub(super) fn restore_busy(&self, job: &str, input: &str, elapsed: Duration) {
         let Some(start) = Instant::now().checked_sub(elapsed) else {
             return;

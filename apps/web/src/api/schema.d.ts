@@ -85,6 +85,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/cleanup/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cleanup_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cleanup/candidates/{candidate}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_cleanup_members"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cleanup/candidates/{candidate}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cleanup_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cleanup/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Select candidates across all matching pages. Scan issues are never selectable. */
+        get: operations["select_cleanup_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/duplicates": {
         parameters: {
             query?: never;
@@ -809,10 +874,109 @@ export interface components {
         };
         /** @enum {string} */
         Catalog: "musicbrainz" | "discogs" | "qqmusic" | "netease" | "kugou" | "migu" | "kuwo";
+        CleanupCandidate: components["schemas"]["CleanupEntry"] & {
+            categories: components["schemas"]["CleanupCategory"][];
+            findings: components["schemas"]["CleanupFinding"][];
+            /** Format: int64 */
+            member_count: number;
+            status: components["schemas"]["CleanupStatus"];
+        };
+        /** @enum {string} */
+        CleanupCategory: "empty_directory" | "invalid_symlink" | "temporary_artifact" | "orphan_lyrics" | "orphan_album_attachments" | "system_clutter" | "empty_sidecar_lyrics" | "empty_embedded_lyrics";
+        CleanupEntry: {
+            /** Format: int64 */
+            bytes?: number | null;
+            /** @description ID scoped to this scan, or to the directory candidate for a member. */
+            id: string;
+            kind: components["schemas"]["CleanupEntryKind"];
+            link?: null | components["schemas"]["CleanupLink"];
+            /**
+             * Format: int64
+             * @description Last modification in UTC epoch milliseconds, when observable.
+             */
+            modified_at?: number | null;
+            /** @description Relative to the music root. */
+            path: string;
+            preview?: null | components["schemas"]["CleanupPreviewKind"];
+            /**
+             * @description Whether this path itself can be selected. A protected root can still
+             *     have individually selectable members.
+             */
+            selectable: boolean;
+        };
+        /** @enum {string} */
+        CleanupEntryKind: "directory" | "file" | "symlink" | "other";
+        CleanupFinding: {
+            detail?: string | null;
+            kind: components["schemas"]["CleanupFindingKind"];
+            /** @description The path that supplied the evidence or could not be examined. */
+            path: string;
+        };
+        /** @enum {string} */
+        CleanupFindingKind: "weak_album_evidence" | "unknown_album_contents" | "protected_directory" | "incomplete_coverage" | "target_missing" | "target_parent_missing" | "link_loop" | "link_unverifiable" | "lyric_unreadable" | "busy" | "read_error";
+        CleanupLink: {
+            detail?: string | null;
+            managed: boolean;
+            raw_target: string;
+            resolved_target: string;
+        };
+        CleanupMemberPage: {
+            items: components["schemas"]["CleanupEntry"][];
+            /** Format: int64 */
+            total: number;
+        };
+        CleanupOptions: {
+            /** @description Omit to scan all categories. Select at least one category. */
+            categories?: components["schemas"]["CleanupCategory"][];
+        };
+        CleanupPage: {
+            items: components["schemas"]["CleanupCandidate"][];
+            summary: components["schemas"]["CleanupSummary"];
+            /** Format: int64 */
+            total: number;
+        };
+        CleanupPreview: {
+            /** @enum {string} */
+            kind: "lyrics";
+            text: string;
+        } | {
+            data: string;
+            /** @enum {string} */
+            kind: "cover";
+            mime: string;
+        } | {
+            finding?: null | components["schemas"]["CleanupFindingKind"];
+            /** @enum {string} */
+            kind: "symlink";
+            link: components["schemas"]["CleanupLink"];
+        } | {
+            /** @enum {string} */
+            kind: "embedded_lyrics";
+        };
+        /** @enum {string} */
+        CleanupPreviewKind: "lyrics" | "cover" | "symlink" | "embedded_lyrics";
+        CleanupSelection: {
+            ids: string[];
+        };
+        /** @enum {string} */
+        CleanupStatus: "pending" | "needs_confirmation" | "scan_issue";
+        CleanupSummary: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            needs_confirmation: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            scan_issues: number;
+            /** Format: int64 */
+            unknown_bytes: number;
+        };
         /** @enum {string} */
         Confidence: "manual" | "strict" | "relaxed";
         CreateJob: {
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
+            cleanup_scan?: null | components["schemas"]["CleanupOptions"];
             directory?: string;
             duplicates?: null | components["schemas"]["DuplicateOptions"];
             kind: components["schemas"]["JobKind"];
@@ -977,6 +1141,7 @@ export interface components {
         Job: {
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             can_resume: boolean;
+            cleanup_scan?: null | components["schemas"]["CleanupOptions"];
             /**
              * Format: int64
              * @description Milliseconds since the Unix epoch (UTC).
@@ -1039,7 +1204,7 @@ export interface components {
             units_combined?: boolean;
         };
         /** @enum {string} */
-        JobKind: "scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
+        JobKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1788,6 +1953,179 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_cleanup_candidates: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                search?: string;
+                category?: components["schemas"]["CleanupCategory"];
+                status?: components["schemas"]["CleanupStatus"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_cleanup_members: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                candidate: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupMemberPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_cleanup_preview: {
+        parameters: {
+            query?: {
+                member_id?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+                candidate: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupPreview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    select_cleanup_candidates: {
+        parameters: {
+            query?: {
+                search?: string;
+                category?: components["schemas"]["CleanupCategory"];
+                status?: components["schemas"]["CleanupStatus"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupSelection"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

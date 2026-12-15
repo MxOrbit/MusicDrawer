@@ -201,7 +201,97 @@
       "detailsUnavailable": "Detalles no disponibles"
     }
   },
+  "cleanup": {
+    "scanCategories": "Categorías del análisis",
+    "chooseCategory": "Selecciona al menos una categoría.",
+    "scanning": "Buscando elementos para revisar…",
+    "scanAgain": "Repetir análisis",
+    "results": "Resultados de limpieza",
+    "scanSummary": "Resumen del análisis",
+    "knownSize": "Tamaño conocido · {{size}}",
+    "unknownCount": "Tamaño desconocido · {{number, number}}",
+    "filters": "Filtros de limpieza",
+    "search": "Buscar rutas",
+    "filterCategory": "Categoría",
+    "allCategories": "Todas las categorías",
+    "filterStatus": "Estado",
+    "allStatuses": "Todos los estados",
+    "selectMatching": "Seleccionar todas las coincidencias",
+    "selectedCount": "Seleccionados · {{number, number}}",
+    "confirmationSelection": "La selección general omite los elementos que necesitan confirmación. Usa el filtro Requiere confirmación para seleccionarlos en bloque.",
+    "noneSelectable": "No hay coincidencias que se puedan seleccionar.",
+    "selectionFailed": "No se pudieron seleccionar las coincidencias.",
+    "copyVisible": "Copiar rutas visibles",
+    "range": "{{start, number}}–{{end, number}} de {{total, number}}",
+    "matchCount": "Coincidencias · {{total, number}}",
+    "pageNumber": "Página {{number, number}}",
+    "resultPages": "Páginas de resultados",
+    "memberPages": "Páginas del contenido de la carpeta",
+    "noResults": "El análisis no encontró elementos para revisar.",
+    "directoryMembers": "Contenido de {{path}}",
+    "memberCount": "Elementos · {{number, number}}",
+    "selectPath": "Seleccionar {{path}}",
+    "openPath": "Inspeccionar {{path}}",
+    "showMembers": "Mostrar contenido de {{path}}",
+    "hideMembers": "Ocultar contenido de {{path}}",
+    "includedWithDirectory": "Incluido en la carpeta seleccionada",
+    "moreFindings": "Otros hallazgos · {{number, number}}",
+    "unknownSize": "Tamaño desconocido",
+    "entryDetails": "Detalles del elemento",
+    "type": "Tipo",
+    "size": "Tamaño",
+    "modified": "Última modificación",
+    "coverFor": "Carátula de {{path}}",
+    "lyricPreview": "Vista previa de la letra",
+    "emptyPreview": "No hay texto que mostrar.",
+    "embeddedPreview": "La letra incrustada en este archivo de audio está vacía.",
+    "rawTarget": "Destino guardado del enlace",
+    "resolvedTarget": "Destino resuelto",
+    "linkOwnership": "Gestión del enlace",
+    "managedLink": "Gestionado por MusicDrawer",
+    "unmanagedLink": "Sin gestionar",
+    "linkResolves": "El destino del enlace está disponible.",
+    "pagination": {
+      "previous": "Página anterior",
+      "next": "Página siguiente"
+    },
+    "category": {
+      "empty_directory": "Carpetas vacías",
+      "invalid_symlink": "Enlaces simbólicos no válidos",
+      "temporary_artifact": "Archivos temporales de MusicDrawer sin recoger",
+      "orphan_lyrics": "Letras huérfanas",
+      "orphan_album_attachments": "Adjuntos de álbumes huérfanos",
+      "system_clutter": "Archivos residuales del sistema",
+      "empty_sidecar_lyrics": "Archivos de letras vacíos",
+      "empty_embedded_lyrics": "Letras incrustadas vacías"
+    },
+    "status": {
+      "pending": "Pendiente",
+      "needs_confirmation": "Requiere confirmación",
+      "scan_issue": "Incidencia de análisis"
+    },
+    "kind": {
+      "directory": "Carpeta",
+      "file": "Archivo",
+      "symlink": "Enlace simbólico",
+      "other": "Otro"
+    },
+    "finding": {
+      "weak_album_evidence": "Indicios insuficientes de que sea una carpeta de álbum",
+      "unknown_album_contents": "Contenido del álbum sin identificar",
+      "protected_directory": "Carpeta protegida",
+      "incomplete_coverage": "Solo se pudo analizar parte de la carpeta",
+      "target_missing": "Falta el destino del enlace",
+      "target_parent_missing": "Falta la carpeta superior del destino",
+      "link_loop": "Bucle de enlaces simbólicos",
+      "link_unverifiable": "No se pudo verificar el destino del enlace",
+      "lyric_unreadable": "No se pudo leer la letra",
+      "busy": "El elemento estaba en uso durante el análisis",
+      "read_error": "No se pudo leer el elemento"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Limpieza de la biblioteca",
     "scan": "Explorar biblioteca",
     "find_duplicates": "Buscar duplicados",
     "tag": "Etiquetar archivos",
@@ -226,6 +316,7 @@
     "deleted": "Eliminado"
   },
   "reasons": {
+    "cleanup_scan_failed": "El análisis de limpieza no pudo terminar",
     "archive_peer_changed": "Cambió la información que vinculaba esta pista con la misma edición. El archivo quedó en su ubicación original.",
     "album_assignment_ambiguous": "No se pudo determinar a qué álbum pertenece la pista. Asígnala manualmente o activa la combinación de álbumes de la misma edición.",
     "filename_preserved": "Se conservó el nombre de archivo original porque faltaban etiquetas",
@@ -308,6 +399,10 @@
     "archive_units_combined": "Contenido de la pista combinado"
   },
   "errors": {
+    "invalid_cleanup_query": "Los filtros de limpieza o la página no son válidos.",
+    "cleanup_preview_unavailable": "La vista previa de este elemento no está disponible.",
+    "cleanup_candidate_not_found": "El elemento ya no está en los resultados del análisis.",
+    "cleanup_candidate_changed": "El elemento cambió o desapareció después del análisis. Repite el análisis para ver los resultados actuales.",
     "directory_unavailable": "La carpeta no está disponible.",
     "invalid_template": "Una plantilla de carpeta o de nombre de archivo no es válida.",
     "invalid_page_size": "El tamaño de página solicitado no es válido.",
@@ -353,6 +448,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Busca elementos para revisar en esta carpeta y sus subcarpetas. El análisis es de solo lectura.",
       "find_duplicates": "Busca copias de la misma grabación en la carpeta y sus subcarpetas. Después puedes revisar cada grupo y elegir qué eliminar. La búsqueda no elimina nada.",
       "scan": "Lee las etiquetas, las portadas y las letras de los archivos de audio de la carpeta y sus subcarpetas. No modifica nada.",
       "tag": "Busca en línea las etiquetas de cada archivo de audio de la carpeta y sus subcarpetas, y escribe las que encuentra. De forma predeterminada, solo se completan las etiquetas que faltan."
@@ -361,6 +457,7 @@
     "sourceDirectory": "Carpeta de origen",
     "browse": "Explorar…",
     "submit": {
+      "cleanup_scan": "Analizar",
       "scan": "Iniciar exploración",
       "find_duplicates": "Buscar duplicados",
       "tag": "Iniciar etiquetado"
@@ -1029,6 +1126,7 @@
     "skippedUnavailable_other": "{{count, number}} archivos ya no están disponibles y se omitirán."
   },
   "actionTitle": {
+    "cleanup_scan": "Limpieza de la biblioteca",
     "scan": "Escanear archivos",
     "find_duplicates": "Buscar duplicados",
     "tag": "Etiquetar desde fuentes",

@@ -49,8 +49,9 @@ pub(super) fn music_extension(path: &Path) -> Option<&'static str> {
         .find(|supported| extension.eq_ignore_ascii_case(supported))
 }
 
-pub(super) fn open_regular_file(directory: impl AsFd, name: &str) -> Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+pub(crate) fn open_regular_file(directory: impl AsFd, name: &str) -> Result<File> {
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
     let file = File::from(openat(directory, name, flags, Mode::empty())?);
     ensure!(file.metadata()?.is_file(), "expected a regular file");
     Ok(file)
@@ -135,6 +136,17 @@ pub(super) fn parse_snapshot(
         let albums = albums::generic_tags(&tagged);
         Ok((tagged, albums))
     }
+}
+
+/// Count individual proven empty tags, including tags that coexist with usable lyrics.
+/// The caller supplies a locked, checked file.
+pub(crate) fn embedded_lyric_evidence(file: &File, path: &str) -> Result<(usize, bool)> {
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let (tagged, _) = parse_snapshot(file, path, options)?;
+    let lyrics = tagging::EmbeddedLyrics::read(&tagged);
+    Ok((lyrics.empty_tags(), lyrics.unknown()))
 }
 
 fn mp4_snapshot(mut file: Mp4File) -> TaggedFile {

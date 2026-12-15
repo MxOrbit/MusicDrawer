@@ -22,6 +22,16 @@ pub(in crate::application) struct RetargetState {
     intent: Intent,
 }
 
+impl RetargetState {
+    pub(in crate::application) fn recovery_paths(&self) -> (&str, &str, String) {
+        (
+            &self.previous.link_path,
+            &self.previous.target_path,
+            self.intent.staging_path(),
+        )
+    }
+}
+
 impl ManagedLink {
     pub(in crate::application) fn proven_receipt(&self) -> Option<Receipt> {
         let receipt: Receipt = serde_json::from_str(&self.receipt).ok()?;

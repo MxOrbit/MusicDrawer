@@ -9,6 +9,11 @@ const BACKUP: &str = "winner";
 const RECOVERY: &str = "recovery";
 const PREFIX: &str = ".musicdrawer-attachment-";
 
+pub(crate) fn is_rescue_workspace_name(name: &str) -> bool {
+    name.strip_prefix(PREFIX)
+        .is_some_and(|token| Uuid::parse_str(token).is_ok())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Operation {
     source: Proof,

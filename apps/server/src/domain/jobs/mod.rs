@@ -1,3 +1,4 @@
+use crate::domain::cleanup::CleanupOptions;
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
 use crate::domain::media::Media;
 use crate::domain::organization::MusicArchiveOptions;
@@ -10,6 +11,7 @@ use utoipa::ToSchema;
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
     Scan,
+    CleanupScan,
     FindDuplicates,
     Tag,
     Refine,
@@ -140,6 +142,8 @@ pub struct Job {
     pub duplicates: Option<crate::domain::duplicates::DuplicateOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_music: Option<MusicArchiveOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_scan: Option<CleanupOptions>,
     #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
     pub trigger: JobTrigger,

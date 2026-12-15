@@ -78,7 +78,7 @@ function ShellFrame() {
   // Same breakpoint as the off-canvas sidebar in Sidebar.module.css.
   const narrow = useMediaQuery('(max-width: 63.99em)', undefined, { getInitialValueInEffect: false });
   const overlay = useMediaQuery('(max-width: 89.99em)', undefined, { getInitialValueInEffect: false });
-  const archiveOverlay = overlay && request?.mode === 'action' && request.kind === 'archive_music';
+  const formOverlay = overlay && request?.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan');
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebarStart = useRef<HTMLAnchorElement>(null);
   const { graph } = useQueue();
@@ -109,12 +109,12 @@ function ShellFrame() {
 
   return (
     <div className={classes.root}>
-      <a className="skip-link" href="#main" inert={archiveOverlay}>{t('app.skipToContent')}</a>
+      <a className="skip-link" href="#main" inert={formOverlay}>{t('app.skipToContent')}</a>
       <aside
         id="shell-sidebar"
         className={sidebar.sidebar}
         data-open={menuOpen || undefined}
-        inert={archiveOverlay || (narrow && !menuOpen)}
+        inert={formOverlay || (narrow && !menuOpen)}
         aria-label={t('app.name')}
         onKeyDown={(event) => {
           if (narrow && menuOpen && event.key === 'Escape' && !event.defaultPrevented
@@ -151,7 +151,7 @@ function ShellFrame() {
         </div>
       </aside>
       <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
-      <main ref={mainRef} className={classes.main} id="main" tabIndex={-1} inert={archiveOverlay}>
+      <main ref={mainRef} className={classes.main} id="main" tabIndex={-1} inert={formOverlay}>
         <div ref={topBarRef} className={classes.topBar}>
           <ActionIcon
             ref={menuButton}
@@ -170,10 +170,10 @@ function ShellFrame() {
         <Outlet />
       </main>
       <Inspector />
-      <div className={classes.miniMobile} inert={archiveOverlay}>
+      <div className={classes.miniMobile} inert={formOverlay}>
         <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />
       </div>
-      <nav className={classes.tabs} aria-label={t('shell.tabs')} inert={archiveOverlay}>
+      <nav className={classes.tabs} aria-label={t('shell.tabs')} inert={formOverlay}>
         <NavLink className={classes.tab} to="/" end>
           <IconFolders size={20} aria-hidden />
           {t('nav.library')}

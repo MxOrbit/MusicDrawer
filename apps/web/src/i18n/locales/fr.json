@@ -201,7 +201,97 @@
       "detailsUnavailable": "Détails indisponibles"
     }
   },
+  "cleanup": {
+    "scanCategories": "Catégories à analyser",
+    "chooseCategory": "Sélectionnez au moins une catégorie.",
+    "scanning": "Recherche d’éléments à examiner…",
+    "scanAgain": "Relancer l’analyse",
+    "results": "Résultats du nettoyage",
+    "scanSummary": "Résumé de l’analyse",
+    "knownSize": "Taille connue · {{size}}",
+    "unknownCount": "Tailles inconnues · {{number, number}}",
+    "filters": "Filtres de nettoyage",
+    "search": "Rechercher des chemins",
+    "filterCategory": "Catégorie",
+    "allCategories": "Toutes les catégories",
+    "filterStatus": "État",
+    "allStatuses": "Tous les états",
+    "selectMatching": "Sélectionner tous les résultats",
+    "selectedCount": "Sélection · {{number, number}}",
+    "confirmationSelection": "La sélection globale ignore les éléments à confirmer. Choisissez le filtre À confirmer pour les sélectionner en bloc.",
+    "noneSelectable": "Aucun résultat ne peut être sélectionné.",
+    "selectionFailed": "Impossible de sélectionner les résultats.",
+    "copyVisible": "Copier les chemins visibles",
+    "range": "{{start, number}}–{{end, number}} sur {{total, number}}",
+    "matchCount": "Résultats · {{total, number}}",
+    "pageNumber": "Page {{number, number}}",
+    "resultPages": "Pages de résultats",
+    "memberPages": "Pages du contenu du dossier",
+    "noResults": "L’analyse n’a trouvé aucun élément à examiner.",
+    "directoryMembers": "Contenu de {{path}}",
+    "memberCount": "Éléments · {{number, number}}",
+    "selectPath": "Sélectionner {{path}}",
+    "openPath": "Examiner {{path}}",
+    "showMembers": "Afficher le contenu de {{path}}",
+    "hideMembers": "Masquer le contenu de {{path}}",
+    "includedWithDirectory": "Inclus dans le dossier sélectionné",
+    "moreFindings": "Autres constats · {{number, number}}",
+    "unknownSize": "Taille inconnue",
+    "entryDetails": "Détails de l’élément",
+    "type": "Type",
+    "size": "Taille",
+    "modified": "Dernière modification",
+    "coverFor": "Pochette de {{path}}",
+    "lyricPreview": "Aperçu des paroles",
+    "emptyPreview": "Aucun texte à afficher.",
+    "embeddedPreview": "Les paroles intégrées à ce fichier audio sont vides.",
+    "rawTarget": "Cible enregistrée du lien",
+    "resolvedTarget": "Cible résolue",
+    "linkOwnership": "Gestion du lien",
+    "managedLink": "Géré par MusicDrawer",
+    "unmanagedLink": "Non géré",
+    "linkResolves": "La cible du lien est actuellement accessible.",
+    "pagination": {
+      "previous": "Page précédente",
+      "next": "Page suivante"
+    },
+    "category": {
+      "empty_directory": "Dossiers vides",
+      "invalid_symlink": "Liens symboliques invalides",
+      "temporary_artifact": "Fichiers temporaires laissés par MusicDrawer",
+      "orphan_lyrics": "Paroles orphelines",
+      "orphan_album_attachments": "Pièces jointes d’album orphelines",
+      "system_clutter": "Fichiers système superflus",
+      "empty_sidecar_lyrics": "Fichiers de paroles externes vides",
+      "empty_embedded_lyrics": "Paroles intégrées vides"
+    },
+    "status": {
+      "pending": "En attente",
+      "needs_confirmation": "À confirmer",
+      "scan_issue": "Problème d’analyse"
+    },
+    "kind": {
+      "directory": "Dossier",
+      "file": "Fichier",
+      "symlink": "Lien symbolique",
+      "other": "Autre"
+    },
+    "finding": {
+      "weak_album_evidence": "Indices insuffisants d’un dossier d’album",
+      "unknown_album_contents": "Contenu d’album non reconnu",
+      "protected_directory": "Dossier protégé",
+      "incomplete_coverage": "Le dossier n’a été analysé que partiellement",
+      "target_missing": "La cible du lien est manquante",
+      "target_parent_missing": "Le dossier parent de la cible est manquant",
+      "link_loop": "Boucle de liens symboliques",
+      "link_unverifiable": "Impossible de vérifier la cible du lien",
+      "lyric_unreadable": "Impossible de lire les paroles",
+      "busy": "L’élément était utilisé pendant l’analyse",
+      "read_error": "Impossible de lire l’élément"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "Nettoyage de la bibliothèque",
     "scan": "Analyse de la bibliothèque",
     "find_duplicates": "Rechercher les doublons",
     "tag": "Renseigner les tags",
@@ -226,6 +316,7 @@
     "deleted": "Supprimé"
   },
   "reasons": {
+    "cleanup_scan_failed": "L’analyse de nettoyage n’a pas pu se terminer",
     "archive_peer_changed": "Les informations qui rattachaient cette piste à la même édition ont changé. Le fichier est resté à son emplacement.",
     "album_assignment_ambiguous": "Impossible de déterminer l’album de cette piste. Attribuez-la manuellement ou activez la fusion des albums d’une même édition.",
     "filename_preserved": "Nom de fichier d’origine conservé en raison de tags manquants",
@@ -308,6 +399,10 @@
     "archive_units_combined": "Contenu de la piste fusionné"
   },
   "errors": {
+    "invalid_cleanup_query": "Les filtres de nettoyage ou la page sont invalides.",
+    "cleanup_preview_unavailable": "L’aperçu de cet élément est indisponible.",
+    "cleanup_candidate_not_found": "Cet élément ne figure plus dans les résultats de l’analyse.",
+    "cleanup_candidate_changed": "Cet élément a changé ou a disparu après l’analyse. Relancez l’analyse pour consulter les résultats actuels.",
     "directory_unavailable": "Ce dossier est indisponible.",
     "invalid_template": "Un modèle de nom de dossier ou de fichier n’est pas valide.",
     "invalid_page_size": "La taille de page demandée n’est pas valide.",
@@ -353,6 +448,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "Recherche les éléments à examiner dans ce dossier et ses sous-dossiers. L’analyse est en lecture seule.",
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés."
@@ -361,6 +457,7 @@
     "sourceDirectory": "Dossier source",
     "browse": "Parcourir…",
     "submit": {
+      "cleanup_scan": "Analyser",
       "scan": "Lancer l’analyse",
       "find_duplicates": "Rechercher les doublons",
       "tag": "Lancer l’ajout de tags"
@@ -1029,6 +1126,7 @@
     "skippedUnavailable_other": "{{count, number}} fichiers ne sont plus disponibles et seront ignorés."
   },
   "actionTitle": {
+    "cleanup_scan": "Nettoyage de la bibliothèque",
     "scan": "Analyser les fichiers",
     "find_duplicates": "Trouver les doublons",
     "tag": "Taguer depuis les sources",

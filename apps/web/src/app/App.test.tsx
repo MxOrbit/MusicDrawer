@@ -81,7 +81,7 @@ describe('library', () => {
     const archiveMenuItem = await screen.findByRole('menuitem', { name: 'Archive music', hidden: true });
     const menu = archiveMenuItem.closest<HTMLElement>('[role="menu"]')!;
     const commands = within(menu).getAllByRole('menuitem', { hidden: true }).map(item => item.textContent?.trim());
-    expect(commands).toEqual(['Library scan', 'Tag files', 'Archive music', 'Find duplicates']);
+    expect(commands).toEqual(['Library scan', 'Tag files', 'Archive music', 'Find duplicates', 'Library cleanup']);
     await user.click(archiveMenuItem);
     const body = within(inspector());
     const cue = await body.findByRole('checkbox', { name: 'Update CUE references' });
@@ -1407,7 +1407,7 @@ describe('queue, resume and history', () => {
     const finished = screen.getByRole('table', { name: 'Finished' });
     expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
     expect(within(screen.getByRole('combobox', { name: 'Job' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value))
-      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'refine']);
+      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine']);
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
     expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);

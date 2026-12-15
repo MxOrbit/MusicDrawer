@@ -200,7 +200,97 @@
       "detailsUnavailable": "無法取得詳細資訊"
     }
   },
+  "cleanup": {
+    "scanCategories": "掃描類別",
+    "chooseCategory": "請至少選擇一個類別。",
+    "scanning": "正在掃描清理候選項目…",
+    "scanAgain": "重新掃描",
+    "results": "清理結果",
+    "scanSummary": "掃描摘要",
+    "knownSize": "已知大小 · {{size}}",
+    "unknownCount": "大小未知 · {{number, number}} 項",
+    "filters": "清理篩選",
+    "search": "搜尋路徑",
+    "filterCategory": "類別",
+    "allCategories": "所有類別",
+    "filterStatus": "狀態",
+    "allStatuses": "所有狀態",
+    "selectMatching": "全選符合的項目",
+    "selectedCount": "已選 · {{number, number}} 項",
+    "confirmationSelection": "全選會略過需要確認的項目。選擇「需要確認」狀態即可全選這類項目。",
+    "noneSelectable": "沒有可選取的項目。",
+    "selectionFailed": "無法選取符合的項目。",
+    "copyVisible": "複製可見路徑",
+    "range": "第 {{start, number}}–{{end, number}} 項，共 {{total, number}} 項",
+    "matchCount": "符合的項目 · {{total, number}}",
+    "pageNumber": "第 {{number, number}} 頁",
+    "resultPages": "結果分頁",
+    "memberPages": "資料夾內容分頁",
+    "noResults": "沒有找到清理候選項目。",
+    "directoryMembers": "{{path}} 的內容",
+    "memberCount": "內容 · {{number, number}} 項",
+    "selectPath": "選取 {{path}}",
+    "openPath": "查看 {{path}}",
+    "showMembers": "展開 {{path}} 的內容",
+    "hideMembers": "收合 {{path}} 的內容",
+    "includedWithDirectory": "隨所選資料夾一併選取",
+    "moreFindings": "其他發現 · {{number, number}} 項",
+    "unknownSize": "大小未知",
+    "entryDetails": "項目詳細資料",
+    "type": "類型",
+    "size": "大小",
+    "modified": "修改時間",
+    "coverFor": "{{path}} 的封面",
+    "lyricPreview": "歌詞預覽",
+    "emptyPreview": "沒有可顯示的文字。",
+    "embeddedPreview": "這個音訊檔案中的內嵌歌詞是空的。",
+    "rawTarget": "連結儲存的目標",
+    "resolvedTarget": "解析後的目標",
+    "linkOwnership": "連結歸屬",
+    "managedLink": "由 MusicDrawer 管理",
+    "unmanagedLink": "未受管理",
+    "linkResolves": "連結目前可解析。",
+    "pagination": {
+      "previous": "上一頁",
+      "next": "下一頁"
+    },
+    "category": {
+      "empty_directory": "空資料夾",
+      "invalid_symlink": "無效的符號連結",
+      "temporary_artifact": "MusicDrawer 殘留的暫存檔案和資料夾",
+      "orphan_lyrics": "孤立歌詞",
+      "orphan_album_attachments": "孤立專輯附件",
+      "system_clutter": "系統雜項",
+      "empty_sidecar_lyrics": "外掛空歌詞",
+      "empty_embedded_lyrics": "內嵌空歌詞"
+    },
+    "status": {
+      "pending": "待處理",
+      "needs_confirmation": "需要確認",
+      "scan_issue": "掃描異常"
+    },
+    "kind": {
+      "directory": "資料夾",
+      "file": "檔案",
+      "symlink": "符號連結",
+      "other": "其他"
+    },
+    "finding": {
+      "weak_album_evidence": "專輯資料夾的證據不足",
+      "unknown_album_contents": "有無法辨識的專輯內容",
+      "protected_directory": "受保護的資料夾",
+      "incomplete_coverage": "資料夾僅完成部分掃描",
+      "target_missing": "連結目標不存在",
+      "target_parent_missing": "連結目標的上層資料夾不存在",
+      "link_loop": "符號連結迴圈",
+      "link_unverifiable": "無法驗證連結目標",
+      "lyric_unreadable": "無法讀取歌詞",
+      "busy": "掃描時項目正被使用",
+      "read_error": "無法讀取項目"
+    }
+  },
   "jobKind": {
+    "cleanup_scan": "音樂庫清理",
     "scan": "掃描音樂庫",
     "find_duplicates": "尋找重複檔案",
     "tag": "填寫檔案標籤",
@@ -225,6 +315,7 @@
     "deleted": "已刪除"
   },
   "reasons": {
+    "cleanup_scan_failed": "清理掃描未能完成",
     "archive_peer_changed": "用來確認這首曲目屬於同一發行版本的依據已變更，檔案已留在原處。",
     "album_assignment_ambiguous": "無法確認曲目所屬的專輯。請手動指定專輯，或啟用同一發行版本合併。",
     "filename_preserved": "因缺少標籤而保留原始檔名",
@@ -307,6 +398,10 @@
     "archive_units_combined": "已合併曲目內容"
   },
   "errors": {
+    "invalid_cleanup_query": "清理篩選條件或頁碼無效。",
+    "cleanup_preview_unavailable": "無法預覽此項目。",
+    "cleanup_candidate_not_found": "該項目已不在掃描結果中。",
+    "cleanup_candidate_changed": "該項目在掃描後已變更或消失。請重新掃描以查看目前的結果。",
     "directory_unavailable": "無法存取此資料夾。",
     "invalid_template": "資料夾或檔名範本無效。",
     "invalid_page_size": "指定的每頁筆數無效。",
@@ -352,6 +447,7 @@
   },
   "newJob": {
     "kindDescription": {
+      "cleanup_scan": "找出此資料夾及子資料夾中需要檢視的項目。掃描為唯讀操作。",
       "find_duplicates": "在資料夾及其子資料夾中尋找同一錄音的副本。掃描不會刪除任何檔案。掃描後可逐組檢查，再決定要刪除哪些檔案。",
       "scan": "讀取資料夾及其子資料夾內音訊檔案現有的標籤、封面和歌詞。掃描不會修改檔案。",
       "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。"
@@ -360,6 +456,7 @@
     "sourceDirectory": "來源資料夾",
     "browse": "瀏覽…",
     "submit": {
+      "cleanup_scan": "掃描",
       "scan": "開始掃描",
       "find_duplicates": "開始掃描重複檔案",
       "tag": "開始填寫標籤"
@@ -1002,6 +1099,7 @@
     "skippedUnavailable_one": "{{count, number}} 個檔案已無法使用，將被略過。"
   },
   "actionTitle": {
+    "cleanup_scan": "音樂庫清理",
     "scan": "掃描檔案",
     "find_duplicates": "尋找重複項目",
     "tag": "從來源標記",

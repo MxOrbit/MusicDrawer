@@ -79,6 +79,7 @@ fn job(id: &str, created_at: i64) -> Job {
         selection: None,
         selected_count: None,
         archive_music: None,
+        cleanup_scan: None,
         duplicates: None,
         origin: None,
         trigger: JobTrigger::Manual,
@@ -265,7 +266,42 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         tx.rollback().await?;
     });
     fixture.execute("DROP INDEX job_processed_albums").await?;
+    fixture
+        .execute("CREATE TABLE cleanup_members (old_shape TEXT NOT NULL)")
+        .await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("a conflicting member table should abort the cleanup scan upgrade")?;
+    assert!(format!("{rejected:#}").contains("initializing cleanup scans"));
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT cleanup_scan FROM jobs")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+        let mut tx = conn.begin().await?;
+        assert!(
+            sqlx::query("SELECT id FROM cleanup_candidates")
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+    });
+    fixture.execute("DROP TABLE cleanup_members").await?;
     let store = competing_starters(url).await?;
+    assert_eq!(
+        store
+            .snapshot("legacy-observability")
+            .await?
+            .unwrap()
+            .cleanup_scan,
+        None
+    );
     let metrics = musicdrawer::application::telemetry::Telemetry::new(store.clone());
     let legacy = metrics.snapshot("legacy-observability").await?.unwrap();
     assert!(!legacy.usage_complete);

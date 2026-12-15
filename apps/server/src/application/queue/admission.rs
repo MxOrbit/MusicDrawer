@@ -1,6 +1,7 @@
 use super::{Application, Job, JobStatus, Result, WorkWaitReason, WorkWaiting};
 use crate::{
     domain::admission::{QueueBlocker, QueueNode, Scope},
+    domain::jobs::JobKind,
     infrastructure::storage::AdmissionEntry,
 };
 use std::collections::HashMap;
@@ -23,6 +24,9 @@ impl Application {
                     node.work_waiting.push(wait);
                 }
             } else if node.status == JobStatus::Running {
+                if node.kind == JobKind::CleanupScan {
+                    node.file_waiting = self.activity.observed_wait_count(&node.id);
+                }
                 node.provider_waiting = self.telemetry.provider_waits(&node.id);
                 if let Some(wait) = self.queue.other_job_wait(&node.id) {
                     node.work_waiting.push(wait);

@@ -1,3 +1,4 @@
+mod cleanup;
 mod duplicates;
 mod library;
 mod refinement;
@@ -8,6 +9,7 @@ use crate::{
     application::{Application, queued},
     domain::{
         admission::QueueNode,
+        cleanup::CleanupOptions,
         diagnostics::JobFileDetails,
         duplicates::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
@@ -71,6 +73,8 @@ struct CreateJob {
     archive_music: Option<MusicArchiveOptions>,
     /// Optional for `find_duplicates` jobs. Defaults to strict matching.
     duplicates: Option<DuplicateOptions>,
+    /// Categories for a read-only cleanup scan. Omit to scan every category.
+    cleanup_scan: Option<CleanupOptions>,
     selection: Option<JobSelection>,
 }
 
@@ -211,6 +215,7 @@ async fn create_job(
             && (input.remember_track_directory_template.is_some()
                 || input.remember_track_filename_template.is_some())
         || input.kind != JobKind::FindDuplicates && input.duplicates.is_some()
+        || input.kind != JobKind::CleanupScan && input.cleanup_scan.is_some()
         || !matches!(
             input.kind,
             JobKind::ArchiveMusic | JobKind::Tag | JobKind::FindDuplicates
@@ -226,6 +231,18 @@ async fn create_job(
     };
     if input.kind == JobKind::Tag && input.tagging.is_none() {
         input.tagging = Some(TaggingOptions::defaults_for(&app.catalogs()));
+    }
+    if input.kind == JobKind::CleanupScan {
+        let options = input
+            .cleanup_scan
+            .get_or_insert_with(CleanupOptions::default);
+        options.normalize();
+        if options.categories.is_empty() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
+        }
+        app.normalize_directory_paths([&mut input.directory])
+            .await
+            .map_err(internal)?;
     }
     if let Some(tagging) = &input.tagging {
         validate_catalog(&app, tagging)?;
@@ -256,6 +273,7 @@ async fn create_job(
         tagging: input.tagging.unwrap_or_default(),
         archive_music: input.archive_music,
         duplicates,
+        cleanup_scan: input.cleanup_scan,
         ..queued(input.kind, input.directory).map_err(internal)?
     };
     let preferences = PreferenceUpdate {
@@ -645,6 +663,10 @@ async fn resume(
         job_outcomes,
         reason_counts,
         events,
+        cleanup::candidates,
+        cleanup::selection,
+        cleanup::members,
+        cleanup::preview,
         duplicates::list,
         duplicates::preview,
         duplicates::delete,
@@ -716,6 +738,7 @@ pub struct ApiDoc;
 
 pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
+        .merge(cleanup::routes())
         .merge(duplicates::routes())
         .merge(library::routes())
         .merge(refinement::routes())

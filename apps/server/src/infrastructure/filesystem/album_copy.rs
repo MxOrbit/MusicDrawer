@@ -21,6 +21,8 @@ use super::{
 
 mod sidecars;
 use sidecars::{LyricProof, LyricsProof, SourceLyrics};
+mod staging_receipt;
+pub(crate) use staging_receipt::CopyStageReceipt;
 
 #[derive(Debug)]
 pub(crate) enum Outcome {
@@ -77,6 +79,8 @@ pub(crate) struct CopyProof {
     // An explicit resume may only extend that prefix, never recreate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acknowledged_lyrics: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stages: Vec<CopyStageReceipt>,
 }
 
 /// An earlier job's receipt can prove that a complete output is still present.
@@ -331,6 +335,14 @@ fn ensure_with(
                 acknowledged_lyrics: receipt.previous.and_then(|proof| proof.acknowledged_lyrics),
                 audio: audio_copy.ready_proof(&stage, audio_stage)?,
                 lyrics: Some(LyricsProof::Named(entries)),
+                stages: {
+                    let mut abandoned = receipt
+                        .previous
+                        .map_or_else(Vec::new, |proof| proof.stages.clone());
+                    abandoned.retain(|receipt| receipt.attached(root));
+                    abandoned.push(stage.receipt(target_parent)?);
+                    abandoned
+                },
             };
             (receipt.save)(&proof).context("Save staged album copy publication proof")?;
             check(&audio_copy, &lyrics)?;
@@ -376,6 +388,7 @@ fn ensure_with(
                         .map(|lyric| LyricProof::capture(lyric, lyric.output_proof()?))
                         .collect::<Result<_>>()?,
                 )),
+                stages: Vec::new(),
             };
             (receipt.save)(&proof).context("Save verified existing album copy proof")?;
         }

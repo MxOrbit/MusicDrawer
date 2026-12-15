@@ -111,6 +111,19 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     .execute(&mut *tx)
     .await
     .context("initializing music archive selections")?;
+    let cleanup_scan: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'cleanup_scan')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !cleanup_scan {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/sqlite/0010_cleanup_scan.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing cleanup scans")?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;
