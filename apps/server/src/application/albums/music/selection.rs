@@ -483,6 +483,7 @@ impl MusicRun {
                     Err(error) if error.is::<discovery::ReadChanged>() => {}
                     Err(error) => return Err(error),
                 }
+                app.telemetry.advance_progress(&job.id, 1);
             }
             if observed.len() != expected.len() {
                 // A changed or unreadable track can still be the best copy.

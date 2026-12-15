@@ -15,7 +15,7 @@ use crate::{
     domain::{
         cleanup::{CleanupMember, CleanupPreview, CleanupPreviewKind},
         diagnostics::FileErrorStage,
-        jobs::{Job, JobStatus},
+        jobs::{Job, JobPhase, JobStatus},
         lyrics,
     },
     infrastructure::filesystem::{
@@ -47,6 +47,7 @@ impl std::error::Error for PreviewError {}
 
 impl Application {
     pub(super) async fn run_cleanup_scan(&self, job: &Job) -> Result<()> {
+        queue::check_cancelled()?;
         let options = job
             .cleanup_scan
             .clone()
@@ -60,6 +61,8 @@ impl Application {
         {
             return self.run_automatic_cleanup(job).await;
         }
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let key = self.inventory_root_key()?;
         if root_key(&self.root).ok().as_deref() != Some(key)
             || self.store.root_key(&job.id).await?.as_deref() != Some(key)
@@ -94,6 +97,7 @@ impl Application {
             busy_timeout: self.queue.file_busy_timeout,
             active_files: Some(self.queue.active_files.clone()),
             live_activity: Some((self.activity.clone(), job.id.clone())),
+            progress: Some((self.telemetry.clone(), job.id.clone())),
             recovery,
         };
         let (send, mut receive) = mpsc::channel(RESULT_BATCH);
@@ -132,6 +136,8 @@ impl Application {
                 .await;
         }
         if !auto_clean.is_empty() {
+            self.telemetry
+                .set_progress(&job.id, JobPhase::ComputingScope, None, None);
             if self
                 .store
                 .begin_cleanup_automatic(&job.id, &auto_clean)
@@ -141,6 +147,8 @@ impl Application {
             }
             queue::check_cancelled()?;
         }
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Finalizing, None, None);
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await

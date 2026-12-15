@@ -20,12 +20,13 @@ mod tagging;
 mod tagging_match;
 pub mod telemetry;
 pub(crate) mod viewer;
+mod workflows;
 
 use crate::{
     domain::{
         diagnostics::{FileError, FileErrorStage},
         jobs::{
-            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate,
+            ItemStatus, Job, JobItem, JobKind, JobPhase, JobStatus, JobTrigger, PreferenceUpdate,
             TagSelection,
         },
         tagging::TaggingOptions,
@@ -230,7 +231,13 @@ impl Application {
             .await?
             .is_some_and(|row| row.status == JobStatus::Running)
         {
-            self.finish_scan_discovery(job).boxed().await?;
+            self.telemetry
+                .set_progress(&job.id, JobPhase::Finalizing, None, None);
+            if self.store.is_workflow_step(&job.id).await? {
+                self.store.finish_workflow_scan(job).await?;
+            } else {
+                self.finish_scan_discovery(job).boxed().await?;
+            }
         }
         Ok(())
     }
@@ -260,7 +267,15 @@ impl Application {
                     let error = anyhow::Error::from(error)
                         .context(format!("Read saved operation for {path:?}"));
                     return self
-                        .fail_job(job, "invalid_intent", FileErrorStage::Verify, &error)
+                        .store
+                        .interrupt_job(
+                            &job.id,
+                            "invalid_intent",
+                            &FileError {
+                                stage: FileErrorStage::Verify,
+                                message: diagnostics::error_message(&error),
+                            },
+                        )
                         .await;
                 }
             };
@@ -300,6 +315,9 @@ impl Application {
         {
             return Ok(());
         }
+        let total = self.store.frozen_input_count(&job.id).await?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Executing, None, Some(total));
         self.process_paths(job, |paths| async move {
             let mut after = None;
             loop {
@@ -322,6 +340,8 @@ impl Application {
     }
 
     async fn freeze_directory_inputs(&self, job: &Job) -> Result<bool> {
+        self.telemetry
+            .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
         if !self.capture_directory_inputs(job, &mut |_| {}).await? {
             return Ok(false);
         }
@@ -349,6 +369,7 @@ impl Application {
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
                 Ok(input) => {
+                    self.telemetry.advance_progress(&job.id, 1);
                     collect(&input.0);
                     page.push(input);
                 }
@@ -401,6 +422,7 @@ impl Application {
             }
             JobKind::Tag => self.tag(job, original, path, &identity).boxed().await,
             JobKind::Scan => anyhow::bail!("library scan requires verified directory coverage"),
+            JobKind::Workflow => anyhow::bail!("workflows cannot process files directly"),
         }
     }
 
@@ -497,7 +519,7 @@ impl Operation {
             })
         }
         match kind {
-            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates => {
+            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates | JobKind::Workflow => {
                 Err(serde::de::Error::custom("scans have no file intents"))
             }
             JobKind::ArchiveMusic => decode(payload, Self::Group),
@@ -529,6 +551,8 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         trigger_count: 1,
         watch_batch: None,
         can_resume: false,
+        recovery: None,
+        progress: None,
         revision: 0,
         created_at: now_millis()?,
         status: JobStatus::Queued,

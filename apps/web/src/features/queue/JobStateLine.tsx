@@ -16,12 +16,12 @@ export function JobStateLine({ job, compact = false }: { job: Job; compact?: boo
     return <JobProgress job={job} compact={compact} />;
   }
   if (job.status === 'cancelled') {
-    return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{job.can_resume ? t('jobState.cancelledResumable') : t('jobState.cancelledKept')}</Text>;
+    return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{job.recovery === 'resume' ? t('jobState.cancelledResumable') : t('jobState.cancelledKept')}</Text>;
   }
   if (job.status === 'interrupted') {
     return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{t('jobState.interrupted')}</Text>;
   }
-  if (job.kind === 'cleanup_scan') return null;
+  if (job.kind === 'cleanup_scan' || job.kind === 'workflow') return null;
   return <Text size={compact ? 'xs' : 'sm'} c="dimmed">{progressLabel(t, job)}</Text>;
 }
 

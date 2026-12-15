@@ -471,14 +471,30 @@ impl Library {
     }
 
     pub async fn run(&self, body: Value) -> Result<(Job, Vec<JobFile>)> {
+        self.run_with_status(body, JobStatus::Completed).await
+    }
+
+    pub async fn run_with_status(
+        &self,
+        body: Value,
+        status: JobStatus,
+    ) -> Result<(Job, Vec<JobFile>)> {
         let accepted: Job = serde_json::from_value(
             self.request("POST", "/api/jobs", StatusCode::ACCEPTED, body)
                 .await?,
         )?;
-        self.results(&accepted.id).await
+        self.results_with_status(&accepted.id, status).await
     }
 
     pub async fn results(&self, id: &str) -> Result<(Job, Vec<JobFile>)> {
+        self.results_with_status(id, JobStatus::Completed).await
+    }
+
+    async fn results_with_status(
+        &self,
+        id: &str,
+        status: JobStatus,
+    ) -> Result<(Job, Vec<JobFile>)> {
         let job = tokio::time::timeout(Duration::from_secs(45), async {
             loop {
                 let row = self
@@ -491,10 +507,7 @@ impl Library {
                     .await?;
                 let job: Job = serde_json::from_value(row)?;
                 if job.status.is_terminal() {
-                    ensure!(
-                        job.status == JobStatus::Completed,
-                        "job did not complete: {job:?}"
-                    );
+                    ensure!(job.status == status, "expected {status:?}: {job:?}");
                     return Ok::<_, anyhow::Error>(job);
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;

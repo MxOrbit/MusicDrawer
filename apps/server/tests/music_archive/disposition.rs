@@ -569,13 +569,7 @@ fn cancellation_between_yield_and_publication_replays_once_after_restart() -> Re
         .await?;
         assert_eq!(recovering, 1);
 
-        let _: Job = app
-            .post(
-                &format!("/api/jobs/{}/cancel", job.id),
-                Value::Null,
-                StatusCode::ACCEPTED,
-            )
-            .await?;
+        app.cancel(&job).await?;
         let job = app.finished(&job, JobStatus::Cancelled).await?;
         sqlx::query("DROP TRIGGER hold_yield_receipt")
             .execute(&pool)

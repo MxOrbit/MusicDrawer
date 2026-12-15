@@ -43,11 +43,33 @@ describe('job control endpoints', () => {
 
     const snapshot = makeJob({ status: 'running', updated: 2 });
     fetchStub.mockResolvedValue(jsonResponse(snapshot, 202));
-    expect(await api.cancelJob('job-1')).toEqual(snapshot);
-    expect(fetchStub.mock.calls[1]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs/job-1/cancel' });
+    const confirmation = { scope: 'step', step_id: 'scan-step', recovery: 'restart' } as const;
+    expect(await api.cancelJob('job-1', { scope: 'step', confirmation })).toEqual(snapshot);
+    const request = fetchStub.mock.calls[1]?.[0];
+    expect(request).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs/job-1/cancel' });
+    await expect(request?.json()).resolves.toEqual({ scope: 'step', confirmation });
 
-    fetchStub.mockResolvedValue(jsonResponse({ code: 'job_already_finished' }, 409));
-    await expect(api.cancelJob('job-1')).rejects.toMatchObject({ status: 409, code: 'job_already_finished' });
+    fetchStub.mockResolvedValue(jsonResponse({ code: 'cancel_preview_changed' }, 409));
+    await expect(api.cancelJob('job-1', { scope: 'step', confirmation })).rejects.toMatchObject({ status: 409, code: 'cancel_preview_changed' });
+  });
+
+  it('loads the workflow, attempts of a child and a fresh scoped preview', async () => {
+    const api = createApi('http://localhost');
+    const child = makeJob({ id: 'scan-step' });
+    const attempts = [{ number: 2, reason: 'user_continued', started_at: null }];
+    const summary = { steps: [{ ordinal: 1, key: 'scan', job: child, attempts, cancelled_with_run: false }], involved_files: 1 };
+    const fetchStub = stubFetch(jsonResponse(summary));
+    await expect(api.getWorkflowSummary('workflow/1')).resolves.toEqual(summary);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ url: 'http://localhost/api/jobs/workflow%2F1/workflow' });
+
+    fetchStub.mockResolvedValue(jsonResponse(attempts));
+    await expect(api.getJobAttempts(child.id)).resolves.toEqual(attempts);
+    expect(fetchStub.mock.calls[1]?.[0]).toMatchObject({ url: 'http://localhost/api/jobs/scan-step/attempts' });
+
+    const preview = { scope: 'run', step_id: child.id, recovery: 'unavailable' };
+    fetchStub.mockResolvedValue(jsonResponse(preview));
+    await expect(api.getCancelPreview('workflow/1', 'run')).resolves.toEqual(preview);
+    expect(fetchStub.mock.calls[2]?.[0]).toMatchObject({ url: 'http://localhost/api/jobs/workflow%2F1/cancel-preview?scope=run', cache: 'no-store' });
   });
 });
 

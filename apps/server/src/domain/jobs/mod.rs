@@ -16,6 +16,7 @@ pub enum JobKind {
     Tag,
     Refine,
     ArchiveMusic,
+    Workflow,
 }
 
 #[derive(Default)]
@@ -82,6 +83,8 @@ pub enum JobStatus {
     Queued,
     Running,
     Completed,
+    PartiallyCompleted,
+    PartiallyFailed,
     Failed,
     Cancelled,
     Interrupted,
@@ -91,9 +94,101 @@ impl JobStatus {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Failed | Self::Cancelled | Self::Interrupted
+            Self::Completed
+                | Self::PartiallyCompleted
+                | Self::PartiallyFailed
+                | Self::Failed
+                | Self::Cancelled
+                | Self::Interrupted
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPhase {
+    Enumerating,
+    ComputingScope,
+    PlanningArchive,
+    CheckingConflicts,
+    Executing,
+    Finalizing,
+    Cancelling,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct JobProgress {
+    pub phase: JobPhase,
+    #[schema(required = true)]
+    pub completed: Option<i64>,
+    #[schema(required = true)]
+    pub total: Option<i64>,
+    pub paused: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobRecovery {
+    Resume,
+    Restart,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct JobAttempt {
+    pub number: i64,
+    pub reason: String,
+    pub started_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelScope {
+    #[default]
+    Run,
+    Step,
+}
+
+#[derive(Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelJob {
+    #[serde(default)]
+    pub scope: CancelScope,
+    pub confirmation: Option<CancelPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CancelPreview {
+    pub scope: CancelScope,
+    pub step_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i64>,
+    pub recovery: JobRecovery,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct WorkflowStepSummary {
+    pub ordinal: i64,
+    pub key: String,
+    pub cancelled_with_run: bool,
+    pub job: Job,
+    pub attempts: Vec<JobAttempt>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct WorkflowSummary {
+    pub steps: Vec<WorkflowStepSummary>,
+    pub involved_files: i64,
+}
+
+/// An already resolved step. The caller assigns a stable key for the plan step
+/// and supplies its effective job options before the run enters the queue.
+pub struct WorkflowStep {
+    pub key: String,
+    pub job: Job,
+    /// Freeze explicit inventory IDs at submission. Directory inputs are
+    /// collected by the step under the run's reservation.
+    pub files: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -152,6 +247,10 @@ pub struct Job {
     pub trigger_count: i64,
     pub watch_batch: Option<WatchBatch>,
     pub can_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<JobRecovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(default)]
     pub selected_count: Option<i64>,
     /// Changes when persistent job results change, even when counts stay the same.
@@ -173,6 +272,24 @@ pub struct Job {
     pub skipped: i64,
     pub failed: i64,
     pub missing_tags: i64,
+}
+
+impl Job {
+    pub(crate) fn processed(&self) -> i64 {
+        self.updated + self.unchanged + self.skipped + self.failed
+    }
+}
+
+impl JobProgress {
+    pub(crate) fn with_item_count(mut self, kind: JobKind, count: i64) -> Self {
+        if self.phase == JobPhase::Executing
+            && self.completed.is_none()
+            && matches!(kind, JobKind::Tag | JobKind::Refine)
+        {
+            self.completed = Some(self.total.map_or(count, |total| count.min(total)));
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]

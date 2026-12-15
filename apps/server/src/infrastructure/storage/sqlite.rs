@@ -137,6 +137,12 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .await
         .context("initializing cleanup operations")?;
     }
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/sqlite/0012_run_attempts.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .context("initializing run attempts")?;
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

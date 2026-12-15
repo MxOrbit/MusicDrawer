@@ -16,7 +16,7 @@ export function DuplicatesPanel({ job, unavailableFingerprints }: { job: Job; un
   const timedOut = timeoutParam === 'true';
   const includesWeak = job.duplicates?.include_weak === true;
   const filter = includesWeak ? parseMatchFilter(filterParam) : 'all';
-  const finished = job.status === 'completed';
+  const finished = job.status === 'completed' || job.status === 'partially_failed';
   const groups = useDuplicateGroups(job.id, filter, timedOut, finished);
   const loaded = useMemo(() => {
     const all = (groups.data?.pages ?? []).flat();

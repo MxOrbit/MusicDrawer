@@ -357,12 +357,15 @@
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag pada file",
     "archive_music": "Pengarsipan musik",
-    "refine": "Pengeditan tag manual"
+    "refine": "Pengeditan tag manual",
+    "workflow": "Alur kerja"
   },
   "jobStatus": {
     "queued": "Dalam antrean",
     "running": "Berjalan",
     "completed": "Selesai",
+    "partially_completed": "Selesai sebagian",
+    "partially_failed": "Gagal sebagian",
     "failed": "Gagal",
     "cancelled": "Dibatalkan",
     "waiting_for_writes": "Mengumpulkan perubahan",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "Pemindaian pembersihan tidak dapat diselesaikan",
+    "workflow_step_interrupted": "Sebuah langkah terputus.",
+    "recovery_unavailable": "Tugas ini tidak dapat dipulihkan dengan aman.",
     "archive_peer_changed": "Informasi yang mengaitkan trek ini dengan edisi yang sama telah berubah. Berkas tetap di lokasi semula.",
     "album_assignment_ambiguous": "Album trek tidak dapat dipastikan. Tentukan albumnya secara manual atau aktifkan penggabungan album dari edisi yang sama.",
     "filename_preserved": "Nama berkas asli dipertahankan karena tag tidak lengkap",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "Pilih setidaknya satu sumber metadata dan satu kolom. Hapus pilihan yang berulang.",
     "source_directory_in_use": "Folder ini sudah memiliki pengaturan otomatisasi.",
     "source_action_unavailable": "Simpan pengaturan tugas ini terlebih dahulu.",
-    "job_already_finished": "Tugas ini sudah selesai."
+    "job_already_finished": "Tugas ini sudah selesai.",
+    "cancel_preview_changed": "Konsekuensi pembatalan berubah."
   },
   "tagFields": {
     "artist": "artis",
@@ -1109,6 +1115,72 @@
     "resumeFailed": "Tugas tidak dapat dilanjutkan.",
     "scanAgain": "Pindai {{folder}} lagi",
     "collecting_one": "Mengumpulkan perubahan · {{count, number}} file · perubahan terakhir {{when}}"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "Menemukan file",
+      "computing_scope": "Menghitung cakupan",
+      "planning_archive": "Merencanakan pengarsipan",
+      "checking_conflicts": "Memeriksa konflik",
+      "executing": "Memproses",
+      "finalizing": "Menyelesaikan",
+      "cancelling": "Membatalkan"
+    },
+    "waiting": "Menunggu",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "{{count, number}} untuk diproses",
+    "total_other": "{{count, number}} untuk diproses",
+    "count_one": "{{count, number}} ditemukan",
+    "count_other": "{{count, number}} ditemukan",
+    "step": "Langkah {{ordinal, number}} dari {{total, number}} · {{kind}}"
+  },
+  "workflow": {
+    "steps": "Langkah alur kerja",
+    "followCurrent": "Ikuti langkah saat ini",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "Langkah saat ini",
+    "stepResults": "Hasil langkah",
+    "stepDetails": "Detail langkah",
+    "involvedFiles_one": "{{count, number}} file terlibat",
+    "involvedFiles_other": "{{count, number}} file terlibat",
+    "notRun": "Tidak dijalankan",
+    "loadFailed": "Langkah alur kerja tidak dapat dimuat.",
+    "attempts": "Percobaan",
+    "attemptNumber": "Percobaan {{number, number}}",
+    "attemptPending": "Menunggu untuk dimulai",
+    "attemptsFailed": "Percobaan tidak dapat dimuat.",
+    "restartStep": "{{step}} akan dimulai ulang dari awal.",
+    "continueRun": "Lanjutkan eksekusi",
+    "continueRunHint": "Melanjutkan eksekusi ini secara berurutan dengan pengaturan awalnya.",
+    "continueUnavailable": "Eksekusi ini tidak dapat dilanjutkan.",
+    "restartScan": "Mulai ulang pemindaian",
+    "restartScanHint": "Memindai dari awal dengan pengaturan awal.",
+    "restartJob": "Mulai ulang tugas",
+    "restartJobHint": "Memulai ulang dari awal dengan pengaturan awal.",
+    "networkRequests_one": "{{count, number}} permintaan jaringan",
+    "networkRequests_other": "{{count, number}} permintaan jaringan",
+    "cancelStep": "Batalkan langkah saat ini",
+    "cancelRun": "Batalkan eksekusi ini",
+    "cancelStepEffect": "Langkah saat ini berhenti dan langkah berikutnya tetap berlanjut.",
+    "cancelRunEffect": "Langkah saat ini dan semua langkah berikutnya berhenti.",
+    "cancelKeepsChanges": "Perubahan yang sudah dilakukan akan disimpan.",
+    "cancelAffectedStep": "Langkah terdampak",
+    "cancelLaterSteps": "Langkah yang akan berhenti",
+    "cancelRestart": "{{step}} akan dimulai ulang dari awal jika Anda melanjutkan.",
+    "cancelStepUnavailable": "{{step}} tidak dapat dilanjutkan.",
+    "cancelRunUnavailable": "Anda tidak akan dapat melanjutkan eksekusi ini.",
+    "cancelJobUnavailable": "Anda tidak akan dapat melanjutkan tugas ini.",
+    "cancelPreviewFailed": "Konsekuensi pembatalan tidak dapat diperiksa.",
+    "cancelPreviewChanged": "Konsekuensi pembatalan berubah. Tinjau kembali sebelum melanjutkan.",
+    "failedFiles_one": "{{count, number}} file gagal",
+    "failedFiles_other": "{{count, number}} file gagal",
+    "jobContinueUnavailable": "Tugas ini tidak dapat dilanjutkan.",
+    "cancelStepRestart": "Setiap eksekusi ulang {{step}} akan dimulai dari awal.",
+    "attemptReason": {
+      "initial": "Percobaan awal",
+      "service_restarted": "Layanan dimulai ulang",
+      "user_continued": "Dilanjutkan oleh pengguna"
+    }
   },
   "fileList": {
     "label": "File",

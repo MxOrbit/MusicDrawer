@@ -5,7 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use utoipa::ToSchema;
 
 use super::{
-    jobs::{Job, JobKind, JobStatus},
+    jobs::{Job, JobKind, JobProgress, JobStatus},
     music_unit::{language_base, stem},
     organization::{MusicArchiveOptions, album_root_for},
     stats::{ProviderWaiting, WorkWaiting},
@@ -22,6 +22,20 @@ pub(crate) struct QueueNode {
     pub job_id: String,
     pub kind: JobKind,
     pub status: JobStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<QueueStep>,
+    /// Job whose adapter owns the workflow's current progress and waits.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub active_step_id: Option<String>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub active_step_status: Option<JobStatus>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub processed: i64,
     pub deletion: bool,
     /// A queued manual cleanup shown under its original scan.
     pub cleanup_operation: bool,
@@ -29,6 +43,13 @@ pub(crate) struct QueueNode {
     pub provider_waiting: Vec<ProviderWaiting>,
     pub file_waiting: i64,
     pub work_waiting: Vec<WorkWaiting>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct QueueStep {
+    pub ordinal: i64,
+    pub total: i64,
+    pub kind: JobKind,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -76,7 +97,9 @@ impl Scope {
             {
                 Access::Move
             }
-            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates => Access::Read,
+            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates | JobKind::Workflow => {
+                Access::Read
+            }
             JobKind::Refine if single_edit => Access::SingleEdit,
             JobKind::Tag | JobKind::Refine => Access::Tag,
             JobKind::ArchiveMusic => Access::Move,
@@ -86,6 +109,9 @@ impl Scope {
             paths: Vec::new(),
             companion_folders: Vec::new(),
         };
+        if job.kind == JobKind::Workflow {
+            return scope;
+        }
         match paths {
             None => scope.add_directory(&job.directory),
             Some(selected) => {

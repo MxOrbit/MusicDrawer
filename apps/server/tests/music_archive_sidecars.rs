@@ -67,13 +67,7 @@ async fn wait_for_lock(app: &Console, job: &Job) -> Result<()> {
 }
 
 async fn cancel(app: &Console, job: &Job) -> Result<()> {
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", job.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
+    app.cancel(job).await?;
     app.finished(job, JobStatus::Cancelled).await?;
     Ok(())
 }
@@ -143,7 +137,7 @@ fn cross_task_reuse_respects_outgoing_inputs_even_after_history_pruning() -> Res
                     json!({"mode":"files","ids":[app.file("Singles/A/a.wav").await?.id]});
             }
             let second = app.submit(request).await?;
-            let done = app.finished(&second, JobStatus::Completed).await?;
+            let done = app.finished(&second, JobStatus::Failed).await?;
             assert_eq!((done.updated, done.failed), (0, 1), "{done:?}");
             let rows = app.items(&done, &[]).await?;
             assert_eq!(
@@ -401,7 +395,7 @@ async fn failed_handover_keeps_the_incoming_album_out_until_a_verified_retry() -
     let mut request = archive();
     request["archive_music"]["albums"]["destination"] = json!("Inbox");
     let job = app.submit(request.clone()).await?;
-    let blocked = app.finished(&job, JobStatus::Completed).await?;
+    let blocked = app.finished(&job, JobStatus::PartiallyFailed).await?;
     assert_eq!(blocked.failed, 1, "{blocked:?}");
     first.check(&library, "Inbox/A/A.wav")?;
     second.check(&library, "Inbox/C/B.wav")?;
@@ -1083,14 +1077,7 @@ async fn full_album_retry_after_history_pruning_refuses_a_replaced_companion() -
             Ok((stats["file_waiting"]["paths"] == json!(["Inbox/Set/book.pdf"])).then_some(()))
         })
         .await?;
-        let _: Job = app
-            .post(
-                &format!("/api/jobs/{}/cancel", first.id),
-                Value::Null,
-                StatusCode::ACCEPTED,
-            )
-            .await?;
-        app.finished(&first, JobStatus::Cancelled).await?;
+        cancel(&app, &first).await?;
         flock(&lock, FlockOperation::Unlock)?;
         let mut database = SqliteConnection::connect(&library.database).await?;
         sqlx::query("DELETE FROM jobs WHERE id = $1")
@@ -1102,7 +1089,12 @@ async fn full_album_retry_after_history_pruning_refuses_a_replaced_companion() -
             fs::write(&book, b"foreign")?;
         }
         let retry = app.submit(archive()).await?;
-        let retry = app.finished(&retry, JobStatus::Completed).await?;
+        let expected = if replace {
+            JobStatus::Failed
+        } else {
+            JobStatus::Completed
+        };
+        let retry = app.finished(&retry, expected).await?;
         let stats: Value = app.get(&format!("/api/jobs/{}/stats", retry.id)).await?;
         assert_eq!(stats["processed_files"], 0, "{stats:?}");
         assert_eq!(stats["processed_albums"], 1, "{stats:?}");
@@ -1155,14 +1147,7 @@ async fn interrupted_album_keeps_public_files_until_the_remaining_member_moves()
         .then_some(()))
     })
     .await?;
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", first.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    app.finished(&first, JobStatus::Cancelled).await?;
+    cancel(&app, &first).await?;
     assert_eq!(fs::read(&cover)?, b"art");
     assert_eq!(fs::read(&sheet)?, original);
     assert!(!root.join("Albums/Record/cover.jpg").exists());

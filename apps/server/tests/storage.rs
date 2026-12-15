@@ -86,6 +86,8 @@ fn job(id: &str, created_at: i64) -> Job {
         trigger_count: 1,
         watch_batch: None,
         can_resume: false,
+        progress: None,
+        recovery: None,
         revision: 0,
         status: JobStatus::Queued,
         reason: None,
@@ -229,18 +231,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     });
     fixture.execute("DROP TABLE source_links").await?;
     fixture
-        .execute(
-            "INSERT INTO jobs (id, kind, directory, created_at, status)
-             VALUES ('legacy-observability', 'archive_music', 'Album', 1, 'running'),
-                    ('finished-observability', 'tag', 'Album', 1, 'completed');
-             UPDATE jobs SET selection = '{\"mode\":\"paths\",\"paths\":[\"a.wav\",\"b.wav\"]}'
-             WHERE id = 'finished-observability';
-             INSERT INTO job_statistics (job_id, started_at, finished_at)
-             VALUES ('legacy-observability', 10, NULL), ('finished-observability', 10, 50);
-             INSERT INTO job_provider_statistics (job_id, provider, requests, request_ms)
-             VALUES ('legacy-observability', 'musicbrainz', 3, 120);
-             CREATE INDEX job_processed_albums ON unrelated_table (probe)",
-        )
+        .execute("CREATE INDEX job_processed_albums ON unrelated_table (probe)")
         .await?;
     let rejected = Store::connect(url)
         .await
@@ -294,61 +285,6 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     });
     fixture.execute("DROP TABLE cleanup_members").await?;
     let store = competing_starters(url).await?;
-    assert_eq!(
-        store
-            .snapshot("legacy-observability")
-            .await?
-            .unwrap()
-            .cleanup_scan,
-        None
-    );
-    let metrics = musicdrawer::application::telemetry::Telemetry::new(store.clone());
-    let legacy = metrics.snapshot("legacy-observability").await?.unwrap();
-    assert!(!legacy.usage_complete);
-    assert_eq!(legacy.started_at, Some(10));
-    assert_eq!(legacy.queued_ms, Some(9));
-    assert!(legacy.duration_ms.is_some_and(|duration| duration > 0));
-    let finished = metrics.snapshot("finished-observability").await?.unwrap();
-    assert_eq!(
-        (finished.queued_ms, finished.duration_ms),
-        (Some(9), Some(40))
-    );
-    assert_eq!(legacy.processed_albums, Some(0));
-    assert_eq!(legacy.network_requests, 3);
-    assert_eq!(legacy.providers[0].average_request_ms, Some(40.0));
-    assert_eq!(
-        (
-            legacy.cache_hits,
-            legacy.shared_requests,
-            legacy.associations
-        ),
-        (0, 0, 0)
-    );
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        let requests_started: i64 = sqlx::query_scalar(
-            "SELECT requests_started FROM job_provider_statistics
-             WHERE job_id = 'legacy-observability'",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        assert_eq!(requests_started, 3);
-        let counts: Vec<(String, Option<i64>)> =
-            sqlx::query_as("SELECT id, selected_count FROM jobs ORDER BY id")
-                .fetch_all(&mut *tx)
-                .await?;
-        assert_eq!(
-            counts,
-            [
-                ("finished-observability".into(), Some(2)),
-                ("legacy-observability".into(), None),
-            ]
-        );
-        tx.commit().await?;
-    });
-    fixture
-        .execute("DELETE FROM jobs WHERE id IN ('legacy-observability', 'finished-observability')")
-        .await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
@@ -1840,7 +1776,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         .publish_duplicate_groups(id, &[mixed.clone(), weak.clone(), strict.clone()])
         .await?;
     let done = reopened.snapshot(id).await?.unwrap();
-    assert_eq!(done.status, JobStatus::Completed);
+    assert_eq!(done.status, JobStatus::PartiallyFailed);
     assert_eq!(done.skipped, 1);
     assert!(store.reset_duplicate_scan(id).await.is_err());
     assert!(store.publish_duplicate_groups(id, &[]).await.is_err());
@@ -3203,32 +3139,14 @@ async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) 
         (same_path.into(), true),
         ("incoming/现场/album".into(), false),
     ];
-    let legacy = source_job("legacy-watch", &original, Trigger::Watch);
+    let first = source_job(id, &original, Trigger::Watch);
     assert_eq!(
-        store
-            .collect_watch_batch(&original, &legacy, &paths, -1, -1)
-            .await?,
-        Some(legacy.id.clone())
-    );
-    fixture
-        .execute(
-            "UPDATE source_runs SET settings = NULL WHERE job_id = 'legacy-watch';
-         DELETE FROM queue_entries WHERE job_id = 'legacy-watch'",
-        )
-        .await?;
-    let upgraded = Store::connect(url).await?;
-    assert_eq!(
-        upgraded
-            .collect_watch_batch(&original, &queued, &paths, 0, 4_000)
+        reopened
+            .collect_watch_batch(&original, &first, &paths, 0, 4_000)
             .await?
             .as_deref(),
         Some(id)
     );
-    let retained = upgraded.snapshot(&legacy.id).await?.unwrap();
-    assert_eq!(retained.trigger_count, 1);
-    assert_eq!(retained.status, JobStatus::WaitingForWrites);
-    assert_eq!(retained.watch_batch.unwrap().last_event_at, 4_000);
-    assert!(store.request_cancel(&legacy.id).await?);
     let subsequent = source_job("after-edit", &original, Trigger::Watch);
     assert_eq!(
         reopened

@@ -246,13 +246,7 @@ fn terminal_repair_records_a_published_alias_without_creating_a_missing_lyric() 
                     },
                 )
                 .await?;
-                let _: Job = app
-                    .post(
-                        &format!("/api/jobs/{}/cancel", job.id),
-                        Value::Null,
-                        StatusCode::ACCEPTED,
-                    )
-                    .await?;
+                app.cancel(&job).await?;
                 app.finished(&job, JobStatus::Cancelled).await?;
                 assert!(fs::symlink_metadata(&lyric).is_err());
                 sqlx::query("DROP TRIGGER pause_alias_receipt")
@@ -396,7 +390,7 @@ async fn subsequent_moves_repair_pending_aliases_after_in_place_edits() -> Resul
     let original = fs::metadata(&aliases)?.permissions();
     fs::set_permissions(&aliases, fs::Permissions::from_mode(0o555))?;
     let job = app.submit(move_to("Inbox", "First")).await?;
-    let done = app.finished(&job, JobStatus::Completed).await;
+    let done = app.finished(&job, JobStatus::PartiallyFailed).await;
     fs::set_permissions(&aliases, original)?;
     assert_eq!(done?.failed, 1);
     assert!(store.next_link_repair(&key, None).await?.is_some());

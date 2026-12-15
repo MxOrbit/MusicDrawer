@@ -259,7 +259,7 @@ impl Store {
             let directory: Option<String> = sqlx::query_scalar(
                 "UPDATE jobs SET revision = revision
                  WHERE id = $1 AND root_key = $2 AND kind = 'scan' AND cleanup_scan IS NOT NULL
-                   AND (status IN ('completed', 'cancelled') OR (status = 'failed' AND EXISTS (
+                   AND (status IN ('completed', 'partially_failed', 'cancelled') OR (status = 'failed' AND EXISTS (
                        SELECT 1 FROM cleanup_candidates c WHERE c.job_id = jobs.id)))
                  RETURNING directory",
             )

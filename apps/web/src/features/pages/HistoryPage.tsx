@@ -15,8 +15,8 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
-const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine'];
-const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
+const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine', 'workflow'];
+const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
 const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
 
 type HistoryRow = { node: QueueNode; job?: Job } | { node?: undefined; job: Job };

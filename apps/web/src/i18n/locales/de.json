@@ -357,12 +357,15 @@
     "find_duplicates": "Duplikate suchen",
     "tag": "Tags schreiben",
     "archive_music": "Musikarchivierung",
-    "refine": "Tags manuell bearbeiten"
+    "refine": "Tags manuell bearbeiten",
+    "workflow": "Workflow"
   },
   "jobStatus": {
     "queued": "In Warteschlange",
     "running": "Läuft",
     "completed": "Abgeschlossen",
+    "partially_completed": "Teilweise abgeschlossen",
+    "partially_failed": "Teilweise fehlgeschlagen",
     "failed": "Fehlgeschlagen",
     "cancelled": "Abgebrochen",
     "waiting_for_writes": "Änderungen werden gesammelt",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "Der Bereinigungsscan konnte nicht abgeschlossen werden",
+    "workflow_step_interrupted": "Ein Schritt wurde unterbrochen.",
+    "recovery_unavailable": "Dieser Auftrag konnte nicht sicher wiederhergestellt werden.",
     "archive_peer_changed": "Die Angaben, die den Titel derselben Veröffentlichung zugeordnet haben, haben sich geändert. Die Datei bleibt am bisherigen Ort.",
     "album_assignment_ambiguous": "Das Album lässt sich nicht eindeutig zuordnen. Weise den Titel manuell zu oder führe Alben derselben Veröffentlichung zusammen.",
     "filename_preserved": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "Wähle mindestens eine Metadatenquelle und ein Feld aus. Entferne doppelte Einträge.",
     "source_directory_in_use": "Für diesen Ordner gibt es bereits Automatisierungseinstellungen.",
     "source_action_unavailable": "Speichere zuerst die Einstellungen für diese Aufgabe.",
-    "job_already_finished": "Dieser Auftrag ist bereits beendet."
+    "job_already_finished": "Dieser Auftrag ist bereits beendet.",
+    "cancel_preview_changed": "Die Folgen des Abbruchs haben sich geändert."
   },
   "tagFields": {
     "artist": "Interpret",
@@ -1109,6 +1115,72 @@
     "resumeHint": "Setzt die unfertigen Dateien mit den ursprünglichen Einstellungen fort.",
     "resumeFailed": "Der Auftrag konnte nicht fortgesetzt werden.",
     "scanAgain": "{{folder}} erneut scannen"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "Dateien werden gesucht",
+      "computing_scope": "Umfang wird berechnet",
+      "planning_archive": "Archivierung wird geplant",
+      "checking_conflicts": "Konflikte werden geprüft",
+      "executing": "Wird verarbeitet",
+      "finalizing": "Wird abgeschlossen",
+      "cancelling": "Wird abgebrochen"
+    },
+    "waiting": "Warten",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "{{count, number}} zu verarbeiten",
+    "total_other": "{{count, number}} zu verarbeiten",
+    "count_one": "{{count, number}} gefunden",
+    "count_other": "{{count, number}} gefunden",
+    "step": "Schritt {{ordinal, number}} von {{total, number}} · {{kind}}"
+  },
+  "workflow": {
+    "steps": "Workflow-Schritte",
+    "followCurrent": "Aktuellem Schritt folgen",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "Aktueller Schritt",
+    "stepResults": "Schrittergebnisse",
+    "stepDetails": "Schrittdetails",
+    "involvedFiles_one": "{{count, number}} Datei beteiligt",
+    "involvedFiles_other": "{{count, number}} Dateien beteiligt",
+    "notRun": "Nicht ausgeführt",
+    "loadFailed": "Die Workflow-Schritte konnten nicht geladen werden.",
+    "attempts": "Versuche",
+    "attemptNumber": "Versuch {{number, number}}",
+    "attemptPending": "Warten auf Start",
+    "attemptsFailed": "Die Versuche konnten nicht geladen werden.",
+    "restartStep": "{{step}} wird von vorn gestartet.",
+    "continueRun": "Lauf fortsetzen",
+    "continueRunHint": "Setzt diesen Lauf mit den ursprünglichen Einstellungen der Reihe nach fort.",
+    "continueUnavailable": "Dieser Lauf kann nicht fortgesetzt werden.",
+    "restartScan": "Scan neu starten",
+    "restartScanHint": "Startet den Scan mit den ursprünglichen Einstellungen von vorn.",
+    "restartJob": "Auftrag neu starten",
+    "restartJobHint": "Startet mit den ursprünglichen Einstellungen von vorn.",
+    "networkRequests_one": "{{count, number}} Netzwerkanfrage",
+    "networkRequests_other": "{{count, number}} Netzwerkanfragen",
+    "cancelStep": "Aktuellen Schritt abbrechen",
+    "cancelRun": "Diesen Lauf abbrechen",
+    "cancelStepEffect": "Der aktuelle Schritt wird beendet, spätere Schritte laufen weiter.",
+    "cancelRunEffect": "Der aktuelle Schritt und alle späteren Schritte werden beendet.",
+    "cancelKeepsChanges": "Bereits vorgenommene Änderungen bleiben erhalten.",
+    "cancelAffectedStep": "Betroffener Schritt",
+    "cancelLaterSteps": "Schritte, die beendet werden",
+    "cancelRestart": "{{step}} beginnt bei Fortsetzung von vorn.",
+    "cancelStepUnavailable": "{{step}} kann nicht fortgesetzt werden.",
+    "cancelRunUnavailable": "Sie können diesen Lauf nicht fortsetzen.",
+    "cancelJobUnavailable": "Sie können diesen Auftrag nicht fortsetzen.",
+    "cancelPreviewFailed": "Die Folgen des Abbruchs konnten nicht geprüft werden.",
+    "cancelPreviewChanged": "Die Folgen des Abbruchs haben sich geändert. Prüfen Sie sie vor dem Fortfahren.",
+    "failedFiles_one": "{{count, number}} fehlgeschlagene Datei",
+    "failedFiles_other": "{{count, number}} fehlgeschlagene Dateien",
+    "jobContinueUnavailable": "Dieser Auftrag kann nicht fortgesetzt werden.",
+    "cancelStepRestart": "Jeder spätere Neustart von {{step}} beginnt von vorn.",
+    "attemptReason": {
+      "initial": "Erster Versuch",
+      "service_restarted": "Dienst neu gestartet",
+      "user_continued": "Vom Benutzer fortgesetzt"
+    }
   },
   "fileList": {
     "label": "Dateien",

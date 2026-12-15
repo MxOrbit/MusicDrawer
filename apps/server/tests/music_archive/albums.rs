@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use musicdrawer::domain::jobs::ItemStatus;
+use musicdrawer::domain::jobs::{ItemStatus, JobStatus};
 use serde_json::json;
 
 use super::{
@@ -280,7 +280,12 @@ async fn merge_off_keeps_real_flac_and_mp3_sets_separate_and_rejects_only_the_am
     let unrelated = Song::album("Unrelated", "Solo").write(&library, "Inbox/Mixed/other.wav")?;
     let mut rule = album_rule();
     rule["merge_albums"] = json!(false);
-    let job = app.run(archive("Inbox", json!({"albums":rule}))).await?;
+    let job = app
+        .run_with_status(
+            archive("Inbox", json!({"albums":rule})),
+            JobStatus::PartiallyFailed,
+        )
+        .await?;
     let rows = app.rows(&job).await?;
     assert_eq!(
         (job.updated, job.failed, job.skipped),

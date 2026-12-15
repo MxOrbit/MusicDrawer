@@ -49,6 +49,7 @@ pub(in crate::application::cleanup) fn protected_album_now(
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,
+            progress: None,
             recovery: recovery.clone(),
         },
         selected_ancestors: bound.ancestors,
@@ -168,8 +169,12 @@ where
         (self.check_cancelled)()?;
         let directory = self.bound_directory(path)?;
         let observed = Observation::directory(path.to_owned(), &directory)?;
-        let listing =
-            DirectoryEntries::read(&directory, &observed, || self.check_listing_entry(path))?;
+        let listing = DirectoryEntries::read(
+            &directory,
+            &observed,
+            || self.check_listing_entry(path),
+            || {},
+        )?;
         let current = self.bound_directory(path)?;
         ensure!(current.ancestors == directory.ancestors, changed(path));
         verify_directory(&current, &observed, &listing.names, || {

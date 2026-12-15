@@ -25,7 +25,6 @@ use crate::application::queue::check_cancelled;
 use crate::domain::diagnostics::FileErrorStage;
 use crate::domain::jobs::{ItemStatus, JobItem};
 use crate::domain::media::Media;
-use crate::domain::music_unit::lyric_suffix;
 use crate::infrastructure::audio::is_music;
 use crate::infrastructure::discovery::ReadChanged;
 
@@ -55,7 +54,7 @@ pub struct Intent {
     path: String,
     ancestors: Vec<DirectoryId>,
     audio: FileMove,
-    #[serde(default, with = "entries")]
+    #[serde(with = "entries")]
     lyrics: Vec<FileMove>,
     #[serde(default)]
     leaves_shared_lyrics: bool,
@@ -65,13 +64,6 @@ pub struct Intent {
 }
 
 impl Intent {
-    fn legacy_lyric_pair(&self) -> bool {
-        let [entry] = self.lyrics.as_slice() else {
-            return false;
-        };
-        entry.changed.is_none() && bare_lrc(&self.audio.destination, &entry.destination)
-    }
-
     pub fn source_path(&self) -> &str {
         &self.path
     }
@@ -173,7 +165,7 @@ mod entries {
     #[serde(untagged)]
     enum Entries<T> {
         Many(Vec<T>),
-        Legacy(Option<T>),
+        Single(Option<T>),
     }
 
     pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
@@ -181,7 +173,7 @@ mod entries {
     ) -> Result<Vec<T>, D::Error> {
         Ok(match Entries::deserialize(deserializer)? {
             Entries::Many(values) => values,
-            Entries::Legacy(value) => value.into_iter().collect(),
+            Entries::Single(value) => value.into_iter().collect(),
         })
     }
 
@@ -538,6 +530,7 @@ fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
         merge.validate(intent)?;
     }
     for (index, lyric) in intent.lyrics.iter().enumerate() {
+        ensure!(lyric.changed.is_some(), "missing lyric change stamp");
         let original = intent
             .merge
             .as_ref()
@@ -553,8 +546,7 @@ fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
                     original,
                     source,
                     &intent.audio.destination,
-                    &lyric.destination,
-                    lyric.changed.is_none()
+                    &lyric.destination
                 ),
             "invalid lyric move"
         );
@@ -562,20 +554,10 @@ fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
     Ok(())
 }
 
-fn valid_lyric_target(
-    original: &str,
-    audio: &str,
-    target: &str,
-    destination: &str,
-    legacy: bool,
-) -> bool {
+fn valid_lyric_target(original: &str, audio: &str, target: &str, destination: &str) -> bool {
     valid_name(original)
-        && lyrics::for_target(original, audio, target).is_some_and(|expected| {
-            expected == destination
-                || (legacy
-                    && expected.eq_ignore_ascii_case(destination)
-                    && destination.ends_with(".lrc"))
-        })
+        && lyrics::for_target(original, audio, target)
+            .is_some_and(|expected| expected == destination)
 }
 
 fn reopen(root: &Path, parent: &str, ancestors: &[DirectoryId]) -> Result<Option<PinnedDirectory>> {
@@ -623,28 +605,6 @@ fn sidecar_paths(parent: &str, names: &[String]) -> Vec<String> {
         .iter()
         .map(|name| relative_path(parent, name))
         .collect()
-}
-
-fn matching_inputs(
-    directory: &PinnedDirectory,
-    intent: &Intent,
-    observed: &[String],
-    expected: &[&String],
-) -> Result<bool> {
-    if observed.iter().eq(expected.iter().copied()) {
-        return Ok(true);
-    }
-    let ([entry], [actual], [planned]) = (intent.lyrics.as_slice(), observed, expected) else {
-        return Ok(false);
-    };
-    Ok(entry.changed.is_none()
-        && planned.eq_ignore_ascii_case(actual)
-        && entry.identity.matches(directory, actual)?
-        && entry.identity.matches(directory, planned)?)
-}
-
-fn bare_lrc(audio: &str, name: &str) -> bool {
-    lyric_suffix(audio, name).is_some_and(|suffix| suffix.eq_ignore_ascii_case(".lrc"))
 }
 
 fn directory_path(path: &str) -> &str {
@@ -921,7 +881,7 @@ fn apply_move(
         }
 
         if intent.merge.is_none() {
-            let mut sidecars = Sidecars::inspect(
+            let sidecars = Sidecars::inspect(
                 directory,
                 &intent.audio.source,
                 Some(target),
@@ -933,14 +893,6 @@ fn apply_move(
                     intent.path
                 )
             })?;
-            if audio.position == Position::Moved && intent.legacy_lyric_pair() {
-                sidecars
-                    .source_lyrics
-                    .retain(|name| bare_lrc(&intent.audio.source, name));
-                sidecars
-                    .destination_lyrics
-                    .retain(|name| bare_lrc(&intent.audio.destination, name));
-            }
             let expected = |position| {
                 let mut names = intent
                     .lyrics
@@ -970,14 +922,10 @@ fn apply_move(
                 ));
             }
             if !(intent.leaves_shared_lyrics && sidecars.source_shared)
-                && (!matching_inputs(
-                    directory,
-                    intent,
-                    &sidecars.source_lyrics,
-                    &expected(Position::Ready),
-                )? || (!intent.lyrics.is_empty()
-                    && (lyrics::has_other_audio(directory, &intent.audio.source)?
-                        || lyrics::has_other_audio(target, &intent.audio.destination)?)))
+                && (!sidecars.source_lyrics.iter().eq(expected(Position::Ready))
+                    || (!intent.lyrics.is_empty()
+                        && (lyrics::has_other_audio(directory, &intent.audio.source)?
+                            || lyrics::has_other_audio(target, &intent.audio.destination)?)))
             {
                 let paths = sidecar_paths(source_parent, &sidecars.source_lyrics);
                 return Ok(blocked(

@@ -143,7 +143,10 @@ impl Store {
             let mut tx = pool.begin().await?;
             let status: Option<String> = sqlx::query_scalar(
                 "UPDATE jobs SET status = CASE
-                    WHEN status = 'cancelled' OR cancel_requested = 1 THEN 'cancelled' ELSE 'completed' END,
+                    WHEN status = 'cancelled' OR cancel_requested = 1 THEN 'cancelled'
+                    WHEN failed = 0 THEN 'completed'
+                    WHEN updated + unchanged > 0 THEN 'partially_failed'
+                    ELSE 'failed' END,
                     reason = NULL, ended_at = $2
                  WHERE id = $1 AND kind = 'find_duplicates' AND status IN ('running', 'cancelled')
                  RETURNING status",

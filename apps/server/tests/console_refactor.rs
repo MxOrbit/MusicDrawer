@@ -275,24 +275,30 @@ async fn keeps_live_scan_results_after_cancel_and_freezes_all_6686_matching_ids(
     let live_file = console.file(&live.result.actual_path).await?;
     assert_eq!(Some(&live_file.id), live.file_id.as_ref());
     assert_eq!(console.file("Outside/Existing.wav").await?.id, existing.id);
+    let preview = console
+        .request(
+            Method::GET,
+            &format!("/api/jobs/{}/cancel-preview", scan.id),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(preview.into_body(), 8 * 1024).await?;
+    let preview: Value = serde_json::from_slice(&bytes)?;
     let _: Job = console
         .post(
             &format!("/api/jobs/{}/cancel", scan.id),
-            Value::Null,
+            json!({"scope":"run", "confirmation":preview}),
             StatusCode::ACCEPTED,
         )
         .await?;
     let cancelled = console.finished(&scan, JobStatus::Cancelled).await?;
-    assert!(!cancelled.can_resume);
+    assert!(cancelled.can_resume);
+    assert_eq!(
+        cancelled.recovery,
+        Some(musicdrawer::domain::jobs::JobRecovery::Restart)
+    );
     assert!((1..COUNT as i64).contains(&cancelled.updated));
-    let resume = console
-        .request(
-            Method::POST,
-            &format!("/api/jobs/{}/resume", scan.id),
-            Value::Null,
-        )
-        .await?;
-    assert_eq!(resume.status(), StatusCode::CONFLICT);
     assert_eq!(console.file(&live_file.path).await?.id, live_file.id);
     let history = console.items(&scan, &[("q", &live_file.path)]).await?;
     assert_eq!(history.len(), 1);

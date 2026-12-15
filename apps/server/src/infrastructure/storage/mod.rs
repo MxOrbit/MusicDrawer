@@ -239,6 +239,21 @@ macro_rules! insert_job_unchecked_barrier {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
         let position = next_queue_position!($conn);
+        insert_job_record!($conn, job, $root_key);
+        sqlx::query(
+            "INSERT INTO queue_entries (job_id, position, trigger_count) VALUES ($1, $2, $3)",
+        )
+        .bind(&job.id)
+        .bind(position)
+        .bind(job.trigger_count)
+        .execute($conn)
+        .await?;
+    }};
+}
+
+macro_rules! insert_job_record {
+    ($conn:expr, $job:expr, $root_key:expr) => {{
+        let job = $job;
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, archive_music, created_at, status, reason, root_key,
@@ -285,14 +300,6 @@ macro_rules! insert_job_unchecked_barrier {
         .bind($crate::infrastructure::storage::encode_cleanup_scan(job)?)
         .execute($conn)
         .await?;
-        sqlx::query(
-            "INSERT INTO queue_entries (job_id, position, trigger_count) VALUES ($1, $2, $3)",
-        )
-        .bind(&job.id)
-        .bind(position)
-        .bind(job.trigger_count)
-        .execute($conn)
-        .await?;
     }};
 }
 
@@ -319,6 +326,7 @@ pub(crate) mod inventory;
 mod managed_links;
 mod preferences;
 mod queue;
+mod recovery;
 mod refinement;
 mod sidecars;
 mod source_cache;
@@ -326,6 +334,7 @@ mod source_links;
 mod sources;
 mod statistics;
 mod timeouts;
+mod workflows;
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Self> {
@@ -395,7 +404,8 @@ impl Store {
                         watch_last_event_at, watch_file_count, revision, inputs_sealed,
                         (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
-                 FROM jobs ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
+                 FROM jobs WHERE NOT EXISTS (SELECT 1 FROM workflow_steps s WHERE s.step_id = jobs.id)
+                 ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
                                     created_at DESC, id DESC
                  LIMIT $1 OFFSET $2",
             ).bind(i64::from(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await?;
@@ -453,6 +463,16 @@ impl Store {
             .await
     }
 
+    pub(crate) async fn interrupt_job(
+        &self,
+        id: &str,
+        reason: &str,
+        failure: &FileError,
+    ) -> Result<()> {
+        self.transition_job(id, JobStatus::Interrupted, Some(reason), Some(failure))
+            .await
+    }
+
     pub(crate) async fn record_job_retry(&self, id: &str, failure: &FileError) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -491,12 +511,20 @@ impl Store {
                 "UPDATE jobs SET
                     status = CASE
                         WHEN status NOT IN ('queued', 'running') THEN status
-                        WHEN cancel_requested = 1 AND $2 IN ('completed', 'failed') THEN 'cancelled'
+                        WHEN cancel_requested = 1 AND $2 NOT IN ('running', 'interrupted') THEN 'cancelled'
+                        WHEN $2 = 'completed' AND failed > 0 THEN
+                            CASE WHEN updated + unchanged > 0 OR EXISTS (
+                                SELECT 1 FROM job_move_receipts r WHERE r.job_id = jobs.id
+                                  AND r.old_path <> r.actual_path
+                            ) OR EXISTS (
+                                SELECT 1 FROM job_file_moves m WHERE m.job_id = jobs.id
+                                  AND m.source_path <> m.target_path
+                            ) THEN 'partially_failed' ELSE 'failed' END
                         ELSE $2
                     END,
                     reason = CASE
                         WHEN status NOT IN ('queued', 'running') THEN reason
-                        WHEN cancel_requested = 1 AND $2 IN ('completed', 'failed') THEN NULL
+                        WHEN cancel_requested = 1 AND $2 NOT IN ('running', 'interrupted') THEN NULL
                         ELSE $3
                     END,
                     cancel_requested = CASE
@@ -504,7 +532,7 @@ impl Store {
                         ELSE cancel_requested
                     END,
                     ended_at = CASE
-                        WHEN status IN ('queued', 'running') AND $2 IN ('completed', 'failed', 'cancelled', 'interrupted')
+                        WHEN status IN ('queued', 'running') AND $2 <> 'running'
                         THEN COALESCE(ended_at, $4)
                         ELSE ended_at
                     END
@@ -533,15 +561,22 @@ impl Store {
                     id,
                     jiff::Timestamp::now().as_millisecond()
                 ),
-                "completed" | "cancelled" | "failed" | "interrupted" => {
+                "completed"
+                | "partially_completed"
+                | "partially_failed"
+                | "cancelled"
+                | "failed"
+                | "interrupted" => {
                     statistics::finalize_job_statistics!(
                         &mut *tx,
                         id,
                         jiff::Timestamp::now().as_millisecond()
                     );
-                    if let Some(failure) = failure.filter(|_| effective == "failed") {
+                    if let Some(failure) =
+                        failure.filter(|_| matches!(effective, "failed" | "interrupted"))
+                    {
                         write_job_failure!(&mut *tx, id, failure);
-                    } else if effective != "failed" {
+                    } else {
                         clear_job_failure!(&mut *tx, id);
                     }
                 }
@@ -550,7 +585,9 @@ impl Store {
             if effective == "cancelled" {
                 delete_job_deferrals!(&mut *tx, id);
             }
-            if status == JobStatus::Completed && effective == "completed" {
+            if status == JobStatus::Completed
+                && matches!(effective, "completed" | "partially_failed" | "failed")
+            {
                 // Only discard an edit once its original path has a durable result
                 // and no checkpoint still needs reconciliation.
                 sqlx::query(
@@ -813,6 +850,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::ArchiveMusic => "archive_music",
         JobKind::FindDuplicates => "find_duplicates",
         JobKind::Refine => "refine",
+        JobKind::Workflow => "workflow",
     }
 }
 
@@ -822,6 +860,8 @@ fn status_name(status: JobStatus) -> &'static str {
         JobStatus::Queued => "queued",
         JobStatus::Running => "running",
         JobStatus::Completed => "completed",
+        JobStatus::PartiallyCompleted => "partially_completed",
+        JobStatus::PartiallyFailed => "partially_failed",
         JobStatus::Failed => "failed",
         JobStatus::Cancelled => "cancelled",
         JobStatus::Interrupted => "interrupted",
@@ -908,8 +948,10 @@ where
         origin: origin.map(serde_json::from_str).transpose()?,
         duplicates: duplicates.map(serde_json::from_str).transpose()?,
         trigger: enum_value(row.try_get("trigger")?)?,
-        trigger_count: row.try_get("trigger_count")?,
+        trigger_count: row.try_get::<Option<i64>, _>("trigger_count")?.unwrap_or(1),
         watch_batch,
+        progress: None,
+        recovery: None,
         can_resume: sealed
             && matches!(status, JobStatus::Cancelled | JobStatus::Interrupted)
             && !matches!(

@@ -394,7 +394,12 @@ fn a_pending_copy_survives_history_cleanup_and_never_accepts_a_replaced_source()
         session(async {
             let app = library.start().await?;
             let job = app.submit(request("copy", "keep_both")).await?;
-            let done = app.finished(&job, JobStatus::Completed).await?;
+            let expected = if replace {
+                JobStatus::PartiallyFailed
+            } else {
+                JobStatus::Completed
+            };
+            let done = app.finished(&job, expected).await?;
             if replace {
                 assert_eq!(fs::read(&source)?, b"foreign");
                 assert!(!target.exists(), "{done:?}");

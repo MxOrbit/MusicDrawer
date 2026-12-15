@@ -938,11 +938,16 @@ impl Store {
                 .bind(&scan.id)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("UPDATE jobs SET status = 'completed', ended_at = $2 WHERE id = $1")
-                .bind(&scan.id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE jobs SET status = CASE
+                     WHEN failed = 0 THEN 'completed'
+                     WHEN updated + unchanged > 0 THEN 'partially_failed'
+                     ELSE 'failed' END, ended_at = $2 WHERE id = $1",
+            )
+            .bind(&scan.id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
             clear_job_failure!(&mut *tx, &scan.id);
             super::queue::record_job_end!(&mut *tx, &scan.id, now);
             tx.commit().await?;

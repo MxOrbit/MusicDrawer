@@ -1,15 +1,14 @@
-import { Alert, Button, Group, Stack, Text } from '@mantine/core';
+import { Alert, Stack, Text } from '@mantine/core';
 import type { TFunction } from 'i18next';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError } from '../../api/errors';
 import type { components } from '../../api/schema';
-import { isJobActive, type Job } from '../../api/types';
+import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { OriginLabel } from '../sources/OriginLabel';
 import { catalogName } from '../tagging/catalogs';
-import { errorLabel, progressLabel, selectedTagFieldLabel } from './labels';
-import { useCancelJob } from './queries';
+import { selectedTagFieldLabel } from './labels';
+import { RunProgress } from './RunProgress';
 import classes from './JobRunStatus.module.css';
 
 type JobStatistics = components['schemas']['JobStatistics'];
@@ -33,15 +32,7 @@ export function JobOriginText({ job, compact = false }: { job: Job; compact?: bo
 }
 
 export function JobProgress({ job, compact = false }: { job: Job; compact?: boolean }) {
-  const { t } = useTranslation();
-  return (
-    <Stack gap={4}>
-      {job.status === 'running' && !compact ? <progress className={classes.progress} aria-label={t('detail.processing')} /> : null}
-      <Text size={compact ? 'xs' : 'sm'} c="dimmed" role={compact ? undefined : 'status'}>
-        {progressLabel(t, job)}
-      </Text>
-    </Stack>
-  );
+  return <RunProgress progress={job.progress} status={job.status} compact={compact} />;
 }
 
 export function PathSamples({ paths, count, notes }: { paths: string[]; count: number; notes?: ReadonlyMap<string, ReactNode> }) {
@@ -128,52 +119,6 @@ export function JobWaits({ stats, compact = false }: { stats: Pick<JobStatistics
         </Alert>
       ) : null}
       {work.map((wait) => <WorkWaitAlert key={wait.reason} wait={wait} />)}
-    </Stack>
-  );
-}
-
-export function JobCancelButton({ job }: { job: Job }) {
-  const { t } = useTranslation();
-  const cancel = useCancelJob(job.id);
-  const [confirming, setConfirming] = useState(false);
-
-  if (!isJobActive(job)) return null;
-  if (cancel.requested) return <Text size="sm" c="dimmed" role="status">{t('jobControl.cancelRequested')}</Text>;
-
-  return (
-    <Stack gap="xs" align="flex-start">
-      {cancel.isError ? (
-        <Alert color="red" role="alert" p="xs">
-          {cancel.error instanceof ApiError ? errorLabel(t, cancel.error) : t('jobControl.cancelFailed')}
-        </Alert>
-      ) : null}
-      {confirming ? (
-        <>
-          <Text size="sm">{t('jobControl.cancelConfirm')}</Text>
-          <Group gap="xs">
-            <Button
-              size="compact-sm"
-              color="red"
-              loading={cancel.pending}
-              onClick={() => cancel.mutate()}
-            >
-              {t('jobControl.confirmCancel')}
-            </Button>
-            <Button
-              size="compact-sm"
-              variant="default"
-              disabled={cancel.pending}
-              onClick={() => { cancel.reset(); setConfirming(false); }}
-            >
-              {t('jobControl.keepRunning')}
-            </Button>
-          </Group>
-        </>
-      ) : (
-        <Button size="compact-sm" color="red" variant="subtle" disabled={cancel.pending} onClick={() => setConfirming(true)}>
-          {t('jobControl.cancel')}
-        </Button>
-      )}
     </Stack>
   );
 }

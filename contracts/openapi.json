@@ -223,6 +223,47 @@
         }
       }
     },
+    "/api/jobs/{id}/attempts": {
+      "get": {
+        "tags": [],
+        "operationId": "attempts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobAttempt"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/cancel": {
       "post": {
         "tags": [],
@@ -237,6 +278,22 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CancelJob"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "",
@@ -244,6 +301,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/cancel-preview": {
+      "get": {
+        "tags": [],
+        "operationId": "cancel_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CancelScope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1780,6 +1903,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobStatistics"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/workflow": {
+      "get": {
+        "tags": [],
+        "operationId": "workflow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowSummary"
                 }
               }
             }
@@ -4035,6 +4196,58 @@
           }
         }
       },
+      "CancelJob": {
+        "type": "object",
+        "properties": {
+          "confirmation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CancelPreview"
+              }
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CancelScope"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelPreview": {
+        "type": "object",
+        "required": [
+          "scope",
+          "step_id",
+          "recovery"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/JobRecovery"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CancelScope"
+          },
+          "step_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CancelScope": {
+        "type": "string",
+        "enum": [
+          "run",
+          "step"
+        ]
+      },
       "Catalog": {
         "type": "string",
         "enum": [
@@ -5590,10 +5803,30 @@
               }
             ]
           },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobProgress"
+              }
+            ]
+          },
           "reason": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "recovery": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobRecovery"
+              }
             ]
           },
           "revision": {
@@ -5643,6 +5876,29 @@
                 "$ref": "#/components/schemas/WatchBatch"
               }
             ]
+          }
+        }
+      },
+      "JobAttempt": {
+        "type": "object",
+        "required": [
+          "number",
+          "reason"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -5764,7 +6020,8 @@
           "find_duplicates",
           "tag",
           "refine",
-          "archive_music"
+          "archive_music",
+          "workflow"
         ]
       },
       "JobOrigin": {
@@ -5819,6 +6076,57 @@
             "$ref": "#/components/schemas/JobOutcome"
           }
         }
+      },
+      "JobPhase": {
+        "type": "string",
+        "enum": [
+          "enumerating",
+          "computing_scope",
+          "planning_archive",
+          "checking_conflicts",
+          "executing",
+          "finalizing",
+          "cancelling"
+        ]
+      },
+      "JobProgress": {
+        "type": "object",
+        "required": [
+          "phase",
+          "completed",
+          "total",
+          "paused"
+        ],
+        "properties": {
+          "completed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/JobPhase"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "JobRecovery": {
+        "type": "string",
+        "enum": [
+          "resume",
+          "restart",
+          "unavailable"
+        ]
       },
       "JobSelection": {
         "oneOf": [
@@ -6023,6 +6331,8 @@
           "queued",
           "running",
           "completed",
+          "partially_completed",
+          "partially_failed",
           "failed",
           "cancelled",
           "interrupted"
@@ -6444,6 +6754,16 @@
           "kind": {
             "$ref": "#/components/schemas/JobKind"
           },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobProgress"
+              }
+            ]
+          },
           "provider_waiting": {
             "type": "array",
             "items": {
@@ -6453,11 +6773,42 @@
           "status": {
             "$ref": "#/components/schemas/JobStatus"
           },
+          "step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QueueStep"
+              }
+            ]
+          },
           "work_waiting": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WorkWaiting"
             }
+          }
+        }
+      },
+      "QueueStep": {
+        "type": "object",
+        "required": [
+          "ordinal",
+          "total",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -7612,6 +7963,56 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "WorkflowStepSummary": {
+        "type": "object",
+        "required": [
+          "ordinal",
+          "key",
+          "cancelled_with_run",
+          "job",
+          "attempts"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobAttempt"
+            }
+          },
+          "cancelled_with_run": {
+            "type": "boolean"
+          },
+          "job": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "key": {
+            "type": "string"
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "WorkflowSummary": {
+        "type": "object",
+        "required": [
+          "steps",
+          "involved_files"
+        ],
+        "properties": {
+          "involved_files": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStepSummary"
+            }
           }
         }
       }

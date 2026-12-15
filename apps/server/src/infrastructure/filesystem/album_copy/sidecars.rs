@@ -5,19 +5,12 @@ use super::*;
 use crate::domain::music_unit::{stem, stem_key};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(super) enum LyricsProof {
-    Legacy(CopyFileProof),
-    Named(Vec<LyricProof>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct LyricProof {
     name: String,
     source: String,
     input: CopyFileProof,
     digest: String,
-    output: CopyFileProof,
+    pub(super) output: CopyFileProof,
 }
 
 fn digest(file: &CheckedFile) -> Result<String> {
@@ -68,45 +61,29 @@ fn bare_lrc(audio: &str, name: &str) -> bool {
 
 impl CopyProof {
     pub(crate) fn recovery_lyrics(&self, target: &str) -> Vec<String> {
-        let Some((parent, name)) = split_path(target) else {
+        let Some((parent, _)) = split_path(target) else {
             return Vec::new();
         };
-        match &self.lyrics {
-            None => Vec::new(),
-            Some(LyricsProof::Legacy(_)) => {
-                vec![relative_path(parent, &format!("{}.lrc", stem(name)))]
-            }
-            Some(LyricsProof::Named(lyrics)) => lyrics
-                .iter()
-                .flat_map(|lyric| [lyric.source.clone(), relative_path(parent, &lyric.name)])
-                .collect(),
-        }
+        self.lyrics
+            .iter()
+            .flat_map(|lyric| [lyric.source.clone(), relative_path(parent, &lyric.name)])
+            .collect()
     }
 
     pub(crate) fn copied_lyric(&self, name: &str, source: &str) -> Option<&CopyFileProof> {
-        let Some(LyricsProof::Named(entries)) = &self.lyrics else {
-            return None;
-        };
-        entries
+        self.lyrics
             .iter()
             .find(|entry| entry.name == name && entry.source == source)
             .map(|entry| &entry.output)
     }
 
     pub(super) fn check_names(&self, audio: &str, names: &[String]) -> Result<()> {
-        let matches = match &self.lyrics {
-            None => names.is_empty(),
-            Some(LyricsProof::Legacy(_)) => matches!(names, [name] if bare_lrc(audio, name)),
-            Some(LyricsProof::Named(entries)) => entries.iter().map(|entry| &entry.name).eq(names),
-        };
-        if !matches {
-            let expected = match &self.lyrics {
-                None => Vec::new(),
-                Some(LyricsProof::Legacy(_)) => vec![format!("{}.lrc", stem(audio))],
-                Some(LyricsProof::Named(entries)) => {
-                    entries.iter().map(|entry| entry.name.clone()).collect()
-                }
-            };
+        if !self.lyrics.iter().map(|entry| &entry.name).eq(names) {
+            let expected = self
+                .lyrics
+                .iter()
+                .map(|entry| &entry.name)
+                .collect::<Vec<_>>();
             return Err(CopyConflict(anyhow!(
                 "Lyrics for {audio:?} differ from the saved publication proof: expected {expected:?}, found {names:?}"
             )).into());
@@ -114,33 +91,23 @@ impl CopyProof {
         Ok(())
     }
 
-    pub(super) fn lyric(&self, index: usize) -> Result<(&CopyFileProof, Option<&LyricProof>)> {
-        match &self.lyrics {
-            Some(LyricsProof::Legacy(file)) if index == 0 => Ok((file, None)),
-            Some(LyricsProof::Named(entries)) => {
-                let entry = entries.get(index).context("missing named lyric proof")?;
-                Ok((&entry.output, Some(entry)))
-            }
-            _ => anyhow::bail!("missing lyric proof"),
-        }
+    pub(super) fn lyric(&self, index: usize) -> Result<&LyricProof> {
+        self.lyrics.get(index).context("missing named lyric proof")
     }
 
     fn check_published_prefix(&self, audio: &str, names: &[String]) -> Result<()> {
-        if let Some(LyricsProof::Named(entries)) = &self.lyrics {
-            ensure!(
-                names.len() >= self.acknowledged_lyrics.unwrap_or(0)
-                    && entries
-                        .iter()
-                        .take(names.len())
-                        .map(|entry| &entry.name)
-                        .eq(names),
-                CopyConflict(anyhow!(
-                    "Published lyric set changed at {audio:?}: {names:?}"
-                ))
-            );
-        } else if !names.is_empty() {
-            self.check_names(audio, names)?;
-        }
+        ensure!(
+            names.len() >= self.acknowledged_lyrics.unwrap_or(0)
+                && self
+                    .lyrics
+                    .iter()
+                    .take(names.len())
+                    .map(|entry| &entry.name)
+                    .eq(names),
+            CopyConflict(anyhow!(
+                "Published lyric set changed at {audio:?}: {names:?}"
+            ))
+        );
         Ok(())
     }
 
@@ -154,7 +121,8 @@ impl CopyProof {
         self.check_published_prefix(audio, names)?;
         let mut files = Vec::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
-            let (output, named) = self.lyric(index)?;
+            let lyric = self.lyric(index)?;
+            let output = &lyric.output;
             let path = relative_path(parent, name);
             let file = CheckedFile::open(root, &path, Some(&output.identity))?;
             ensure!(
@@ -163,9 +131,7 @@ impl CopyProof {
                     "Lyric copy {path:?} does not match the saved publication proof"
                 ))
             );
-            if let Some(named) = named {
-                named.verify_bytes(&file)?;
-            }
+            lyric.verify_bytes(&file)?;
             files.push(file);
         }
         Ok(files)
@@ -241,21 +207,19 @@ pub(super) fn inspect_targets(
     for (index, (name, input)) in inputs.into_iter().enumerate() {
         let entry = CopyEntry::inspect(root, directory, parent, &name, input)?;
         if let Some(proof) = previous {
-            let (output, named) = proof.lyric(index)?;
-            if let Some(named) = named {
-                ensure!(
-                    named.source == entry.input.path
-                        && named.input.matches(&entry.input)?
-                        && named.digest == digest(&entry.input)?,
-                    CopyConflict(anyhow!(
-                        "Lyric source {:?} changed since staging",
-                        entry.input.path
-                    ))
-                );
-            }
+            let lyric = proof.lyric(index)?;
+            ensure!(
+                lyric.source == entry.input.path
+                    && lyric.input.matches(&entry.input)?
+                    && lyric.digest == digest(&entry.input)?,
+                CopyConflict(anyhow!(
+                    "Lyric source {:?} changed since staging",
+                    entry.input.path
+                ))
+            );
             if let Some(file) = &entry.output {
                 ensure!(
-                    output.matches(file)?,
+                    lyric.output.matches(file)?,
                     CopyConflict(anyhow!(
                         "Existing lyrics at {:?} have no matching copy proof",
                         file.path

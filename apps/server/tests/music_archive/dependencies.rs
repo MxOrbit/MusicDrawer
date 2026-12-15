@@ -207,13 +207,7 @@ async fn cancellation_leaves_the_locked_album_untouched_and_resume_only_moves_fr
     let writer = lock(&library, "Inbox/Raw/a.wav")?;
     let job = app.submit(organize()).await?;
     wait_for_lock(&app, &job).await?;
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", job.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
+    app.cancel(&job).await?;
     let cancelled = app.finished(&job, JobStatus::Cancelled).await?;
     assert!(cancelled.can_resume, "{cancelled:?}");
     assert_eq!(cancelled.updated, 0);
@@ -299,13 +293,7 @@ async fn resumed_first_disc_requires_the_same_edition_for_target_only_peers() ->
             Ok((app.job(&job.id).await?.updated == 1).then_some(()))
         })
         .await?;
-        let _: Job = app
-            .post(
-                &format!("/api/jobs/{}/cancel", job.id),
-                Value::Null,
-                StatusCode::ACCEPTED,
-            )
-            .await?;
+        app.cancel(&job).await?;
         app.finished(&job, JobStatus::Cancelled).await?;
         flock(gate, FlockOperation::Unlock)?;
         let mut bytes = fs::read(library.root.join(path))?;

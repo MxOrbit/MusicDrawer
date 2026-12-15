@@ -34,7 +34,9 @@ impl Store {
             let mut query = sqlx::QueryBuilder::new(
                 "SELECT f.job_id, f.path, f.payload FROM file_intents f
                  WHERE (SELECT j.root_key FROM jobs j
-                        WHERE j.id = f.job_id AND j.status IN ('completed', 'failed', 'cancelled', 'interrupted')) = ",
+                        WHERE j.id = f.job_id AND j.status IN (
+                            'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'
+                        )) = ",
             );
             query.push_bind(root_key).push(
                 " AND EXISTS (SELECT 1 FROM job_items i

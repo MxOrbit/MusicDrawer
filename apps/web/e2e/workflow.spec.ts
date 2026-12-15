@@ -14,7 +14,7 @@ test('scans a folder that was never scanned and lists what the scan read', async
   const before = await knownJobIds(request);
   await fileBrowser(page).getByRole('button', { name: text('library.scanFolder'), exact: true }).click();
   const scanId = await newJobSince(request, before, 'scan');
-  await expectJobCounts(request, scanId, { updated: EXPECTED_SCAN.read, failed: EXPECTED_SCAN.failed });
+  await expectJobCounts(request, scanId, { updated: EXPECTED_SCAN.read, failed: EXPECTED_SCAN.failed }, 'partially_failed');
   await expect(queueRow(page, 'scan', FIXTURE_DIRECTORY)).toBeVisible();
   await expect(fileBrowser(page).getByText(text('fileList.matching', { count: EXPECTED_SCAN.read }), { exact: true })).toBeVisible();
 
@@ -39,7 +39,7 @@ test('renames from existing tags and selects exactly the missing-tag files acros
     skipped: EXPECTED_RENAME.skipped,
     failed: EXPECTED_RENAME.failed,
     missing_tags: EXPECTED_RENAME.missingTags,
-  });
+  }, 'partially_failed');
   for (let index = 0; index < COLLISION_PAIRS; index++) {
     expect(pathExists(`${FIXTURE_DIRECTORY}/Twin Band - Twin ${index}.wav`)).toBe(true);
     expect(pathExists(`${FIXTURE_DIRECTORY}/Twin Band - Twin ${index} (2).wav`)).toBe(true);

@@ -215,7 +215,7 @@ def verify_cover_ranking(container, app_origin, tagged):
     )
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
-        for directory in ("Incoming", ALBUM):
+        for directory in ("Incoming", "CoverRanking", f"CoverRanking/{ALBUM}"):
             folder = tarfile.TarInfo(directory)
             folder.type = tarfile.DIRTYPE
             folder.uid = folder.gid = 10001
@@ -223,17 +223,17 @@ def verify_cover_ranking(container, app_origin, tagged):
             archive.addfile(folder)
     docker("cp", "-a", "-", f"{container}:/music", input=data.getvalue())
     incoming = Path("/music/Incoming")
-    target = Path("/music") / ALBUM
+    target = Path("/music/CoverRanking") / ALBUM
     copy_fixture(container, incoming / "track.wav", tagged)
     copy_fixture(container, incoming / "cover.png", large)
     copy_fixture(container, target / "cover.png", small)
     item = run_job(app_origin, {
         "kind": "archive_music", "directory": "Incoming",
         "archive_music": {"mode": "full", "albums": {
-            "destination": "", "directory_template": "{album}", "lookup_release_date": False
+            "destination": "CoverRanking", "directory_template": "{album}", "lookup_release_date": False
         }},
     })
-    assert item["result"]["status"] == "updated" and item["current"]["path"] == f"{ALBUM}/track.wav", item
+    assert item["result"]["status"] == "updated" and item["current"]["path"] == f"CoverRanking/{ALBUM}/track.wav", item
     assert read_fixture(container, target / "cover.png") == large, "packaged cover decoder did not choose the larger image"
 
 

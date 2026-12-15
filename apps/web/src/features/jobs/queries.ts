@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive, isMainQueueNode, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, isMainQueueNode, type CancelJob, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
 import { archivePreferenceKey } from '../archive/preferences';
 import { taggingPreferenceKey } from '../tagging/preferences';
 
@@ -95,25 +95,29 @@ export function useCancelJob(jobId: string) {
   const mutationKey = jobKeys.cancel(jobId);
   const mutation = useMutation({
     mutationKey,
-    // The server exposes the acknowledgement on the POST only until the job drains.
-    gcTime: Infinity,
-    mutationFn: () => api.cancelJob(jobId),
+    mutationFn: (request: CancelJob) => api.cancelJob(jobId, request),
     onSuccess: async (job) => {
       await Promise.all([
         queryClient.cancelQueries({ queryKey: jobKeys.detail(jobId) }),
         queryClient.cancelQueries({ queryKey: jobKeys.list }),
         queryClient.cancelQueries({ queryKey: jobKeys.queue }),
       ]);
-      applyJobSnapshot(queryClient, job);
-      void queryClient.invalidateQueries({ queryKey: jobKeys.list });
-      void queryClient.invalidateQueries({ queryKey: jobKeys.detail(jobId) });
-      void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
-      void queryClient.invalidateQueries({ queryKey: jobKeys.stats(jobId) });
-      void queryClient.invalidateQueries({ queryKey: jobKeys.allItems(jobId) });
+      if (job.id === jobId) applyJobSnapshot(queryClient, job);
+    },
+    onSettled: async (_job, _error, request) => {
+      const affectedId = request.confirmation?.step_id ?? jobId;
+      const detailIds = new Set([jobId, affectedId]);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: jobKeys.list }),
+        ...Array.from(detailIds, (id) => queryClient.invalidateQueries({ queryKey: jobKeys.detail(id) })),
+        queryClient.invalidateQueries({ queryKey: jobKeys.queue }),
+        queryClient.invalidateQueries({ queryKey: jobKeys.stats(affectedId) }),
+        queryClient.invalidateQueries({ queryKey: jobKeys.allItems(affectedId) }),
+      ]);
     },
   });
-  const states = useMutationState({ filters: { mutationKey, exact: true }, select: ({ state }) => state.status });
-  return { ...mutation, pending: states.includes('pending'), requested: states.includes('success') };
+  const pending = useMutationState({ filters: { mutationKey, exact: true, status: 'pending' } });
+  return { ...mutation, pending: pending.length > 0 };
 }
 
 export function useCancelQueuedDeletion(id: string) {

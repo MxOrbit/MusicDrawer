@@ -15,11 +15,11 @@ use crate::domain::{
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
         JobOutcomeCount, ObservationChange, Publish, SelectionReview,
     },
-    jobs::{ItemStatus, Job, JobItem, PreferenceUpdate, TagSelection},
+    jobs::{ItemStatus, Job, JobItem, PreferenceUpdate},
     media::{Media, MediaCache},
 };
 
-const ACTIVE: &str = "availability IN ('available', 'unreadable')";
+pub(super) const ACTIVE: &str = "availability IN ('available', 'unreadable')";
 const ACTIVE_PATH: &str =
     "SELECT id, path, revision, identity, version, availability, media FROM inventory_files
      WHERE root_key = $1 AND path = $2 AND availability IN ('available', 'unreadable')";
@@ -60,6 +60,69 @@ fn cached_media(json: &str, file: &FileVersion) -> Option<CachedMedia> {
 #[derive(Debug)]
 pub struct InventorySelectionChanged;
 
+macro_rules! selected_inventory_ids {
+    ($postgres:expr) => {
+        if $postgres {
+            "SELECT DISTINCT value AS id FROM jsonb_array_elements_text(CAST($2 AS jsonb))"
+        } else {
+            "SELECT DISTINCT value AS id FROM json_each($2)"
+        }
+    };
+}
+
+macro_rules! resolve_selected_job {
+    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr) => {{
+        let count = $ids.iter().collect::<std::collections::HashSet<_>>().len();
+        let ids = serde_json::to_string($ids)?;
+        let mut query = sqlx::QueryBuilder::new("SELECT f.path FROM inventory_files f JOIN (");
+        query
+            .push($crate::infrastructure::storage::inventory::selected_inventory_ids!($postgres))
+            .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
+            .push($crate::infrastructure::storage::inventory::ACTIVE)
+            .push(" ORDER BY f.path");
+        let paths: Vec<String> = query
+            .build_query_scalar()
+            .bind($root)
+            .bind(&ids)
+            .fetch_all($conn)
+            .await?;
+        let job = $job;
+        if count == 0
+            || paths.len() != count
+            || paths.iter().any(|path| {
+                !$crate::infrastructure::storage::inventory::path_in_directory(path, &job.directory)
+            })
+        {
+            return Err($crate::infrastructure::storage::InventorySelectionChanged.into());
+        }
+        let mut frozen = job.clone();
+        frozen.selected_count = Some(i64::try_from(paths.len())?);
+        frozen.selection = Some($crate::domain::jobs::TagSelection::Paths { paths });
+        (frozen, ids)
+    }};
+}
+
+macro_rules! save_selected_inputs {
+    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr) => {{
+        let job = $job;
+        let mut query = sqlx::QueryBuilder::new(
+            "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
+             SELECT $3, f.id, f.path, 0, '', '' FROM inventory_files f JOIN (",
+        );
+        query
+            .push($crate::infrastructure::storage::inventory::selected_inventory_ids!($postgres))
+            .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
+            .push($crate::infrastructure::storage::inventory::ACTIVE);
+        let saved = query.build().bind($root).bind($ids).bind(&job.id).execute($conn).await?;
+        anyhow::ensure!(i64::try_from(saved.rows_affected())? == job.selected_count.unwrap_or_default(),
+            "inventory changed during job creation");
+        sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
+            .bind(&job.id).execute($conn).await?;
+    }};
+}
+
+pub(super) use {resolve_selected_job, save_selected_inputs, selected_inventory_ids};
+
 impl std::fmt::Display for InventorySelectionChanged {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str(
@@ -86,7 +149,7 @@ fn normalized(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
-fn path_in_directory(path: &str, directory: &str) -> bool {
+pub(super) fn path_in_directory(path: &str, directory: &str) -> bool {
     directory.is_empty()
         || path
             .strip_prefix(directory)
@@ -1363,7 +1426,7 @@ impl Store {
         })
     }
 
-    /// Freeze the ID, path and both versions before the job is visible to a worker.
+    /// Freeze the ID and its current path before the job is visible to a worker.
     pub async fn create_inventory_job(&self, job: &Job, root: &str, ids: &[String]) -> Result<()> {
         self.create_inventory_job_with_preferences(job, root, ids, PreferenceUpdate::default())
             .await
@@ -1376,69 +1439,26 @@ impl Store {
         ids: &[String],
         preferences: PreferenceUpdate,
     ) -> Result<()> {
-        let count = ids.iter().collect::<std::collections::HashSet<_>>().len();
-        if count == 0 {
-            return Err(InventorySelectionChanged.into());
-        }
-        let ids = serde_json::to_string(ids)?;
-        let selected = match &self.pool {
-            Pool::Sqlite(_) => "SELECT DISTINCT value AS id FROM json_each($2)",
-            Pool::Postgres(_) => {
-                "SELECT DISTINCT value AS id FROM jsonb_array_elements_text(CAST($2 AS jsonb))"
-            }
-        };
         with_inventory_write!(&self.pool, tx, pg, root, {
-            let mut query = QueryBuilder::new("SELECT f.path FROM inventory_files f JOIN (");
-            query
-                .push(selected)
-                .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
-                .push(ACTIVE)
-                .push(" ORDER BY f.path");
-            let paths: Vec<String> = query
-                .build_query_scalar()
-                .bind(root)
-                .bind(&ids)
-                .fetch_all(&mut *tx)
-                .await?;
-            if paths.len() != count {
-                return Err(InventorySelectionChanged.into());
-            }
-            if paths
-                .iter()
-                .any(|path| !path_in_directory(path, &job.directory))
-            {
-                return Err(InventorySelectionChanged.into());
-            }
-            let mut frozen = job.clone();
-            frozen.selection = Some(TagSelection::Paths { paths });
+            let (frozen, ids) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
             insert_job!(&mut *tx, &frozen, Some(root));
-            // Verified imported runs may need observation evidence. Explicit selections store IDs.
-            let mut query = QueryBuilder::new(
-                "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
-                 SELECT $3, f.id, f.path, 0, '', '' FROM inventory_files f JOIN (",
-            );
-            query
-                .push(selected)
-                .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
-                .push(ACTIVE);
-            let inserted = query
-                .build()
-                .bind(root)
-                .bind(ids)
-                .bind(&job.id)
-                .execute(&mut *tx)
-                .await?;
-            ensure!(
-                usize::try_from(inserted.rows_affected())? == count,
-                "inventory changed during job creation"
-            );
-            sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
-                .bind(&job.id)
-                .execute(&mut *tx)
-                .await?;
+            save_selected_inputs!(&mut *tx, pg, root, &frozen, &ids);
             super::preferences::update!(&mut *tx, job, preferences);
             tx.commit().await?;
             Ok(())
+        })
+    }
+
+    pub(crate) async fn frozen_input_count(&self, id: &str) -> Result<i64> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let count =
+                sqlx::query_scalar("SELECT COUNT(*) FROM job_path_identities WHERE job_id = $1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            Ok(count)
         })
     }
 

@@ -306,6 +306,7 @@ async fn interrupted_album_copy_retains_proven_abandoned_stage() -> Result<()> {
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,
+            progress: None,
             recovery: evidence,
         },
         |record| {

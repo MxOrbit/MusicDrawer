@@ -122,8 +122,8 @@ export async function openJob(page: Page, jobId: string) {
 }
 
 /** The job counters from the API, which the result page presents in its outcome chips. */
-export async function expectJobCounts(request: APIRequestContext, jobId: string, expected: Partial<Record<'updated' | 'unchanged' | 'skipped' | 'failed' | 'missing_tags', number>>) {
-  await expect.poll(async () => jobStatus(request, jobId)).toMatchObject({ status: 'completed' });
+export async function expectJobCounts(request: APIRequestContext, jobId: string, expected: Partial<Record<'updated' | 'unchanged' | 'skipped' | 'failed' | 'missing_tags', number>>, status: 'completed' | 'partially_failed' = 'completed') {
+  await expect.poll(async () => jobStatus(request, jobId)).toMatchObject({ status });
   const job = await jobStatus(request, jobId);
   expect(job).toMatchObject(expected);
 }

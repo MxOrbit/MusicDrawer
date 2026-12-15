@@ -7,6 +7,7 @@ const DAY = 24 * HOUR;
 
 export interface Formatters {
   number: (value: number) => string;
+  percent: (ratio: number) => string;
   bytes: (value: number) => string;
   fileSize: (value: number) => string;
   duration: (millis: number) => string;
@@ -16,6 +17,7 @@ export interface Formatters {
 
 export function createFormatters(locale: string): Formatters {
   const numberFormat = new Intl.NumberFormat(locale);
+  const percentFormat = new Intl.NumberFormat(locale, { style: 'percent' });
   const kilobyteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 1 });
   const byteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'byte' });
   const megabyteFormat = new Intl.NumberFormat(locale, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 });
@@ -26,6 +28,7 @@ export function createFormatters(locale: string): Formatters {
 
   return {
     number: (value) => numberFormat.format(value),
+    percent: (ratio) => percentFormat.format(ratio),
     bytes: (value) => (value < 1024 ? byteFormat.format(value) : kilobyteFormat.format(value / 1024)),
     fileSize: (value) => {
       if (value < 1024) {

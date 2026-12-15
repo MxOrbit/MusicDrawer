@@ -85,7 +85,12 @@ async fn netease_association_and_metadata_survive_restart_and_obey_all_four_cach
 
     catalog.detail_error(Some(StatusCode::BAD_GATEWAY));
     let saved = fs::read(library.root.join(path))?;
-    let (job, rows) = library.run(tag(Some(false))).await?;
+    let (job, rows) = library
+        .run_with_status(
+            tag(Some(false)),
+            musicdrawer::domain::jobs::JobStatus::Failed,
+        )
+        .await?;
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
     let calls = catalog.calls();
     assert!(

@@ -29,6 +29,7 @@ fn input(root: &Path, categories: &[CleanupCategory]) -> ScanInput {
         busy_timeout: Duration::from_millis(1),
         active_files: None,
         live_activity: None,
+        progress: None,
         recovery: RecoveryEvidence::default(),
     }
 }

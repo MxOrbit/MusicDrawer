@@ -335,7 +335,7 @@ mod tests {
             .save_intent(&job.id, pending, &saved_plan(pending, "later.wav")?)
             .await?;
         assert!(store.request_cancel(&job.id).await?);
-        app.finish_cancelled(&job).await?;
+        app.finish_cancelled(&job, false).await?;
         assert!(root.join(pending).is_file());
         assert!(!root.join("later.wav").exists());
         assert!(store.file_intent(&job.id, pending).await?.is_some());

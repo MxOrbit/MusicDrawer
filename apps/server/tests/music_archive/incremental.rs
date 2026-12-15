@@ -1,6 +1,7 @@
 use std::{fs, os::unix::fs::MetadataExt};
 
 use anyhow::{Context, Result};
+use musicdrawer::domain::jobs::JobStatus;
 use serde_json::{Value, json};
 
 use super::{
@@ -128,7 +129,10 @@ async fn database_archive_reports_unknown_move_target_and_isolates_changed_rules
     app.scan("").await?;
 
     let conflict = app
-        .run(archive("Inbox", tracks("Singles", "database", "move")))
+        .run_with_status(
+            archive("Inbox", tracks("Singles", "database", "move")),
+            JobStatus::Failed,
+        )
         .await?;
     assert_eq!(conflict.updated, 0, "{:?}", app.rows(&conflict).await?);
     let conflicts = app.by_reason(&conflict, "archive_unknown_target").await?;

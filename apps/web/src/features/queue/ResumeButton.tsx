@@ -8,27 +8,47 @@ import type { Job } from '../../api/types';
 import { applyJobSnapshot, jobKeys } from '../jobs/queries';
 import { errorLabel } from '../jobs/labels';
 
-/** Continues the unfinished files of a job the server says it can resume. */
-export function ResumeButton({ job, onResumed, compact = false }: { job: Job; onResumed?: (job: Job) => void; compact?: boolean }) {
+export function ResumeButton({ job, restartStepName, onResumed, compact = false }: {
+  job: Job;
+  restartStepName?: string;
+  onResumed?: (job: Job) => void;
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
   const resume = useMutation({
     mutationFn: () => api.resumeJob(job.id),
-    onSuccess: (resumed) => {
-      for (const cancellation of queryClient.getMutationCache().findAll({ mutationKey: jobKeys.cancel(job.id), exact: true })) {
-        queryClient.getMutationCache().remove(cancellation);
-      }
+    onSuccess: async (resumed) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: jobKeys.detail(job.id) }),
+        queryClient.cancelQueries({ queryKey: jobKeys.list }),
+        queryClient.cancelQueries({ queryKey: jobKeys.queue }),
+      ]);
       applyJobSnapshot(queryClient, resumed, true);
+      onResumed?.(resumed);
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
       void queryClient.invalidateQueries({ queryKey: jobKeys.detail(job.id) });
-      onResumed?.(resumed);
+      void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
     },
   });
 
-  if (job.kind === 'cleanup_scan' || !job.can_resume || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
+  if (!job.can_resume || !job.recovery || job.recovery === 'unavailable' || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
     return null;
   }
+  const workflow = job.kind === 'workflow';
+  const restarting = job.recovery === 'restart';
+  const scan = job.kind === 'scan' || job.kind === 'cleanup_scan';
+  const restartLabel = scan ? 'workflow.restartScan' : 'workflow.restartJob';
+  const title = t(workflow ? 'workflow.continueRun' : restarting ? restartLabel : 'jobState.resume');
+  let hint = t(workflow ? 'workflow.continueRunHint' : 'jobState.resumeHint');
+  if (restarting) {
+    hint = restartStepName ? t('workflow.restartStep', { step: restartStepName })
+      : t(workflow ? 'workflow.continueRunRestartHint' : scan ? 'workflow.restartScanHint' : 'workflow.restartJobHint');
+  }
+  const showHint = !compact || restarting;
   return (
     <>
       <Group gap="xs" align="center">
@@ -38,12 +58,11 @@ export function ResumeButton({ job, onResumed, compact = false }: { job: Job; on
           leftSection={<IconPlayerPlay size={14} aria-hidden />}
           loading={resume.isPending}
           onClick={() => resume.mutate()}
-          aria-description={compact ? t('jobState.resumeHint') : undefined}
-          title={t('jobState.resumeHint')}
+          aria-description={hint}
         >
-          {t('jobState.resume')}
+          {title}
         </Button>
-        {compact ? null : <Text size="xs" c="dimmed">{t('jobState.resumeHint')}</Text>}
+        {showHint ? <Text size="xs" c="dimmed">{hint}</Text> : null}
       </Group>
       {resume.isError ? (
         <Alert color="red" role="alert" p="xs">

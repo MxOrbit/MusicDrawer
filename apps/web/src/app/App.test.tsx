@@ -7,6 +7,7 @@ import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { jobView, ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions } from '../features/tagging/options';
+import { appI18n } from '../i18n';
 import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, makeQueueNode, makeSource, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
@@ -1144,13 +1145,15 @@ describe('queue, resume and history', () => {
 
   it('lists active jobs before finished ones and cancels from the queue row', async () => {
     const user = userEvent.setup();
-    const { cancelled } = renderApp('/', {
+    const { cancelled, api } = renderApp('/', {
       jobs: [
         makeJob({ id: 'job-old', kind: 'archive_music', created_at: 1_000, updated: 3 }),
         makeJob({ id: 'job-run', kind: 'tag', status: 'running', created_at: 500 }),
       ],
       files: library(1),
     });
+    const preview = vi.spyOn(api, 'getCancelPreview');
+    const cancel = vi.spyOn(api, 'cancelJob');
 
     const queue = await screen.findByRole('region', { name: 'Job queue' });
     const links = await within(queue).findAllByRole('link');
@@ -1159,6 +1162,11 @@ describe('queue, resume and history', () => {
     expect(await within(queue).findByText('Cancelled')).toBeInTheDocument();
     expect(within(queue).queryByText('Cancelling…')).not.toBeInTheDocument();
     expect(cancelled).toEqual(['job-run']);
+    expect(preview).toHaveBeenCalledExactlyOnceWith('job-run', 'run');
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('job-run', {
+      scope: 'run',
+      confirmation: { scope: 'run', step_id: 'job-run', recovery: 'resume' },
+    });
   });
 
   it('expands all direct blockers, follows upstream waits and removes cancelled dependencies', async () => {
@@ -1329,7 +1337,7 @@ describe('queue, resume and history', () => {
     const tied = { kind: 'tag' as const, status: 'queued' as const, created_at: 1_000 };
     const a = makeJob({ ...tied, id: 'a' });
     const b = makeJob({ ...tied, id: 'b' });
-    const resumedJob = makeJob({ ...tied, id: 'resume', status: 'interrupted', can_resume: true });
+    const resumedJob = makeJob({ ...tied, id: 'resume', status: 'interrupted', can_resume: true, recovery: 'resume' });
     renderApp('/jobs', {
       jobs: [resumedJob, a, b],
       queue: (jobs) => [b, a, ...jobs.filter((job) => job.id === resumedJob.id && job.status === 'queued')].map((job) => makeQueueNode(job)),
@@ -1344,7 +1352,7 @@ describe('queue, resume and history', () => {
   it('offers to resume a cancelled job that can continue and shows the queued job afterwards', async () => {
     const user = userEvent.setup();
     const { resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, updated: 2 })],
+      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, recovery: 'resume', updated: 2 })],
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
     });
 
@@ -1352,12 +1360,12 @@ describe('queue, resume and history', () => {
     await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
     await waitFor(() => expect(resumed).toEqual(['job-1']));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument());
-    expect(await within(screen.getByRole('region', { name: 'Job queue' })).findByText('Queued')).toBeInTheDocument();
+    expect(await within(screen.getByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Tag files.*Queued/ })).toBeInTheDocument();
   });
 
   it('explains that a cancelled scan cannot resume and offers to scan again', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: false, directory: 'Inbox' })], items: { 'job-1': [] } });
+    const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: false, recovery: 'unavailable', directory: 'Inbox' })], items: { 'job-1': [] } });
 
     expect(await screen.findByText(/This job can't be resumed\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument();
@@ -1367,10 +1375,22 @@ describe('queue, resume and history', () => {
     await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Inbox' }]));
   });
 
+  it('restarts an eligible cancelled scan using its original run', async () => {
+    const user = userEvent.setup();
+    const { created, resumed } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: true, recovery: 'restart', directory: 'Inbox' })],
+    });
+    const restart = await screen.findByRole('button', { name: appI18n.t('workflow.restartScan') });
+    expect(restart).toHaveAccessibleDescription(appI18n.t('workflow.restartScanHint'));
+    await user.click(restart);
+    await waitFor(() => expect(resumed).toEqual(['job-1']));
+    expect(created).toEqual([]);
+  });
+
   it('keeps the service-restart notice and the resume button for an interrupted job', async () => {
     const user = userEvent.setup();
     const { resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'interrupted', can_resume: true })],
+      jobs: [makeJob({ kind: 'tag', status: 'interrupted', can_resume: true, recovery: 'resume' })],
       items: { 'job-1': [] },
     });
 
@@ -1382,7 +1402,7 @@ describe('queue, resume and history', () => {
   it('shows why a resume failed and keeps the button', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true })],
+      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, recovery: 'resume' })],
       items: { 'job-1': [] },
       resumeFailure: new ApiError(500, 'internal', 'internal'),
     });
@@ -1407,7 +1427,7 @@ describe('queue, resume and history', () => {
     const finished = screen.getByRole('table', { name: 'Finished' });
     expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
     expect(within(screen.getByRole('combobox', { name: 'Job' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value))
-      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine']);
+      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine', 'workflow']);
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
     expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);

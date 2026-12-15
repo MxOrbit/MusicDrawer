@@ -119,8 +119,14 @@ async fn run_tag(
         json!({"kind":"tag","tagging":{"catalogs":catalogs,"fields":fields}}),
     )
     .await?;
-    assert_eq!(job.status, JobStatus::Completed);
-    tag_result(&app, &job.id).await
+    let (result, details) = tag_result(&app, &job.id).await?;
+    let expected = if result.status == ItemStatus::Failed {
+        JobStatus::Failed
+    } else {
+        JobStatus::Completed
+    };
+    assert_eq!(job.status, expected, "{job:?} {result:?}");
+    Ok((result, details))
 }
 
 async fn tag_result(app: &Router, job_id: &str) -> Result<(FileResult, JobFileDetails)> {

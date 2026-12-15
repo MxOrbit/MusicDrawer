@@ -281,18 +281,14 @@ fn stale_lyric_at_preview_and_after_confirmation_is_untouched() -> Result<()> {
 }
 
 #[test]
-fn preview_token_binds_only_the_reviewed_keeper_lyrics_and_legacy_replay_uses_scan_proof()
--> Result<()> {
+fn preview_token_and_checkpoint_bind_the_reviewed_keeper_lyrics() -> Result<()> {
     let library = Library::new()?;
     let path = library.root.join("Keep.lrc");
     stdfs::write(&path, b"reviewed")?;
     let selected = [library.chosen()?];
     let keepers = [library.keeper()?];
     let before = preview(&library.root, &selected, &keepers)?.context("preview")?;
-    let mut legacy = library.intent(&selected, &keepers)?;
-    legacy.version = 1;
-    legacy.keeper_lyrics = None;
-    let snapshots = serde_json::to_string(&[&selected[0], &keepers[0]])?;
+    let intent = library.intent(&selected, &keepers)?;
     stdfs::write(&path, b"changed!")?;
     let updated = [library.keeper()?];
     let new = preview(&library.root, &selected, &updated)?.context("refreshed preview")?;
@@ -304,16 +300,15 @@ fn preview_token_binds_only_the_reviewed_keeper_lyrics_and_legacy_replay_uses_sc
     };
     lyric.digest = blake3::hash(b"reviewed").to_hex().to_string();
     assert!(preview(&library.root, &selected, &wrong_digest)?.is_none());
-    let mut missing = round_trip(&legacy)?;
-    missing.restore_keeper_evidence("[]");
-    assert!(matches!(library.finish(missing)?.0, Step::Conflict(_)));
-    legacy.restore_keeper_evidence(&snapshots);
-    assert!(matches!(library.finish(legacy)?.0, Step::Conflict(_)));
-    let mut valid = library.intent(&selected, &updated)?;
-    valid.version = 1;
-    valid.keeper_lyrics = None;
-    valid.restore_keeper_evidence(&serde_json::to_string(&[&selected[0], &updated[0]])?);
-    assert!(matches!(library.finish(valid)?.0, Step::Done));
+    assert!(matches!(
+        library.finish(round_trip(&intent)?)?.0,
+        Step::Conflict(_)
+    ));
+    let refreshed = library.intent(&selected, &updated)?;
+    assert!(matches!(
+        library.finish(round_trip(&refreshed)?)?.0,
+        Step::Done
+    ));
     Ok(())
 }
 
@@ -332,7 +327,7 @@ fn shared_keeper_lyrics_are_bound_once_and_locked_through_staging_and_unlink() -
     let preview = preview(&library.root, &selected, &keepers)?.context("preview")?;
     assert_eq!(preview.lyrics, ["Copies/Song.lrc"]);
     let intent = library.intent(&selected, &keepers)?;
-    assert_eq!(intent.keeper_lyrics.as_ref().unwrap().files.len(), 1);
+    assert_eq!(intent.keeper_lyrics.files.len(), 1);
     let locked = File::open(&path)?;
     let mut intent = library.advance(&intent, true)?;
     for _ in 0..2 {
@@ -425,7 +420,7 @@ fn stale_keeper_digest_prevents_lyric_unlink_even_after_audio_removal() -> Resul
         intent = library.advance(&intent, false)?;
     }
     assert!(!lyric.exists());
-    let saved = intent.keeper_lyrics.as_mut().unwrap();
+    let saved = &mut intent.keeper_lyrics;
     saved.files.get_mut("Keep.lrc").unwrap().digest = blake3::hash(b"old").to_hex().to_string();
     let stopped = library.advance(&round_trip(&intent)?, false)?;
     assert!(matches!(stopped.phase, Phase::Stopped { .. }));

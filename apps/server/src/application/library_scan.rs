@@ -18,7 +18,7 @@ use super::{
     diagnostics::error_message,
     queue::{check_cancelled, interruptible},
     root_key,
-    telemetry::{Stage, Track},
+    telemetry::{Stage, Telemetry, Track},
 };
 use crate::{
     domain::{
@@ -27,7 +27,7 @@ use crate::{
             CachedMedia, FileScanResult, FileVersion, InventoryInput, InventoryObservation,
             ObservationChange, Publish,
         },
-        jobs::{ItemStatus, Job, JobItem},
+        jobs::{ItemStatus, Job, JobItem, JobPhase},
         media::Media,
     },
     infrastructure::{
@@ -86,20 +86,52 @@ pub(super) enum ReadWork<E, T> {
 
 /// Park external waits outside the active read loop. Only retry state is
 /// retained, so a locked file never holds a reader, reservation, or writer.
-pub(super) struct ReadWaits<T> {
+pub(super) struct ReadWaits<'a, T> {
     retries: BTreeMap<(Instant, u64), (Instant, T)>,
     sequence: u64,
     input_open: bool,
     timeout: Duration,
+    telemetry: &'a Telemetry,
+    job_id: &'a str,
+    discovered: i64,
+    processed: i64,
+    known_total: Option<i64>,
 }
 
-impl<T> ReadWaits<T> {
-    pub(super) fn new(timeout: Duration) -> Self {
+impl<'a, T> ReadWaits<'a, T> {
+    pub(super) fn new(
+        timeout: Duration,
+        telemetry: &'a Telemetry,
+        job_id: &'a str,
+        known_total: Option<i64>,
+    ) -> Self {
+        if known_total.is_some() {
+            telemetry.set_progress(job_id, JobPhase::Executing, Some(0), known_total);
+        }
         Self {
             retries: BTreeMap::new(),
             sequence: 0,
             input_open: true,
             timeout,
+            telemetry,
+            job_id,
+            discovered: 0,
+            processed: 0,
+            known_total,
+        }
+    }
+
+    pub(super) fn discovered(&mut self) {
+        self.discovered += 1;
+        if self.known_total.is_none() {
+            self.telemetry.advance_progress(self.job_id, 1);
+        }
+    }
+
+    pub(super) fn processed(&mut self) {
+        self.processed += 1;
+        if !self.input_open || self.known_total.is_some() {
+            self.telemetry.advance_progress(self.job_id, 1);
         }
     }
 
@@ -137,11 +169,25 @@ impl<T> ReadWaits<T> {
     ) -> Result<Option<ReadWork<E, T>>> {
         while self.input_open || !self.retries.is_empty() {
             let due = self.retries.first_key_value().map(|((at, _), _)| *at);
+            // With the discovery stream drained, only a due retry can
+            // resume this reader. An open stream can still supply new work.
+            let paused = !self.input_open && due.is_some_and(|at| at > Instant::now());
+            let _pause = paused.then(|| self.telemetry.pause_progress(self.job_id));
             tokio::select! {
                 entry = interruptible(incoming.recv()), if self.input_open => {
                     match entry? {
                         Some(entry) => return Ok(Some(ReadWork::New(entry))),
-                        None => self.input_open = false,
+                        None => {
+                            self.input_open = false;
+                            if self.known_total.is_none() {
+                                self.telemetry.set_progress(
+                                    self.job_id,
+                                    JobPhase::Executing,
+                                    Some(self.processed),
+                                    Some(self.discovered),
+                                );
+                            }
+                        }
                     }
                 }
                 retry = interruptible(async { sleep_until(due.expect("has pending read")).await }), if due.is_some() => {
@@ -472,6 +518,8 @@ impl Application {
         candidates: Option<&[String]>,
     ) -> Result<()> {
         check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let key = self
             .store
             .root_key(&job.id)
@@ -598,7 +646,12 @@ impl Scan<'_> {
             ..Coverage::default()
         };
         let mut held = BTreeSet::new();
-        let mut waits = ReadWaits::new(self.app.queue.file_busy_timeout);
+        let mut waits = ReadWaits::new(
+            self.app.queue.file_busy_timeout,
+            &self.app.telemetry,
+            &self.job.id,
+            None,
+        );
         while let Some(work) = waits.next(&mut rx).await? {
             let event = match work {
                 ReadWork::New(event) => event,
@@ -612,6 +665,7 @@ impl Scan<'_> {
             match event {
                 ScanEvent::Audio(path) => {
                     if coverage.observed.insert(path.clone()) {
+                        waits.discovered();
                         self.reconcile_file(path, &mut held, true, &mut waits, None)
                             .boxed()
                             .await?;
@@ -658,6 +712,9 @@ impl Scan<'_> {
                 .await?;
         }
         check_cancelled()?;
+        self.app
+            .telemetry
+            .set_progress(&self.job.id, JobPhase::Finalizing, None, None);
         self.sweep(&coverage, targeted).boxed().await?;
         let scopes = candidates.unwrap_or(std::slice::from_ref(&self.job.directory));
         for scope in scopes {
@@ -678,7 +735,7 @@ impl Scan<'_> {
         mut path: String,
         held: &mut BTreeSet<String>,
         defer_replacement: bool,
-        waits: &mut ReadWaits<String>,
+        waits: &mut ReadWaits<'_, String>,
         mut since: Option<Instant>,
     ) -> Result<()> {
         loop {
@@ -698,6 +755,7 @@ impl Scan<'_> {
                         self.put_skipped_read(&path, "file_busy_timeout", file_id.as_deref())
                             .await?;
                         track.finish().await?;
+                        waits.processed();
                     }
                     return Ok(());
                 }
@@ -710,11 +768,13 @@ impl Scan<'_> {
                 }
                 FileProgress::Moved(source) if held.remove(&source) => {
                     track.finish().await?;
+                    waits.processed();
                     path = source;
                     since = None;
                 }
                 _ => {
                     track.finish().await?;
+                    waits.processed();
                     return Ok(());
                 }
             }
@@ -1248,5 +1308,49 @@ fn base_item(path: &str, actual_path: &str, status: ItemStatus) -> JobItem {
         links: Vec::new(),
         media: None,
         details: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::storage::Store;
+
+    #[tokio::test]
+    async fn streaming_progress_pauses_only_after_discovery_drains() -> Result<()> {
+        let telemetry = Telemetry::new(Store::connect("sqlite::memory:").await?);
+        telemetry.set_progress("scan", JobPhase::Enumerating, Some(0), None);
+        let mut waits = ReadWaits::new(Duration::ZERO, &telemetry, "scan", None);
+        waits.discovered();
+        waits.discovered();
+        waits.processed();
+        let now = Instant::now();
+        waits
+            .retries
+            .insert((now + Duration::from_secs(60), 0), (now, "locked"));
+        let (send, mut receive) = mpsc::channel::<()>(1);
+
+        {
+            let next = waits.next(&mut receive);
+            tokio::pin!(next);
+            assert!(next.as_mut().now_or_never().is_none());
+            let progress = telemetry.job_progress("scan").unwrap();
+            assert_eq!(progress.phase, JobPhase::Enumerating);
+            assert_eq!((progress.completed, progress.total), (Some(2), None));
+            assert!(!progress.paused);
+        }
+
+        drop(send);
+        {
+            let next = waits.next(&mut receive);
+            tokio::pin!(next);
+            assert!(next.as_mut().now_or_never().is_none());
+            let progress = telemetry.job_progress("scan").unwrap();
+            assert_eq!(progress.phase, JobPhase::Executing);
+            assert_eq!((progress.completed, progress.total), (Some(1), Some(2)));
+            assert!(progress.paused);
+        }
+        assert!(!telemetry.job_progress("scan").unwrap().paused);
+        Ok(())
     }
 }

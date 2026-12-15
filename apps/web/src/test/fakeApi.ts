@@ -20,6 +20,7 @@ import {
   type FileResult,
   type FileScanResult,
   type Job,
+  type JobAttempt,
   type JobFile,
   type JobFileDetails,
   type JobKind,
@@ -35,6 +36,7 @@ import {
   type SourceActionKind,
   type SourceConfig,
   type TaggingPreferences,
+  type WorkflowSummary,
 } from '../api/types';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
@@ -219,6 +221,8 @@ export interface FakeApiState {
   archivePreferences?: Partial<ArchivePreferences>;
   archivePreferenceFailure?: Error;
   jobs: Job[];
+  workflows?: Record<string, WorkflowSummary>;
+  attempts?: Record<string, JobAttempt[]>;
   queue?: QueueNode[] | ((jobs: Job[]) => QueueNode[]);
   cancelQueuedDeletion?: (id: string) => void;
   /** Results of each job. Compact items and full job rows can be mixed. */
@@ -478,7 +482,8 @@ export function createFakeApi(state: FakeApiState) {
   }
 
   function getJob(id: string): Job {
-    const job = state.jobs.find((candidate) => candidate.id === id);
+    const job = state.jobs.find((candidate) => candidate.id === id)
+      ?? Object.values(state.workflows ?? {}).flatMap(({ steps }) => steps).find(({ job }) => job.id === id)?.job;
     if (job === undefined) throw new ApiError(404, 'job_not_found', 'Job not found');
     return job;
   }
@@ -615,6 +620,20 @@ export function createFakeApi(state: FakeApiState) {
     async getJob(id) {
       return getJob(id);
     },
+    async getWorkflowSummary(id) {
+      const workflow = state.workflows?.[id];
+      if (workflow === undefined) throw new ApiError(404, 'job_not_found', 'Job not found');
+      return structuredClone(workflow);
+    },
+    async getJobAttempts(id) {
+      getJob(id);
+      return state.attempts?.[id] ?? [];
+    },
+    async getCancelPreview(id, scope) {
+      const job = getJob(id);
+      if (!isJobActive(job)) throw new ApiError(409, 'job_already_finished', 'Job has finished');
+      return { scope, step_id: id, recovery: 'resume' };
+    },
     async listCleanupCandidates(id) {
       getJob(id);
       return {
@@ -678,11 +697,12 @@ export function createFakeApi(state: FakeApiState) {
         file_waiting: { count: 0, paths: [] },
       };
     },
-    async cancelJob(id) {
+    async cancelJob(id, request) {
       const job = getJob(id);
       if (!isJobActive(job)) throw new ApiError(409, 'job_already_finished', 'Job has finished');
       cancelled.push(id);
-      const stopped: Job = { ...job, status: 'cancelled', reason: null };
+      const recovery = request.confirmation?.recovery ?? 'resume';
+      const stopped: Job = { ...job, status: 'cancelled', reason: null, progress: undefined, recovery, can_resume: recovery !== 'unavailable' };
       state.jobs = state.jobs.map((candidate) => candidate.id === id ? stopped : candidate);
       return stopped;
     },
@@ -697,7 +717,7 @@ export function createFakeApi(state: FakeApiState) {
         throw new ApiError(409, 'job_not_resumable', 'Job cannot be resumed');
       }
       resumed.push(id);
-      const continued: Job = { ...job, status: 'queued', can_resume: false, revision: job.revision + 1 };
+      const continued: Job = { ...job, status: 'queued', can_resume: false, recovery: undefined, revision: job.revision + 1 };
       state.jobs = state.jobs.map((candidate) => candidate.id === id ? continued : candidate);
       return continued;
     },

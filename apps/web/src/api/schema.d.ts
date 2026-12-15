@@ -69,6 +69,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["attempts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/cancel": {
         parameters: {
             query?: never;
@@ -79,6 +95,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/cancel-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["cancel_preview"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -400,6 +432,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workflow"];
         put?: never;
         post?: never;
         delete?: never;
@@ -920,6 +968,19 @@ export interface components {
             /** Format: int32 */
             track?: number | null;
         };
+        CancelJob: {
+            confirmation?: null | components["schemas"]["CancelPreview"];
+            scope?: components["schemas"]["CancelScope"];
+        };
+        CancelPreview: {
+            /** Format: int64 */
+            attempt?: number | null;
+            recovery: components["schemas"]["JobRecovery"];
+            scope: components["schemas"]["CancelScope"];
+            step_id: string;
+        };
+        /** @enum {string} */
+        CancelScope: "run" | "step";
         /** @enum {string} */
         Catalog: "musicbrainz" | "discogs" | "qqmusic" | "netease" | "kugou" | "migu" | "kuwo";
         CleanupCandidate: components["schemas"]["CleanupEntry"] & {
@@ -1292,7 +1353,9 @@ export interface components {
             /** Format: int64 */
             missing_tags: number;
             origin?: null | components["schemas"]["JobOrigin"];
+            progress?: null | components["schemas"]["JobProgress"];
             reason?: string | null;
+            recovery?: null | components["schemas"]["JobRecovery"];
             /**
              * Format: int64
              * @description Changes when persistent job results change, even when counts stay the same.
@@ -1315,6 +1378,13 @@ export interface components {
             /** Format: int64 */
             updated: number;
             watch_batch?: null | components["schemas"]["WatchBatch"];
+        };
+        JobAttempt: {
+            /** Format: int64 */
+            number: number;
+            reason: string;
+            /** Format: int64 */
+            started_at?: number | null;
         };
         JobFile: {
             current?: null | components["schemas"]["FileRecord"];
@@ -1339,7 +1409,7 @@ export interface components {
             units_combined?: boolean;
         };
         /** @enum {string} */
-        JobKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
+        JobKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music" | "workflow";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1352,6 +1422,18 @@ export interface components {
             count: number;
             outcome: components["schemas"]["JobOutcome"];
         };
+        /** @enum {string} */
+        JobPhase: "enumerating" | "computing_scope" | "planning_archive" | "checking_conflicts" | "executing" | "finalizing" | "cancelling";
+        JobProgress: {
+            /** Format: int64 */
+            completed: number | null;
+            paused: boolean;
+            phase: components["schemas"]["JobPhase"];
+            /** Format: int64 */
+            total: number | null;
+        };
+        /** @enum {string} */
+        JobRecovery: "resume" | "restart" | "unavailable";
         JobSelection: {
             ids: string[];
             /** @enum {string} */
@@ -1417,7 +1499,7 @@ export interface components {
             work_waiting: components["schemas"]["WorkWaiting"][];
         };
         /** @enum {string} */
-        JobStatus: "waiting_for_writes" | "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+        JobStatus: "waiting_for_writes" | "queued" | "running" | "completed" | "partially_completed" | "partially_failed" | "failed" | "cancelled" | "interrupted";
         /** @enum {string} */
         JobTrigger: "manual" | "automatic" | "watch";
         LookupError: {
@@ -1546,9 +1628,18 @@ export interface components {
             id: string;
             job_id: string;
             kind: components["schemas"]["JobKind"];
+            progress?: null | components["schemas"]["JobProgress"];
             provider_waiting: components["schemas"]["ProviderWaiting"][];
             status: components["schemas"]["JobStatus"];
+            step?: null | components["schemas"]["QueueStep"];
             work_waiting: components["schemas"]["WorkWaiting"][];
+        };
+        QueueStep: {
+            kind: components["schemas"]["JobKind"];
+            /** Format: int64 */
+            ordinal: number;
+            /** Format: int64 */
+            total: number;
         };
         RecordsRequest: {
             ids: string[];
@@ -1891,6 +1982,19 @@ export interface components {
             missing_fields: string[];
             path: string;
         };
+        WorkflowStepSummary: {
+            attempts: components["schemas"]["JobAttempt"][];
+            cancelled_with_run: boolean;
+            job: components["schemas"]["Job"];
+            key: string;
+            /** Format: int64 */
+            ordinal: number;
+        };
+        WorkflowSummary: {
+            /** Format: int64 */
+            involved_files: number;
+            steps: components["schemas"]["WorkflowStepSummary"][];
+        };
     };
     responses: never;
     parameters: never;
@@ -2062,7 +2166,7 @@ export interface operations {
             };
         };
     };
-    cancel: {
+    attempts: {
         parameters: {
             query?: never;
             header?: never;
@@ -2073,12 +2177,92 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobAttempt"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CancelJob"];
+            };
+        };
+        responses: {
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_preview: {
+        parameters: {
+            query?: {
+                scope?: components["schemas"]["CancelScope"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelPreview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             404: {
@@ -2957,6 +3141,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobStatistics"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    workflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummary"];
                 };
             };
             404: {

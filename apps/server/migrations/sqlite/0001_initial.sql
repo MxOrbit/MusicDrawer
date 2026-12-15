@@ -1,10 +1,10 @@
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'archive_music', 'find_duplicates', 'refine')),
+    kind TEXT NOT NULL CHECK (kind IN ('scan', 'tag', 'archive_music', 'find_duplicates', 'refine', 'workflow')),
     directory TEXT NOT NULL,
     archive_music TEXT,
     created_at BIGINT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'waiting_for_writes', 'interrupted')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'waiting_for_writes', 'interrupted')),
     reason TEXT,
     updated BIGINT NOT NULL DEFAULT 0,
     unchanged BIGINT NOT NULL DEFAULT 0,

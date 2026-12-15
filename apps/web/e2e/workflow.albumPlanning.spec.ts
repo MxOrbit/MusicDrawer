@@ -185,7 +185,7 @@ test('keeps separate album sets and filters an unassigned track without stopping
   const before = await knownJobIds(request);
   await submitAction(panel, 'archive_music');
   const jobId = await newJobSince(request, before, 'archive_music');
-  await expectJobCounts(request, jobId, { updated: 5, failed: 1 });
+  await expectJobCounts(request, jobId, { updated: 5, failed: 1 }, 'partially_failed');
   await expectReasonCounts(request, jobId, { album_assignment_ambiguous: 1 });
   const rows = await allItems(request, jobId);
   const targets = new Set<string>();

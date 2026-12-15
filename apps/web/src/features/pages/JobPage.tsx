@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome } from '../../api/types';
+import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome, type WorkflowStepSummary } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { CleanupResults } from '../cleanup/CleanupResults';
 import { jobView, useViewState } from '../console/viewStore';
@@ -12,12 +12,13 @@ import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
 import { jobFileKeys } from '../files/queries';
 import { JobFailureAlert } from '../jobs/FileDiagnostics';
-import { JobCancelButton } from '../jobs/JobRunStatus';
+import { JobCancelButton } from '../jobs/JobCancelButton';
+import { JobRecoveryNotice } from '../jobs/JobRecoveryNotice';
 import { JobStream } from '../jobs/JobStreams';
-import { errorLabel } from '../jobs/labels';
+import { errorLabel, jobScopeLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
-import { jobScopeLabel } from '../jobs/labels';
 import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
+import { useWorkflowSummary } from '../jobs/workflowQueries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { useQueue } from '../queue/QueueProvider';
@@ -27,9 +28,10 @@ import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
 import { useShell } from '../shell/ShellContext';
 import { useQueryClient } from '@tanstack/react-query';
+import { WorkflowView } from './WorkflowView';
 import classes from './Page.module.css';
 
-/** The results of one job, in the same list frame as the library. */
+/** A run and the results of the selected step. */
 export function JobPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
@@ -38,10 +40,13 @@ export function JobPage() {
 
   if (job.data !== undefined) {
     const node = graph.byJob.get(id)?.find(isMainQueueNode);
-    const current = node && isJobActive(job.data) ? { ...job.data, status: node.status } : job.data;
+    const current = node && isJobActive(job.data)
+      ? { ...job.data, status: node.status, progress: job.data.progress ?? (job.data.kind === 'workflow' ? undefined : node.progress) }
+      : job.data;
+    if (current.kind === 'workflow') return <WorkflowJobPage key={current.id} job={current} />;
     return (
       <JobFrame key={current.id} job={current}>
-        {current.kind === 'cleanup_scan' ? <CleanupResults job={current} /> : <JobResults job={current} />}
+        <StepResults job={current} />
       </JobFrame>
     );
   }
@@ -66,31 +71,63 @@ export function JobPage() {
   );
 }
 
-function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
+function WorkflowJobPage({ job }: { job: Job }) {
+  const { t } = useTranslation();
+  const summary = useWorkflowSummary(job);
+  const step = summary.data?.steps[0];
+  if (summary.data && step) {
+    if (summary.data.steps.length > 1) {
+      return <WorkflowView job={job} summary={summary.data} renderResults={(child) => <StepResults key={child.id} job={child} />} />;
+    }
+    return <JobFrame job={step.job} run={job} step={step}><StepResults key={step.job.id} job={step.job} /></JobFrame>;
+  }
+  return (
+    <div className={classes.page}>
+      <Link className={classes.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
+      {summary.isPending ? (
+        <Group justify="center" p="xl" role="status" aria-label={t('detail.loading')}><Loader size="sm" /></Group>
+      ) : (
+        <Alert color="red" role="alert">
+          <Group justify="space-between">
+            <Text size="sm">{t('workflow.loadFailed')}</Text>
+            <Button size="compact-sm" variant="default" onClick={() => void summary.refetch()}>{t('detail.retry')}</Button>
+          </Group>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+function StepResults({ job }: { job: Job }) {
+  return job.kind === 'cleanup_scan' ? <CleanupResults job={job} /> : <JobResults job={job} />;
+}
+
+function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; step?: WorkflowStepSummary; children: ReactNode }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const { open } = useShell();
-  const active = isJobActive(job);
+  const active = isJobActive(run);
   const cleanup = job.kind === 'cleanup_scan';
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
+  const repeat = !active && run === job && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
 
   return (
     <div className={classes.page}>
-      {active ? <JobStream jobId={job.id} /> : null}
+      {active ? <JobStream jobId={run.id} /> : null}
       <div className={classes.header}>
         <div className={classes.jobTitle}>
           <Link className={classes.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
           <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
-          <StatusBadge status={job.status} />
-          <TriggerChip job={job} />
+          <StatusBadge status={run.status} />
+          <TriggerChip job={run} />
           <span className={classes.meta}>
             {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
           </span>
         </div>
         <div className={classes.actions}>
-          <JobCancelButton job={job} />
-          {cleanup ? null : <ResumeButton job={job} />}
-          {!active && (cleanup || (job.kind === 'scan' && !job.can_resume)) ? (
+          <JobCancelButton job={run} step={step} />
+          <ResumeButton job={run} restartStepName={step ? t(`jobKind.${step.job.kind}`) : undefined} />
+          {repeat ? (
             <Button
               variant="default"
               size="compact-sm"
@@ -109,9 +146,12 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
         </div>
       </div>
 
-      <JobStateLine job={job} />
+      {run.status === 'interrupted' ? <JobRecoveryNotice job={run} /> : (
+        <JobStateLine job={job.status === 'running' && run.status === 'running' ? job : run} />
+      )}
+      {run !== job ? <JobFailureAlert job={run} /> : null}
       <JobFailureAlert job={job} />
-      <JobQueueDetails jobId={job.id} />
+      <JobQueueDetails jobId={run.id} />
       {children}
     </div>
   );
@@ -160,7 +200,8 @@ function JobResults({ job }: { job: Job }) {
     if (filterReset > 0) reasonRef.current?.focus();
   }, [filterReset]);
 
-  const completedWithMissing = job.kind === 'archive_music' && job.status === 'completed' && (missingTags ?? 0) > 0;
+  const hasMissingTags = job.kind === 'archive_music' && (missingTags ?? 0) > 0
+    && (job.status === 'completed' || job.status === 'partially_failed' || job.status === 'failed');
   const reviewCopies = job.kind === 'archive_music'
     ? (['archive_other_copy', 'archive_copy_moved'] as const).find((reason) => (reasonCounts?.[reason] ?? 0) > 0)
     : undefined;
@@ -228,7 +269,7 @@ function JobResults({ job }: { job: Job }) {
             />
           )}
           emptyStateFirst={noneSelected}
-          summary={completedWithMissing ? (
+          summary={hasMissingTags ? (
             <Button
               size="compact-sm"
               variant="light"

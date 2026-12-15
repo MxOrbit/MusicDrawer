@@ -357,12 +357,15 @@
     "find_duplicates": "尋找重複檔案",
     "tag": "填寫檔案標籤",
     "archive_music": "音樂歸檔",
-    "refine": "手動編輯標籤"
+    "refine": "手動編輯標籤",
+    "workflow": "工作流程"
   },
   "jobStatus": {
     "queued": "等待執行",
     "running": "執行中",
     "completed": "已完成",
+    "partially_completed": "部分完成",
+    "partially_failed": "部分失敗",
     "failed": "失敗",
     "cancelled": "已取消",
     "waiting_for_writes": "正在收集變更",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "清理掃描未能完成",
+    "workflow_step_interrupted": "某個步驟已中斷。",
+    "recovery_unavailable": "無法安全復原此任務。",
     "archive_peer_changed": "用來確認這首曲目屬於同一發行版本的依據已變更，檔案已留在原處。",
     "album_assignment_ambiguous": "無法確認曲目所屬的專輯。請手動指定專輯，或啟用同一發行版本合併。",
     "filename_preserved": "因缺少標籤而保留原始檔名",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "請至少選擇一個中繼資料來源和一個欄位，並移除重複選項。",
     "source_directory_in_use": "此資料夾已設定自動化。",
     "source_action_unavailable": "請先儲存這項任務的設定。",
-    "job_already_finished": "這項任務已結束。"
+    "job_already_finished": "這項任務已結束。",
+    "cancel_preview_changed": "取消操作的影響已變更。"
   },
   "tagFields": {
     "artist": "演出者",
@@ -1109,6 +1115,72 @@
     "resumeFailed": "無法繼續該工作。",
     "scanAgain": "重新掃描 {{folder}}",
     "collecting_one": "正在收集變更 · {{count, number}} 個檔案 · 最近變更 {{when}}"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "正在尋找檔案",
+      "computing_scope": "正在計算範圍",
+      "planning_archive": "正在規劃歸檔",
+      "checking_conflicts": "正在檢查衝突",
+      "executing": "正在處理",
+      "finalizing": "正在收尾",
+      "cancelling": "正在取消"
+    },
+    "waiting": "等待中",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "{{count, number}} 項待處理",
+    "total_other": "{{count, number}} 項待處理",
+    "count_one": "已找到 {{count, number}} 項",
+    "count_other": "已找到 {{count, number}} 項",
+    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}"
+  },
+  "workflow": {
+    "steps": "工作流程步驟",
+    "followCurrent": "跟隨目前步驟",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "目前步驟",
+    "stepResults": "步驟結果",
+    "stepDetails": "步驟詳細資料",
+    "involvedFiles_one": "涉及 {{count, number}} 個檔案",
+    "involvedFiles_other": "涉及 {{count, number}} 個檔案",
+    "notRun": "未執行",
+    "loadFailed": "無法載入工作流程步驟。",
+    "attempts": "嘗試紀錄",
+    "attemptNumber": "第 {{number, number}} 次嘗試",
+    "attemptPending": "等待開始",
+    "attemptsFailed": "無法載入嘗試紀錄。",
+    "restartStep": "{{step}} 將從頭開始。",
+    "continueRun": "繼續執行",
+    "continueRunHint": "依原設定依序繼續此次執行。",
+    "continueUnavailable": "無法繼續此次執行。",
+    "restartScan": "重新掃描",
+    "restartScanHint": "使用原有設定從頭開始掃描。",
+    "restartJob": "重新執行任務",
+    "restartJobHint": "使用原有設定從頭開始。",
+    "networkRequests_one": "{{count, number}} 次網路請求",
+    "networkRequests_other": "{{count, number}} 次網路請求",
+    "cancelStep": "取消目前步驟",
+    "cancelRun": "取消此次執行",
+    "cancelStepEffect": "目前步驟會停止，後續步驟繼續。",
+    "cancelRunEffect": "目前步驟及所有後續步驟都會停止。",
+    "cancelKeepsChanges": "已完成的變更將保留。",
+    "cancelAffectedStep": "受影響的步驟",
+    "cancelLaterSteps": "將停止的步驟",
+    "cancelRestart": "如果繼續，{{step}} 將從頭開始。",
+    "cancelStepUnavailable": "{{step}} 無法繼續。",
+    "cancelRunUnavailable": "你將無法繼續此次執行。",
+    "cancelJobUnavailable": "你將無法繼續此任務。",
+    "cancelPreviewFailed": "無法檢查取消操作的影響。",
+    "cancelPreviewChanged": "取消操作的影響已變更，請檢查後再繼續。",
+    "failedFiles_one": "{{count, number}} 個失敗檔案",
+    "failedFiles_other": "{{count, number}} 個失敗檔案",
+    "jobContinueUnavailable": "無法繼續此任務。",
+    "cancelStepRestart": "日後重新執行 {{step}} 時將從頭開始。",
+    "attemptReason": {
+      "initial": "初次嘗試",
+      "service_restarted": "服務已重新啟動",
+      "user_continued": "使用者繼續"
+    }
   },
   "fileList": {
     "label": "檔案",

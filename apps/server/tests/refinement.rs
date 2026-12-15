@@ -131,7 +131,8 @@ impl Fixture {
             .await?;
         ensure!(status == StatusCode::ACCEPTED, "scan: {status} {body}");
         let accepted: Job = serde_json::from_value(body)?;
-        self.wait_job(&accepted.id).await
+        self.wait_job_status(&accepted.id, JobStatus::Completed)
+            .await
     }
 
     async fn preview(&self, edits: Value) -> Result<Value> {
@@ -156,7 +157,7 @@ impl Fixture {
         let preview = self.preview(edits).await?;
         let accepted = self.accept(&preview).await?;
         assert_eq!(accepted.kind, JobKind::Refine);
-        self.job_results(&accepted.id).await
+        self.job_results(&accepted.id, JobStatus::Completed).await
     }
 
     async fn submit_job(
@@ -164,6 +165,7 @@ impl Fixture {
         endpoint: &str,
         request: Value,
         kind: JobKind,
+        expected: JobStatus,
     ) -> Result<(Job, Vec<musicdrawer::domain::inventory::FileResult>)> {
         let (status, body) = self.json("POST", endpoint, request).await?;
         ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
@@ -171,12 +173,8 @@ impl Fixture {
         assert_eq!(accepted.kind, kind);
         assert!(accepted.origin.is_none());
 
-        let (job, rows) = self.job_results(&accepted.id).await?;
+        let (job, rows) = self.job_results(&accepted.id, expected).await?;
         Ok((job, rows.into_iter().map(|row| row.result).collect()))
-    }
-
-    async fn wait_job(&self, id: &str) -> Result<Job> {
-        self.wait_job_status(id, JobStatus::Completed).await
     }
 
     async fn wait_job_status(&self, id: &str, expected: JobStatus) -> Result<Job> {
@@ -187,7 +185,7 @@ impl Fixture {
                 ensure!(status == StatusCode::OK, "job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
                 if job.status.is_terminal() {
-                    ensure!(job.status == expected, "unexpected job status: {job:?}");
+                    ensure!(job.status == expected, "expected {expected:?}, got {job:?}");
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -196,8 +194,8 @@ impl Fixture {
         .await?
     }
 
-    async fn job_results(&self, id: &str) -> Result<(Job, Vec<JobFile>)> {
-        let job = self.wait_job(id).await?;
+    async fn job_results(&self, id: &str, expected: JobStatus) -> Result<(Job, Vec<JobFile>)> {
+        let job = self.wait_job_status(id, expected).await?;
         let uri = format!("/api/jobs/{id}/items?include_unchanged=true");
         let (status, body) = self.json("GET", &uri, Value::Null).await?;
         ensure!(status == StatusCode::OK, "items: {status} {body}");
@@ -389,7 +387,9 @@ async fn uniform_patch_checks_only_its_fields_and_accepts_once() -> Result<()> {
     flock(&first_lock, FlockOperation::Unlock)?;
     flock(&second_lock, FlockOperation::Unlock)?;
 
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture
+        .job_results(&accepted.id, JobStatus::PartiallyFailed)
+        .await?;
     assert_eq!((job.updated, job.failed), (1, 1), "{rows:?}");
     assert_eq!(rows.len(), 2);
     assert_eq!(fixture.accept(&preview).await?.id, accepted.id);
@@ -433,7 +433,7 @@ async fn accepted_stable_id_does_not_write_a_same_path_replacement() -> Result<(
     let replacement = fixture.file_id(FIRST).await?;
     assert_ne!(id, replacement);
     let accepted = fixture.accept(&preview).await?;
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture.job_results(&accepted.id, JobStatus::Failed).await?;
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
     assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
     assert_eq!(rows[0].result.reason.as_deref(), Some("refinement_changed"));
@@ -481,7 +481,7 @@ async fn manual_read_and_planning_failures_explain_the_real_cause() -> Result<()
     fs::write(&first, b"corrupted audio")?;
     let second_bytes = fs::read(&second)?;
     let accepted = fixture.accept(&preview).await?;
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture.job_results(&accepted.id, JobStatus::Failed).await?;
     assert_eq!((job.failed, job.updated), (2, 0), "{rows:?}");
     for (id, path, stage, cause) in [
         (
@@ -536,7 +536,9 @@ async fn reviewed_file_follows_a_verified_move_with_its_original_result_path() -
     assert_eq!(fixture.file_id(SECOND).await?, id);
 
     let accepted = fixture.accept(&preview).await?;
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture
+        .job_results(&accepted.id, JobStatus::Completed)
+        .await?;
     assert_eq!((job.updated, job.failed), (1, 0), "{rows:?}");
     assert_eq!(rows[0].file_id.as_deref(), Some(id.as_str()));
     assert_eq!(rows[0].result.path, FIRST);
@@ -731,6 +733,7 @@ async fn ordered_tagging_fetches_only_pending_fields_and_reports_partial_updates
                 }
             }),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(items[0].status, ItemStatus::Updated);
@@ -767,6 +770,7 @@ async fn ordered_tagging_fetches_only_pending_fields_and_reports_partial_updates
                 }
             }),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(items[0].status, ItemStatus::Unchanged);
@@ -782,6 +786,7 @@ async fn ordered_tagging_fetches_only_pending_fields_and_reports_partial_updates
                 }
             }),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(items[0].status, ItemStatus::Updated);
@@ -836,6 +841,7 @@ async fn unattended_tagging_uses_a_unique_catalog_edition_and_skips_incomplete_s
             "/api/jobs",
             json!({"kind":"tag","directory":"Inbox","tagging":{"catalogs":["discogs"]}}),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(
@@ -892,6 +898,7 @@ async fn loose_track_search_can_fill_album_and_provider_lyrics() -> Result<()> {
             json!({"kind":"tag","directory":"Inbox",
         "tagging":{"catalogs":["netease"],"overwrite":true}}),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(
@@ -937,6 +944,7 @@ async fn provider_access_errors_reach_manual_and_batch_users() -> Result<()> {
             json!({"kind":"tag","directory":"Inbox",
         "tagging":{"catalogs":["netease"]}}),
             JobKind::Tag,
+            JobStatus::Failed,
         )
         .await?;
     assert_eq!(job.failed, 1);

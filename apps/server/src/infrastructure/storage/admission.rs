@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use super::{Pool, Store, decode_job, queue::cleanup_checkpoint_pending};
@@ -30,6 +30,32 @@ pub struct AdmissionEntry {
     pub wait_for: Option<String>,
     pub deletion: Option<String>,
     pub cleanup_operation: Option<String>,
+    pub(crate) steps: Vec<AdmissionStep>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AdmissionStep {
+    pub(crate) id: String,
+    pub(crate) kind: JobKind,
+    pub(crate) status: JobStatus,
+    pub(crate) ordinal: i64,
+    pub(crate) total: i64,
+    pub(crate) processed: i64,
+    pub(crate) scope: Scope,
+}
+
+impl AdmissionEntry {
+    pub(crate) fn scope(&self) -> Scope {
+        if self.deletion.is_some() {
+            Scope::deletion(self.paths.as_deref().expect("deletion paths"))
+        } else if self.cleanup_operation.is_some() {
+            Scope::cleanup(&self.job.directory, &self.extra_paths)
+        } else {
+            Scope::for_job(&self.job, self.single_edit, self.paths.as_deref())
+                .with_extra_paths(&self.extra_paths)
+                .with_companion_folders(&self.companion_folders)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -374,7 +400,7 @@ where
     Ok(())
 }
 
-pub(super) fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
+fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
     if job.origin.is_some() {
         return None;
     }
@@ -383,6 +409,69 @@ pub(super) fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
         None if job.kind == JobKind::Refine => Some(Vec::new()),
         None => None,
     }
+}
+
+fn add_bound_path(
+    job: &Job,
+    selected: &mut Option<Vec<String>>,
+    relocated: &mut Vec<String>,
+    original: String,
+    current: String,
+) {
+    if let Some(paths) = selected {
+        paths.push(original);
+        paths.push(current);
+    } else if job.origin.is_none() && !contains_path(&job.directory, &current) {
+        relocated.push(current);
+    }
+}
+
+/// Call inside the queue write transaction after binding any inventory inputs.
+pub(super) async fn close_workflow_step_barriers<C: sqlx::Connection>(
+    conn: &mut C,
+    root: &str,
+    job: &Job,
+) -> Result<()>
+where
+    for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
+    <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
+    for<'a> &'a str: ColumnIndex<<C::Database as sqlx::Database>::Row>
+        + sqlx::Encode<'a, C::Database>
+        + Decode<'a, C::Database>
+        + Type<C::Database>,
+    for<'a> Option<&'a str>: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> String: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> Option<String>: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> i64: Decode<'a, C::Database> + Type<C::Database>,
+    for<'a> bool: Decode<'a, C::Database> + Type<C::Database> + sqlx::Encode<'a, C::Database>,
+{
+    let mut paths = match &job.selection {
+        Some(TagSelection::Paths { paths }) if job.origin.is_none() => Some(paths.clone()),
+        None if job.origin.is_none() && job.kind == JobKind::Refine => Some(Vec::new()),
+        _ => None,
+    };
+    let mut relocated = Vec::new();
+    let inputs = sqlx::query(
+        "SELECT i.path AS original, f.path AS current FROM job_inventory_inputs i
+         JOIN inventory_files f ON f.id = i.file_id
+         WHERE i.job_id = $1 AND f.root_key = $2
+           AND (i.path <> f.path OR $3)",
+    )
+    .bind(job.id.as_str())
+    .bind(root)
+    .bind(job.kind == JobKind::Refine)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in inputs {
+        add_bound_path(
+            job,
+            &mut paths,
+            &mut relocated,
+            row.try_get("original")?,
+            row.try_get("current")?,
+        );
+    }
+    close_merges(conn, root, Barrier::Job(job, paths.as_deref(), relocated)).await
 }
 
 macro_rules! close_bound_barriers {
@@ -394,37 +483,54 @@ macro_rules! close_bound_barriers {
         .bind($id)
         .fetch_one($conn)
         .await?;
-        let mut job = super::decode_job(&row)?;
+        let job = super::decode_job(&row)?;
         let single_edit: bool = sqlx::Row::try_get(&row, "single_edit")?;
         if !single_edit {
-            let mut paths = super::admission::selected_paths(&mut job);
-            let mut relocated = Vec::new();
-            let inputs: Vec<(String, String)> = sqlx::query_as(
-                "SELECT i.path, f.path FROM job_inventory_inputs i
-                 JOIN inventory_files f ON f.id = i.file_id
-                 WHERE i.job_id = $1 AND f.root_key = $2
-                   AND (i.path <> f.path OR $3)",
-            )
-            .bind($id)
-            .bind($root)
-            .bind(job.kind == $crate::domain::jobs::JobKind::Refine)
-            .fetch_all($conn)
+            Box::pin(super::admission::close_workflow_step_barriers(
+                $conn, $root, &job,
+            ))
             .await?;
-            for (original, current) in inputs {
-                if let Some(paths) = &mut paths {
-                    paths.push(original);
-                    paths.push(current);
-                } else if job.origin.is_none()
-                    && !$crate::domain::sources::contains_path(&job.directory, &current)
-                {
-                    relocated.push(current);
-                }
-            }
-            close_merge_barriers!($conn, $root, &job, paths.as_deref(), relocated);
         }
     }};
 }
 pub(super) use close_bound_barriers;
+
+macro_rules! admission_claims {
+    () => {
+        "WITH interrupted_steps AS (
+            SELECT s.run_id, s.step_id FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
+            WHERE j.status = 'interrupted' AND (
+                EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id
+                        AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL))
+                OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = j.id AND d.recovering)
+                OR EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.operation_id = j.id
+                            AND t.checkpoint IS NOT NULL AND t.result IS NULL)
+            )
+         ), active_runs AS (
+            SELECT j.id AS job_id, j.kind, q.position, q.single_edit, q.trigger_count,
+                   j.status = 'interrupted' AS fenced
+            FROM jobs j JOIN queue_entries q ON q.job_id = j.id
+            WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
+               OR (j.status = 'interrupted' AND EXISTS (SELECT 1 FROM interrupted_steps s WHERE s.run_id = j.id))
+         ),
+         workflow_steps_in_queue AS (
+            SELECT s.run_id, s.step_id, s.ordinal, r.position, r.fenced,
+                   COUNT(*) OVER (PARTITION BY s.run_id) AS step_total
+            FROM active_runs r JOIN workflow_steps s ON s.run_id = r.job_id
+            WHERE r.kind = 'workflow'
+         ),
+         file_claims AS (
+            SELECT job_id, position, single_edit, trigger_count, CAST(NULL AS TEXT) AS run_id,
+                   CAST(NULL AS BIGINT) AS ordinal, CAST(NULL AS BIGINT) AS step_total
+            FROM active_runs
+            UNION ALL
+            SELECT s.step_id, s.position, FALSE, 1, s.run_id, s.ordinal, s.step_total
+            FROM workflow_steps_in_queue s JOIN jobs j ON j.id = s.step_id
+            WHERE (NOT s.fenced AND j.status IN ('waiting_for_writes', 'queued', 'running', 'interrupted'))
+               OR (s.fenced AND EXISTS (SELECT 1 FROM interrupted_steps i WHERE i.step_id = s.step_id))
+         )"
+    };
+}
 
 impl Store {
     pub async fn admission_queue(&self) -> Result<Vec<AdmissionEntry>> {
@@ -433,32 +539,43 @@ impl Store {
             Pool::Sqlite(_) => "BEGIN",
         };
         with_pool!(&self.pool, pool, {
+            // Read statuses and paths together so a verified move transfers the
+            // claim to a still-selected file when its archive step ends.
             let mut tx = pool.begin_with(begin).await?;
-            let rows = sqlx::query(
-                "WITH active AS (
-                    SELECT j.id AS job_id, q.position, q.single_edit, q.trigger_count,
+            let rows = sqlx::query(concat!(
+                admission_claims!(),
+                ", active AS (
+                    SELECT f.*,
                            CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started,
                            CAST(NULL AS TEXT) AS cleanup_operation
-                    FROM jobs j JOIN queue_entries q ON q.job_id = j.id
-                    WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
+                    FROM file_claims f
                     UNION ALL
-                    SELECT job_id, position, FALSE, 1, id, paths, started, NULL FROM duplicate_queue
+                    SELECT job_id, position, FALSE, 1, NULL, NULL, NULL, id, paths, started, NULL
+                    FROM duplicate_queue
                     UNION ALL
-                    SELECT job_id, position, FALSE, 1, NULL, NULL, status = 'running', id
+                    SELECT job_id, position, FALSE, 1, NULL, NULL, NULL, NULL, NULL, status = 'running', id
                     FROM cleanup_operations WHERE position IS NOT NULL AND status IN ('queued', 'running')
                  )
                  SELECT j.*, a.position, a.single_edit, a.trigger_count, a.deletion, a.paths, a.started,
-                        a.cleanup_operation, r.wait_for, e.failure
+                        a.cleanup_operation, r.wait_for, e.failure, a.run_id, a.ordinal, a.step_total
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN source_runs r ON r.job_id = j.id
-                 LEFT JOIN job_failures e ON e.job_id = j.id ORDER BY a.position",
-            )
+                 LEFT JOIN job_failures e ON e.job_id = j.id
+                 ORDER BY a.position, COALESCE(a.ordinal, 0)"
+            ))
             .fetch_all(&mut *tx)
             .await?;
             let mut queue = Vec::with_capacity(rows.len());
+            let mut step_order = HashMap::new();
             let mut bound_jobs = HashMap::new();
             for row in rows {
                 let mut job = decode_job(&row)?;
+                if let Some(run_id) = row.try_get::<Option<String>, _>("run_id")? {
+                    step_order.insert(
+                        queue.len(),
+                        (run_id, row.try_get("ordinal")?, row.try_get("step_total")?),
+                    );
+                }
                 let deletion: Option<String> = row.try_get("deletion")?;
                 let cleanup_operation: Option<String> = row.try_get("cleanup_operation")?;
                 let child = deletion.is_some() || cleanup_operation.is_some();
@@ -474,6 +591,8 @@ impl Store {
                     } else {
                         None
                     }
+                } else if job.kind == JobKind::Workflow {
+                    None
                 } else {
                     let paths = selected_paths(&mut job);
                     if paths.is_some()
@@ -500,18 +619,19 @@ impl Store {
                     },
                     deletion,
                     cleanup_operation,
+                    steps: Vec::new(),
                 });
             }
             if !bound_jobs.is_empty() {
-                let inputs: Vec<(String, String, String)> = sqlx::query_as(
-                    "SELECT i.job_id, i.path, f.path FROM jobs j
+                let inputs: Vec<(String, String, String)> = sqlx::query_as(concat!(
+                    admission_claims!(),
+                    " SELECT i.job_id, i.path, f.path FROM file_claims a JOIN jobs j ON j.id = a.job_id
                      JOIN job_inventory_inputs i ON i.job_id = j.id
                      JOIN inventory_files f ON f.id = i.file_id AND f.root_key = j.root_key
-                     WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
-                       AND j.origin IS NULL AND (j.selection IS NOT NULL OR j.kind = 'refine'
+                     WHERE j.origin IS NULL AND (j.selection IS NOT NULL OR j.kind = 'refine'
                             OR (j.inputs_sealed AND j.directory <> ''))
-                       AND (j.kind = 'refine' OR i.path <> f.path)",
-                )
+                       AND (j.kind = 'refine' OR i.path <> f.path)"
+                ))
                 .fetch_all(&mut *tx)
                 .await?;
                 for (id, original, current) in inputs {
@@ -519,12 +639,13 @@ impl Store {
                         continue;
                     };
                     let entry = &mut queue[index];
-                    if let Some(paths) = &mut entry.paths {
-                        paths.push(original);
-                        paths.push(current);
-                    } else if !contains_path(&entry.job.directory, &current) {
-                        entry.extra_paths.push(current);
-                    }
+                    add_bound_path(
+                        &entry.job,
+                        &mut entry.paths,
+                        &mut entry.extra_paths,
+                        original,
+                        current,
+                    );
                 }
                 for &index in bound_jobs.values() {
                     if let Some(paths) = &mut queue[index].paths {
@@ -548,11 +669,13 @@ impl Store {
                 folders.load(&mut *tx, root).await?;
             }
             if !discs.is_empty() {
-                let captured: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT s.job_id, s.directory FROM jobs j JOIN job_sidecars s ON s.job_id = j.id
-                     WHERE j.status IN ('queued', 'running') AND j.kind = 'archive_music'
-                       AND j.origin IS NULL AND j.selection IS NOT NULL",
-                )
+                let captured: Vec<(String, String)> = sqlx::query_as(concat!(
+                    admission_claims!(),
+                    " SELECT s.job_id, s.directory FROM file_claims a JOIN jobs j ON j.id = a.job_id
+                     JOIN job_sidecars s ON s.job_id = j.id
+                     WHERE (j.status IN ('queued', 'running') OR a.run_id IS NOT NULL)
+                       AND j.kind = 'archive_music' AND j.origin IS NULL AND j.selection IS NOT NULL"
+                ))
                 .fetch_all(&mut *tx)
                 .await?;
                 for (id, directory) in captured {
@@ -568,21 +691,24 @@ impl Store {
                 .filter(|entry| entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
                 .filter_map(|entry| entry.root_key.as_deref())
                 .collect();
-            if queue
+            let alias_roots: BTreeSet<_> = queue
                 .iter()
-                .any(|entry| !entry.single_edit && updates_aliases(&entry.job))
-                || !cleanup_roots.is_empty()
-            {
-                let links: Vec<(String, String, String)> = sqlx::query_as(
-                    "SELECT root_key, target_path, link_path FROM managed_links
-                     WHERE root_key IN (SELECT root_key FROM jobs
-                         WHERE status IN ('waiting_for_writes', 'queued', 'running')
-                           AND (kind IN ('archive_music', 'tag', 'refine') OR cleanup_scan IS NOT NULL)
-                         UNION SELECT j.root_key FROM jobs j JOIN cleanup_operations o ON o.job_id = j.id
-                         WHERE o.position IS NOT NULL AND o.status IN ('queued', 'running'))",
-                )
-                .fetch_all(&mut *tx)
-                .await?;
+                .filter(|entry| !entry.single_edit && updates_aliases(&entry.job))
+                .filter_map(|entry| entry.root_key.as_deref())
+                .chain(cleanup_roots.iter().copied())
+                .collect();
+            let alias_roots = alias_roots.into_iter().collect::<Vec<_>>();
+            for roots in alias_roots.chunks(256) {
+                let mut query = sqlx::QueryBuilder::new(
+                    "SELECT root_key, target_path, link_path FROM managed_links WHERE root_key IN (",
+                );
+                let mut list = query.separated(", ");
+                for root in roots {
+                    list.push_bind(*root);
+                }
+                query.push(")");
+                let links: Vec<(String, String, String)> =
+                    query.build_query_as().fetch_all(&mut *tx).await?;
                 for (root, target, link) in links {
                     if cleanup_roots.contains(root.as_str()) {
                         cleanup_aliases
@@ -595,6 +721,9 @@ impl Store {
             }
             tx.commit().await?;
             for entry in &mut queue {
+                if entry.job.kind == JobKind::Workflow {
+                    continue;
+                }
                 if entry.job.uses_shared_sheets()
                     && let Some(folders) = entry.root_key.as_ref().and_then(|root| discs.get(root))
                 {
@@ -627,7 +756,29 @@ impl Store {
                         .extend(cleanup_alias_paths(&entry.job.directory, links));
                 }
             }
-            Ok(queue)
+            let mut runs = Vec::<AdmissionEntry>::with_capacity(queue.len() - step_order.len());
+            for (index, entry) in queue.into_iter().enumerate() {
+                if let Some((run_id, ordinal, total)) = step_order.remove(&index) {
+                    let scope = entry.scope();
+                    let parent = runs
+                        .last_mut()
+                        .filter(|parent| parent.job.id == run_id)
+                        .context("workflow claim missing its queue entry")?;
+                    let processed = entry.job.processed();
+                    parent.steps.push(AdmissionStep {
+                        id: entry.job.id,
+                        kind: entry.job.kind,
+                        status: entry.job.status,
+                        ordinal,
+                        total,
+                        processed,
+                        scope,
+                    });
+                } else {
+                    runs.push(entry);
+                }
+            }
+            Ok(runs)
         })
     }
 
@@ -664,5 +815,133 @@ impl Store {
             tx.commit().await?;
             Ok(claimed)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        application::queued,
+        domain::{
+            inventory::{InventoryObservation, ObservationChange},
+            jobs::WorkflowStep,
+            media::Media,
+        },
+        infrastructure::storage::ManagedLink,
+    };
+
+    #[tokio::test]
+    async fn pending_workflow_selection_claims_a_verified_move_and_its_alias() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "music";
+        let source = "Inbox/song.flac";
+        let target = "Library/song.flac";
+        store
+            .observe_file(
+                root,
+                &InventoryObservation {
+                    path: source.into(),
+                    expected: None,
+                    change: ObservationChange::Read {
+                        identity: "physical".into(),
+                        version: "v1".into(),
+                        media: Media::default(),
+                    },
+                },
+            )
+            .await?;
+        let prior = store.inventory_path(root, source).await?.unwrap();
+        let input = store.inventory_input(root, &prior.id).await?.unwrap();
+        let run = queued(JobKind::Workflow, String::new())?;
+        let mut archive = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        archive.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"destination":"Library"}}"#,
+        )?);
+        let mut tag = queued(JobKind::Tag, "Inbox".into())?;
+        tag.selection = Some(TagSelection::Paths {
+            paths: vec![source.into()],
+        });
+        let steps = [
+            WorkflowStep {
+                key: "archive".into(),
+                job: archive,
+                files: None,
+            },
+            WorkflowStep {
+                key: "tag".into(),
+                job: tag,
+                files: None,
+            },
+        ];
+        store.create_workflow(&run, root, &steps).await?;
+        let selected = &steps[1].job.id;
+        with_pool!(&store.pool, pool, {
+            let mut tx = pool.begin().await?;
+            insert_inventory_input!(&mut *tx, selected, &input);
+            tx.commit().await?;
+        });
+
+        // Publication records the current path before the archive claim can be released.
+        let position = store.admission_queue().await?[0].position;
+        assert!(store.claim_dispatch(&run.id, position).await?);
+        let claimed = store.claim_workflow_step(&run.id).await?.unwrap();
+        assert_eq!(claimed.id, steps[0].job.id);
+        store
+            .observe_file(
+                root,
+                &InventoryObservation {
+                    path: target.into(),
+                    expected: None,
+                    change: ObservationChange::Move {
+                        source: source.into(),
+                        prior,
+                        identity: "physical".into(),
+                        version: "v2".into(),
+                        media: Media::default(),
+                    },
+                },
+            )
+            .await?;
+        assert!(
+            store
+                .save_managed_link(
+                    root,
+                    &ManagedLink {
+                        target_path: target.into(),
+                        link_path: "Aliases/song.flac".into(),
+                        receipt: "receipt".into(),
+                    },
+                    None
+                )
+                .await?
+        );
+        store
+            .set_status(&claimed.id, JobStatus::Completed, None)
+            .await?;
+
+        let queue = store.admission_queue().await?;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].steps.len(), 1);
+        let claim = &queue[0].steps[0];
+        assert_eq!(&claim.id, selected);
+        for directory in ["Library", "Aliases", "Inbox"] {
+            let scan = queued(JobKind::Scan, directory.into())?;
+            assert!(
+                claim
+                    .scope
+                    .conflict(&Scope::for_job(&scan, false, None))
+                    .is_some(),
+                "{directory}"
+            );
+        }
+        let unrelated = queued(JobKind::Scan, "LibraryOther".into())?;
+        assert!(
+            claim
+                .scope
+                .conflict(&Scope::for_job(&unrelated, false, None))
+                .is_none()
+        );
+        Ok(())
     }
 }

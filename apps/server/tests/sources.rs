@@ -106,6 +106,10 @@ async fn items(app: &Router, job: &Job) -> Result<Vec<JobFile>> {
 }
 
 async fn finish(app: &Router, id: &str) -> Result<Job> {
+    finish_with_status(app, id, JobStatus::Completed).await
+}
+
+async fn finish_with_status(app: &Router, id: &str, expected: JobStatus) -> Result<Job> {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let (status, body) =
@@ -113,7 +117,7 @@ async fn finish(app: &Router, id: &str) -> Result<Job> {
             ensure!(status == StatusCode::OK, "get job: {status} {body}");
             let job: Job = serde_json::from_value(body)?;
             if job.status.is_terminal() {
-                assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+                assert_eq!(job.status, expected, "{job:?}");
                 return Ok(job);
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1029,7 +1033,7 @@ async fn first_library_scan_discovers_files_after_an_independent_tag_failure() -
     )
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
-    let prior = finish(&app, queued["id"].as_str().unwrap()).await?;
+    let prior = finish_with_status(&app, queued["id"].as_str().unwrap(), JobStatus::Failed).await?;
     assert_eq!(prior.failed, 1);
     let failed = items(&app, &prior).await?;
     assert_eq!(failed.len(), 1);
@@ -1801,7 +1805,7 @@ async fn manual_and_automated_archive_report_discovery_errors_with_their_operati
             let (status, body) = request(&app, "POST", url, payload).await?;
             assert_eq!(status, StatusCode::ACCEPTED, "{body}");
             let id = body["id"].as_str().context("missing job ID")?;
-            let job = finish(&app, id).await?;
+            let job = finish_with_status(&app, id, JobStatus::Failed).await?;
             let rows = items(&app, &job).await?;
             assert_eq!(rows.len(), 2, "{rows:?}");
             for row in rows {

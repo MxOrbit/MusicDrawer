@@ -231,23 +231,36 @@ impl AudioStamp {
 }
 
 #[cfg(target_vendor = "apple")]
-fn birth(_fd: impl AsFd, _name: &str, _flags: AtFlags, stat: &Stat) -> Option<(i64, i64)> {
+pub(crate) fn birth(
+    _fd: impl AsFd,
+    _name: &str,
+    _flags: AtFlags,
+    stat: &Stat,
+) -> Option<(i64, i64)> {
     let stamp = (stat.st_birthtime, stat.st_birthtime_nsec);
     (stamp != (0, 0)).then_some(stamp)
 }
 
 #[cfg(target_os = "linux")]
 #[allow(clippy::unnecessary_cast)] // Stat inode widths vary by platform.
-fn birth(fd: impl AsFd, name: &str, flags: AtFlags, stat: &Stat) -> Option<(i64, i64)> {
-    let requested = fs::StatxFlags::BTIME | fs::StatxFlags::INO;
+pub(crate) fn birth(fd: impl AsFd, name: &str, flags: AtFlags, stat: &Stat) -> Option<(i64, i64)> {
+    let requested = fs::StatxFlags::BTIME | fs::StatxFlags::INO | fs::StatxFlags::CTIME;
     let found = fs::statx(fd, name, flags, requested).ok()?;
     let valid = fs::StatxFlags::from_bits_truncate(found.stx_mask).contains(requested)
-        && found.stx_ino == stat.st_ino as u64;
+        && found.stx_ino == stat.st_ino as u64
+        && fs::makedev(found.stx_dev_major, found.stx_dev_minor) as u64 == stat.st_dev as u64
+        && found.stx_ctime.tv_sec == stat.st_ctime as i64
+        && i64::from(found.stx_ctime.tv_nsec) == stat.st_ctime_nsec as i64;
     valid.then_some((found.stx_btime.tv_sec, i64::from(found.stx_btime.tv_nsec)))
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-fn birth(_fd: impl AsFd, _name: &str, _flags: AtFlags, _stat: &Stat) -> Option<(i64, i64)> {
+pub(crate) fn birth(
+    _fd: impl AsFd,
+    _name: &str,
+    _flags: AtFlags,
+    _stat: &Stat,
+) -> Option<(i64, i64)> {
     None
 }
 

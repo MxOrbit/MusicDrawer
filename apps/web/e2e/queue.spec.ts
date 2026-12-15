@@ -64,3 +64,35 @@ for (const layout of ['desktop', 'mobile'] as const) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(layout === 'desktop' ? 1440 : 390);
   });
 }
+
+test('keeps progress mounted through partial waits and pauses only on the server signal', async ({ page }) => {
+  const job = makeJob({ id: 'live-progress', kind: 'tag', status: 'running', directory: 'Inbox' });
+  let phase: NonNullable<typeof job.progress> = {
+    phase: 'enumerating', completed: 6_682, total: null, paused: false,
+  };
+  let fileWaiting = 0;
+  await page.route(/\/api\/jobs\?/, (route) => route.fulfill({ json: [job] }));
+  await page.route('**/api/queue', (route) => route.fulfill({ json: [makeQueueNode(job, {
+    progress: phase, file_waiting: fileWaiting,
+  })] }));
+  await page.goto('/');
+  const queue = page.getByRole('region', { name: text('jobControl.queue') });
+  const bar = queue.getByRole('progressbar');
+  await expect(bar).toBeVisible();
+  await expect(bar).not.toHaveAttribute('aria-valuenow', /./);
+  await expect(bar).toHaveAttribute('aria-valuetext', /6,682/);
+  await bar.evaluate((el) => { el.setAttribute('data-test-observed-progress', 'original'); });
+
+  fileWaiting = 1;
+  phase = { phase: 'executing', completed: 1_246, total: 3_280, paused: false };
+  await expect(bar).toHaveAttribute('aria-valuenow', '1246');
+  await expect(bar).toHaveAttribute('aria-valuemax', '3280');
+  await expect(bar).not.toHaveAttribute('data-paused', /./);
+  await expect(bar).toHaveAttribute('data-test-observed-progress', 'original');
+
+  phase = { ...phase, paused: true };
+  await expect(bar).toHaveAttribute('data-paused', 'true');
+  await expect(bar).toHaveAttribute('data-test-observed-progress', 'original');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => bar.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+});

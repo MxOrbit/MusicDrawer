@@ -22,6 +22,28 @@ macro_rules! cleanup_checkpoint_pending {
 }
 pub(super) use cleanup_checkpoint_pending;
 
+// A terminal workflow can have dormant, never-run steps. Those rows travel
+// with its history, while live work and unresolved receipts fence the run.
+macro_rules! history_fenced {
+    () => {
+        "EXISTS (
+            SELECT 1 FROM jobs m
+            WHERE (m.id = j.id OR m.id IN (SELECT step_id FROM workflow_steps WHERE run_id = j.id))
+            AND (m.status = 'running'
+                OR EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = m.id)
+                OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = m.id AND d.recovering)
+                OR EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = m.id AND d.action IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = m.id)
+                OR EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = m.id AND o.status IN ('queued', 'running'))
+                OR EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.job_id = m.id AND t.checkpoint IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
+                           WHERE r.wait_for = m.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
+                OR EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = m.id AND child.id <> m.id)
+                OR (m.id <> j.id AND EXISTS (SELECT 1 FROM workflow_steps WHERE run_id = m.id)))
+        )"
+    };
+}
+
 impl Store {
     pub(crate) async fn archive_selections(&self, job: &str) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
@@ -391,168 +413,11 @@ impl Store {
 
     /// Cancel idle plans immediately. Preserve the runner for marked publications.
     pub async fn request_cancel(&self, id: &str) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
             let now = Timestamp::now().as_millisecond();
-            let status: Option<String> = sqlx::query_scalar(concat!(
-                "UPDATE jobs SET cancel_requested = 1, status = CASE
-                     WHEN status = 'waiting_for_writes' OR (status = 'queued' AND NOT (",
-                pending_publication!(),
-                " OR ", cleanup_checkpoint_pending!(), "))
-                     THEN 'cancelled' ELSE status END
-                 WHERE id = $1 AND status IN ('waiting_for_writes', 'queued', 'running', 'cancelled')
-                 RETURNING status",
-            ))
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if status.as_deref() == Some("cancelled") {
-                sqlx::query("UPDATE jobs SET ended_at = $2 WHERE id = $1 AND ended_at IS NULL")
-                    .bind(id)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-                super::statistics::finalize_job_statistics!(&mut *tx, id, now);
-                clear_job_failure!(&mut *tx, id);
-                delete_job_deferrals!(&mut *tx, id);
-            }
+            let status = super::workflows::cancel_record!(&mut *tx, id, now);
             tx.commit().await?;
             Ok(status.is_some())
-        })
-    }
-
-    pub(crate) async fn resume(&self, id: &str, root: &str) -> Result<bool> {
-        begin_write!(&self.pool, pool, tx, {
-            lock_queue!(&mut *tx);
-            let updated = sqlx::query(
-                "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL, cancel_requested = 0
-                 WHERE id = $1 AND root_key = $2 AND status IN ('cancelled', 'interrupted')
-                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')",
-            )
-            .bind(id)
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            if updated.rows_affected() != 0 {
-                let position = next_queue_position!(&mut *tx);
-                sqlx::query(
-                    "UPDATE queue_entries SET position = $2, merge_closed = TRUE WHERE job_id = $1",
-                )
-                .bind(id)
-                .bind(position)
-                .execute(&mut *tx)
-                .await?;
-                super::admission::close_bound_barriers!(&mut *tx, id, root);
-                super::statistics::resume_job_statistics!(
-                    &mut *tx,
-                    id,
-                    Timestamp::now().as_millisecond()
-                );
-            }
-            tx.commit().await?;
-            Ok(updated.rows_affected() == 1)
-        })
-    }
-
-    /// Apply restart semantics once before scheduling new work in this process.
-    pub(crate) async fn recover_queue(&self, root: &str, now: i64) -> Result<()> {
-        begin_write!(&self.pool, pool, tx, {
-            lock_queue!(&mut *tx);
-            // A process may have stopped between sending a request and
-            // committing its counters. An exchange shared with another job
-            // can outlive cancellation and even a subsequent resume.
-            sqlx::query(
-                "UPDATE jobs SET usage_complete = FALSE
-                 WHERE root_key = $1 AND usage_complete AND kind IN ('tag', 'archive_music')
-                   AND (status = 'running' OR EXISTS (
-                       SELECT 1 FROM job_provider_statistics p
-                       WHERE p.job_id = jobs.id AND p.requests_started <> p.requests
-                   ))",
-            )
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
-                 WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
-                 AND inputs_sealed AND kind NOT IN ('scan', 'find_duplicates')",
-            )
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            // A current cleanup scan may start over before sealing. After
-            // sealing, the same queue entry resumes its stored targets.
-            sqlx::query(
-                "UPDATE jobs SET status = 'queued', reason = NULL, ended_at = NULL
-                 WHERE root_key = $1 AND status = 'running' AND cancel_requested = 0
-                   AND kind = 'scan' AND cleanup_scan IS NOT NULL",
-            )
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            // Keep cancelled work dispatchable only to reconcile its published
-            // checkpoint. A terminal parent with open proof can also reach this
-            // path after the worker stopped before reconciling.
-            sqlx::query(
-                "UPDATE jobs SET status = 'running', cancel_requested = 1, reason = NULL, ended_at = NULL
-                 WHERE root_key = $1 AND kind = 'scan' AND cleanup_scan IS NOT NULL
-                   AND (cancel_requested = 1 OR status IN ('failed', 'cancelled', 'interrupted'))
-                   AND EXISTS (SELECT 1 FROM cleanup_operations o JOIN cleanup_targets t ON t.operation_id = o.id
-                               WHERE o.id = jobs.id AND o.status = 'running'
-                                 AND t.checkpoint IS NOT NULL AND t.result IS NULL)",
-            )
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            // An automatic phase sealed before cancellation can have zero
-            // outstanding publications. Close it with the parent at startup.
-            let cancelled_automatic: Vec<String> = sqlx::query_scalar(
-                "UPDATE jobs SET revision = revision + 1
-                 WHERE root_key = $1 AND cancel_requested = 1 AND EXISTS (
-                     SELECT 1 FROM cleanup_operations o WHERE o.id = jobs.id AND o.status = 'running'
-                 ) AND NOT EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.operation_id = jobs.id
-                                   AND t.checkpoint IS NOT NULL AND t.result IS NULL)
-                 RETURNING id",
-            )
-            .bind(root)
-            .fetch_all(&mut *tx)
-            .await?;
-            for id in cancelled_automatic {
-                sqlx::query(
-                    "UPDATE cleanup_operations
-                     SET status = CASE WHEN error IS NULL THEN 'cancelled' ELSE 'interrupted' END,
-                         cancel_requested = TRUE, finished_at = $2
-                     WHERE id = $1 AND status = 'running'",
-                )
-                .bind(id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-            }
-            let terminal: Vec<(String, String)> = sqlx::query_as(
-                "UPDATE jobs SET status = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'interrupted' END,
-                    reason = CASE WHEN cancel_requested = 1 THEN NULL ELSE 'service_restarted' END,
-                    ended_at = $2
-                 WHERE root_key = $1 AND (status = 'running'
-                    OR (status IN ('queued', 'waiting_for_writes') AND cancel_requested = 1))
-                   AND NOT EXISTS (SELECT 1 FROM cleanup_operations o JOIN cleanup_targets t ON t.operation_id = o.id
-                                   WHERE o.id = jobs.id AND o.status = 'running'
-                                     AND t.checkpoint IS NOT NULL AND t.result IS NULL)
-                 RETURNING id, status",
-            )
-            .bind(root)
-            .bind(now)
-            .fetch_all(&mut *tx)
-            .await?;
-            for (id, status) in terminal {
-                record_job_end!(&mut *tx, &id, now);
-                clear_job_failure!(&mut *tx, &id);
-                if status == "cancelled" {
-                    delete_job_deferrals!(&mut *tx, &id);
-                }
-            }
-            tx.commit().await?;
-            Ok(())
         })
     }
 
@@ -584,7 +449,9 @@ impl Store {
             let repair = sqlx::query_as(
                 "SELECT f.job_id, f.path, f.payload FROM file_intents f
                  JOIN jobs j ON j.id = f.job_id
-                 WHERE j.root_key = $1 AND j.status IN ('cancelled', 'failed', 'interrupted')
+                 WHERE j.root_key = $1 AND j.status IN (
+                      'cancelled', 'failed', 'interrupted', 'partially_completed', 'partially_failed'
+                 )
                    AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL)
                    AND (CAST($2 AS TEXT) IS NULL OR f.job_id > $2 OR (f.job_id = $2 AND f.path > $3))
                  ORDER BY f.job_id, f.path LIMIT 1",
@@ -601,33 +468,61 @@ impl Store {
 
     /// Remove expired history in a short transaction, preserving jobs used by unfinished work.
     pub(crate) async fn prune_job_history(&self, cutoff: i64, limit: u32) -> Result<u64> {
+        macro_rules! candidates {
+            ($lock:literal) => {
+                concat!(
+                    "SELECT j.id, j.status FROM jobs j WHERE j.ended_at < $1 AND j.status IN (
+                        'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'
+                     ) AND NOT EXISTS (SELECT 1 FROM workflow_steps s WHERE s.step_id = j.id)
+                     AND NOT ", history_fenced!(), " ORDER BY j.ended_at, j.id LIMIT $2",
+                    $lock,
+                )
+            };
+        }
+        macro_rules! members {
+            ($lock:literal) => {
+                concat!(
+                    "SELECT j.id, j.status FROM jobs j JOIN workflow_steps s ON s.step_id = j.id
+                     WHERE s.run_id = $1 ORDER BY s.ordinal",
+                    $lock,
+                )
+            };
+        }
+        let (candidates, members) = match &self.pool {
+            Pool::Sqlite(_) => (candidates!(""), members!("")),
+            Pool::Postgres(_) => (
+                candidates!(" FOR UPDATE OF j"),
+                members!(" FOR UPDATE OF j"),
+            ),
+        };
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
-            let expired: Vec<(String, String)> = sqlx::query_as(
-                "UPDATE jobs SET status = status WHERE id IN (
-                    SELECT j.id FROM jobs j
-                    WHERE j.ended_at < $1 AND j.status IN ('completed', 'failed', 'cancelled', 'interrupted')
-                    AND NOT EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id)
-                    AND NOT EXISTS (SELECT 1 FROM archive_disposition_work d
-                        WHERE d.job_id = j.id AND d.recovering)
-                    AND NOT EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = j.id AND d.action IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = j.id)
-                    AND NOT EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = j.id
-                        AND o.status IN ('queued', 'running'))
-                    AND NOT EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
-                        WHERE r.wait_for = j.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
-                    AND NOT EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = j.id AND child.id <> j.id)
-                    ORDER BY j.ended_at, j.id LIMIT $2
-                ) AND ended_at < $1 AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
-                  RETURNING id, status",
-            )
-            .bind(cutoff)
-            .bind(i64::from(limit))
-            .fetch_all(&mut *tx)
-            .await?;
-            for (id, status) in &expired {
-                if status != "completed" {
+            let expired: Vec<(String, String)> = sqlx::query_as(candidates)
+                .bind(cutoff)
+                .bind(i64::from(limit))
+                .fetch_all(&mut *tx)
+                .await?;
+            let mut pruned = 0;
+            for (id, status) in expired {
+                let mut children: Vec<(String, String)> = sqlx::query_as(members)
+                    .bind(&id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                // A receipt may have been recorded before the row locks were
+                // acquired. Use a fresh snapshot on PostgreSQL before deleting.
+                let fenced: bool = sqlx::query_scalar(concat!(
+                    "SELECT ",
+                    history_fenced!(),
+                    " FROM jobs j WHERE j.id = $1",
+                ))
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if fenced {
+                    continue;
+                }
+                children.push((id.clone(), status));
+                for (job, _) in children.iter().filter(|(_, status)| status != "completed") {
                     // Keep outcomes in the incremental baseline, but release
                     // claims that never produced a durable result.
                     sqlx::query(
@@ -635,17 +530,20 @@ impl Store {
                             SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = source_action_seen.path
                          )",
                     )
-                    .bind(id)
+                    .bind(job)
                     .execute(&mut *tx)
                     .await?;
                 }
-                sqlx::query("DELETE FROM jobs WHERE id = $1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "DELETE FROM jobs WHERE id = $1 OR id IN (SELECT step_id FROM workflow_steps WHERE run_id = $1)",
+                )
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+                pruned += 1;
             }
             tx.commit().await?;
-            Ok(u64::try_from(expired.len())?)
+            Ok(pruned)
         })
     }
 
@@ -981,6 +879,16 @@ mod tests {
             store.create_scoped(job, root).await?;
             store.set_status(&job.id, JobStatus::Running, None).await?;
         }
+        store.start_job_attempt(&scan.id).await?;
+        store
+            .put_item(
+                &scan.id,
+                &JobItem::failed("stale.wav".into(), "fixture_failure"),
+            )
+            .await?;
+        store
+            .save_intent(&unfrozen.id, "pending.wav", "unsealed")
+            .await?;
         store
             .freeze_file_inputs(
                 &tag.id,
@@ -1000,7 +908,8 @@ mod tests {
         let mut watching = queued(JobKind::Scan, String::new())?;
         watching.status = JobStatus::WaitingForWrites;
         store.create_scoped(&watching, root).await?;
-        store.recover_queue(root, 100_000).await?;
+        let restart_at = jiff::Timestamp::now().as_millisecond();
+        store.recover_queue(root, restart_at).await?;
         assert!(
             !store
                 .job_statistics(&tag.id, 100_000)
@@ -1015,22 +924,34 @@ mod tests {
                 .unwrap()
                 .usage_complete
         );
-        assert_eq!(store.pending_ids().await?, std::slice::from_ref(&tag.id));
+        assert_eq!(
+            store.pending_ids().await?,
+            [tag.id.clone(), scan.id.clone()]
+        );
         let restarted = store.admission_queue().await?;
         assert_eq!(restarted[0].job.id, tag.id);
         assert_eq!(restarted[0].position, original_position);
-        assert_eq!(restarted[1].job.id, watching.id);
+        assert_eq!(restarted[1].job.id, scan.id);
+        assert_eq!(restarted[2].job.id, watching.id);
         assert!(
             !store
-                .claim_dispatch(&watching.id, restarted[1].position)
+                .claim_dispatch(&watching.id, restarted[2].position)
                 .await?
         );
-        for job in [&scan, &unfrozen] {
-            let interrupted = store.snapshot(&job.id).await?.unwrap();
-            assert_eq!(interrupted.status, JobStatus::Interrupted);
-            assert!(!interrupted.can_resume);
-            assert!(!store.resume(&job.id, root).await?);
-        }
+        assert_eq!(store.snapshot(&scan.id).await?.unwrap().failed, 0);
+        let attempts = store.job_attempts(&scan.id).await?;
+        assert!(attempts[0].started_at.is_some());
+        assert_eq!(attempts[1].number, 2);
+        assert_eq!(attempts[1].reason, "service_restarted");
+        assert_eq!(attempts[1].started_at, None);
+        assert!(store.request_cancel(&scan.id).await?);
+        assert!(store.resume(&scan.id, root).await?);
+        assert!(store.request_cancel(&scan.id).await?);
+
+        let interrupted = store.snapshot(&unfrozen.id).await?.unwrap();
+        assert_eq!(interrupted.status, JobStatus::Interrupted);
+        assert!(interrupted.failure.is_some());
+        assert!(!store.resume(&unfrozen.id, root).await?);
 
         assert!(store.request_cancel(&tag.id).await?);
         assert!(store.snapshot(&tag.id).await?.unwrap().can_resume);

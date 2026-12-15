@@ -23,7 +23,7 @@ use musicdrawer::{
     domain::{
         diagnostics::{FileErrorStage, JobFileDetails},
         inventory::{FileRecord, FileResult, JobFile},
-        jobs::{ItemStatus, Job, JobKind, JobStatus},
+        jobs::{CancelPreview, ItemStatus, Job, JobKind, JobStatus},
         organization::ReleaseMode,
     },
     http::router,
@@ -88,17 +88,49 @@ impl Fixture {
             .await?;
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
-        Ok((status, serde_json::from_slice(&bytes)?))
+        let body = serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "{method} {path} returned {status}: {}",
+                String::from_utf8_lossy(&bytes)
+            )
+        })?;
+        Ok((status, body))
     }
 
     async fn submit(&self, body: Value) -> Result<(Job, Vec<FileResult>)> {
+        self.submit_expecting(body, JobStatus::Completed).await
+    }
+
+    async fn submit_expecting(
+        &self,
+        body: Value,
+        expected: JobStatus,
+    ) -> Result<(Job, Vec<FileResult>)> {
         let (status, response) = self.request("POST", "/api/jobs", body).await?;
         ensure!(
             status == StatusCode::ACCEPTED,
             "submit: {status} {response}"
         );
-        self.finish(&serde_json::from_value::<Job>(response)?.id)
+        self.finish_expecting(&serde_json::from_value::<Job>(response)?.id, expected)
             .await
+    }
+
+    async fn cancel(&self, id: &str) -> Result<()> {
+        let route = format!("/api/jobs/{id}/cancel");
+        let (status, body) = self
+            .request("GET", &format!("{route}-preview?scope=run"), Value::Null)
+            .await?;
+        ensure!(status == StatusCode::OK, "cancel preview: {status} {body}");
+        let preview: CancelPreview = serde_json::from_value(body)?;
+        let (status, body) = self
+            .request(
+                "POST",
+                &route,
+                json!({"scope": "run", "confirmation": preview}),
+            )
+            .await?;
+        ensure!(status == StatusCode::ACCEPTED, "cancel: {status} {body}");
+        Ok(())
     }
 
     async fn select_files(&self, paths: &[&str]) -> Result<Value> {
@@ -122,6 +154,14 @@ impl Fixture {
     }
 
     async fn finish(&self, id: &str) -> Result<(Job, Vec<FileResult>)> {
+        self.finish_expecting(id, JobStatus::Completed).await
+    }
+
+    async fn finish_expecting(
+        &self,
+        id: &str,
+        expected: JobStatus,
+    ) -> Result<(Job, Vec<FileResult>)> {
         let path = format!("/api/jobs/{id}");
         let job = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -129,7 +169,7 @@ impl Fixture {
                 ensure!(status == StatusCode::OK, "get job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
                 if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                    ensure!(job.status == expected, "expected {expected:?}: {job:?}");
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -181,7 +221,9 @@ async fn group_archive_and_rename_report_real_permission_failures() -> Result<()
 
     // The destination can be opened, but checking a child requires search permission.
     fs::set_permissions(&albums, fs::Permissions::from_mode(0o444))?;
-    let result = fixture.submit(group("Inbox")).await;
+    let result = fixture
+        .submit_expecting(group("Inbox"), JobStatus::Failed)
+        .await;
     fs::set_permissions(&albums, fs::Permissions::from_mode(0o755))?;
     let (job, rows) = result?;
     assert_eq!((job.updated, job.skipped, job.failed), (0, 0, 1));
@@ -230,7 +272,7 @@ async fn group_archive_and_rename_report_real_permission_failures() -> Result<()
     ];
     for (request, protected, reason, operation, destination) in cases {
         fs::set_permissions(protected, fs::Permissions::from_mode(0o555))?;
-        let result = fixture.submit(request).await;
+        let result = fixture.submit_expecting(request, JobStatus::Failed).await;
         fs::set_permissions(protected, fs::Permissions::from_mode(0o755))?;
         let (job, rows) = result?;
         assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");

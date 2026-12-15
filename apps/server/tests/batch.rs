@@ -342,7 +342,7 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let rename = in_place_archive(&app).await?;
-    assert_eq!(rename.status, JobStatus::Completed);
+    assert_eq!(rename.status, JobStatus::PartiallyFailed);
     let event = app
         .clone()
         .oneshot(
@@ -407,7 +407,7 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     assert_eq!(rows[0].result.actual_path, "Inbox/02.wav");
     assert!(rows[0].result.missing.contains(&"title".into()));
     let scan = submit(&app, "scan").await?;
-    assert_eq!(scan.status, JobStatus::Completed);
+    assert_eq!(scan.status, JobStatus::PartiallyFailed);
     assert_eq!((scan.unchanged, scan.failed), (3, 1));
     let retry = in_place_archive(&app).await?;
     assert_eq!(

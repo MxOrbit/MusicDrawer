@@ -7,9 +7,12 @@ use super::{
 };
 use crate::{
     application::albums::{AlbumDestination, outputs::OutputPath},
-    domain::organization::{
-        AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget, ReleaseMode,
-        music_releases,
+    domain::{
+        jobs::JobPhase,
+        organization::{
+            AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget,
+            ReleaseMode, music_releases,
+        },
     },
 };
 
@@ -197,6 +200,9 @@ impl MusicRun {
             .context("Track outside proposed album")?
             .trim_start_matches('/');
         let container = edition.container.as_deref();
+        let checking = app
+            .telemetry
+            .archive_phase(&job.id, JobPhase::CheckingConflicts);
         let primary = app
             .music_destination(
                 anchor,
@@ -210,6 +216,7 @@ impl MusicRun {
                 multi_disc,
             )
             .await?;
+        drop(checking);
         self.wait_for(app, job, original, &primary.path, false)
             .await?;
         let mut reserved: Vec<_> = primary.folder_plan().cloned().into_iter().collect();
@@ -258,6 +265,9 @@ impl MusicRun {
                     .strip_prefix(&proposed)
                     .context("Track outside alternate album")?
                     .trim_start_matches('/');
+                let _checking = app
+                    .telemetry
+                    .archive_phase(&job.id, JobPhase::CheckingConflicts);
                 let output = app
                     .music_destination(
                         anchor,
@@ -314,6 +324,9 @@ impl MusicRun {
             }
         }
         if rule.output == ArchiveOutput::Move && !others.is_empty() {
+            let _checking = app
+                .telemetry
+                .archive_phase(&job.id, JobPhase::CheckingConflicts);
             let mode = if rule.release_mode == ReleaseMode::Copy {
                 ArchiveOutput::Copy
             } else {

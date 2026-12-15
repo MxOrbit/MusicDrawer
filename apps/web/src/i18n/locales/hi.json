@@ -357,12 +357,15 @@
     "find_duplicates": "डुप्लिकेट ढूँढना",
     "tag": "फ़ाइलों में टैग लगाना",
     "archive_music": "संगीत संग्रहण",
-    "refine": "टैग मैन्युअल रूप से संपादित करना"
+    "refine": "टैग मैन्युअल रूप से संपादित करना",
+    "workflow": "कार्यप्रवाह"
   },
   "jobStatus": {
     "queued": "कतार में",
     "running": "चल रहा है",
     "completed": "पूरा हुआ",
+    "partially_completed": "आंशिक रूप से पूरा",
+    "partially_failed": "आंशिक रूप से नाकाम",
     "failed": "नाकाम",
     "cancelled": "रद्द किया गया",
     "waiting_for_writes": "बदलाव जुटाए जा रहे हैं",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "सफ़ाई का स्कैन पूरा नहीं हो सका",
+    "workflow_step_interrupted": "एक चरण बाधित हुआ।",
+    "recovery_unavailable": "यह कार्य सुरक्षित रूप से बहाल नहीं किया जा सका।",
     "archive_peer_changed": "इस ट्रैक को उसी संस्करण से जोड़ने वाली जानकारी बदल गई। फ़ाइल अपनी जगह पर छोड़ दी गई।",
     "album_assignment_ambiguous": "ट्रैक का एल्बम तय नहीं हो सका। एल्बम खुद चुनें या एक ही संस्करण के एल्बम मिलाने का विकल्प चालू करें।",
     "filename_preserved": "ज़रूरी टैग न मिलने पर मूल फ़ाइल नाम रखा गया",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "कम से कम एक मेटाडेटा स्रोत और एक फ़ील्ड चुनें। दोहराए गए विकल्प हटाएँ।",
     "source_directory_in_use": "इस फ़ोल्डर में पहले से ऑटोमेशन सेटिंग हैं।",
     "source_action_unavailable": "पहले इस कार्य की सेटिंग सहेजें।",
-    "job_already_finished": "यह कार्य पहले ही समाप्त हो चुका है।"
+    "job_already_finished": "यह कार्य पहले ही समाप्त हो चुका है।",
+    "cancel_preview_changed": "रद्द करने के परिणाम बदल गए हैं।"
   },
   "tagFields": {
     "artist": "कलाकार",
@@ -1109,6 +1115,72 @@
     "resumeHint": "अधूरी फ़ाइलों को मूल सेटिंग के साथ जारी रखता है।",
     "resumeFailed": "कार्य फिर शुरू नहीं हो सका।",
     "scanAgain": "{{folder}} को फिर स्कैन करें"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "फ़ाइलें ढूँढी जा रही हैं",
+      "computing_scope": "दायरा तय किया जा रहा है",
+      "planning_archive": "संग्रहण की योजना बनाई जा रही है",
+      "checking_conflicts": "टकराव जाँचे जा रहे हैं",
+      "executing": "प्रोसेस किया जा रहा है",
+      "finalizing": "समापन किया जा रहा है",
+      "cancelling": "रद्द किया जा रहा है"
+    },
+    "waiting": "प्रतीक्षा में",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "{{count, number}} प्रोसेस करना है",
+    "total_other": "{{count, number}} प्रोसेस करने हैं",
+    "count_one": "{{count, number}} मिला",
+    "count_other": "{{count, number}} मिले",
+    "step": "{{total, number}} में से चरण {{ordinal, number}} · {{kind}}"
+  },
+  "workflow": {
+    "steps": "कार्यप्रवाह के चरण",
+    "followCurrent": "वर्तमान चरण का अनुसरण करें",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "वर्तमान चरण",
+    "stepResults": "चरण के परिणाम",
+    "stepDetails": "चरण का विवरण",
+    "involvedFiles_one": "{{count, number}} फ़ाइल शामिल",
+    "involvedFiles_other": "{{count, number}} फ़ाइलें शामिल",
+    "notRun": "नहीं चला",
+    "loadFailed": "कार्यप्रवाह के चरण लोड नहीं हो सके।",
+    "attempts": "प्रयास",
+    "attemptNumber": "प्रयास {{number, number}}",
+    "attemptPending": "शुरू होने की प्रतीक्षा",
+    "attemptsFailed": "प्रयास लोड नहीं हो सके।",
+    "restartStep": "{{step}} शुरुआत से फिर शुरू होगा।",
+    "continueRun": "कार्यप्रवाह जारी रखें",
+    "continueRunHint": "इस रन को मूल सेटिंग के साथ क्रम से जारी रखता है।",
+    "continueUnavailable": "यह रन जारी नहीं रखा जा सकता।",
+    "restartScan": "स्कैन फिर से शुरू करें",
+    "restartScanHint": "मूल सेटिंग के साथ शुरुआत से स्कैन करता है।",
+    "restartJob": "कार्य फिर से शुरू करें",
+    "restartJobHint": "मूल सेटिंग के साथ शुरुआत से फिर शुरू करता है।",
+    "networkRequests_one": "{{count, number}} नेटवर्क अनुरोध",
+    "networkRequests_other": "{{count, number}} नेटवर्क अनुरोध",
+    "cancelStep": "वर्तमान चरण रद्द करें",
+    "cancelRun": "यह रन रद्द करें",
+    "cancelStepEffect": "वर्तमान चरण रुक जाएगा और बाद के चरण जारी रहेंगे।",
+    "cancelRunEffect": "वर्तमान चरण और सभी बाद के चरण रुक जाएँगे।",
+    "cancelKeepsChanges": "पहले किए गए बदलाव सुरक्षित रहेंगे।",
+    "cancelAffectedStep": "प्रभावित चरण",
+    "cancelLaterSteps": "रुकने वाले चरण",
+    "cancelRestart": "जारी रखने पर {{step}} शुरुआत से फिर शुरू होगा।",
+    "cancelStepUnavailable": "{{step}} को फिर से शुरू नहीं किया जा सकेगा।",
+    "cancelRunUnavailable": "आप यह रन जारी नहीं रख सकेंगे।",
+    "cancelJobUnavailable": "आप यह कार्य जारी नहीं रख सकेंगे।",
+    "cancelPreviewFailed": "रद्द करने के परिणाम जाँचे नहीं जा सके।",
+    "cancelPreviewChanged": "रद्द करने के परिणाम बदल गए हैं। जारी रखने से पहले उन्हें फिर देखें।",
+    "failedFiles_one": "{{count, number}} फ़ाइल नाकाम",
+    "failedFiles_other": "{{count, number}} फ़ाइलें नाकाम",
+    "jobContinueUnavailable": "यह कार्य जारी नहीं रखा जा सकता।",
+    "cancelStepRestart": "{{step}} को बाद में फिर चलाने पर वह शुरुआत से शुरू होगा।",
+    "attemptReason": {
+      "initial": "पहला प्रयास",
+      "service_restarted": "सेवा फिर से शुरू हुई",
+      "user_continued": "उपयोगकर्ता द्वारा जारी"
+    }
   },
   "fileList": {
     "label": "फ़ाइलें",

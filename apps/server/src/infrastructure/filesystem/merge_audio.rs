@@ -475,9 +475,9 @@ pub(super) struct Settings {
     source_stamp: Option<(i64, i64)>,
     destination_anchor: String,
     renamed: bool,
-    #[serde(default, with = "super::entries")]
+    #[serde(with = "super::entries")]
     shared: Vec<shared::SharedLyrics>,
-    #[serde(default, with = "super::entries")]
+    #[serde(with = "super::entries")]
     proof: Vec<shared::StageProof>,
 }
 
@@ -524,12 +524,12 @@ impl Settings {
                     && stages.insert(&shared.stage)
                     && targets.insert(normalized(&shared.destination))
                     && !shared.identity.same_file(&plan.audio.identity)
+                    && shared.changed.is_some()
                     && super::valid_lyric_target(
                         &shared.name,
                         &plan.audio.source,
                         &plan.audio.destination,
-                        &shared.destination,
-                        shared.changed.is_none()
+                        &shared.destination
                     ),
                 "invalid shared lyric plan"
             );
@@ -646,10 +646,7 @@ impl Settings {
                 ),
             )));
         }
-        let mut target_lyrics = target_names.lyrics(&audio.destination);
-        if audio_moved && plan.legacy_lyric_pair() {
-            target_lyrics.retain(|name| super::bare_lrc(&audio.destination, name));
-        }
+        let target_lyrics = target_names.lyrics(&audio.destination);
         let mut expected = Vec::new();
         for (index, lyric) in plan.lyrics.iter().enumerate() {
             if target_names.shadows(&audio.destination, &lyric.destination) {
@@ -745,10 +742,7 @@ impl Settings {
             )));
         }
         let source_names = Names::read(source)?;
-        let mut observed = source_names.lyrics(&audio.source);
-        if audio_moved && plan.legacy_lyric_pair() {
-            observed.retain(|name| super::bare_lrc(&audio.source, name));
-        }
+        let observed = source_names.lyrics(&audio.source);
         let expected = if self.has_shared_lyrics() {
             if audio_moved {
                 return Ok(None);

@@ -90,11 +90,21 @@ enum Phase {
         replacement: FileIdentity,
         change_time: (i64, i64),
         sidecar: Option<bool>,
-        #[serde(default)]
+        #[serde(deserialize_with = "checked_lyrics")]
         lyrics_checked: bool,
     },
     // Record non-publication before removing any recognizable stage.
     Retry(Option<(FileIdentity, (i64, i64))>),
+}
+
+fn checked_lyrics<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    if bool::deserialize(input)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "staged lyrics have no verification proof",
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1390,11 +1400,8 @@ fn advance_mode(
                 replacement,
                 change_time: staged_time,
                 sidecar,
-                lyrics_checked,
+                ..
             } => {
-                if !lyrics_checked {
-                    lyrics::ensure_writable(&parse(&source, &intent.path)?, false)?;
-                }
                 let staged = open_regular_file(&dir, &temp_name)
                     .context("open verified tag staging file for exchange")?;
                 let staged_conflict = || {

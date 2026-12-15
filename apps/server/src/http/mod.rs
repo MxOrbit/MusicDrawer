@@ -54,6 +54,8 @@ use tower_http::{
 };
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use crate::domain::jobs::{CancelJob, CancelPreview, CancelScope, JobAttempt, WorkflowSummary};
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateJob {
@@ -130,11 +132,14 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 }
 
 async fn lookup(app: &Application, id: &str) -> Result<Job, ApiError> {
-    app.store
+    let mut job = app
+        .store
         .snapshot(id)
         .await
         .map_err(internal)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))?;
+    app.decorate_job(&mut job).await.map_err(internal)?;
+    Ok(job)
 }
 
 #[utoipa::path(get, path="/api/directories", params(DirectoryQuery), responses(
@@ -204,7 +209,7 @@ async fn create_job(
         JobKind::ArchiveMusic => albums.is_some_and(AlbumRule::lookup_enabled),
         _ => false,
     };
-    if input.kind == JobKind::Refine
+    if matches!(input.kind, JobKind::Refine | JobKind::Workflow)
         || input.kind != JobKind::Tag && input.tagging.is_some()
         || input.remember_sources.is_some() && !uses_matching
         || (input.kind == JobKind::ArchiveMusic) != input.archive_music.is_some()
@@ -388,7 +393,10 @@ async fn resolve_selection(
                 .ok_or_else(invalid)?;
             let key = app.inventory_root_key().map_err(internal)?;
             if source.kind != JobKind::ArchiveMusic
-                || source.status != JobStatus::Completed
+                || !matches!(
+                    source.status,
+                    JobStatus::Completed | JobStatus::PartiallyFailed | JobStatus::Failed
+                )
                 || source.missing_tags == 0
                 || (!directory.is_empty() && *directory != source.directory)
                 || app
@@ -460,12 +468,15 @@ async fn jobs(
 ) -> Result<Json<Vec<Job>>, ApiError> {
     let Query(query) = query.map_err(library::query_error)?;
     let limit = library::page_size(query.limit)?;
-    Ok(Json(
-        app.store
-            .list_job_page(query.offset.unwrap_or_default(), limit)
-            .await
-            .map_err(internal)?,
-    ))
+    let mut jobs = app
+        .store
+        .list_job_page(query.offset.unwrap_or_default(), limit)
+        .await
+        .map_err(internal)?;
+    for job in &mut jobs {
+        app.decorate_job(job).await.map_err(internal)?;
+    }
+    Ok(Json(jobs))
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}", params(("id"=String, Path)), responses(
@@ -614,16 +625,68 @@ async fn stats(
         .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
 }
 
-#[utoipa::path(post, path="/api/jobs/{id}/cancel", params(("id"=String, Path)), responses(
+#[utoipa::path(get, path="/api/jobs/{id}/workflow", params(("id"=String, Path)), responses(
+    (status=200, body=WorkflowSummary), (status=404, body=ErrorBody)))]
+async fn workflow(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkflowSummary>, ApiError> {
+    if lookup(&app, &id).await?.kind != JobKind::Workflow {
+        return Err(ApiError(StatusCode::NOT_FOUND, "job_not_found"));
+    }
+    Ok(Json(app.workflow_summary(&id).await.map_err(internal)?))
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/attempts", params(("id"=String, Path)), responses(
+    (status=200, body=Vec<JobAttempt>), (status=404, body=ErrorBody)))]
+async fn attempts(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<JobAttempt>>, ApiError> {
+    lookup(&app, &id).await?;
+    Ok(Json(app.store.job_attempts(&id).await.map_err(internal)?))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct CancelQuery {
+    #[serde(default)]
+    scope: CancelScope,
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/cancel-preview", params(("id"=String, Path), CancelQuery), responses(
+    (status=200, body=CancelPreview), (status=400, body=ErrorBody), (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+async fn cancel_preview(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    query: Result<Query<CancelQuery>, QueryRejection>,
+) -> Result<Json<CancelPreview>, ApiError> {
+    lookup(&app, &id).await?;
+    let Query(query) = query.map_err(library::query_error)?;
+    app.store
+        .cancel_preview(&id, query.scope)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or(ApiError(StatusCode::CONFLICT, "job_already_finished"))
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/cancel", params(("id"=String, Path)), request_body=Option<CancelJob>, responses(
     (status=202,body=Job),(status=404,body=ErrorBody),(status=409,body=ErrorBody)))]
 async fn cancel(
     State(app): State<Application>,
     Path(id): Path<String>,
+    input: Option<Json<Option<CancelJob>>>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     lookup(&app, &id).await?;
-    if !app.cancel_job(&id).await.map_err(internal)? {
-        return Err(ApiError(StatusCode::CONFLICT, "job_already_finished"));
-    }
+    let input = input.and_then(|Json(input)| input).unwrap_or_default();
+    let target = app
+        .store
+        .cancel_confirmed(&id, &input)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::CONFLICT, "cancel_preview_changed"))?;
+    app.signal_cancellation(&target);
     Ok((StatusCode::ACCEPTED, Json(lookup(&app, &id).await?)))
 }
 
@@ -696,6 +759,9 @@ async fn resume(
         viewer::audio_head,
         viewer::cover,
         stats,
+        workflow,
+        attempts,
+        cancel_preview,
         cancel,
         resume
     ),
@@ -751,6 +817,9 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .merge(sources::routes())
         .merge(viewer::routes())
         .route("/jobs/{id}/stats", get(stats))
+        .route("/jobs/{id}/workflow", get(workflow))
+        .route("/jobs/{id}/attempts", get(attempts))
+        .route("/jobs/{id}/cancel-preview", get(cancel_preview))
         .route("/jobs/{id}/cancel", axum::routing::post(cancel))
         .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))

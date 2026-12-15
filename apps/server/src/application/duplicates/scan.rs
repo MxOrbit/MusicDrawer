@@ -19,7 +19,7 @@ use crate::{
         diagnostics::{FileError, FileErrorStage},
         duplicates::matching::{self, Candidate},
         inventory::{CachedMedia, InventoryObservation, ObservationChange, Publish},
-        jobs::{ItemStatus, Job, JobItem, TagSelection},
+        jobs::{ItemStatus, Job, JobItem, JobPhase, TagSelection},
         sources::contains_path,
     },
     infrastructure::{
@@ -140,6 +140,9 @@ fn read_candidate(
 
 impl Application {
     pub(in crate::application) async fn find_duplicates(&self, job: &Job) -> Result<()> {
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let requested = job.duplicates.as_ref().is_some_and(|o| o.include_weak);
         let unavailable = if requested {
             spawn_blocking(audio::check_weak_availability).await?.err().map(|error| {
@@ -231,18 +234,34 @@ impl Application {
         let mut candidates = Vec::new();
         let mut inodes = HashSet::new();
         let mut evidence = HashMap::new();
-        let mut waits = ReadWaits::new(self.queue.file_busy_timeout);
+        let total = job
+            .selection
+            .as_ref()
+            .filter(|_| job.origin.is_none())
+            .map(|TagSelection::Paths { paths }| paths.len() as i64);
+        let mut waits = ReadWaits::new(
+            self.queue.file_busy_timeout,
+            &self.telemetry,
+            &job.id,
+            total,
+        );
         while let Some(work) = waits.next(&mut rx).await? {
-            let _slot = self.queue.active_slot().await?;
             let (original, walk_error, mut since, mut directory_input) = match work {
-                ReadWork::New(Ok(path)) => (path, None, None, None),
+                ReadWork::New(Ok(path)) => {
+                    waits.discovered();
+                    (path, None, None, None)
+                }
                 ReadWork::New(Err(error)) => (error.path, Some(error.detail), None, None),
                 ReadWork::Retry(since, (path, identity)) => (path, None, Some(since), identity),
             };
+            let _slot = self.queue.active_slot().await?;
             let track = self.telemetry.track(&job.id, &original);
             if !self.source_path_owned(job, &original).await? {
                 if since.is_some() {
                     track.finish().await?;
+                }
+                if walk_error.is_none() {
+                    waits.processed();
                 }
                 continue;
             }
@@ -481,6 +500,9 @@ impl Application {
                     .await?;
             }
             track.finish().await?;
+            if walk_error.is_none() {
+                waits.processed();
+            }
         }
         if let Some(feed) = feed {
             feed.await.context("joining duplicate claims")??;
@@ -495,6 +517,9 @@ impl Application {
                 )
                 .await;
         }
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::ComputingScope, None, None);
         let _slot = self.queue.active_slot().await?;
         let groups = spawn_blocking(move || -> Result<Vec<_>> {
             matching::groups(&candidates)
@@ -515,6 +540,8 @@ impl Application {
         })
         .await??;
         queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Finalizing, None, None);
         self.store.publish_duplicate_groups(&job.id, &groups).await
     }
 

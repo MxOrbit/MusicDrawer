@@ -357,12 +357,15 @@
     "find_duplicates": "중복 파일 찾기",
     "tag": "파일 태그 지정",
     "archive_music": "음악 보관",
-    "refine": "수동 태그 편집"
+    "refine": "수동 태그 편집",
+    "workflow": "워크플로"
   },
   "jobStatus": {
     "queued": "대기 중",
     "running": "실행 중",
     "completed": "완료",
+    "partially_completed": "부분 완료",
+    "partially_failed": "부분 실패",
     "failed": "실패",
     "cancelled": "취소됨",
     "waiting_for_writes": "변경 사항 수집 중",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "정리 스캔을 완료할 수 없습니다",
+    "workflow_step_interrupted": "단계가 중단되었습니다.",
+    "recovery_unavailable": "이 작업을 안전하게 복구할 수 없습니다.",
     "archive_peer_changed": "이 트랙이 같은 발매판에 속한다고 판단한 근거가 바뀌어 파일을 원래 위치에 두었습니다.",
     "album_assignment_ambiguous": "트랙이 어느 앨범에 속하는지 확인할 수 없습니다. 앨범을 직접 지정하거나 같은 발매판의 앨범을 합치도록 설정하세요.",
     "filename_preserved": "태그가 누락되어 기존 파일 이름을 유지했습니다",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "메타데이터 소스와 필드를 각각 하나 이상 선택하고 중복 항목을 제거하세요.",
     "source_directory_in_use": "이 폴더에는 이미 자동화 설정이 있습니다.",
     "source_action_unavailable": "먼저 이 작업의 설정을 저장하세요.",
-    "job_already_finished": "이미 끝난 작업입니다."
+    "job_already_finished": "이미 끝난 작업입니다.",
+    "cancel_preview_changed": "취소 결과가 변경되었습니다."
   },
   "tagFields": {
     "artist": "아티스트",
@@ -1109,6 +1115,72 @@
     "resumeFailed": "작업을 이어서 실행하지 못했습니다.",
     "scanAgain": "{{folder}} 다시 스캔",
     "collecting_one": "변경 사항 수집 중 · 파일 {{count, number}}개 · 마지막 변경 {{when}}"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "파일 찾는 중",
+      "computing_scope": "범위 계산 중",
+      "planning_archive": "보관 계획 중",
+      "checking_conflicts": "충돌 확인 중",
+      "executing": "처리 중",
+      "finalizing": "마무리 중",
+      "cancelling": "취소 중"
+    },
+    "waiting": "대기 중",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "처리할 항목 {{count, number}}개",
+    "total_other": "처리할 항목 {{count, number}}개",
+    "count_one": "{{count, number}}개 발견",
+    "count_other": "{{count, number}}개 발견",
+    "step": "{{total, number}}단계 중 {{ordinal, number}}단계 · {{kind}}"
+  },
+  "workflow": {
+    "steps": "워크플로 단계",
+    "followCurrent": "현재 단계 따라가기",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "현재 단계",
+    "stepResults": "단계 결과",
+    "stepDetails": "단계 세부정보",
+    "involvedFiles_one": "관련 파일 {{count, number}}개",
+    "involvedFiles_other": "관련 파일 {{count, number}}개",
+    "notRun": "실행 안 함",
+    "loadFailed": "워크플로 단계를 불러올 수 없습니다.",
+    "attempts": "시도",
+    "attemptNumber": "{{number, number}}번째 시도",
+    "attemptPending": "시작 대기 중",
+    "attemptsFailed": "시도를 불러올 수 없습니다.",
+    "restartStep": "{{step}} 단계가 처음부터 다시 시작됩니다.",
+    "continueRun": "실행 계속",
+    "continueRunHint": "원래 설정으로 이 실행을 순서대로 계속합니다.",
+    "continueUnavailable": "이 실행을 계속할 수 없습니다.",
+    "restartScan": "스캔 다시 시작",
+    "restartScanHint": "원래 설정으로 처음부터 스캔을 다시 시작합니다.",
+    "restartJob": "작업 다시 시작",
+    "restartJobHint": "원래 설정으로 처음부터 다시 시작합니다.",
+    "networkRequests_one": "네트워크 요청 {{count, number}}개",
+    "networkRequests_other": "네트워크 요청 {{count, number}}개",
+    "cancelStep": "현재 단계 취소",
+    "cancelRun": "이 실행 취소",
+    "cancelStepEffect": "현재 단계가 중지되고 이후 단계는 계속됩니다.",
+    "cancelRunEffect": "현재 단계와 이후 모든 단계가 중지됩니다.",
+    "cancelKeepsChanges": "이미 수행된 변경 사항은 유지됩니다.",
+    "cancelAffectedStep": "영향받는 단계",
+    "cancelLaterSteps": "중지될 이후 단계",
+    "cancelRestart": "계속하면 {{step}} 단계가 처음부터 다시 시작됩니다.",
+    "cancelStepUnavailable": "{{step}} 단계를 재개할 수 없습니다.",
+    "cancelRunUnavailable": "이 실행을 계속할 수 없게 됩니다.",
+    "cancelJobUnavailable": "이 작업을 계속할 수 없게 됩니다.",
+    "cancelPreviewFailed": "취소 결과를 확인할 수 없습니다.",
+    "cancelPreviewChanged": "취소 결과가 변경되었습니다. 계속하기 전에 다시 확인하세요.",
+    "failedFiles_one": "실패한 파일 {{count, number}}개",
+    "failedFiles_other": "실패한 파일 {{count, number}}개",
+    "jobContinueUnavailable": "이 작업을 계속할 수 없습니다.",
+    "cancelStepRestart": "{{step}} 단계를 나중에 다시 실행하면 처음부터 시작됩니다.",
+    "attemptReason": {
+      "initial": "첫 시도",
+      "service_restarted": "서비스 재시작",
+      "user_continued": "사용자가 계속함"
+    }
   },
   "fileList": {
     "label": "파일",

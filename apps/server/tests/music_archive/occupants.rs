@@ -12,13 +12,7 @@ use musicdrawer::domain::jobs::{ItemStatus, Job, JobStatus};
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 
-use super::{
-    archive,
-    fixture::{Console, until},
-    library,
-    media::Song,
-    moved, result,
-};
+use super::{archive, fixture::until, library, media::Song, moved, result};
 
 fn database(destination: Option<&str>) -> Value {
     archive(
@@ -27,18 +21,6 @@ fn database(destination: Option<&str>) -> Value {
             "destination":destination,"directory_template":"","filename_template":"{title}"
         }}),
     )
-}
-
-async fn cancel(app: &Console, job: &Job) -> Result<()> {
-    let _: Job = app
-        .post(
-            &format!("/api/jobs/{}/cancel", job.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    app.finished(job, JobStatus::Cancelled).await?;
-    Ok(())
 }
 
 #[tokio::test]
@@ -108,7 +90,8 @@ fn resume_after_restart_recognizes_a_frozen_in_place_occupant() -> Result<()> {
             },
         )
         .await?;
-        cancel(&app, &job).await?;
+        app.cancel(&job).await?;
+        app.finished(&job, JobStatus::Cancelled).await?;
         Ok::<_, anyhow::Error>(job)
     })?;
     flock(&lock, FlockOperation::Unlock)?;
@@ -144,7 +127,9 @@ async fn database_move_rejects_foreign_stem_occupants_and_orphan_lyrics() -> Res
         let target = lib.root.join("Singles").join(occupied);
         fs::write(&target, b"foreign entry")?;
         app.scan("Inbox").await?;
-        let done = app.run(database(Some("Singles"))).await?;
+        let done = app
+            .run_with_status(database(Some("Singles")), JobStatus::Failed)
+            .await?;
         let rows = app.by_reason(&done, "archive_unknown_target").await?;
         assert_eq!(rows.len(), 1, "{occupied}: {:?}", app.rows(&done).await?);
         input.check(&lib, "Inbox/raw.wav")?;
@@ -172,7 +157,7 @@ async fn a_foreign_numbered_stem_that_arrives_while_waiting_stays_unverified() -
     let foreign = lib.root.join("Singles/Song (2).lrc");
     fs::write(&foreign, b"foreign lyric")?;
     flock(&lock, FlockOperation::Unlock)?;
-    let job = app.finished(&job, JobStatus::Completed).await?;
+    let job = app.finished(&job, JobStatus::PartiallyFailed).await?;
     ready.check(&lib, "Singles/Song.wav")?;
     waiting.check(&lib, "Inbox/b.wav")?;
     assert_eq!(fs::read(&foreign)?, b"foreign lyric");

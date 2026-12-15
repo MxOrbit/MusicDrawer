@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use rustix::fd::AsFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::domain::duplicates::DuplicatePreview;
@@ -19,6 +19,7 @@ use super::{DirectoryId, FileIdentity, denied_path, lyrics, open_parent, relativ
 
 const SLOT: &str = "file";
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR).union(Mode::XUSR);
+const INTENT_VERSION: u8 = 2;
 
 #[derive(Debug)]
 pub(crate) struct LockedOperands(pub BTreeSet<PathBuf>);
@@ -377,10 +378,7 @@ struct KeeperLyrics {
 }
 
 impl KeeperLyrics {
-    fn from_scan<'a>(
-        keepers: impl IntoIterator<Item = &'a Evidence>,
-        selected: impl IntoIterator<Item = &'a Evidence>,
-    ) -> Option<Self> {
+    fn from_scan(keepers: &[Evidence], selected: &[Evidence]) -> Option<Self> {
         let mut saved = Self::default();
         for keeper in keepers {
             if keeper.lyrics == Lyrics::Unsafe {
@@ -647,14 +645,14 @@ impl Intent {
     ) -> Self {
         let audio_count = selection.audio.len();
         Self {
-            version: 2,
+            version: INTENT_VERSION,
             entries: selection
                 .audio
                 .into_iter()
                 .chain(selection.lyrics)
                 .collect(),
             keepers: selection.keepers,
-            keeper_lyrics: Some(selection.keeper_lyrics),
+            keeper_lyrics: selection.keeper_lyrics,
             audio_count,
             cursor: 0,
             deleted_audio: Vec::new(),
@@ -667,13 +665,23 @@ impl Intent {
     }
 }
 
+fn deserialize_intent_version<'de, D: Deserializer<'de>>(decoder: D) -> Result<u8, D::Error> {
+    let version = u8::deserialize(decoder)?;
+    if version != INTENT_VERSION {
+        return Err(serde::de::Error::custom(
+            "unsupported duplicate deletion intent version",
+        ));
+    }
+    Ok(version)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Intent {
+    #[serde(deserialize_with = "deserialize_intent_version")]
     version: u8,
     entries: Vec<Entry>,
     keepers: Vec<Entry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    keeper_lyrics: Option<KeeperLyrics>,
+    keeper_lyrics: KeeperLyrics,
     audio_count: usize,
     cursor: usize,
     deleted_audio: Vec<String>,
@@ -740,13 +748,10 @@ impl Intent {
         if queued && self.cursor == 0 && !matches!(self.phase, Phase::Staged { .. }) {
             return false;
         }
-        let Some(lyrics) = &self.keeper_lyrics else {
-            return false;
-        };
         let Some(path) = self
             .keepers
             .iter()
-            .chain(lyrics.files.values())
+            .chain(self.keeper_lyrics.files.values())
             .map(|entry| &entry.path)
             .find(|path| locked.0.contains(Path::new(path)))
         else {
@@ -754,32 +759,6 @@ impl Intent {
         };
         self.stop_reason = Some(format!("timed out waiting for retained file {path:?}"));
         true
-    }
-
-    pub(crate) fn restore_keeper_evidence(&mut self, snapshots: &str) {
-        if self.version != 1 {
-            return;
-        }
-        self.version = 2;
-        self.keeper_lyrics = None;
-        let Ok(evidence) = serde_json::from_str::<Vec<Evidence>>(snapshots) else {
-            return;
-        };
-        let Some(audio) = self.entries.get(..self.audio_count) else {
-            return;
-        };
-        let find = |entry: &Entry| evidence.iter().find(|item| &item.audio == entry);
-        let Some(keepers) = self.keepers.iter().map(find).collect::<Option<Vec<_>>>() else {
-            return;
-        };
-        let Some(selected) = audio.iter().map(find).collect::<Option<Vec<_>>>() else {
-            return;
-        };
-        self.keeper_lyrics = KeeperLyrics::from_scan(keepers, selected).filter(|lyrics| {
-            self.entries
-                .iter()
-                .all(|entry| !lyrics.files.contains_key(&entry.path))
-        });
     }
 
     /// Only the first, demonstrably unpublished step may return to Open.
@@ -838,14 +817,10 @@ impl Intent {
         };
         let current = acquire(current, &entry.path)?;
         let mut guards = Vec::with_capacity(self.keepers.len());
-        let lyrics = self
-            .keeper_lyrics
-            .as_ref()
-            .context("missing keeper lyric evidence")?;
         for related in self
             .keepers
             .iter()
-            .chain(lyrics.files.values())
+            .chain(self.keeper_lyrics.files.values())
             .chain(self.paired_lyrics(entry))
         {
             let (parent, name) = related.parts()?;
@@ -862,7 +837,7 @@ impl Intent {
         if !locked.is_empty() {
             return Err(anyhow::Error::new(MoveBusy).context(LockedOperands(locked)));
         }
-        for lyric in lyrics.files.values() {
+        for lyric in self.keeper_lyrics.files.values() {
             if !lyric.current(root, true)? {
                 return Ok(None);
             }
@@ -946,11 +921,7 @@ impl Intent {
             .skip(self.removed_entry_count())
             .chain(&self.keepers)
             .map(|entry| entry.path.as_str())
-            .chain(
-                self.keeper_lyrics
-                    .iter()
-                    .flat_map(|lyrics| lyrics.files.keys().map(String::as_str)),
-            )
+            .chain(self.keeper_lyrics.files.keys().map(String::as_str))
     }
 
     pub fn staging_path(&self) -> Option<String> {
@@ -995,13 +966,11 @@ impl Intent {
         hash: bool,
     ) -> Result<Option<String>> {
         let start = self.cursor + usize::from(skip_current);
-        let Some(lyrics) = &self.keeper_lyrics else {
-            return Ok(Some(
-                "missing keeper lyric evidence from duplicate scan".into(),
-            ));
-        };
         let removed = &self.entries[..start.min(self.audio_count)];
-        if let Err(error) = lyrics.verify(root, &self.keepers, removed, hash) {
+        if let Err(error) = self
+            .keeper_lyrics
+            .verify(root, &self.keepers, removed, hash)
+        {
             return Ok(Some(format!("verify retained lyrics: {error:#}")));
         }
         for entry in self.keepers.iter().chain(self.entries.iter().skip(start)) {
@@ -1135,10 +1104,6 @@ fn advance_with(
     checkpoint_unlink: bool,
     stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
 ) -> Result<Step> {
-    ensure!(
-        matches!(intent.version, 1 | 2),
-        "unsupported duplicate deletion intent"
-    );
     ensure!(
         (1..=intent.entries.len()).contains(&intent.audio_count),
         "invalid duplicate audio count"

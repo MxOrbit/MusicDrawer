@@ -20,7 +20,7 @@ use super::{
 };
 
 mod sidecars;
-use sidecars::{LyricProof, LyricsProof, SourceLyrics};
+use sidecars::{LyricProof, SourceLyrics};
 mod staging_receipt;
 pub(crate) use staging_receipt::CopyStageReceipt;
 
@@ -63,18 +63,14 @@ impl CopyFileProof {
 
 impl CopyProof {
     pub(crate) fn seal_verified(&mut self) {
-        self.acknowledged_lyrics = Some(match &self.lyrics {
-            None => 0,
-            Some(LyricsProof::Legacy(_)) => 1,
-            Some(LyricsProof::Named(entries)) => entries.len(),
-        });
+        self.acknowledged_lyrics = Some(self.lyrics.len());
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CopyProof {
     pub audio: CopyFileProof,
-    lyrics: Option<LyricsProof>,
+    lyrics: Vec<LyricProof>,
     // Terminal reconciliation verified the audio and this many ordered lyrics.
     // An explicit resume may only extend that prefix, never recreate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,7 +330,7 @@ fn ensure_with(
             let proof = CopyProof {
                 acknowledged_lyrics: receipt.previous.and_then(|proof| proof.acknowledged_lyrics),
                 audio: audio_copy.ready_proof(&stage, audio_stage)?,
-                lyrics: Some(LyricsProof::Named(entries)),
+                lyrics: entries,
                 stages: {
                     let mut abandoned = receipt
                         .previous
@@ -365,29 +361,25 @@ fn ensure_with(
                 let Some(index) = slot else { continue };
                 check(&audio_copy, &lyrics)?;
                 let lyric = &mut lyrics[position];
-                let (output, named) = proof.lyric(position)?;
+                let named = proof.lyric(position)?;
                 lyric.promote(
                     root,
                     &stage,
                     index,
-                    output,
+                    &named.output,
                     &publish,
                     evidence.as_deref_mut(),
                 )?;
-                named
-                    .context("missing staged lyric evidence")?
-                    .verify_bytes(lyric.output.as_ref().context("missing published lyric")?)?;
+                named.verify_bytes(lyric.output.as_ref().context("missing published lyric")?)?;
             }
         } else if receipt.previous.is_none() {
             let proof = CopyProof {
                 acknowledged_lyrics: Some(lyrics.len()),
                 audio: audio_copy.output_proof()?,
-                lyrics: Some(LyricsProof::Named(
-                    lyrics
-                        .iter()
-                        .map(|lyric| LyricProof::capture(lyric, lyric.output_proof()?))
-                        .collect::<Result<_>>()?,
-                )),
+                lyrics: lyrics
+                    .iter()
+                    .map(|lyric| LyricProof::capture(lyric, lyric.output_proof()?))
+                    .collect::<Result<_>>()?,
                 stages: Vec::new(),
             };
             (receipt.save)(&proof).context("Save verified existing album copy proof")?;

@@ -313,7 +313,12 @@ async fn group_recovery_refuses_a_replaced_sidecar_or_album_directory() -> Resul
             fs::write(&notes, b"external")?;
         }
         let retry = app.submit(group()).await?;
-        let retry = app.finished(&retry, JobStatus::Completed).await?;
+        let expected = if replaced_directory {
+            JobStatus::PartiallyFailed
+        } else {
+            JobStatus::Failed
+        };
+        let retry = app.finished(&retry, expected).await?;
         assert_eq!((retry.updated, retry.failed), (0, 1));
         assert!(details(&app, &retry).await?.partial_album);
         assert_eq!(
@@ -479,7 +484,7 @@ async fn group_resumes_both_discs_before_publishing_the_original_shared_sheet() 
     let blocked = root.join("Inbox/CD2");
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555))?;
     let first = app.submit(group()).await?;
-    let result = app.finished(&first, JobStatus::Completed).await;
+    let result = app.finished(&first, JobStatus::PartiallyFailed).await;
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755))?;
     let first = result?;
     assert_eq!((first.updated, first.failed), (1, 1));
@@ -503,7 +508,7 @@ async fn group_resumes_both_discs_before_publishing_the_original_shared_sheet() 
     let inode = fs::metadata(album.join("One.wav"))?.ino();
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555))?;
     let repeated = app.submit(group()).await?;
-    let result = app.finished(&repeated, JobStatus::Completed).await;
+    let result = app.finished(&repeated, JobStatus::Failed).await;
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755))?;
     let repeated = result?;
     assert_eq!((repeated.updated, repeated.failed), (0, 1));

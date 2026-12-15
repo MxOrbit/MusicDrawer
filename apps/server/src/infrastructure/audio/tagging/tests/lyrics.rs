@@ -429,31 +429,6 @@ fn duplicate_uslt_and_odd_utf16_protect_whole_tag_on_mp3_and_wav() -> Result<()>
 }
 
 #[test]
-fn legacy_ready_stage_cannot_publish_a_lossy_rewrite() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
-    let name = "track.wav";
-    let path = root.join(name);
-    write_wav(&path)?;
-    let mut intent = ready(&root, name, &incoming(), false)?;
-    let original = raw_uslt(&path, &[b"\x03eng\0ORIGINAL", b"\x03eng\0[00:00.00]"])?;
-    let source = File::open(&path)?;
-    intent.source = FileIdentity::from_file(&source)?;
-    intent.change_time = change_time(&source)?;
-    let mut saved = serde_json::to_value(intent)?;
-    saved["phase"]["Ready"]
-        .as_object_mut()
-        .unwrap()
-        .remove("lyrics_checked");
-    let legacy = serde_json::from_value(saved)?;
-    let result = done(&root, &legacy)?;
-    assert_eq!(result.status, ItemStatus::Failed);
-    assert_eq!(disk::read(&path)?, original);
-    assert_eq!(disk::read_dir(&root)?.count(), 1);
-    Ok(())
-}
-
-#[test]
 fn suitable_bytes_filter_each_title_and_ms_timeline_without_scoring_mirrors_twice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;

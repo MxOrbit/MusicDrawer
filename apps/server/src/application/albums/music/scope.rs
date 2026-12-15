@@ -12,6 +12,7 @@ use crate::{
     application::relocation::freeze_manual_input,
     domain::{
         diagnostics::FileErrorStage,
+        jobs::JobPhase,
         organization::{
             ArchiveMode, ArchiveOutput, MusicArchiveOptions, MusicBranch, ReleaseIdentity,
             UnitStrategy,
@@ -163,11 +164,14 @@ impl Application {
             };
             entries
         };
+        self.telemetry
+            .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
         for entry in entries {
             queue::check_cancelled()?;
             if options.is_disposition_path(&entry.0)
                 || !self.source_archive_candidate_allowed(job, &entry.0).await?
             {
+                self.telemetry.advance_progress(&job.id, 1);
                 continue;
             }
             if is_source(job, options, &entry.0) {
@@ -177,7 +181,9 @@ impl Application {
                 targets.push(entry);
             }
         }
-        let (mut paths, mut inputs) = self.freeze_music_batch(job, options, &sources).await?;
+        let (mut paths, mut inputs) = self
+            .freeze_music_batch(job, options, &sources, true)
+            .await?;
         if options.mode == ArchiveMode::Scan {
             let mut mapped = BTreeMap::<String, Vec<_>>::new();
             for row in &rows {
@@ -272,7 +278,9 @@ impl Application {
                 selected.extend(candidates.keys().cloned());
             }
             targets.retain(|entry| selected.contains(&entry.0));
-            let (extra, extra_inputs) = self.freeze_music_batch(job, options, &targets).await?;
+            let (extra, extra_inputs) = self
+                .freeze_music_batch(job, options, &targets, false)
+                .await?;
             paths.extend(extra);
             inputs.extend(extra_inputs);
         }
@@ -288,6 +296,7 @@ impl Application {
         job: &Job,
         options: &MusicArchiveOptions,
         entries: &[Frozen],
+        report_progress: bool,
     ) -> Result<(Vec<String>, Inputs)> {
         let root = self.inventory_root_key()?;
         for page in entries.chunks(128) {
@@ -295,7 +304,9 @@ impl Application {
             self.store.freeze_manual_inputs(&job.id, root, page).await?;
         }
         let paths: Vec<_> = entries.iter().map(|entry| entry.0.clone()).collect();
-        let inputs = self.inspect_music_inputs(job, options, &paths).await?;
+        let inputs = self
+            .inspect_music_inputs(job, options, &paths, report_progress)
+            .await?;
         Ok((paths, inputs))
     }
 
@@ -304,6 +315,9 @@ impl Application {
         job: &Job,
         options: &MusicArchiveOptions,
     ) -> Result<Option<Vec<Frozen>>> {
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let mut directories = vec![job.directory.clone()];
         directories.extend(options.destinations().map(str::to_owned));
         directories.sort_by_key(String::len);
@@ -331,7 +345,10 @@ impl Application {
         let mut entries = Vec::new();
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
-                Ok(entry) => entries.push(entry),
+                Ok(entry) => {
+                    entries.push(entry);
+                    self.telemetry.advance_progress(&job.id, 1);
+                }
                 Err(error)
                     if self
                         .source_archive_candidate_allowed(job, &error.path)
@@ -361,6 +378,9 @@ impl Application {
         options: &MusicArchiveOptions,
         rows: &[ArchiveScopeTarget],
     ) -> Result<Vec<Frozen>> {
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let root = self.inventory_root_key()?;
         let scope = progress::scope_key(job, options)?;
         let mut candidates = BTreeMap::new();
@@ -373,6 +393,7 @@ impl Application {
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
+            let before = candidates.len();
             for input in page {
                 if is_source(job, options, &input.path)
                     || rows.iter().any(|r| r.target_path == input.path)
@@ -380,6 +401,8 @@ impl Application {
                     candidates.insert(input.path.clone(), input.file);
                 }
             }
+            self.telemetry
+                .advance_progress(&job.id, (candidates.len() - before) as i64);
         }
         let mut entries = Vec::new();
         let scan = ScanRoot::open(&self.root)?;
@@ -443,6 +466,7 @@ impl Application {
                 anyhow::Ok((media, observed, stamp.file_identity().clone()))
             })
             .await?;
+            self.telemetry.advance_progress(&job.id, 1);
             let Ok((media, observed, actual)) = read else {
                 complete = false;
                 if options.mode == ArchiveMode::Full || options.include_target_extras {

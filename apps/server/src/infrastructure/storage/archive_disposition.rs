@@ -27,7 +27,7 @@ impl Store {
                  JOIN jobs j ON j.id = d.job_id AND j.root_key = d.root_key
                  WHERE d.root_key = $1 AND d.recovering
                    AND (d.job_id = $2 OR (CAST($2 AS TEXT) IS NULL AND
-                        j.status IN ('cancelled', 'failed', 'interrupted', 'completed')))
+                        j.status IN ('cancelled', 'failed', 'interrupted', 'completed', 'partially_failed')))
                  ORDER BY d.job_id, d.winner",
             )
             .bind(root)

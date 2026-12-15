@@ -24,7 +24,6 @@ pub(super) struct SharedLyrics {
     pub(super) destination: String,
     pub(super) identity: FileIdentity,
     pub(super) stage: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) changed: Option<(i64, i64)>,
 }
 
@@ -45,9 +44,7 @@ impl SharedLyrics {
 
     pub(super) fn unchanged(&self, guard: &activity::FileGuard) -> Result<bool> {
         let current = fs::fstat(guard.file())?;
-        Ok(self
-            .changed
-            .is_none_or(|changed| ctime(&current) == changed))
+        Ok(self.changed == Some(ctime(&current)))
     }
 
     pub(super) fn valid_stage_name(&self) -> bool {

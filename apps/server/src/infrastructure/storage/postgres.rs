@@ -145,6 +145,12 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .await
         .context("initializing cleanup operations")?;
     }
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/postgres/0012_run_attempts.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .context("initializing run attempts")?;
     tx.commit().await?;
     Ok(pool)
 }

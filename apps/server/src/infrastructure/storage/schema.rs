@@ -4,7 +4,7 @@ use sqlx::{Database, Executor, IntoArguments, Transaction};
 // The initial schema creates this table atomically with the rest of the application tables.
 pub(super) const INITIALIZED_TABLE: &str = "job_inventory_inputs";
 
-// Created with the usage columns and legacy job markers in one transaction.
+// Created with the job usage counters and timestamps in one transaction.
 pub(super) const JOB_OBSERVABILITY_TABLE: &str = "job_processed_albums";
 
 pub(super) async fn add_job_observability<DB: Database>(
@@ -86,12 +86,15 @@ where
             WHERE status IN ('waiting_for_writes', 'queued', 'running');
         INSERT INTO queue_clock (singleton, last_position) VALUES (1, 0)
             ON CONFLICT (singleton) DO NOTHING;
-        INSERT INTO queue_entries (job_id, position)
-            SELECT j.id, c.last_position + ROW_NUMBER() OVER (ORDER BY j.created_at, j.id)
-            FROM jobs j CROSS JOIN queue_clock c
-            WHERE NOT EXISTS (SELECT 1 FROM queue_entries q WHERE q.job_id = j.id);
-        UPDATE queue_clock SET last_position = (SELECT MAX(position) FROM queue_entries)
-            WHERE last_position < (SELECT MAX(position) FROM queue_entries)",
+        CREATE TABLE IF NOT EXISTS workflow_steps (
+            run_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            step_id TEXT NOT NULL UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
+            ordinal BIGINT NOT NULL CHECK (ordinal > 0),
+            step_key TEXT NOT NULL,
+            cancelled_with_run BOOLEAN NOT NULL DEFAULT FALSE,
+            PRIMARY KEY (run_id, ordinal),
+            UNIQUE (run_id, step_key)
+        )",
     )
     .execute(&mut **tx)
     .await
@@ -199,47 +202,6 @@ where
 mod tests {
     use super::*;
     use sqlx::{Connection, SqliteConnection};
-
-    #[tokio::test]
-    async fn legacy_queue_uses_previous_order_once_and_keeps_clock_after_cleanup() -> Result<()> {
-        const INITIAL: &str = include_str!("../../../migrations/sqlite/0001_initial.sql");
-        let mut conn = SqliteConnection::connect("sqlite::memory:").await?;
-        sqlx::raw_sql(INITIAL).execute(&mut conn).await?;
-        sqlx::raw_sql(
-            "INSERT INTO jobs (id, kind, directory, created_at, status) VALUES
-                ('z', 'tag', '', 5, 'queued'),
-                ('b', 'scan', '', 3, 'running'),
-                ('a', 'scan', '', 5, 'waiting_for_writes')",
-        )
-        .execute(&mut conn)
-        .await?;
-        for _ in 0..2 {
-            let mut tx = conn.begin().await?;
-            initialize(&mut tx, INITIAL, true).await?;
-            tx.commit().await?;
-            let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT job_id FROM queue_entries WHERE trigger_count = 1 AND NOT single_edit
-                 ORDER BY position",
-            )
-            .fetch_all(&mut conn)
-            .await?;
-            assert_eq!(ids, ["b", "a", "z"]);
-            sqlx::query("UPDATE jobs SET created_at = 1 WHERE id = 'z'")
-                .execute(&mut conn)
-                .await?;
-        }
-        sqlx::query("DELETE FROM jobs").execute(&mut conn).await?;
-        let mut tx = conn.begin().await?;
-        initialize(&mut tx, INITIAL, true).await?;
-        tx.commit().await?;
-        let state: (i64, i64) = sqlx::query_as(
-            "SELECT last_position, (SELECT COUNT(*) FROM queue_entries) FROM queue_clock",
-        )
-        .fetch_one(&mut conn)
-        .await?;
-        assert_eq!(state, (3, 0));
-        Ok(())
-    }
 
     #[tokio::test]
     async fn failed_initialization_rolls_back_ddl_and_can_retry() -> Result<()> {

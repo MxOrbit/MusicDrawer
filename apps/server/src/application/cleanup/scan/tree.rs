@@ -136,6 +136,7 @@ impl DirectoryEntries {
         directory: &PinnedDirectory,
         observed: &Observation,
         check_cancelled: impl Fn() -> Result<()>,
+        discovered: impl Fn(),
     ) -> Result<Self> {
         use CleanupFindingKind::IncompleteCoverage;
 
@@ -172,6 +173,7 @@ impl DirectoryEntries {
             if dot_entry(name) {
                 continue;
             }
+            discovered();
             listing.names.push(name.to_owned());
             let Ok(name) = std::str::from_utf8(name) else {
                 listing.findings.push(diagnostic(

@@ -164,8 +164,9 @@ jobs:
         env:
           MAX_PREPARED_STATEMENTS: ${{ matrix.tracking }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libevent-dev libssl-dev pkg-config postgresql-client
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential libevent-dev libssl-dev pkg-config postgresql-client
           bash scripts/ci-pgbouncer.sh "$MAX_PREPARED_STATEMENTS"
       - name: Run storage contract
         env:

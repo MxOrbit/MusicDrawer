@@ -18,6 +18,10 @@ pub(in crate::application::cleanup) struct EntryIdentity {
 }
 
 impl EntryIdentity {
+    pub(in crate::application::cleanup) fn same_inode(&self, other: &Self) -> bool {
+        self.device == other.device && self.inode == other.inode
+    }
+
     #[allow(clippy::unnecessary_cast)] // Stat widths vary by platform.
     pub(in crate::application::cleanup) fn of(stat: &Stat) -> Self {
         Self {

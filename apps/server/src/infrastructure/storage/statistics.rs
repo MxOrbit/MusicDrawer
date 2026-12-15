@@ -74,7 +74,9 @@ macro_rules! finalize_job_statistics {
         sqlx::query(
             "INSERT INTO job_statistics (job_id, finished_at, paused_at, queued_ms)
              SELECT id, $2, $2, CASE WHEN $2 > created_at THEN $2 - created_at ELSE 0 END
-             FROM jobs WHERE id = $1 AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
+             FROM jobs WHERE id = $1 AND status IN (
+                 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'
+             )
              ON CONFLICT (job_id) DO UPDATE SET
                 running_ms = job_statistics.running_ms + CASE
                     WHEN $2 > job_statistics.running_since THEN $2 - job_statistics.running_since ELSE 0 END,

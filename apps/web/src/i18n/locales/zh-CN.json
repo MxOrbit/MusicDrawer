@@ -357,12 +357,15 @@
     "find_duplicates": "查找重复音频",
     "tag": "补全标签",
     "archive_music": "音乐归档",
-    "refine": "手动编辑标签"
+    "refine": "手动编辑标签",
+    "workflow": "工作流"
   },
   "jobStatus": {
     "queued": "排队中",
     "running": "运行中",
     "completed": "已完成",
+    "partially_completed": "部分完成",
+    "partially_failed": "部分失败",
     "failed": "失败",
     "cancelled": "已取消",
     "waiting_for_writes": "正在收集变更",
@@ -378,6 +381,8 @@
   },
   "reasons": {
     "cleanup_scan_failed": "清理扫描未能完成",
+    "workflow_step_interrupted": "某个步骤已中断。",
+    "recovery_unavailable": "无法安全恢复此任务。",
     "archive_peer_changed": "用于确认此曲目属于同一发行版本的依据已变更，文件已留在原处。",
     "album_assignment_ambiguous": "无法确定曲目所属专辑。请手动指定专辑，或启用同一发行版本合并。",
     "filename_preserved": "因缺少标签而保留原文件名",
@@ -498,7 +503,8 @@
     "invalid_tagging_options": "请至少选择一个元数据来源和一个字段，并移除重复选项。",
     "source_directory_in_use": "此目录已配置自动化。",
     "source_action_unavailable": "请先保存此任务的设置。",
-    "job_already_finished": "这项任务已结束。"
+    "job_already_finished": "这项任务已结束。",
+    "cancel_preview_changed": "取消操作的影响已发生变化。"
   },
   "tagFields": {
     "artist": "艺人",
@@ -1109,6 +1115,72 @@
     "resumeFailed": "无法继续该任务。",
     "scanAgain": "重新扫描 {{folder}}",
     "collecting_one": "正在收集变更 · {{count, number}} 个文件 · 最近变更 {{when}}"
+  },
+  "runProgress": {
+    "phase": {
+      "enumerating": "正在查找文件",
+      "computing_scope": "正在计算范围",
+      "planning_archive": "正在规划归档",
+      "checking_conflicts": "正在检查冲突",
+      "executing": "正在处理",
+      "finalizing": "正在收尾",
+      "cancelling": "正在取消"
+    },
+    "waiting": "等待中",
+    "fraction": "{{completed}} / {{total}} · {{percent}}",
+    "total_one": "{{count, number}} 项待处理",
+    "total_other": "{{count, number}} 项待处理",
+    "count_one": "已找到 {{count, number}} 项",
+    "count_other": "已找到 {{count, number}} 项",
+    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}"
+  },
+  "workflow": {
+    "steps": "工作流步骤",
+    "followCurrent": "跟随当前步骤",
+    "stepName": "{{ordinal, number}}. {{kind}}",
+    "currentStep": "当前步骤",
+    "stepResults": "步骤结果",
+    "stepDetails": "步骤详情",
+    "involvedFiles_one": "涉及 {{count, number}} 个文件",
+    "involvedFiles_other": "涉及 {{count, number}} 个文件",
+    "notRun": "未运行",
+    "loadFailed": "无法加载工作流步骤。",
+    "attempts": "尝试记录",
+    "attemptNumber": "第 {{number, number}} 次尝试",
+    "attemptPending": "等待开始",
+    "attemptsFailed": "无法加载尝试记录。",
+    "restartStep": "{{step}} 将从头开始。",
+    "continueRun": "继续运行",
+    "continueRunHint": "按原设置依次继续此次运行。",
+    "continueUnavailable": "无法继续此次运行。",
+    "restartScan": "重新扫描",
+    "restartScanHint": "使用原有设置从头开始扫描。",
+    "restartJob": "重新运行任务",
+    "restartJobHint": "使用原有设置从头开始。",
+    "networkRequests_one": "{{count, number}} 次网络请求",
+    "networkRequests_other": "{{count, number}} 次网络请求",
+    "cancelStep": "取消当前步骤",
+    "cancelRun": "取消此次运行",
+    "cancelStepEffect": "当前步骤将停止，后续步骤继续。",
+    "cancelRunEffect": "当前步骤及所有后续步骤都将停止。",
+    "cancelKeepsChanges": "已完成的更改将保留。",
+    "cancelAffectedStep": "受影响的步骤",
+    "cancelLaterSteps": "将停止的步骤",
+    "cancelRestart": "如果继续，{{step}} 将从头开始。",
+    "cancelStepUnavailable": "{{step}} 无法恢复。",
+    "cancelRunUnavailable": "你将无法继续此次运行。",
+    "cancelJobUnavailable": "你将无法继续此任务。",
+    "cancelPreviewFailed": "无法检查取消操作的影响。",
+    "cancelPreviewChanged": "取消操作的影响已发生变化，请检查后再继续。",
+    "failedFiles_one": "{{count, number}} 个失败文件",
+    "failedFiles_other": "{{count, number}} 个失败文件",
+    "jobContinueUnavailable": "无法继续此任务。",
+    "cancelStepRestart": "以后重新运行 {{step}} 时将从头开始。",
+    "attemptReason": {
+      "initial": "初次尝试",
+      "service_restarted": "服务已重启",
+      "user_continued": "用户继续"
+    }
   },
   "fileList": {
     "label": "文件",

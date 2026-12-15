@@ -151,8 +151,12 @@ impl Library {
     }
 
     async fn scan(&self, directory: &str) -> Result<String> {
+        self.scan_with_status(directory, "completed").await
+    }
+
+    async fn scan_with_status(&self, directory: &str, status: &str) -> Result<String> {
         let id = self.start_read_job("scan", directory).await?;
-        self.wait_for_status(&id, "completed", Duration::from_secs(90))
+        self.wait_for_status(&id, status, Duration::from_secs(90))
             .await?;
         Ok(id)
     }
@@ -608,8 +612,16 @@ async fn both_read_jobs_cancel_while_waiting_without_publishing_a_skip() -> Resu
         library.wait_for_locked_read(&duplicates, locked, ready),
     )?;
     for id in [&scan, &duplicates] {
+        let (status, preview) = library
+            .get(&format!("/api/jobs/{id}/cancel-preview"))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{preview}");
         let (code, response) = library
-            .send(Method::POST, &format!("/api/jobs/{id}/cancel"), None)
+            .send(
+                Method::POST,
+                &format!("/api/jobs/{id}/cancel"),
+                Some(json!({"scope":"run", "confirmation":preview})),
+            )
             .await?;
         assert!(code.is_success(), "{code}: {response}");
         library
@@ -784,7 +796,7 @@ async fn scan_distinguishes_move_replacement_alias_unreadable_and_missing() -> R
     fs::write(library.root.join("Read.wav"), b"unparseable audio")?;
     assert_eq!(fs::metadata(library.root.join("Read.wav"))?.ino(), inode);
 
-    let scan = library.scan("").await?;
+    let scan = library.scan_with_status("", "partially_failed").await?;
     let after = library
         .records("")
         .await?
@@ -944,7 +956,7 @@ async fn library_scan_keeps_the_move_when_the_reused_path_is_unreadable() -> Res
 
     fs::rename(library.root.join("A.wav"), library.root.join("B.wav"))?;
     fs::write(library.root.join("A.wav"), "invalid replacement WAV")?;
-    let scan = library.scan("").await?;
+    let scan = library.scan_with_status("", "partially_failed").await?;
     let records = library.records("").await?;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].path, "B.wav");
@@ -973,7 +985,7 @@ async fn an_unreadable_replacement_retires_the_old_id_until_a_successful_read() 
     )?;
     fs::write(library.root.join("Broken.wav"), b"never readable")?;
 
-    let scan = library.scan("").await?;
+    let scan = library.scan_with_status("", "failed").await?;
     assert!(library.records("").await?.is_empty());
     let bad = library.items(&scan, "include_unchanged=true").await?;
     assert_eq!(bad.len(), 2);
@@ -1030,7 +1042,7 @@ async fn an_unreadable_replacement_retires_the_old_id_until_a_successful_read() 
     assert_eq!(old.availability, FileAvailability::Replaced);
 
     library.wav("Radio.wav", Some("Readable occupant"))?;
-    library.scan("").await?;
+    library.scan_with_status("", "partially_failed").await?;
     let after = library
         .records("")
         .await?
@@ -1124,7 +1136,7 @@ async fn unreadable_directory_preserves_old_tags_and_siblings_still_reconcile() 
         // Privileged test accounts can read mode-000 directories.
         return Ok(());
     }
-    let result = library.scan("").await;
+    let result = library.scan_with_status("", "partially_failed").await;
     fs::set_permissions(&directory, permissions)?;
     let scan = result?;
     assert_eq!(library.records("").await?, before);

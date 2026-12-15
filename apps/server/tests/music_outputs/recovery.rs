@@ -130,13 +130,7 @@ fn cancelled_primary_copy_recovers_without_starting_the_second_release() -> Resu
         assert!(store.inventory_path(&root, PRIMARY).await?.is_none());
         assert!(store.archive_output(&root, PRIMARY).await?.is_none());
 
-        let _: Job = app
-            .post(
-                &format!("/api/jobs/{}/cancel", job.id),
-                Value::Null,
-                StatusCode::ACCEPTED,
-            )
-            .await?;
+        app.cancel(&job).await?;
         let cancelled = app.finished(&job, JobStatus::Cancelled).await?;
         assert!(cancelled.can_resume);
         assert!(store.next_intent(&job.id, None).await?.is_some());

@@ -55,14 +55,6 @@ struct Completion {
     diagnostic: Option<FileError>,
 }
 
-impl Removal {
-    fn recover(payload: &str, evidence: &str) -> Result<Self> {
-        let mut removal: Self = serde_json::from_str(payload)?;
-        removal.intent.restore_keeper_evidence(evidence);
-        Ok(removal)
-    }
-}
-
 struct DeletionPlan {
     group: DuplicateGroup,
     selection: Selection,
@@ -412,7 +404,7 @@ impl Application {
             .await?
             .ok_or(DuplicateError::NotFound)?;
         if let Some(payload) = self.store.deletion_checkpoint(operation).await? {
-            let (group, evidence) = self
+            let (group, _) = self
                 .store
                 .duplicate_group(&job_id, &group_id)
                 .await?
@@ -421,7 +413,7 @@ impl Application {
                 .apply_duplicate_removal(
                     &job_id,
                     group,
-                    Removal::recover(&payload, &evidence)?,
+                    serde_json::from_str(&payload)?,
                     Some(operation),
                 )
                 .await;
@@ -705,18 +697,13 @@ impl Application {
                 break;
             };
             let repair: Result<DuplicateGroup> = async {
-                let (group, evidence) = self
+                let (group, _) = self
                     .store
                     .duplicate_group(&job, &id)
                     .await?
                     .context("missing duplicate group")?;
-                self.apply_duplicate_removal(
-                    &job,
-                    group,
-                    Removal::recover(&payload, &evidence)?,
-                    None,
-                )
-                .await
+                self.apply_duplicate_removal(&job, group, serde_json::from_str(&payload)?, None)
+                    .await
             }
             .await;
             match repair {

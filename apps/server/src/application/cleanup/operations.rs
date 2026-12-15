@@ -11,7 +11,8 @@ use crate::domain::{
         CleanupEntryKind, CleanupOperation, CleanupOutcome, CleanupReason, CleanupRequest,
         CleanupResult, CleanupTrigger, CleanupWork,
     },
-    jobs::{Job, JobStatus},
+    diagnostics::{FileError, FileErrorStage},
+    jobs::{Job, JobPhase, JobStatus},
 };
 
 const PENDING_TARGETS: usize = 24;
@@ -101,8 +102,37 @@ impl Application {
         self.process_cleanup(job, &job.id, CleanupTrigger::Automatic, false)
             .await?;
         queue::check_cancelled()?;
-        let operation = self.store.cleanup_operation(&job.id, &job.id).await?;
-        let status = operation.map_or(JobStatus::Completed, |row| row.status);
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Finalizing, None, None);
+        let Some(operation) = self.store.cleanup_operation(&job.id, &job.id).await? else {
+            return self
+                .store
+                .set_status(&job.id, JobStatus::Completed, None)
+                .await;
+        };
+        ensure!(
+            operation.status.is_terminal(),
+            "automatic cleanup is still active"
+        );
+        let status = match operation.status {
+            JobStatus::Interrupted => {
+                let failure = FileError {
+                    stage: FileErrorStage::Verify,
+                    message: operation.error.unwrap_or_else(|| {
+                        "The saved cleanup targets and results do not prove what can be replayed"
+                            .into()
+                    }),
+                };
+                return self
+                    .store
+                    .interrupt_job(&job.id, "cleanup_conflict", &failure)
+                    .await;
+            }
+            JobStatus::Failed if operation.cleaned > 0 || operation.freed_bytes > 0 => {
+                JobStatus::PartiallyFailed
+            }
+            status => status,
+        };
         self.store.set_status(&job.id, status, None).await
     }
 
@@ -147,6 +177,19 @@ impl Application {
         if state.status.is_terminal() {
             return Ok(());
         }
+        let (phase, processed, total) = if cancel_only {
+            (JobPhase::Cancelling, None, None)
+        } else if state.error.is_some() {
+            (JobPhase::Finalizing, None, None)
+        } else {
+            (
+                JobPhase::Executing,
+                Some(state.processed),
+                Some(state.total),
+            )
+        };
+        self.telemetry
+            .set_progress(operation, phase, processed, total);
         let mut conflict = state.error;
         let mut run_error = None;
         let mut pending = VecDeque::new();
@@ -267,12 +310,18 @@ impl Application {
                 .await
             {
                 run_error.get_or_insert(error);
+            } else {
+                self.telemetry.advance_progress(operation, 1);
             }
         }
         if let Some(error) = run_error {
             return Err(error);
         }
         queue::check_cancelled()?;
+        if !cancel_only {
+            self.telemetry
+                .set_progress(operation, JobPhase::Finalizing, None, None);
+        }
         let status = if conflict.is_some() {
             JobStatus::Interrupted
         } else if cancel_only {

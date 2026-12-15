@@ -48,6 +48,7 @@ pub(super) struct Stage {
     workspace_id: EntryIdentity,
     parents: Vec<DirectoryId>,
     original: EntryVersion,
+    original_birth: Option<(i64, i64)>,
     replacement: Option<Replacement>,
     edited: Option<EntryVersion>,
     moved: Option<Moved>,
@@ -98,6 +99,7 @@ impl Stage {
         let original = EntryVersion::of(stat);
         let source = file_guard(root, path, kind, &original.exact)?;
         check_named(root, path, &parent, name, &original.exact)?;
+        let original_birth = discovery::birth(&parent, name, AtFlags::SYMLINK_NOFOLLOW, stat);
         check_cancelled()?;
 
         let workspace = uuid::Uuid::new_v4().to_string();
@@ -163,6 +165,7 @@ impl Stage {
             workspace_id,
             parents: parent.ancestors,
             original,
+            original_birth,
             replacement,
             edited,
             moved: None,
@@ -192,7 +195,7 @@ impl Stage {
         let visible = read_entry(&parent, name)?;
         let stage_name = self.workspace_name();
         let Some(workspace_stat) = read_entry(&parent, &stage_name)? else {
-            return self.after_slot_absent(&visible);
+            return self.after_slot_absent(&parent, name, &visible);
         };
         ensure!(
             EntryIdentity::of(&workspace_stat) == self.workspace_id,
@@ -208,7 +211,7 @@ impl Stage {
 
         if let Some(moved) = &self.moved {
             if slot.is_none() {
-                let result = self.after_slot_absent(&visible)?;
+                let result = self.after_slot_absent(&parent, name, &visible)?;
                 retire(&parent, &stage_name, &self.workspace_id)?;
                 return Ok(result);
             }
@@ -223,7 +226,7 @@ impl Stage {
                 }
                 verify_moved(&parent, &workspace, slot)?;
             } else {
-                self.verify_result(&visible)?;
+                self.verify_result(&parent, name, &visible)?;
                 ensure!(expected, conflict(&self.path));
             }
 
@@ -262,7 +265,7 @@ impl Stage {
                 read_entry(&workspace, SLOT)?.is_none(),
                 conflict(&self.path)
             );
-            self.verify_result(&read_entry(&parent, name)?)?;
+            self.verify_result(&parent, name, &read_entry(&parent, name)?)?;
             retire(&parent, &stage_name, &self.workspace_id)?;
             return Ok(Step::Finished(self.effect(moved)));
         }
@@ -374,7 +377,7 @@ impl Stage {
                 &self.path,
             )));
         }
-        self.verify_result(&installed)?;
+        self.verify_result(&parent, name, &installed)?;
         if let Some(directory) = directory
             && !is_empty_dir(&directory)?
         {
@@ -411,24 +414,50 @@ impl Stage {
         }
     }
 
-    fn verify_result(&self, visible: &Option<Stat>) -> Result<()> {
+    fn is_replacement(&self, parent: &PinnedDirectory, name: &str, stat: &Stat) -> bool {
+        if !self.original.identity.same_inode(&EntryIdentity::of(stat)) {
+            return true;
+        }
+        // After unlink the filesystem can immediately recycle the inode. A
+        // rename or later write to the restored original cannot change birth time.
+        self.original_birth
+            .zip(discovery::birth(
+                parent,
+                name,
+                AtFlags::SYMLINK_NOFOLLOW,
+                stat,
+            ))
+            .is_some_and(|(original, current)| original != current)
+    }
+
+    fn verify_result(
+        &self,
+        parent: &PinnedDirectory,
+        name: &str,
+        visible: &Option<Stat>,
+    ) -> Result<()> {
         let correct = match &self.edited {
             Some(edited) => visible
                 .as_ref()
                 .is_some_and(|stat| edited.matches(stat, edited.links)),
             None => visible
                 .as_ref()
-                .is_none_or(|stat| EntryIdentity::of(stat) != self.original.identity),
+                .is_none_or(|stat| self.is_replacement(parent, name, stat)),
         };
         ensure!(correct, conflict(&self.path));
         Ok(())
     }
 
-    fn after_slot_absent(&self, visible: &Option<Stat>) -> Result<Step> {
-        if visible
-            .as_ref()
-            .is_some_and(|stat| self.original.matches(stat, self.original.links))
-        {
+    fn after_slot_absent(
+        &self,
+        parent: &PinnedDirectory,
+        name: &str,
+        visible: &Option<Stat>,
+    ) -> Result<Step> {
+        if visible.as_ref().is_some_and(|stat| {
+            self.original.matches(stat, self.original.links)
+                && !self.is_replacement(parent, name, stat)
+        }) {
             return Ok(Step::Restored);
         }
         let moved = self
@@ -436,7 +465,7 @@ impl Stage {
             .as_ref()
             .filter(|moved| moved.unlink_authorized)
             .ok_or_else(|| conflict(&self.path))?;
-        self.verify_result(visible)?;
+        self.verify_result(parent, name, visible)?;
         Ok(Step::Finished(self.effect(moved)))
     }
 

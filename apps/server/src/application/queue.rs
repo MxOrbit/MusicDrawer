@@ -56,7 +56,7 @@ async fn admit_file(
 
 #[derive(Clone)]
 pub(super) struct Queue {
-    cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    pub(super) cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
     pub(super) active_files: Arc<Semaphore>,
@@ -317,15 +317,7 @@ impl Application {
         Ok(Some(stats))
     }
 
-    pub(crate) async fn cancel_job(&self, id: &str) -> Result<bool> {
-        let accepted = self.store.request_cancel(id).await?;
-        if accepted {
-            self.signal_cancellation(id);
-        }
-        Ok(accepted)
-    }
-
-    pub(super) fn signal_cancellation(&self, id: &str) {
+    pub(crate) fn signal_cancellation(&self, id: &str) {
         if let Some(stop) = self.queue.cancellations.lock().unwrap().get(id) {
             stop.send_replace(true);
         }
@@ -333,7 +325,16 @@ impl Application {
     }
 
     pub(crate) async fn resume_job(&self, id: &str) -> Result<Option<Job>> {
-        if !self.store.resume(id, &super::root_key(&self.root)?).await? {
+        let root = super::root_key(&self.root)?;
+        let Some(snapshot) = self.store.snapshot(id).await? else {
+            return Ok(None);
+        };
+        let resumed = if snapshot.kind == JobKind::Workflow {
+            self.store.resume_workflow(id, &root).await?
+        } else {
+            self.store.resume(id, &root).await?
+        };
+        if !resumed {
             return Ok(None);
         }
         let job = self.store.snapshot(id).await?;
@@ -407,6 +408,7 @@ impl Application {
                         let id = node.id;
                         if !node.blockers.is_empty()
                             || node.status == JobStatus::WaitingForWrites
+                            || node.status.is_terminal()
                             || active.contains(&id)
                         {
                             continue;
@@ -460,27 +462,13 @@ impl Application {
                             }
                         };
                         active.insert(id.clone());
-                        let (stop, signal) = watch::channel(false);
-                        self.queue
-                            .cancellations
-                            .lock()
-                            .unwrap()
-                            .insert(id.clone(), stop.clone());
                         let job_id = id.clone();
                         let handle = workers.spawn(async move {
-                            let result = CANCEL.scope(signal, async {
-                                if app.store.cancel_requested(&id).await? {stop.send_replace(true);}
-                                match app.run(&job).boxed().await {
-                                    Ok(()) => {}
-                                    Err(e) if e.is::<Cancelled>() => {
-                                        app.finish_cancelled(&job).boxed().await?;
-                                    }
-                                    Err(e) => return Err(e),
-                                }
-                                app.activity.forget_job(&id);
-                                anyhow::Ok(())
-                            }).await;
-                            app.queue.cancellations.lock().unwrap().remove(&id);
+                            let result = if job.kind == JobKind::Workflow {
+                                app.run_workflow(&job).boxed().await
+                            } else {
+                                app.execute_step(&job, false).boxed().await
+                            };
                             if let Err(err) = result {
                                 let diagnostic = FileError {
                                     stage: FileErrorStage::Run,
@@ -521,9 +509,30 @@ impl Application {
         }
     }
 
-    async fn finish_cancelled(&self, job: &Job) -> Result<()> {
+    pub(super) async fn finish_cancelled(&self, job: &Job, workflow: bool) -> Result<()> {
         if job.kind == JobKind::CleanupScan {
             self.cancel_automatic_cleanup(job).boxed().await?;
+            if workflow
+                && let Some(operation) = self.store.cleanup_operation(&job.id, &job.id).await?
+                && operation.status == JobStatus::Interrupted
+            {
+                return self
+                    .store
+                    .interrupt_job(
+                        &job.id,
+                        "recovery_unavailable",
+                        &FileError {
+                            stage: FileErrorStage::Verify,
+                            message: operation.error.unwrap_or_else(|| {
+                                "The cleanup publication could not be verified.".into()
+                            }),
+                        },
+                    )
+                    .await;
+            }
+            if workflow && self.store.has_pending_publication(&job.id).await? {
+                anyhow::bail!("The cancelled cleanup step is still reconciling a publication");
+            }
             return self
                 .store
                 .set_status(&job.id, JobStatus::Cancelled, None)
@@ -534,27 +543,39 @@ impl Application {
         // final verification. An unresolved receipt remains fenced for repair.
         let mut repair = job.clone();
         repair.status = JobStatus::Cancelled;
-        for path in self.store.marked_inputs(&job.id).await? {
-            let Some(payload) = self.store.file_intent(&job.id, &path).await? else {
-                continue;
-            };
-            if let Err(error) = self
-                .reconcile_terminal_file_intent(&repair, path.clone(), &payload)
-                .boxed()
-                .await
-            {
-                tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
-            }
-        }
         // The workers above have drained. Disposition recovery can now
         // acknowledge completed effects or restore their private staging.
         let (_, recover) = watch::channel(false);
-        CANCEL
-            .scope(
-                recover,
-                self.repair_archive_dispositions(Some(&repair)).boxed(),
-            )
-            .await?;
+        let invalid_intent = CANCEL.scope(recover, async {
+            for path in self.store.marked_inputs(&job.id).await? {
+                let Some(payload) = self.store.file_intent(&job.id, &path).await? else { continue; };
+                let operation = match Operation::restore(job.kind, &payload) {
+                    Ok(operation) => operation,
+                    Err(error) if workflow => return Ok(Some(FileError {
+                        stage: FileErrorStage::Verify,
+                        message: format!("The published operation at {path:?} could not be read: {error}"),
+                    })),
+                    Err(error) => {
+                        tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
+                        continue;
+                    }
+                };
+                if let Err(error) = self.apply(&repair, path.clone(), operation).boxed().await {
+                    tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
+                }
+            }
+            self.repair_archive_dispositions(Some(&repair)).boxed().await?;
+            anyhow::Ok(None)
+        }).await?;
+        if let Some(failure) = invalid_intent {
+            return self
+                .store
+                .interrupt_job(&job.id, "invalid_intent", &failure)
+                .await;
+        }
+        if workflow && self.store.has_pending_publication(&job.id).await? {
+            anyhow::bail!("The cancelled step is still reconciling an already-started publication");
+        }
         self.store
             .set_status(&job.id, JobStatus::Cancelled, None)
             .await
@@ -815,15 +836,30 @@ impl Application {
             job.kind,
             JobKind::Tag | JobKind::Scan | JobKind::ArchiveMusic
         );
+        // Artwork and lyrics can be in different stages of enrichment.
+        // A sibling still reading the cache has no HTTP admission yet.
+        let http_branches = match job.kind {
+            JobKind::Tag => {
+                use crate::domain::tagging::TagField;
+                let fields = &job.tagging.fields;
+                let parallel_assets =
+                    fields.contains(&TagField::Artwork) && fields.contains(&TagField::Lyrics);
+                Some(if parallel_assets { 2 } else { 1 })
+            }
+            JobKind::ArchiveMusic => Some(1),
+            _ => None,
+        };
         let lanes = &self.queue.active_files;
         let mut running = FuturesUnordered::new();
-        let mut dispatched = HashSet::new();
+        let mut dispatched = HashMap::<_, Arc<telemetry::DispatchSlot>>::new();
         let mut next = None;
         let mut input_open = true;
         let mut retries = VecDeque::new();
         let mut retry_cursor = None;
         let mut retry_poll = Instant::now();
         let mut retry_on_progress = false;
+        let mut deferred_wait = false;
+        let mut pause = None;
         let mut error = None;
 
         loop {
@@ -835,11 +871,34 @@ impl Application {
             }
             if next
                 .as_ref()
-                .is_some_and(|(path, _)| dispatched.contains(path))
+                .is_some_and(|(path, _)| dispatched.contains_key(path))
             {
                 next = None;
                 continue;
             }
+            let input_drained =
+                !input_open && next.is_none() && retries.is_empty() && error.is_none();
+            let retry_delayed = retry_poll > Instant::now();
+            let check_retries = input_drained && !retry_on_progress;
+            let report_pause = |pause: &mut Option<_>, workers_pending: bool| {
+                let waiting_for_deferred = deferred_wait && retry_poll > Instant::now();
+                let paused = input_drained
+                    && if dispatched.is_empty() {
+                        waiting_for_deferred
+                    } else {
+                        workers_pending
+                            && (retry_on_progress || waiting_for_deferred)
+                            && http_branches.is_some_and(|branches| {
+                                dispatched.values().all(|slot| slot.http_parked(branches))
+                            })
+                    };
+                if paused {
+                    pause.get_or_insert_with(|| self.telemetry.pause_progress(&job.id));
+                } else {
+                    pause.take();
+                }
+            };
+            report_pause(&mut pause, true);
             // Drain every initiated syscall and its durable checkpoint even
             // after cancellation or an error. Cooling HTTP futures are
             // interruptible and hold no active-worker permit.
@@ -855,9 +914,9 @@ impl Application {
                 }
                 permit = admit_file(lanes, &mut interval_waits), if next.is_some() && error.is_none() && (parallel || running.is_empty()) => {
                     let (path, retry) = next.take().unwrap();
-                    dispatched.insert(path.clone());
-                    running.push(telemetry::dispatch_slot(lanes.clone(),
-                        permit,
+                    let slot = telemetry::DispatchSlot::new(lanes.clone(), permit);
+                    dispatched.insert(path.clone(), slot.clone());
+                    running.push(slot.scope(
                         async move {
                             let result = async {
                                 check_cancelled()?;
@@ -869,7 +928,13 @@ impl Application {
                             (path, result)
                         }).boxed());
                 }
-                Some((path, result)) = running.next(), if !running.is_empty() => {
+                Some((path, result)) = std::future::poll_fn(|cx| {
+                    let result = running.poll_next_unpin(cx);
+                    // A worker can enter or leave a provider wait without
+                    // completing its future or changing the interval counter.
+                    report_pause(&mut pause, result.is_pending());
+                    result
+                }), if !running.is_empty() => {
                     dispatched.remove(&path);
                     if let Err(failure) = result {
                         error.get_or_insert(failure);
@@ -879,10 +944,13 @@ impl Application {
                     if !input_open && (retry_on_progress || running.is_empty()) {
                         retry_poll = Instant::now();
                         retry_on_progress = false;
+                        deferred_wait = false;
                     }
                 }
+                _ = sleep_until(retry_poll), if check_retries && retry_delayed => {
+                    deferred_wait = false;
+                }
                 due = async {
-                    sleep_until(retry_poll).await;
                     let now = now_millis()?;
                     let ready = self.store.next_deferred(
                         &job.id, retry_cursor.as_deref(), now, RETRY_PAGE,
@@ -893,8 +961,7 @@ impl Application {
                         None
                     };
                     anyhow::Ok((ready, earliest, now))
-                }, if !input_open && next.is_none() && retries.is_empty()
-                    && !retry_on_progress && error.is_none() =>
+                }, if check_retries && !retry_delayed =>
                 {
                     match due {
                         Ok((ready, earliest, now)) if ready.is_empty() => {
@@ -902,6 +969,7 @@ impl Application {
                             if let Some(at) = earliest {
                                 let delay = at.saturating_sub(now).max(1);
                                 retry_poll = Instant::now() + Duration::from_millis(delay as u64);
+                                deferred_wait = at > now;
                             } else if running.is_empty() {
                                 break;
                             } else {

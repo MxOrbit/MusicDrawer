@@ -66,7 +66,7 @@ const WAV: &[u8] =
 fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
 
-    for case in ["legacy", "changed", "locked"] {
+    for case in ["changed", "locked"] {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("music");
@@ -115,30 +115,20 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
                 intent = *next;
             }
             assert!(!root.join("remove.wav").exists());
-            let mut action =
-                json!({"intent":intent, "audio":preview.audio, "files":[], "links":[]});
-            if case == "legacy" {
-                action["intent"]["version"] = json!(1);
-                action["intent"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("keeper_lyrics");
-            }
+            let action = json!({"intent":intent, "audio":preview.audio, "files":[], "links":[]});
             group.state = DuplicateState::Deleting;
             assert!(
                 store
                     .begin_duplicate_action(&job, &id, &group, Some(&action.to_string()))
                     .await?
             );
-            if case != "legacy" {
-                let mut db = SqliteConnection::connect(&url).await?;
-                sqlx::query("INSERT INTO duplicate_queue (id, position, job_id, group_id, paths, request, started)
+            let mut db = SqliteConnection::connect(&url).await?;
+            sqlx::query("INSERT INTO duplicate_queue (id, position, job_id, group_id, paths, request, started)
                     VALUES ('late-delete', 2, $1, $2, $3, $4, TRUE)")
                     .bind(&job).bind(&id)
                     .bind(json!(["keep.wav","keep.en.lrc","remove.wav","remove.en.lrc"]).to_string())
                     .bind(json!({"paths":preview.audio,"token":preview.token}).to_string())
                     .execute(&mut db).await?;
-            }
             Ok(())
         })?;
         let lyric = root.join("keep.en.lrc");

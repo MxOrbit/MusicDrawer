@@ -16,6 +16,7 @@ pub use crate::infrastructure::storage::Stage;
 use crate::{
     domain::{
         diagnostics::SourceUsage,
+        jobs::{JobPhase, JobProgress},
         stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting},
     },
     infrastructure::storage::Store,
@@ -25,8 +26,46 @@ use crate::{
 pub struct Telemetry {
     store: Store,
     live: Arc<Mutex<LiveWaits>>,
+    progress: Arc<Mutex<BTreeMap<String, LiveProgress>>>,
     request_tails: Arc<[RequestTail; Provider::COUNT]>,
     usage: Arc<Mutex<BTreeMap<String, PendingUsage>>>,
+}
+
+const ARCHIVE_PHASES: [JobPhase; 3] = [
+    JobPhase::Executing,
+    JobPhase::CheckingConflicts,
+    JobPhase::PlanningArchive,
+];
+
+struct LiveProgress {
+    value: JobProgress,
+    archive_workers: [usize; ARCHIVE_PHASES.len()],
+}
+
+pub(super) struct ArchivePhase<'a> {
+    telemetry: &'a Telemetry,
+    job_id: &'a str,
+    index: usize,
+}
+
+pub(super) struct ProgressPause<'a> {
+    telemetry: &'a Telemetry,
+    job_id: &'a str,
+}
+
+impl Drop for ProgressPause<'_> {
+    fn drop(&mut self) {
+        self.telemetry.set_progress_paused(self.job_id, false);
+    }
+}
+
+impl Drop for ArchivePhase<'_> {
+    fn drop(&mut self) {
+        if let Some(progress) = self.telemetry.progress.lock().unwrap().get_mut(self.job_id) {
+            let workers = &mut progress.archive_workers[self.index];
+            *workers = workers.saturating_sub(1);
+        }
+    }
 }
 
 /// At most one pending counter set per job and service. A subscriber can
@@ -62,9 +101,103 @@ impl Telemetry {
         Self {
             store,
             live: Arc::default(),
+            progress: Arc::default(),
             request_tails: Arc::default(),
             usage: Arc::default(),
         }
+    }
+
+    pub fn job_progress(&self, job_id: &str) -> Option<JobProgress> {
+        let jobs = self.progress.lock().unwrap();
+        let progress = jobs.get(job_id)?;
+        let mut value = progress.value;
+        if value.phase == JobPhase::Executing
+            && let Some(index) = progress.archive_workers.iter().position(|count| *count > 0)
+        {
+            let phase = ARCHIVE_PHASES[index];
+            if phase != JobPhase::Executing {
+                // Plans and checks can repeat and can finish before another
+                // worker starts writing. The execution count has a different unit.
+                value.phase = phase;
+                value.completed = None;
+                value.total = None;
+            }
+        }
+        Some(value)
+    }
+
+    pub fn set_progress(
+        &self,
+        job_id: &str,
+        phase: JobPhase,
+        completed: Option<i64>,
+        total: Option<i64>,
+    ) {
+        let value = JobProgress {
+            phase,
+            completed,
+            total,
+            paused: false,
+        };
+        let mut jobs = self.progress.lock().unwrap();
+        if let Some(progress) = jobs.get_mut(job_id) {
+            progress.value = value;
+        } else {
+            jobs.insert(
+                job_id.to_owned(),
+                LiveProgress {
+                    value,
+                    archive_workers: [0; ARCHIVE_PHASES.len()],
+                },
+            );
+        }
+    }
+
+    pub fn advance_progress(&self, job_id: &str, amount: i64) {
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id)
+            && let Some(completed) = &mut progress.value.completed
+        {
+            *completed = completed.saturating_add(amount);
+        }
+    }
+
+    pub fn clear_progress(&self, job_id: &str) {
+        self.progress.lock().unwrap().remove(job_id);
+    }
+
+    pub(super) fn set_progress_paused(&self, job_id: &str, paused: bool) {
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id) {
+            progress.value.paused = paused;
+        }
+    }
+
+    pub(super) fn pause_progress<'a>(&'a self, job_id: &'a str) -> ProgressPause<'a> {
+        self.set_progress_paused(job_id, true);
+        ProgressPause {
+            telemetry: self,
+            job_id,
+        }
+    }
+
+    /// Archive workers may simultaneously plan, check, and publish. Count
+    /// their active phases so a planning worker cannot mask an active write.
+    pub(super) fn archive_phase<'a>(
+        &'a self,
+        job_id: &'a str,
+        phase: JobPhase,
+    ) -> Option<ArchivePhase<'a>> {
+        let index = ARCHIVE_PHASES.iter().position(|&entry| entry == phase)?;
+        let mut jobs = self.progress.lock().unwrap();
+        let progress = jobs.get_mut(job_id)?;
+        if progress.value.phase != JobPhase::Executing {
+            return None;
+        }
+        progress.archive_workers[index] += 1;
+        Some(ArchivePhase {
+            telemetry: self,
+            job_id,
+            index,
+        })
     }
 
     pub fn track(&self, job_id: &str, path: &str) -> Track {
@@ -179,7 +312,7 @@ tokio::task_local! {
     pub(super) static INTERVAL_WAITS: watch::Sender<usize>;
 }
 
-struct DispatchSlot {
+pub(super) struct DispatchSlot {
     lanes: Arc<Semaphore>,
     state: Mutex<SlotState>,
     acquired: Notify,
@@ -191,28 +324,37 @@ struct SlotState {
     parked_http: usize,
 }
 
+#[cfg(test)]
 pub(super) async fn dispatch_slot<F: Future>(
     lanes: Arc<Semaphore>,
     permit: OwnedSemaphorePermit,
     future: F,
 ) -> F::Output {
-    DISPATCH_SLOT
-        .scope(
-            Arc::new(DispatchSlot {
-                lanes,
-                state: Mutex::new(SlotState {
-                    permit: Some(permit),
-                    active_http: 0,
-                    parked_http: 0,
-                }),
-                acquired: Notify::new(),
-            }),
-            future,
-        )
-        .await
+    DispatchSlot::new(lanes, permit).scope(future).await
 }
 
 impl DispatchSlot {
+    pub(super) fn new(lanes: Arc<Semaphore>, permit: OwnedSemaphorePermit) -> Arc<Self> {
+        Arc::new(Self {
+            lanes,
+            state: Mutex::new(SlotState {
+                permit: Some(permit),
+                active_http: 0,
+                parked_http: 0,
+            }),
+            acquired: Notify::new(),
+        })
+    }
+
+    pub(super) async fn scope<F: Future>(self: Arc<Self>, future: F) -> F::Output {
+        DISPATCH_SLOT.scope(self, future).await
+    }
+
+    pub(super) fn http_parked(&self, branches: usize) -> bool {
+        let state = self.state.lock().unwrap();
+        state.active_http == 0 && state.parked_http >= branches && state.permit.is_none()
+    }
+
     async fn acquire(&self) {
         loop {
             let acquired = self.acquired.notified();
@@ -632,12 +774,44 @@ mod tests {
     use tokio::time::timeout;
 
     #[tokio::test]
+    async fn archive_progress_reflects_overlapping_worker_phases() -> Result<()> {
+        let telemetry = Telemetry::new(Store::connect("sqlite::memory:").await?);
+        telemetry.set_progress("archive", JobPhase::Executing, Some(0), Some(3));
+        let planning = telemetry.archive_phase("archive", JobPhase::PlanningArchive);
+        let checking = telemetry.archive_phase("archive", JobPhase::CheckingConflicts);
+        let executing = telemetry.archive_phase("archive", JobPhase::Executing);
+        telemetry.advance_progress("archive", 1);
+        let progress = telemetry.job_progress("archive").unwrap();
+        assert_eq!(progress.phase, JobPhase::Executing);
+        assert_eq!((progress.completed, progress.total), (Some(1), Some(3)));
+
+        drop(executing);
+        let progress = telemetry.job_progress("archive").unwrap();
+        assert_eq!(progress.phase, JobPhase::CheckingConflicts);
+        assert_eq!((progress.completed, progress.total), (None, None));
+        drop(checking);
+        assert_eq!(
+            telemetry.job_progress("archive").unwrap().phase,
+            JobPhase::PlanningArchive
+        );
+        drop(planning);
+        assert_eq!(
+            telemetry.job_progress("archive").unwrap().completed,
+            Some(1)
+        );
+        telemetry.clear_progress("archive");
+        assert!(telemetry.job_progress("archive").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_finished_http_branch_does_not_hold_the_slot_for_its_parked_sibling() {
         let lanes = Arc::new(Semaphore::new(1));
         let permit = lanes.clone().acquire_owned().await.unwrap();
+        let slot = DispatchSlot::new(lanes.clone(), permit);
         let (short_done, finished) = oneshot::channel();
         let (resume_long, long_started) = oneshot::channel();
-        let task = tokio::spawn(dispatch_slot(lanes.clone(), permit, async move {
+        let task = tokio::spawn(slot.clone().scope(async move {
             tokio::join!(
                 async move {
                     let mut admission = HttpAdmission::start().await;
@@ -667,6 +841,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!task.is_finished());
+        assert!(slot.http_parked(1));
+        assert!(!slot.http_parked(2));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         drop(next_file);

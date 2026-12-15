@@ -135,6 +135,8 @@ pub struct Fixture {
     pub store: Store,
     pub sql: SqlitePool,
     pub catalog: Catalog,
+    #[allow(dead_code)] // The workflow tests exercise internal submission.
+    pub app: Application,
     router: Router,
 }
 
@@ -177,7 +179,8 @@ impl Fixture {
             store,
             sql,
             catalog,
-            router: router(app, base.join("web")),
+            router: router(app.clone(), base.join("web")),
+            app,
         })
     }
 
@@ -246,9 +249,12 @@ impl Fixture {
     }
 
     pub async fn cancel(&self, job: &Job) -> Result<Job> {
+        let preview: Value = self
+            .get(&format!("/api/jobs/{}/cancel-preview", job.id))
+            .await?;
         self.post(
             &format!("/api/jobs/{}/cancel", job.id),
-            Value::Null,
+            json!({"scope":"run", "confirmation":preview}),
             StatusCode::ACCEPTED,
         )
         .await

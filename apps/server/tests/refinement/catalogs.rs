@@ -277,6 +277,7 @@ async fn kuwo_tags_an_exact_track_and_preserves_a_nonmatch_until_manually_select
             json!({"kind":"tag","directory":"Inbox",
             "tagging":{"catalogs":["kuwo"],"overwrite":true}}),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(
@@ -364,6 +365,7 @@ async fn kugou_tags_a_loose_wav_and_exposes_the_same_album_for_manual_selection(
             json!({"kind":"tag","directory":"Inbox",
             "tagging":{"catalogs":["kugou"],"overwrite":true}}),
             JobKind::Tag,
+            JobStatus::Completed,
         )
         .await?;
     assert_eq!(

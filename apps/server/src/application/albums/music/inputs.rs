@@ -14,7 +14,7 @@ use crate::{
     domain::{
         diagnostics::FileErrorStage,
         inventory::Publish,
-        jobs::{Job, JobItem, TagSelection},
+        jobs::{Job, JobItem, JobPhase, TagSelection},
         organization::{
             MusicArchiveOptions, MusicBranch, ReleaseIdentity, UnitStrategy, album_root_for,
             music_releases,
@@ -25,6 +25,9 @@ use crate::{
 
 impl Application {
     pub(in crate::application) async fn run_music_archive(&self, job: &Job) -> Result<()> {
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
         let options = job
             .archive_music
             .as_ref()
@@ -54,7 +57,8 @@ impl Application {
         let mut known = super::scope::Known::default();
         let inputs = if let Some(TagSelection::Paths { paths: selected }) = &job.selection {
             paths.clone_from(selected);
-            self.inspect_music_inputs(job, options, &paths).await?
+            self.inspect_music_inputs(job, options, &paths, true)
+                .await?
         } else if capturing {
             let Some(batch) = self
                 .capture_archive_scope(job, options, &mut evidence)
@@ -66,6 +70,8 @@ impl Application {
             known = batch.known;
             batch.inputs
         } else {
+            self.telemetry
+                .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
             let discovery = job
                 .origin
                 .as_ref()
@@ -85,12 +91,16 @@ impl Application {
                 if page.is_empty() {
                     break;
                 }
+                self.telemetry.advance_progress(&job.id, page.len() as i64);
                 paths.extend(page);
             }
             if options.mode == crate::domain::organization::ArchiveMode::Database {
                 known = self.known_music_outputs(job, options).await?;
             }
-            self.inspect_music_inputs(job, options, &paths).await?
+            self.telemetry
+                .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
+            self.inspect_music_inputs(job, options, &paths, true)
+                .await?
         };
         let mut inputs = inputs;
         self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
@@ -110,14 +120,36 @@ impl Application {
                 }
             }
         }
-        let mut run = MusicRun::new(inputs, &paths, job, options, evidence, hints);
+        let mut run = MusicRun::new(
+            inputs,
+            &paths,
+            job,
+            options,
+            evidence,
+            hints,
+            &self.telemetry,
+        );
         run.known = known;
         run.save_evidence(self, job).await?;
         if capturing {
             queue::check_cancelled()?;
             self.store.seal_job_inputs(&job.id).await?;
         }
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::PlanningArchive, Some(0), None);
         run.freeze_selections(self, job).boxed().await?;
+        queue::check_cancelled()?;
+        // A recovered job may still replay deferred paths outside this input
+        // batch, including a path whose primary result was already recorded.
+        let total = self
+            .store
+            .earliest_deferred(&job.id)
+            .await
+            .is_ok_and(|pending| pending.is_none())
+            .then(|| run.pending_count());
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Executing, Some(0), total);
         self.dispatch_paths(job, Some(&run), |sender| async move {
             for path in paths {
                 if sender.send(path).await.is_err() {
@@ -127,6 +159,9 @@ impl Application {
             Ok(())
         })
         .await?;
+        queue::check_cancelled()?;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Finalizing, None, None);
         self.telemetry.flush_usage(&job.id).await;
         Ok(())
     }
@@ -178,7 +213,10 @@ impl Application {
             if retry.is_empty() {
                 break;
             }
-            inputs.extend(self.inspect_music_inputs(job, options, &retry).await?);
+            inputs.extend(
+                self.inspect_music_inputs(job, options, &retry, false)
+                    .await?,
+            );
             pending = Vec::new();
             for path in retry {
                 if !inputs.contains_key(&path) && !self.store.has_input_item(&job.id, &path).await?
@@ -213,6 +251,7 @@ impl Application {
                 }
                 break;
             }
+            let _pause = self.telemetry.pause_progress(&job.id);
             queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(200))).await?;
         }
         Ok(())
@@ -263,6 +302,7 @@ impl Application {
         job: &Job,
         options: &MusicArchiveOptions,
         paths: &[String],
+        report_progress: bool,
     ) -> Result<BTreeMap<String, Arc<Input>>> {
         let mut inputs = BTreeMap::new();
         let mut pending = stream::iter(paths.iter().cloned())
@@ -308,6 +348,9 @@ impl Application {
         while let Some(entry) = queue::interruptible(pending.next()).await? {
             if let Some((path, input)) = entry? {
                 inputs.insert(path, input);
+            }
+            if report_progress {
+                self.telemetry.advance_progress(&job.id, 1);
             }
         }
         Ok(inputs)

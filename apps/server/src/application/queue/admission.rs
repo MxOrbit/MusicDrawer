@@ -1,6 +1,6 @@
 use super::{Application, Job, JobStatus, Result, WorkWaitReason, WorkWaiting};
 use crate::{
-    domain::admission::{QueueBlocker, QueueNode, Scope},
+    domain::admission::{QueueBlocker, QueueNode, QueueStep, Scope},
     domain::jobs::JobKind,
     infrastructure::storage::AdmissionEntry,
 };
@@ -23,19 +23,34 @@ impl Application {
                 if let Some(wait) = self.queue.other_job_wait(&node.id) {
                     node.work_waiting.push(wait);
                 }
-            } else if node.status == JobStatus::Running {
-                if node.kind == JobKind::CleanupScan {
-                    node.file_waiting = self.activity.observed_wait_count(&node.id);
-                }
-                if node.cleanup_operation {
-                    continue;
-                }
-                node.provider_waiting = self.telemetry.provider_waits(&node.id);
-                if let Some(wait) = self.queue.other_job_wait(&node.id) {
-                    node.work_waiting.push(wait);
-                }
-                running.insert(node.id.clone(), node);
+                continue;
             }
+            let id = match node.active_step_id.as_deref() {
+                Some(id) => id,
+                None if node.kind == JobKind::Workflow => continue,
+                None => &node.id,
+            };
+            let status = node.active_step_status.unwrap_or(node.status);
+            let kind = node.step.as_ref().map_or(node.kind, |step| step.kind);
+            if !node.cleanup_operation {
+                node.progress = self
+                    .job_progress(id, status)
+                    .map(|progress| progress.with_item_count(kind, node.processed));
+            }
+            if status != JobStatus::Running {
+                continue;
+            }
+            if kind == JobKind::CleanupScan {
+                node.file_waiting = self.activity.observed_wait_count(id);
+            }
+            if node.cleanup_operation {
+                continue;
+            }
+            node.provider_waiting = self.telemetry.provider_waits(id);
+            if let Some(wait) = self.queue.other_job_wait(id) {
+                node.work_waiting.push(wait);
+            }
+            running.insert(id.to_owned(), node);
         }
         if !running.is_empty() {
             for (id, reason, count) in self.store.queue_waits().await? {
@@ -73,8 +88,22 @@ impl Application {
 
 fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     let mut nodes = Vec::with_capacity(entries.len());
-    let mut predecessors = Vec::with_capacity(entries.len());
+    let mut predecessors = Vec::<(_, _, _, Vec<Scope>)>::with_capacity(entries.len());
     for entry in entries {
+        let active_step = entry.steps.first();
+        let step = active_step.map(|step| QueueStep {
+            ordinal: step.ordinal,
+            total: step.total,
+            kind: step.kind,
+        });
+        let active_step_id = active_step.map(|step| step.id.clone());
+        let active_step_status = active_step.map(|step| step.status);
+        let processed = active_step.map_or_else(|| entry.job.processed(), |step| step.processed);
+        let scopes = if entry.job.kind == JobKind::Workflow {
+            entry.steps.into_iter().map(|step| step.scope).collect()
+        } else {
+            vec![entry.scope()]
+        };
         let job = entry.job;
         let deletion = entry.deletion.is_some();
         let cleanup_operation = entry.cleanup_operation.is_some();
@@ -82,22 +111,13 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             .deletion
             .or(entry.cleanup_operation)
             .unwrap_or_else(|| job.id.clone());
-        let scope = if deletion {
-            Scope::deletion(entry.paths.as_deref().expect("deletion paths"))
-        } else if cleanup_operation {
-            Scope::cleanup(&job.directory, &entry.extra_paths)
-        } else {
-            Scope::for_job(&job, entry.single_edit, entry.paths.as_deref())
-                .with_extra_paths(&entry.extra_paths)
-                .with_companion_folders(&entry.companion_folders)
-        };
         let mut blockers = Vec::new();
         if job.status != JobStatus::Running {
             for (other_root, other_id, other_dir, earlier) in &predecessors {
                 if other_root != &entry.root_key {
                     continue;
                 }
-                let overlap = scope.conflict(earlier).or_else(|| {
+                let overlap = scope_conflict(&scopes, earlier).or_else(|| {
                     // A persisted prerequisite can only point backwards. A
                     // resumed predecessor has a new position at the tail.
                     (entry.wait_for.as_ref() == Some(other_id))
@@ -112,13 +132,18 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
                 }
             }
         }
-        predecessors.push((entry.root_key, id.clone(), job.directory, scope));
+        predecessors.push((entry.root_key, id.clone(), job.directory, scopes));
         nodes.push(QueueNode {
             position: entry.position,
             id,
             job_id: job.id,
             kind: job.kind,
             status: job.status,
+            progress: None,
+            step,
+            active_step_id,
+            active_step_status,
+            processed,
             deletion,
             cleanup_operation,
             blockers,
@@ -130,6 +155,12 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     nodes
 }
 
+fn scope_conflict(current: &[Scope], earlier: &[Scope]) -> Option<(String, String)> {
+    current
+        .iter()
+        .find_map(|scope| earlier.iter().find_map(|previous| scope.conflict(previous)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,11 +168,186 @@ mod tests {
         application::queued,
         domain::{
             inventory::{InventoryObservation, ObservationChange},
-            jobs::{JobKind, TagSelection},
+            jobs::{JobKind, JobPhase, TagSelection, WorkflowStep},
             media::Media,
         },
-        infrastructure::storage::{AlbumDirectory, ManagedLink, Store},
+        infrastructure::{
+            providers::Providers,
+            storage::{AlbumDirectory, ManagedLink, Store},
+        },
     };
+
+    #[tokio::test]
+    async fn workflow_keeps_fifo_claims_until_its_last_use_of_each_scope() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "music";
+        let older_inbox = queued(JobKind::Tag, "Inbox".into())?;
+        let older_library = queued(JobKind::Tag, "Library".into())?;
+        store.create_scoped(&older_inbox, root).await?;
+        store.create_scoped(&older_library, root).await?;
+
+        let run = queued(JobKind::Workflow, String::new())?;
+        let mut archive = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        archive.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"destination":"Library"}}"#,
+        )?);
+        let mut cleanup = queued(JobKind::CleanupScan, "Inbox".into())?;
+        cleanup.cleanup_scan = Some(serde_json::from_str(
+            r#"{"auto_clean":["system_clutter"]}"#,
+        )?);
+        let steps = [
+            WorkflowStep {
+                key: "scan".into(),
+                job: queued(JobKind::Scan, "ReadOnly".into())?,
+                files: None,
+            },
+            WorkflowStep {
+                key: "tag".into(),
+                job: queued(JobKind::Tag, "Inbox".into())?,
+                files: None,
+            },
+            WorkflowStep {
+                key: "archive".into(),
+                job: archive,
+                files: None,
+            },
+            WorkflowStep {
+                key: "cleanup".into(),
+                job: cleanup,
+                files: None,
+            },
+        ];
+        store.create_workflow(&run, root, &steps).await?;
+        for directory in ["Library", "ReadOnly", "Unrelated", "Inbox"] {
+            store
+                .create_scoped(&queued(JobKind::Scan, directory.into())?, root)
+                .await?;
+        }
+
+        let nodes = plan(store.admission_queue().await?);
+        assert_eq!(nodes.len(), 7);
+        assert_eq!(nodes[2].id, run.id);
+        assert_eq!(nodes[2].active_step_id.as_ref(), Some(&steps[0].job.id));
+        assert_eq!(nodes[2].blockers.len(), 2);
+        assert_eq!(nodes[2].blockers[0].id, older_inbox.id);
+        assert_eq!(nodes[2].blockers[1].id, older_library.id);
+        assert_eq!(nodes[3].blockers.len(), 2);
+        assert_eq!(nodes[3].blockers[0].id, older_library.id);
+        assert_eq!(nodes[3].blockers[1].id, run.id);
+        assert_eq!(nodes[3].blockers[1].blocking_path, "Library");
+        assert!(nodes[4].blockers.is_empty());
+        assert!(nodes[5].blockers.is_empty());
+
+        store
+            .set_status(&older_inbox.id, JobStatus::Cancelled, None)
+            .await?;
+        store
+            .set_status(&older_library.id, JobStatus::Completed, None)
+            .await?;
+        assert!(store.claim_dispatch(&run.id, nodes[2].position).await?);
+        for (step, status) in steps.iter().zip([JobStatus::Cancelled, JobStatus::Failed]) {
+            let claimed = store.claim_workflow_step(&run.id).await?.unwrap();
+            assert_eq!(claimed.id, step.job.id);
+            store.set_status(&claimed.id, status, None).await?;
+        }
+        let archive = store.claim_workflow_step(&run.id).await?.unwrap();
+        assert_eq!(archive.id, steps[2].job.id);
+        let nodes = plan(store.admission_queue().await?);
+        assert_eq!(nodes[0].active_step_status, Some(JobStatus::Running));
+        assert_eq!(nodes[0].step.as_ref().unwrap().ordinal, 3);
+        assert_eq!(nodes[1].blockers[0].id, run.id);
+
+        store
+            .set_status(&archive.id, JobStatus::Completed, None)
+            .await?;
+        let nodes = plan(store.admission_queue().await?);
+        let current = nodes[0].step.as_ref().unwrap();
+        assert_eq!(
+            (current.ordinal, current.total, current.kind),
+            (4, 4, JobKind::CleanupScan)
+        );
+        assert_eq!(nodes[0].status, JobStatus::Running);
+        assert_eq!(nodes[0].active_step_status, Some(JobStatus::Queued));
+        assert_eq!(nodes[0].active_step_id.as_ref(), Some(&steps[3].job.id));
+        assert!(nodes[1].blockers.is_empty());
+        assert_eq!(nodes[4].blockers[0].id, run.id);
+
+        let cleanup = store.claim_workflow_step(&run.id).await?.unwrap();
+        assert_eq!(cleanup.id, steps[3].job.id);
+        store
+            .set_status(&cleanup.id, JobStatus::Interrupted, None)
+            .await?;
+        let nodes = plan(store.admission_queue().await?);
+        assert_eq!(nodes[0].active_step_status, Some(JobStatus::Interrupted));
+        assert_eq!(nodes[4].blockers[0].id, run.id);
+        store
+            .set_status(&run.id, JobStatus::Interrupted, None)
+            .await?;
+        assert!(plan(store.admission_queue().await?)[3].blockers.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workflow_snapshot_uses_the_running_child_for_progress_and_waits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Application::start(
+            root.path().to_owned(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::new()?,
+        );
+        app.queue.wait_ready().await;
+        app.store = Store::connect("sqlite::memory:").await?;
+        let run = queued(JobKind::Workflow, String::new())?;
+        let steps = [
+            WorkflowStep {
+                key: "first".into(),
+                job: queued(JobKind::Tag, "Inbox".into())?,
+                files: None,
+            },
+            WorkflowStep {
+                key: "second".into(),
+                job: queued(JobKind::Scan, "Inbox".into())?,
+                files: None,
+            },
+        ];
+        app.store.create_workflow(&run, "music", &steps).await?;
+        let position = app.store.admission_queue().await?[0].position;
+        assert!(app.store.claim_dispatch(&run.id, position).await?);
+        let child = app.store.claim_workflow_step(&run.id).await?.unwrap();
+        app.telemetry
+            .set_progress(&run.id, JobPhase::Finalizing, None, None);
+        app.telemetry
+            .set_progress(&child.id, JobPhase::Enumerating, Some(16), None);
+        app.store
+            .begin_file_wait(&child.id, "Inbox/a.flac", 1)
+            .await?;
+        app.store
+            .begin_file_wait(&child.id, "Inbox/b.flac", 1)
+            .await?;
+        app.store
+            .begin_file_wait(&run.id, "Inbox/c.flac", 1)
+            .await?;
+
+        let nodes = app.queue_snapshot().await?;
+        assert_eq!(nodes.len(), 1);
+        let node = &nodes[0];
+        assert_eq!(node.id, run.id);
+        assert_eq!(node.active_step_id.as_ref(), Some(&child.id));
+        let progress = node.progress.unwrap();
+        assert_eq!(
+            (progress.phase, progress.completed, progress.total),
+            (JobPhase::Enumerating, Some(16), None)
+        );
+        assert_eq!(node.file_waiting, 2);
+        let json = serde_json::to_value(node)?;
+        assert_eq!(
+            json["step"],
+            serde_json::json!({"ordinal": 1, "total": 2, "kind": "tag"})
+        );
+        assert!(json.get("active_step_id").is_none());
+        assert!(json.get("active_step_status").is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn selected_moves_reserve_registered_disc_sheets_after_relocation() -> Result<()> {

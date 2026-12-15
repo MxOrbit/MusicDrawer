@@ -102,9 +102,7 @@ impl Staged {
     }
 
     async fn cancel(&self) -> Result<()> {
-        let route = format!("/api/jobs/{}/cancel", self.job.id);
-        let (status, body) = self.fixture.request("POST", &route, Value::Null).await?;
-        ensure!(status.is_success(), "cancel: {status} {body}");
+        self.fixture.cancel(&self.job.id).await?;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let current = self

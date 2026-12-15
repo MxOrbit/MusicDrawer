@@ -25,9 +25,9 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-async fn command(app: &Console, job: &Job, operation: &str) -> Result<Job> {
+async fn resume(app: &Console, job: &Job) -> Result<Job> {
     app.post(
-        &format!("/api/jobs/{}/{operation}", job.id),
+        &format!("/api/jobs/{}/resume", job.id),
         Value::Null,
         StatusCode::ACCEPTED,
     )
@@ -242,7 +242,7 @@ fn a_published_copy_keeps_its_original_identity_across_cancel_and_resume() -> Re
         .fetch_one(&pool)
         .await?;
         assert_eq!(stored, original);
-        command(&app, &job, "cancel").await?;
+        app.cancel(&job).await?;
         app.finished(&job, JobStatus::Cancelled).await?;
         let foreign = Song::loose("Foreign").write(&lib, "replacement.wav")?;
         fs::rename(lib.root.join("replacement.wav"), lib.root.join(target))?;
@@ -253,7 +253,7 @@ fn a_published_copy_keeps_its_original_identity_across_cancel_and_resume() -> Re
     flock(&blocked, FlockOperation::Unlock)?;
     runtime()?.block_on(async {
         let app = lib.start().await?;
-        command(&app, &job, "resume").await?;
+        resume(&app, &job).await?;
         app.finished(&job, JobStatus::Completed).await?;
         let pool = receipts(&lib).await?;
         let stored: Vec<String> = sqlx::query_scalar(
@@ -369,7 +369,7 @@ async fn cancellation_keeps_published_and_in_place_move_mappings_for_the_next_jo
         },
     )
     .await?;
-    command(&app, &job, "cancel").await?;
+    app.cancel(&job).await?;
     app.finished(&job, JobStatus::Cancelled).await?;
 
     let pool = receipts(&lib).await?;

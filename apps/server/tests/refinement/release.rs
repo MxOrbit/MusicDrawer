@@ -247,11 +247,19 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
             .await?
             .is_empty()
     );
+    let (status, preview) = fixture
+        .json(
+            "GET",
+            &format!("/api/jobs/{}/cancel-preview?scope=run", accepted.id),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
     let (status, body) = fixture
         .json(
             "POST",
             &format!("/api/jobs/{}/cancel", accepted.id),
-            Value::Null,
+            json!({"scope":"run", "confirmation":preview}),
         )
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -275,7 +283,9 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         .await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["tagging"]["prefer_cache"], false);
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture
+        .job_results(&accepted.id, JobStatus::Completed)
+        .await?;
     assert!(!accepted.tagging.prefer_cache);
     assert!(!job.tagging.prefer_cache);
     assert_eq!(job.tagging.catalogs, [Catalog::Musicbrainz]);
@@ -367,7 +377,7 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         [previous]
     );
     let noop = fixture.accept(&noop).await?;
-    let (job, rows) = fixture.job_results(&noop.id).await?;
+    let (job, rows) = fixture.job_results(&noop.id, JobStatus::Completed).await?;
     assert_eq!(
         (job.updated, job.unchanged, job.failed),
         (0, 1, 0),
@@ -402,7 +412,7 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         tag.set_title("Changed after review".into());
     })?;
     let stale = fixture.accept(&stale).await?;
-    let (job, rows) = fixture.job_results(&stale.id).await?;
+    let (job, rows) = fixture.job_results(&stale.id, JobStatus::Failed).await?;
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
     let diagnostics = assert_source(
         &fixture,
@@ -427,7 +437,7 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o555))?;
         let result = async {
             let accepted = fixture.accept(&preview).await?;
-            fixture.job_results(&accepted.id).await
+            fixture.job_results(&accepted.id, JobStatus::Failed).await
         }
         .await;
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
@@ -455,7 +465,7 @@ async fn release_scopes_and_source_values_are_fixed_at_confirmation() -> Result<
     fs::remove_file(fixture.root.path().join(SECOND))?;
     fixture.scan().await?;
     let accepted = fixture.accept(&removed).await?;
-    let (job, rows) = fixture.job_results(&accepted.id).await?;
+    let (job, rows) = fixture.job_results(&accepted.id, JobStatus::Failed).await?;
     assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
     let diagnostics = assert_source(
         &fixture,

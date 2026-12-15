@@ -4,7 +4,7 @@ use crate::domain::{
         CleanupEntryKind, CleanupFinding, CleanupFindingKind, CleanupOptions, CleanupOutcome,
         CleanupPreviewKind, CleanupRequest, CleanupResult, CleanupTarget, CleanupTrigger, entry_id,
     },
-    jobs::{Job, JobKind, JobStatus, JobTrigger},
+    jobs::{Job, JobKind, JobRecovery, JobStatus, JobTrigger},
 };
 
 const JOB: &str = "cleanup-storage-primary";
@@ -26,6 +26,8 @@ fn job(id: &str, kind: JobKind) -> Job {
         trigger_count: 1,
         watch_batch: None,
         can_resume: false,
+        progress: None,
+        recovery: None,
         selected_count: None,
         revision: 0,
         selection: None,
@@ -335,7 +337,7 @@ async fn cleanup_storage_contract() -> Result<()> {
         store.snapshot(JOB).await?.unwrap().status,
         JobStatus::Cancelled
     );
-    assert!(!store.resume(JOB, ROOT).await?);
+    assert_eq!(store.recovery_capability(JOB).await?, JobRecovery::Restart);
     store.clear_cleanup_records(JOB).await?;
     assert_eq!(
         store
@@ -714,8 +716,8 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     let store = Store::connect(&url).await?;
     let root = uuid::Uuid::new_v4().to_string();
     let automatic = CleanupCategory::OrphanLyrics;
-    let jobs = std::array::from_fn::<_, 4, _>(|_| cleanup_job(vec![automatic]));
-    let [open, idle, finished, unsealed] = &jobs;
+    let jobs = std::array::from_fn::<_, 5, _>(|_| cleanup_job(vec![automatic]));
+    let [open, idle, finished, unsealed, unreadable] = &jobs;
     let base = "Inbox/B.lrc";
     let deep = "Inbox/Nested/A.lrc";
     for job in &jobs {
@@ -724,7 +726,7 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
             .save_cleanup_records(&job.id, &[record(base, Some(7)), record(deep, Some(5))])
             .await?;
     }
-    for job in [open, idle, finished] {
+    for job in [open, idle, finished, unreadable] {
         assert!(store.begin_cleanup_automatic(&job.id, &[automatic]).await?);
         store.clear_cleanup_records(&job.id).await?;
         assert!(
@@ -748,8 +750,34 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
         .await?
         .unwrap();
     assert_eq!(open_work.entry.entry.path, deep);
+    let proof = serde_json::json!({
+        "planned": 1,
+        "effects": [{
+            "path": deep,
+            "old": { "device": 1, "inode": 2, "mode": 0o100644, "uid": 1000, "gid": 1000, "birth": [1, 0] },
+            "freed": 3,
+            "replacement": null,
+        }],
+        "active": null,
+        "active_alias": null,
+        "unapplied_alias": null,
+        "retarget": null,
+        "applied": 0,
+    }).to_string();
     store
-        .checkpoint_cleanup_target(&open.id, open_work.ordinal, "open-delete-proof")
+        .checkpoint_cleanup_target(&open.id, open_work.ordinal, &proof)
+        .await?;
+    assert_eq!(
+        store.recovery_capability(&open.id).await?,
+        JobRecovery::Resume
+    );
+    let unreadable_work = store
+        .next_cleanup_target(&unreadable.id, None, false)
+        .await?
+        .unwrap();
+    let unreadable_proof = "unreadable-delete-proof";
+    store
+        .checkpoint_cleanup_target(&unreadable.id, unreadable_work.ordinal, unreadable_proof)
         .await?;
     assert!(store.request_cancel(&open.id).await?);
     assert!(store.request_cancel(&idle.id).await?);
@@ -794,9 +822,27 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
             .is_none()
     );
     assert_eq!(
-        store.snapshot(&finished.id).await?.unwrap().status,
-        JobStatus::Queued
+        store.recovery_capability(&idle.id).await?,
+        JobRecovery::Resume
     );
+    assert!(store.resume(&idle.id, &root).await?);
+    let resumed = store.cleanup_operation(&idle.id, &idle.id).await?.unwrap();
+    assert_eq!((resumed.status, resumed.total), (JobStatus::Running, 2));
+    for job in [finished, unreadable] {
+        let interrupted = store.snapshot(&job.id).await?.unwrap();
+        assert_eq!(interrupted.status, JobStatus::Interrupted);
+        assert_eq!(
+            store.recovery_capability(&job.id).await?,
+            JobRecovery::Unavailable
+        );
+        assert!(!store.resume(&job.id, &root).await?);
+    }
+    let unsafe_operation = store
+        .cleanup_operation(&unreadable.id, &unreadable.id)
+        .await?
+        .unwrap();
+    assert_eq!(unsafe_operation.status, JobStatus::Interrupted);
+    assert!(unsafe_operation.error.unwrap().contains(deep));
     assert_eq!(
         store
             .cleanup_operation(&finished.id, &finished.id)
@@ -822,7 +868,7 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
             .unwrap()
             .checkpoint
             .as_deref(),
-        Some("open-delete-proof")
+        Some(proof.as_str())
     );
 
     let mut failed = outcome(
@@ -859,10 +905,14 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     assert_eq!(saved.error.as_deref(), Some("unexpected replacement"));
     assert_eq!(saved.status, JobStatus::Interrupted);
     assert_eq!((saved.failed, saved.freed_bytes), (1, 3));
-    assert_eq!(
-        store.pending_cleanup_checkpoints(&root).await?,
-        [(open.id.clone(), "open-delete-proof".into())]
-    );
+    let mut pending = store.pending_cleanup_checkpoints(&root).await?;
+    pending.sort_unstable();
+    let mut expected = [
+        (open.id.clone(), proof),
+        (unreadable.id.clone(), unreadable_proof.into()),
+    ];
+    expected.sort_unstable();
+    assert_eq!(pending, expected);
     store
         .set_status(&open.id, JobStatus::Cancelled, None)
         .await?;
@@ -874,6 +924,7 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     );
     store.prune_job_history(i64::MAX, 50).await?;
     assert!(store.snapshot(&open.id).await?.is_some());
+    assert!(store.snapshot(&unreadable.id).await?.is_some());
     Ok(())
 }
 

@@ -8,6 +8,8 @@ const JOB_STATUS_COLORS: Record<JobStatus, string> = {
   queued: 'gray',
   running: 'blue',
   completed: 'green',
+  partially_completed: 'gray',
+  partially_failed: 'orange',
   failed: 'red',
   cancelled: 'gray',
 };

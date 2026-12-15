@@ -62,8 +62,12 @@ fn selected(ids: &[String], rules: Value) -> Value {
 
 impl Console {
     async fn run(&self, request: Value) -> Result<Job> {
+        self.run_with_status(request, JobStatus::Completed).await
+    }
+
+    async fn run_with_status(&self, request: Value, expected: JobStatus) -> Result<Job> {
         let job = self.submit(request).await?;
-        let job = self.finished(&job, JobStatus::Completed).await?;
+        let job = self.finished(&job, expected).await?;
         assert_eq!(job.kind, JobKind::ArchiveMusic);
         assert!(job.archive_music.is_some(), "{job:?}");
         let stats = self.stats(&job).await?;

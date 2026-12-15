@@ -14,6 +14,9 @@ import {
 import type { components, paths } from './schema';
 import type {
   ArchivePreferences,
+  CancelJob,
+  CancelPreview,
+  CancelScope,
   CreateJobRequest,
   DuplicateGroup,
   DuplicateMatchLevel,
@@ -21,6 +24,7 @@ import type {
   FileRecord,
   FileScanResult,
   Job,
+  JobAttempt,
   JobFile,
   JobFileDetails,
   JobOutcomeCount,
@@ -33,6 +37,7 @@ import type {
   SourceActionKind,
   SourceConfig,
   TaggingPreferences,
+  WorkflowSummary,
 } from './types';
 
 export type ViewerFile = components['schemas']['ViewerFile'];
@@ -86,8 +91,22 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}/stats', { params: { path: { id } }, signal }));
     },
 
-    async cancelJob(id: string): Promise<Job> {
-      return unwrap(await client.POST('/api/jobs/{id}/cancel', { params: { path: { id } } }));
+    async getWorkflowSummary(id: string, signal?: AbortSignal): Promise<WorkflowSummary> {
+      return unwrap(await client.GET('/api/jobs/{id}/workflow', { params: { path: { id } }, signal }));
+    },
+
+    async getJobAttempts(id: string, signal?: AbortSignal): Promise<JobAttempt[]> {
+      return unwrap(await client.GET('/api/jobs/{id}/attempts', { params: { path: { id } }, signal }));
+    },
+
+    async getCancelPreview(id: string, scope: CancelScope, signal?: AbortSignal): Promise<CancelPreview> {
+      return unwrap(await client.GET('/api/jobs/{id}/cancel-preview', {
+        params: { path: { id }, query: { scope } }, signal, cache: 'no-store',
+      }));
+    },
+
+    async cancelJob(id: string, body: CancelJob): Promise<Job> {
+      return unwrap(await client.POST('/api/jobs/{id}/cancel', { params: { path: { id } }, body }));
     },
 
     async createJob(body: CreateJobRequest): Promise<Job> {

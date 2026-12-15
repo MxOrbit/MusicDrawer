@@ -716,47 +716,6 @@ fn shared_multilingual_copies_have_independent_proofs_and_watcher_receipts() -> 
     Ok(())
 }
 
-#[test]
-fn legacy_receipts_only_authenticate_one_bare_lrc_or_no_lyrics() -> Result<()> {
-    for with_lyrics in [false, true] {
-        let fixture = Fixture::new()?;
-        if !with_lyrics {
-            fs::remove_file(fixture.root.join(LYRIC_SOURCE))?;
-        }
-        let mut legacy = None;
-        let identity = verified(
-            fixture.recorded(context(None, &mut |proof| {
-                let mut json = serde_json::to_value(proof)?;
-                json["lyrics"] = json["lyrics"][0]["output"].clone();
-                legacy = Some(serde_json::from_value(json)?);
-                Ok(())
-            }))?,
-            true,
-        );
-        let legacy = legacy.unwrap();
-        assert_eq!(verified(fixture.reconcile(&legacy)?, false), identity);
-        assert_eq!(
-            verified(
-                fixture.recorded(context(Some(&legacy), &mut |_| panic!()))?,
-                false
-            ),
-            identity
-        );
-        let translated = fixture.root.join(TARGET).with_extension("en.lrc");
-        if with_lyrics {
-            fs::rename(fixture.root.join(LYRIC_TARGET), &translated)?;
-        } else {
-            fs::write(&translated, b"foreign")?;
-        }
-        assert!(matches!(
-            fixture.reconcile(&legacy)?,
-            Outcome::Incomplete { .. }
-        ));
-        assert!(translated.exists());
-    }
-    Ok(())
-}
-
 fn interrupt_translation(fixture: &Fixture) -> Result<CopyProof> {
     let mut proof = None;
     let error = fixture

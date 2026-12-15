@@ -40,7 +40,10 @@ impl Application {
         if job.kind != JobKind::FindDuplicates {
             return Err(DuplicateError::WrongJob.into());
         }
-        if job.status != JobStatus::Completed {
+        if !matches!(
+            job.status,
+            JobStatus::Completed | JobStatus::PartiallyFailed
+        ) {
             return Err(DuplicateError::Conflict.into());
         }
         let key = root_key(&self.root)?;

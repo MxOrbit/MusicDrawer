@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 
 use super::recovery::{RecoveryEvidence, is_private_staging_path};
 use crate::{
-    application::{activity::Activity, diagnostics::error_message},
+    application::{activity::Activity, diagnostics::error_message, telemetry::Telemetry},
     domain::{
         admission::normalized_path,
         cleanup::{
@@ -56,6 +56,7 @@ pub(super) struct ScanInput {
     pub(super) busy_timeout: Duration,
     pub(super) active_files: Option<Arc<Semaphore>>,
     pub(super) live_activity: Option<(Activity, String)>,
+    pub(super) progress: Option<(Telemetry, String)>,
     pub(super) recovery: RecoveryEvidence,
 }
 
@@ -250,7 +251,16 @@ where
         (self.check_cancelled)()?;
         let in_selection = in_scope(&self.input.directory, &observed.path);
         let check_listing = || self.check_listing_entry(&observed.path);
-        let listing = DirectoryEntries::read(directory, &observed, check_listing)?;
+        let discovered = || {
+            if in_selection
+                && !self.retrying
+                && self.context_remaining.is_none()
+                && let Some((telemetry, job_id)) = &self.input.progress
+            {
+                telemetry.advance_progress(job_id, 1);
+            }
+        };
+        let listing = DirectoryEntries::read(directory, &observed, check_listing, discovered)?;
         let mut node = Node::new(&observed);
         node.member.entry.selectable = !self.protected_root_in(&observed.path);
         node.findings = listing.findings;

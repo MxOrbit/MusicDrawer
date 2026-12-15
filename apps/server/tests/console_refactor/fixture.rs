@@ -176,6 +176,19 @@ impl Console {
         self.finished(&job, JobStatus::Completed).await
     }
 
+    #[allow(dead_code)] // Shared by the workflow and archive cancellation fixtures.
+    pub async fn cancel(&self, job: &Job) -> Result<Job> {
+        let preview: Value = self
+            .get(&format!("/api/jobs/{}/cancel-preview", job.id))
+            .await?;
+        self.post(
+            &format!("/api/jobs/{}/cancel", job.id),
+            json!({"scope":"run", "confirmation":preview}),
+            StatusCode::ACCEPTED,
+        )
+        .await
+    }
+
     pub async fn finished(&self, job: &Job, status: JobStatus) -> Result<Job> {
         let job = wait_for(
             Duration::from_secs(90),

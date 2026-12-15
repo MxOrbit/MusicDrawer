@@ -319,22 +319,8 @@
   font-family: var(--mantine-font-family-monospace);
 }
 
-.progress {
-  display: block;
-  width: calc(100% - 2 * var(--mantine-spacing-xs));
-  height: 2px;
-  margin: 0 var(--mantine-spacing-xs) 3px;
-  appearance: none;
-  border: 0;
-  background: var(--md-rule);
-}
-
-.progress::-webkit-progress-bar {
-  background: var(--md-rule);
-}
-
-.progress::-moz-progress-bar {
-  background: var(--md-accent);
+.queueProgress {
+  padding: 2px var(--mantine-spacing-xs) 4px;
 }
 
 .rowCancel {

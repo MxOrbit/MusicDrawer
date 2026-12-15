@@ -22,7 +22,7 @@ use musicdrawer::{
     domain::{
         diagnostics::FileErrorStage,
         inventory::FileFilter,
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, TagSelection},
+        jobs::{CancelPreview, ItemStatus, Job, JobItem, JobKind, JobStatus, TagSelection},
         refinement::RevisionChanged,
         tagging::TagValues,
     },
@@ -170,22 +170,41 @@ async fn submit_at(app: &Router, endpoint: &str, body: Value) -> Result<String> 
 }
 
 async fn post(app: &Router, endpoint: &str, body: Value, expected: StatusCode) -> Result<Value> {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::post(endpoint)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))?,
-        )
-        .await?;
+    let request = Request::post(endpoint)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))?;
+    request_json(app, request, expected).await
+}
+
+async fn request_json(app: &Router, request: Request<Body>, expected: StatusCode) -> Result<Value> {
+    let route = format!("{} {}", request.method(), request.uri());
+    let response = app.clone().oneshot(request).await?;
     let status = response.status();
     let body = to_bytes(response.into_body(), 64 * 1024).await?;
     ensure!(
         status == expected,
-        "submit failed: {status} {}",
+        "{route} returned {status}: {}",
         String::from_utf8_lossy(&body)
     );
     Ok(serde_json::from_slice(&body)?)
+}
+
+async fn cancel(app: &Router, id: &str) -> Result<()> {
+    let preview = request_json(
+        app,
+        Request::get(format!("/api/jobs/{id}/cancel-preview?scope=run")).body(Body::empty())?,
+        StatusCode::OK,
+    )
+    .await?;
+    let preview: CancelPreview = serde_json::from_value(preview)?;
+    post(
+        app,
+        &format!("/api/jobs/{id}/cancel"),
+        json!({"scope": "run", "confirmation": preview}),
+        StatusCode::ACCEPTED,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn wait_for<T>(
@@ -205,6 +224,12 @@ async fn wait_for<T>(
 }
 
 async fn completed(store: &Store, id: &str) -> Result<(Job, JobItem)> {
+    let (job, item) = finished(store, id).await?;
+    assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+    Ok((job, item))
+}
+
+async fn finished(store: &Store, id: &str) -> Result<(Job, JobItem)> {
     let job = wait_for("terminal job", async || {
         Ok(store
             .snapshot(id)
@@ -212,7 +237,6 @@ async fn completed(store: &Store, id: &str) -> Result<(Job, JobItem)> {
             .filter(|job| job.status.is_terminal()))
     })
     .await?;
-    assert_eq!(job.status, JobStatus::Completed, "{job:?}");
     let rows = store.items(id, 0, 10, None).await?;
     ensure!(rows.len() == 1, "expected one terminal result: {rows:?}");
     assert_eq!(store.next_intent(id, None).await?, None);
@@ -344,7 +368,7 @@ fn group_input_evidence_survives_failed_promotion_cancellation_restart_and_histo
             let job = store.snapshot(&id).await?.context("job")?;
             Ok((job.updated == 1 && job.failure.is_some_and(|failure| failure.message.contains("failed promotion"))).then_some(()))
         }).await?;
-        post(&app, &format!("/api/jobs/{id}/cancel"), Value::Null, StatusCode::ACCEPTED).await?;
+        cancel(&app, &id).await?;
         wait_for("cancel after failed promotion", async || {
             Ok((store.snapshot(&id).await?.context("job")?.status == JobStatus::Cancelled).then_some(()))
         }).await?;
@@ -514,7 +538,7 @@ fn restart_rechecks_unstarted_secondaries_and_replays_a_published_copy() -> Resu
             let store = Store::connect(&library.url).await?;
             library.sql("DROP TRIGGER reject_primary_album_ack").await?;
             let _app = library.start(&store)?;
-            let (job, item) = completed(&store, &id).await?;
+            let (job, item) = finished(&store, &id).await?;
             assert_eq!(item.actual_path, PRIMARY);
             let scope = store.root_key(&id).await?.context("job root scope")?;
             let rows = store
@@ -546,6 +570,12 @@ fn restart_rechecks_unstarted_secondaries_and_replays_a_published_copy() -> Resu
             assert_eq!(fs::read(primary.with_extension("lrc"))?, LYRICS);
             assert_eq!(fs::read(&foreign)?, foreign_bytes);
             assert_eq!(fs::read_dir(library.root.join("Albums"))?.count(), 2);
+            let expected = if published {
+                JobStatus::Completed
+            } else {
+                JobStatus::PartiallyFailed
+            };
+            assert_eq!(job.status, expected, "{mode}: {job:?}");
             Ok(())
         })?;
     }
@@ -660,6 +690,8 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             watch_batch: None,
             trigger_count: 1,
             can_resume: false,
+            progress: None,
+            recovery: None,
             selected_count: Some(1),
             revision: 0,
             selection: Some(TagSelection::Paths {
@@ -734,7 +766,7 @@ fn moving_primary_preserves_and_reports_a_user_file_at_the_managed_alias() -> Re
         let store = Store::connect(&library.url).await?;
         track.managed_link(&store).await?;
         let id = submit(&library.start(&store)?, GroupedTrack::rename_request()).await?;
-        let (job, item) = completed(&store, &id).await?;
+        let (job, item) = finished(&store, &id).await?;
         assert_eq!((job.updated, job.failed), (0, 1), "{item:?}");
         assert_eq!(item.reason.as_deref(), Some("album_link_conflict"));
         assert_eq!(Path::new(&item.actual_path), track.renamed_path());
@@ -753,6 +785,7 @@ fn moving_primary_preserves_and_reports_a_user_file_at_the_managed_alias() -> Re
                 .await?
                 .is_none()
         );
+        assert_eq!(job.status, JobStatus::PartiallyFailed, "{job:?}");
         Ok(())
     })
 }

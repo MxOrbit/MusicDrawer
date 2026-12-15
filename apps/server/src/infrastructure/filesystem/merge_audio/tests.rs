@@ -271,40 +271,6 @@ fn shared_lyric_gets_an_independent_checkpointed_inode() -> Result<()> {
 }
 
 #[test]
-fn legacy_merge_only_recovers_the_recorded_lyric_after_audio_publication() -> Result<()> {
-    let (_temp, root) = fixture()?;
-    let mut payload = serde_json::to_value(plan(&root, "out/Release/Track.FLAC")?)?;
-    payload["movement"]["lyrics"]
-        .as_object_mut()
-        .unwrap()
-        .remove("changed");
-    let saved: Intent = serde_json::from_value(payload)?;
-    fs::rename(root.join(SOURCE), root.join(saved.target_path()))?;
-    fs::write(root.join("in/Track.en.lrc"), b"extra source")?;
-    fs::write(root.join("out/Release/Track.pt.vtt"), b"extra target")?;
-    assert!(
-        reconcile(&root, &saved, None)
-            .unwrap_err()
-            .is::<Incomplete>()
-    );
-    assert_eq!(
-        apply(&root, &saved, None, &mut |_| unreachable!())?.status,
-        ItemStatus::Updated
-    );
-    assert_eq!(
-        fs::read(root.join(saved.lyric_target().unwrap()))?,
-        b"lyrics"
-    );
-    assert_eq!(fs::read(root.join("in/Track.en.lrc"))?, b"extra source");
-    assert_eq!(
-        fs::read(root.join("out/Release/Track.pt.vtt"))?,
-        b"extra target"
-    );
-    assert_eq!(reconcile(&root, &saved, None)?.status, ItemStatus::Updated);
-    Ok(())
-}
-
-#[test]
 fn published_only_does_not_finish_a_partial_pair_and_active_replay_does() -> Result<()> {
     let (_temp, root) = fixture()?;
     let intent = plan(&root, "out/Release/Track.FLAC")?;
