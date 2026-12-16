@@ -37,7 +37,7 @@ function StepMetrics({ run, step }: { run: Job; step: WorkflowStepSummary }) {
   const stats = useJobStats(step.job, started).data;
   if (!started) return null;
   return (
-    <span className={classes.metrics}>
+    <span className={`${classes.metrics} live-value`}>
       {t('queue.processed', { count: processedCount(step.job) })}
       {stats?.duration_ms != null ? (
         <span><VisuallyHidden>{t('jobControl.runTime')} </VisuallyHidden>{format.duration(stats.duration_ms)}</span>
@@ -103,11 +103,11 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
       <div className={classes.overview}>
         <Group gap="xs">
           {active && current ? (
-            <Text size="sm" fw={600}>{t('runProgress.step', {
+            <Text ff="monospace" size="sm" fw={600}>{t('runProgress.step', {
               ordinal: current.ordinal, total: steps.length, kind: t(`jobKind.${current.job.kind}`),
             })}</Text>
           ) : null}
-          <Text size="sm" c="dimmed">{t('workflow.involvedFiles', { count: summary.involved_files })}</Text>
+          <Text ff="monospace" size="sm" c="dimmed">{t('workflow.involvedFiles', { count: summary.involved_files })}</Text>
         </Group>
         {active ? <JobStateLine job={progressJob} /> : null}
         {selected !== current || selected.job.status !== 'interrupted' ? <JobRecoveryNotice job={job} /> : null}

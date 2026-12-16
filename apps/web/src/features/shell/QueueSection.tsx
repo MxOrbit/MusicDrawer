@@ -87,7 +87,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
           </span>
         ) : null}
       </div>
-      {stepLabel ? <div className={classes.stateLine}>{stepLabel}</div> : null}
+      {stepLabel ? <div className={`${classes.stateLine} live-value`}>{stepLabel}</div> : null}
       {active && !node.deletion && !node.cleanup_operation ? (
         <div className={classes.queueProgress}><RunProgress progress={progress} status={status} compact /></div>
       ) : null}

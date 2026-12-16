@@ -112,13 +112,13 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
         {automatic ? (active && operation.cancel_requested ? <Text size="xs" role="status">{t('queue.cancelling')}</Text> : null)
           : <CancelOperation jobId={jobId} operation={operation} />}
       </Group>
-      <Text size="sm" role={active ? 'status' : undefined}>{progress}</Text>
+      <Text ff="monospace" size="sm" role={active ? 'status' : undefined}>{progress}</Text>
       {active && operation.total > 0 ? <progress value={operation.processed} max={operation.total} aria-label={progress} /> : null}
       <div className={classes.metadata}>
         {Object.entries(stats).map(([name, count]) => (
-          <Text key={name} size="xs">{t(`cleanup.outcome.${name}`)} · {format.number(count)}</Text>
+          <Text key={name} size="xs">{t(`cleanup.outcome.${name}`)} · <span className="live-value">{format.number(count)}</span></Text>
         ))}
-        <Text size="xs">{t('cleanup.freed', { size: format.fileSize(operation.freed_bytes) })}</Text>
+        <Text ff="monospace" size="xs">{t('cleanup.freed', { size: format.fileSize(operation.freed_bytes) })}</Text>
       </div>
       <div className={classes.metadata}>
         <Text size="xs">{t(automatic ? 'cleanup.operationStartedAt' : 'cleanup.operationQueuedAt', { time: format.dateTime(operation.created_at) })}</Text>

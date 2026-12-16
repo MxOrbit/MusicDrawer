@@ -71,7 +71,7 @@ function BatchRow({ batch }: { batch: ListenerBatch }) {
         <Text size="sm">{job.origin?.file_event
           ? t('listenerDetail.matches', { total: input_count })
           : t('listenerDetail.input', { count: input_count })}</Text>
-        {job.failed > 0 ? <Text size="sm" c="red">{t('workflow.failedFiles', { count: job.failed })}</Text> : null}
+        {job.failed > 0 ? <Text ff="monospace" size="sm" c="red">{t('workflow.failedFiles', { count: job.failed })}</Text> : null}
       </Group>
       <Group gap="sm" className={page.meta}>
         <span>{t(job.origin?.file_event ? 'origin.trigger.filesystem' : 'origin.trigger.scan_added')}</span>
@@ -106,7 +106,7 @@ export function ListenerPage() {
             {listener.current ? <Link className={page.jobLink} to={`/jobs/${listener.current.job.id}`}>
               {t('sources.listener.currentBatch', { status: t(`jobStatus.${listener.current.job.status}`) })}
             </Link> : null}
-            {listener.backlog > 0 ? <Text size="sm">{t('sources.listener.backlog', { count: listener.backlog })}</Text> : null}
+            {listener.backlog > 0 ? <Text ff="monospace" size="sm">{t('sources.listener.backlog', { count: listener.backlog })}</Text> : null}
           </Group>
         ) : null}
       </div>

@@ -45,7 +45,8 @@ body {
 }
 
 code,
-kbd {
+kbd,
+.live-value {
   font-family: var(--mantine-font-family-monospace);
 }
 

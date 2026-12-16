@@ -103,13 +103,13 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
       </div>
       {batch ? (
         <div className={classes.details}>
-          {step ? <div>{t('runProgress.step', { ordinal: step.ordinal, total: step.total, kind: t(`jobKind.${step.kind}`) })}</div>
+          {step ? <div className="live-value">{t('runProgress.step', { ordinal: step.ordinal, total: step.total, kind: t(`jobKind.${step.kind}`) })}</div>
             : batch.job.kind !== 'workflow' ? <div>{t(`jobKind.${batch.job.kind}`)}</div> : null}
           <div className={classes.counts}>
             {job?.origin?.plan_name ? <span>{job.origin.plan_name}</span> : null}
-            <span>{job?.origin?.file_event ? t('listenerDetail.matches', { total: batch.input_count }) : t('queue.listener.inputs', { count: batch.input_count })}</span>
-            {active && backlog > 0 ? <span>{t('queue.listener.backlog', { count: backlog })}</span> : null}
-            {failure && batch.job.failed > 0 ? <span>{t('queue.listener.failures', { count: batch.job.failed })}</span> : null}
+            <span className="live-value">{job?.origin?.file_event ? t('listenerDetail.matches', { total: batch.input_count }) : t('queue.listener.inputs', { count: batch.input_count })}</span>
+            {active && backlog > 0 ? <span className="live-value">{t('queue.listener.backlog', { count: backlog })}</span> : null}
+            {failure && batch.job.failed > 0 ? <span className="live-value">{t('queue.listener.failures', { count: batch.job.failed })}</span> : null}
           </div>
         </div>
       ) : null}

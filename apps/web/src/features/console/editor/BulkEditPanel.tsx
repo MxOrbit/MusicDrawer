@@ -162,7 +162,7 @@ export function BulkEditPanel({ fileIds, scope, onJobCreated, onViewJob, onDirty
               </Button>
             </Alert>
           ) : lookup.done ? null : (
-            <div className={classes.progress} role="status">
+            <div className={`${classes.progress} live-value`} role="status">
               <Loader size={12} />
               {t('bulkEdit.summarizing', { loaded: format.number(lookup.loaded), total: format.number(lookup.total) })}
             </div>

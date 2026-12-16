@@ -193,7 +193,7 @@ function DirectoryListener({ listener, headingId }: { listener: ListenerView; he
         <Group gap={6}>
           <ListenerSourceStatus label={t('fileEvents.listener.scan')} enabled={scan_enabled} issue={Boolean(incident && !files_enabled)} />
           <ListenerSourceStatus label={t('fileEvents.title')} enabled={files_enabled} issue={Boolean(incident)} />
-          <Text size="xs" c="var(--md-ink-muted)">{t('sources.listener.backlog', { count: backlog })}</Text>
+          <Text ff="monospace" size="xs" c="var(--md-ink-muted)">{t('sources.listener.backlog', { count: backlog })}</Text>
         </Group>
         <Anchor component={Link} to={`/automation/listeners/${encodeURIComponent(source_id)}`} size="sm" aria-describedby={headingId}>
           {t('sources.listener.history')}

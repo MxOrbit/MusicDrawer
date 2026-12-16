@@ -26,7 +26,7 @@
 .metrics dd {
   margin: 0;
   font-size: var(--mantine-font-size-sm);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mantine-font-family-monospace);
 }
 
 .counts {
@@ -184,4 +184,4 @@
 .headlineMetrics { gap: .4rem 1.25rem; flex-wrap: wrap; margin: 0; }
 .headlineMetrics > div { gap: .4rem; }
 .headlineMetrics dt { color: var(--md-ink-muted); font-size: var(--mantine-font-size-xs); }
-.headlineMetrics dd { margin: 0; font-size: var(--mantine-font-size-sm); font-variant-numeric: tabular-nums; }
+.headlineMetrics dd { margin: 0; font-size: var(--mantine-font-size-sm); font-family: var(--mantine-font-family-monospace); }

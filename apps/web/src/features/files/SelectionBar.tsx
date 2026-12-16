@@ -127,7 +127,7 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
               </Anchor>
             </span>
           ) : null}
-          {progress ? <Text size="sm" c="dimmed">{progress}</Text> : null}
+          {progress ? <Text ff="monospace" size="sm" c="dimmed">{progress}</Text> : null}
           {started ? (
             <Text size="sm" role="status">
               {t('selection.jobStarted', { kind: t(`jobKind.${started.kind}`) })}{' '}

@@ -175,7 +175,7 @@ function TagFieldSummary({ stats }: { stats: Statistics }) {
     <Stack gap="xs">
       <Title order={4} size="h6">{t('jobControl.tagFieldsHeading')}</Title>
       {stats.partial_tag_files > 0 ? (
-        <Text size="sm" c="dimmed">{t('jobControl.partialFiles', { count: stats.partial_tag_files })}</Text>
+        <Text ff="monospace" size="sm" c="dimmed">{t('jobControl.partialFiles', { count: stats.partial_tag_files })}</Text>
       ) : null}
       <SimpleGrid cols={{ base: 1, sm: 2 }}>
         {updated ? <TagFieldCounts counts={stats.updated_fields} heading={t('jobControl.updatedFields')} /> : null}

@@ -189,7 +189,7 @@ function ShellFrame() {
           <IconListDetails size={20} aria-hidden />
           <span>
             {t('nav.queue')}
-            {activeCount > 0 ? <Badge size="xs" ml={4} variant="filled" aria-label={t('queue.activeCount', { count: activeCount })}>{format.number(activeCount)}</Badge> : null}
+            {activeCount > 0 ? <Badge ff="monospace" size="xs" ml={4} variant="filled" aria-label={t('queue.activeCount', { count: activeCount })}>{format.number(activeCount)}</Badge> : null}
           </span>
         </NavLink>
         <NavLink className={classes.tab} to="/automation">

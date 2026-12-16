@@ -221,7 +221,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
               </Button>
             </Alert>
           ) : lookup.done ? null : (
-            <div className={classes.progress} role="status">
+            <div className={`${classes.progress} live-value`} role="status">
               <Loader size={12} />
               {t('releaseMatch.loadingFiles', { loaded: format.number(lookup.loaded), total: format.number(lookup.total) })}
             </div>

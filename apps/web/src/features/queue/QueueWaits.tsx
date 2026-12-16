@@ -100,7 +100,7 @@ function InlineWaits({ node }: { node: QueueNode }) {
     <ul className={classes.notes}>
       {notes.map(({ key, text, paths, count }) => (
         <li key={key}>
-          {text}
+          <span className="live-value">{text}</span>
           <PathSamples paths={paths} count={count} />
         </li>
       ))}
@@ -157,7 +157,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
 
   if (count === 0 && own.length === 0) return null;
 
-  const note = primary ? <span className={classes.ellipsis} title={primary.text}>{primary.short ?? primary.text}</span> : null;
+  const note = primary ? <span className={`${classes.ellipsis} live-value`} title={primary.text}>{primary.short ?? primary.text}</span> : null;
   const toggle = expandable ? (
     <ActionIcon
       className={classes.toggle}
@@ -182,7 +182,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
               <span className={direct.listener_source_id != null ? classes.listenerSummary : classes.ellipsis}>
                 <Trans i18nKey="queue.waitingForJob" components={{ job: <QueueJobLink node={direct} onNavigate={onNavigate} /> }} />
               </span>
-            ) : count > 0 ? <span>{t('queue.blockedBy', { count })}</span> : note}
+            ) : count > 0 ? <span className="live-value">{t('queue.blockedBy', { count })}</span> : note}
             {toggle}
           </div>
           {!expanded && count > 0 ? note : null}
@@ -190,7 +190,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
       ) : (
         <>
           {own.length > 0 ? <InlineWaits node={node} /> : null}
-          {count > 0 ? <div className={classes.summary}><span>{t('queue.blockedBy', { count })}</span>{toggle}</div> : null}
+          {count > 0 ? <div className={classes.summary}><span className="live-value">{t('queue.blockedBy', { count })}</span>{toggle}</div> : null}
         </>
       )}
       {rows.length > 0 || expandable ? (

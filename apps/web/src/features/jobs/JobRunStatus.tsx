@@ -50,7 +50,7 @@ export function PathSamples({ paths, count, notes }: { paths: string[]; count: n
           </li>
         ))}
       </ul>
-      {remaining > 0 ? <Text size="xs" c="dimmed">{t('jobControl.morePaths', { count: remaining })}</Text> : null}
+      {remaining > 0 ? <Text ff="monospace" size="xs" c="dimmed">{t('jobControl.morePaths', { count: remaining })}</Text> : null}
     </details>
   );
 }
@@ -87,7 +87,7 @@ function WorkWaitAlert({ wait }: { wait: JobStatistics['work_waiting'][number] }
   }
   return (
     <Alert color="yellow" p="xs">
-      <Text size="sm">{workWaitText(t, language, wait)}</Text>
+      <Text ff="monospace" size="sm">{workWaitText(t, language, wait)}</Text>
       <PathSamples paths={paths.map(({ path }) => path)} count={count} notes={notes} />
     </Alert>
   );
@@ -114,7 +114,7 @@ export function JobWaits({ stats, compact = false }: { stats: Pick<JobStatistics
       ))}
       {files.count > 0 ? (
         <Alert color="yellow" p="xs">
-          <Text size="sm">{t('jobControl.fileWait', { count: files.count })}</Text>
+          <Text ff="monospace" size="sm">{t('jobControl.fileWait', { count: files.count })}</Text>
           {compact ? null : <PathSamples paths={files.paths} count={files.count} />}
         </Alert>
       ) : null}

@@ -27,6 +27,7 @@ export function PlayerControls({ track }: { track: Track }) {
       </ActionIcon>
       <Slider
         className={classes.seek}
+        classNames={{ label: classes.time }}
         size="sm"
         min={0}
         max={Math.max(duration, 1)}

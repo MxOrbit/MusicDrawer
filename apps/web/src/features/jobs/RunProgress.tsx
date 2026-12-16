@@ -40,7 +40,9 @@ export function RunProgress({
       >
         <div className={classes.progressFill} />
       </div>
-      <Text size={compact ? 'xs' : 'sm'} c="dimmed">{text}</Text>
+      <Text size={compact ? 'xs' : 'sm'} c="dimmed">
+        {displayPhase}{detail && <> · <span className="live-value">{detail}</span></>}
+      </Text>
       {compact ? null : <VisuallyHidden role="status">{displayPhase}</VisuallyHidden>}
     </Box>
   );

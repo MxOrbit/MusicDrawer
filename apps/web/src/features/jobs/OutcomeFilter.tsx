@@ -136,7 +136,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
               onDoubleClick: () => selectOnly(outcome),
             }}
             classNames={{ label: chipClasses.label }}
-            styles={{ label: { minHeight: TOUCH_TARGET } }}
+            styles={{ label: { minHeight: TOUCH_TARGET, fontFamily: 'var(--mantine-font-family-monospace)' } }}
           >
             {outcomeLabel(t, job.kind, outcome)} {format.number(perOutcome.get(outcome) ?? 0)}
           </Chip>
@@ -146,6 +146,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
         size="compact-sm"
         variant="default"
         style={{ minHeight: TOUCH_TARGET }}
+        ff="monospace"
         aria-pressed={allOn}
         onClick={() => {
           gesture.current = null;
