@@ -824,7 +824,10 @@ fn average(total: i64, samples: i64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::jobs::JobStatus;
+    use crate::{
+        application::queued,
+        domain::jobs::{JobKind, JobStatus},
+    };
 
     #[tokio::test]
     async fn resumed_timing_preserves_work_across_pause_queue_restart_and_late_close() -> Result<()>
@@ -836,18 +839,12 @@ mod tests {
             unreachable!();
         };
         let id = "paused";
-        sqlx::query(
-            "INSERT INTO jobs (id, root_key, kind, directory, created_at, status, inputs_sealed)
-             VALUES ('paused', 'root', 'tag', '', 60, 'running', TRUE)",
-        )
-        .execute(pool)
-        .await?;
-        sqlx::raw_sql(
-            "INSERT INTO queue_entries (job_id, position) VALUES ('paused', 1);
-             UPDATE queue_clock SET last_position = 1",
-        )
-        .execute(pool)
-        .await?;
+        let mut job = queued(JobKind::Tag, String::new())?;
+        job.id = id.into();
+        job.created_at = 60;
+        job.status = JobStatus::Running;
+        store.create_scoped(&job, "root").await?;
+        store.seal_job_inputs(id).await?;
         let mut tx = pool.begin().await?;
         start_job_statistics!(&mut *tx, id, 100_i64);
         tx.commit().await?;
@@ -943,16 +940,19 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let url = format!("sqlite://{}/jobs.db?mode=rwc", directory.path().display());
         let store = Store::connect(&url).await?;
-        let Pool::Sqlite(pool) = &store.pool else {
-            unreachable!();
-        };
-        sqlx::raw_sql(
-            "INSERT INTO jobs (id, kind, directory, created_at, status) VALUES
-                ('group', 'archive_music', 'Inbox', 1, 'running'),
-                ('tag', 'tag', 'Inbox', 2, 'running')",
-        )
-        .execute(pool)
-        .await?;
+        let mut group = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        group.id = "group".into();
+        group.created_at = 1;
+        group.status = JobStatus::Running;
+        group.archive_music = Some(serde_json::from_str(
+            r#"{"albums":{"destination":"Albums"}}"#,
+        )?);
+        store.create_scoped(&group, "root").await?;
+        let mut tag = queued(JobKind::Tag, "Inbox".into())?;
+        tag.id = "tag".into();
+        tag.created_at = 2;
+        tag.status = JobStatus::Running;
+        store.create_scoped(&tag, "root").await?;
         store.record_processed_album("group", "").await?;
         store
             .record_processed_album("tag", "Albums/Release")

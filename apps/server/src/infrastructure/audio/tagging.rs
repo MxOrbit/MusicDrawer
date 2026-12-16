@@ -16,7 +16,7 @@ use lofty::id3::v2::{
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
-use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
+use rustix::fs::{self, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ use crate::infrastructure::filesystem::{
     DirectoryId, FileIdentity, PinnedDirectory,
     activity::{self, GuardResult},
     open_parent,
+    publication::{FileProof, Outcome, Placement, Target, open_exact},
 };
 
 pub(crate) mod archive;
@@ -87,14 +88,14 @@ enum Phase {
     Planned,
     Reserved(Reservation),
     Ready {
-        replacement: FileIdentity,
-        change_time: (i64, i64),
+        original: Box<FileProof>,
+        replacement: Box<FileProof>,
         sidecar: Option<bool>,
         #[serde(deserialize_with = "checked_lyrics")]
         lyrics_checked: bool,
     },
     // Record non-publication before removing any recognizable stage.
-    Retry(Option<(FileIdentity, (i64, i64))>),
+    Retry(Option<Box<FileProof>>),
 }
 
 fn checked_lyrics<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
@@ -199,9 +200,7 @@ impl TagIntent {
         let Phase::Retry(staged) = &self.phase else {
             anyhow::bail!("expected tag cleanup");
         };
-        let Some((identity, time)) = staged else {
-            return Ok(());
-        };
+        let Some(proof) = staged else { return Ok(()) };
         let name = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&self.token)?);
         let (directory, _) = open_parent(root, &self.path)?;
         activity::lock_move_directory(&directory)
@@ -210,18 +209,10 @@ impl TagIntent {
             directory.ancestors == self.ancestors,
             "tag directory changed"
         );
-        let path = self
-            .path
-            .rsplit_once('/')
-            .map_or_else(|| name.clone(), |(parent, _)| format!("{parent}/{name}"));
-        let GuardResult::Ready(guard) = activity::try_guard(root, &path, Some(identity))? else {
-            anyhow::bail!("staged file {path:?} is busy or changed");
-        };
-        ensure!(
-            change_time(guard.file())? == *time && guard.recheck()?,
-            "staged file {path:?} changed"
-        );
-        unlink_checked(&directory, &name, identity)
+        if existing(&directory, &name)?.is_some() {
+            unlink_checked(&directory, &name, proof)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn source_path(&self) -> &str {
@@ -234,7 +225,7 @@ impl TagIntent {
 
     pub(crate) fn output_identity(&self) -> Option<&FileIdentity> {
         match &self.phase {
-            Phase::Ready { replacement, .. } => Some(replacement),
+            Phase::Ready { replacement, .. } => Some(replacement.identity()),
             _ => None,
         }
     }
@@ -1044,11 +1035,9 @@ fn stage(
     Ok(changed)
 }
 
-fn unlink_checked(dir: &PinnedDirectory, name: &str, expected: &FileIdentity) -> Result<()> {
-    ensure!(
-        &FileIdentity::from_file(&open_regular_file(dir, name)?)? == expected,
-        "staging entry changed"
-    );
+fn unlink_checked(dir: &PinnedDirectory, name: &str, proof: &FileProof) -> Result<()> {
+    let opened = open_exact(dir, name, proof, false)?.context("staging entry changed")?;
+    ensure!(opened.still_named(dir, name)?, "staging entry changed");
     fs::unlinkat(dir, name, AtFlags::empty())?;
     fs::fsync(dir)?;
     Ok(())
@@ -1070,23 +1059,15 @@ fn retry_from_source(dir: &PinnedDirectory, temp: &str, intent: &TagIntent) -> R
     let staged = match &intent.phase {
         Phase::Planned => None,
         Phase::Reserved(reservation) => match existing(dir, temp)? {
-            Some(file) if reservation.owns(&file)? => {
-                Some((FileIdentity::from_file(&file)?, change_time(&file)?))
-            }
+            Some(file) if reservation.owns(&file)? => Some(Box::new(FileProof::from_file(&file)?)),
             _ => None,
         },
-        Phase::Ready {
-            replacement,
-            change_time: time,
-            ..
-        } => {
-            let file =
-                open_regular_file(dir, temp).context("reconciling possibly published tags")?;
+        Phase::Ready { replacement, .. } => {
             ensure!(
-                FileIdentity::from_file(&file)? == *replacement && change_time(&file)? == *time,
+                open_exact(dir, temp, replacement, false)?.is_some(),
                 "cannot prove tag write has not published"
             );
-            Some((replacement.clone(), *time))
+            Some(replacement.clone())
         }
         Phase::Retry(_) => unreachable!("retry checkpoint already recorded"),
     };
@@ -1126,31 +1107,6 @@ fn advance_checked(
     published_only: bool,
     before_publish: &impl Fn() -> Result<()>,
 ) -> Result<Step> {
-    advance_mode(
-        root,
-        intent,
-        published_only,
-        before_publish,
-        |dir, temp, name| fs::renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE),
-    )
-}
-
-#[cfg(test)]
-fn advance_with(
-    root: &Path,
-    intent: &TagIntent,
-    exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
-) -> Result<Step> {
-    advance_mode(root, intent, false, &|| Ok(()), exchange)
-}
-
-fn advance_mode(
-    root: &Path,
-    intent: &TagIntent,
-    published_only: bool,
-    before_publish: &impl Fn() -> Result<()>,
-    exchange: impl Fn(&PinnedDirectory, &str, &str) -> rustix::io::Result<()>,
-) -> Result<Step> {
     let (dir, name) =
         open_parent(root, &intent.path).context("open tag file's parent directory")?;
     if let Err(error) = activity::lock_move_directory(&dir) {
@@ -1177,20 +1133,133 @@ fn advance_mode(
     current_parent()?;
     let temp_name = format!(".musicdrawer-{}.tmp", uuid::Uuid::parse_str(&intent.token)?);
     if let Phase::Retry(staged) = &intent.phase {
-        if let Some((identity, time)) = staged
-            && let Some(file) = existing(&dir, &temp_name)?
-            && FileIdentity::from_file(&file)? == *identity
-            && change_time(&file)? == *time
+        if let Some(proof) = staged
+            && open_exact(&dir, &temp_name, proof, false)?.is_some()
         {
-            unlink_checked(&dir, &temp_name, identity)?;
+            unlink_checked(&dir, &temp_name, proof)?;
         }
         fs::fsync(&dir)?;
         return Err(TagBusy::Changed.into());
     }
-    let mut exchanged = false;
-    let mut validation_failed = false;
+    let mut preserve_intent = false;
     let mut run = || -> Result<Step> {
         let retry = || retry_from_source(&dir, &temp_name, intent);
+        let conflict = |stage, cause| Step::Done(intent.report_conflict(stage, cause));
+        let check_permission = || -> Result<()> {
+            let permission = fs::openat(
+                &dir,
+                name,
+                OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .context("open source audio for write permission check")?;
+            ensure!(
+                FileIdentity::from_file(&permission)? == intent.source
+                    && fs::fstat(&permission)?.st_mode & 0o222 != 0,
+                "music file is read-only or replaced"
+            );
+            Ok(())
+        };
+        if let Phase::Ready {
+            original,
+            replacement,
+            sidecar,
+            ..
+        } = &intent.phase
+        {
+            ensure!(
+                original.identity() == &intent.source && original.changed == intent.change_time,
+                "tag checkpoint does not match the planned source"
+            );
+            let placement = Placement {
+                directory: &dir,
+                target: name,
+                stage: &dir,
+                slot: &temp_name,
+            };
+            let authorize = || {
+                check_permission()?;
+                before_publish().inspect_err(|_| preserve_intent = true)?;
+                if let Some(previous) = intent.local_sidecar.or(*sidecar)
+                    && previous != has_sidecar(&dir, name)?
+                {
+                    return Err(TagBusy::Changed.into());
+                }
+                Ok(())
+            };
+            let outcome = placement.publish(
+                replacement,
+                Target::ReplaceAndClean(original),
+                published_only,
+                authorize,
+                current_parent,
+                Some(activity::publishing(&intent.path)),
+            );
+            let source_unchanged = || -> Result<()> {
+                current_parent()?;
+                ensure!(
+                    open_exact(&dir, name, original, false)?.is_some(),
+                    "cannot prove tag write has not published: source and staged replacement changed"
+                );
+                Ok(())
+            };
+            let changed = |proof: &FileProof, cause| {
+                if intent.report.is_some() {
+                    let mut next = intent.clone();
+                    next.phase = Phase::Retry(Some(Box::new(proof.clone())));
+                    return Ok(Step::Checkpoint(next));
+                }
+                unlink_checked(&dir, &temp_name, proof)?;
+                Ok(conflict(FileErrorStage::Verify, cause))
+            };
+            return match outcome {
+                Err(error)
+                    if !preserve_intent
+                        && error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed) =>
+                {
+                    changed(replacement, "Lyrics sidecar changed after tag planning")
+                }
+                Err(error) => Err(error),
+                Ok(Outcome::Published { output, .. }) => {
+                    preserve_intent = true;
+                    let item = result(
+                        root,
+                        &intent.path,
+                        replacement.identity(),
+                        ItemStatus::Updated,
+                        None,
+                    )?;
+                    current_parent()?;
+                    ensure!(
+                        output.still_named(&dir, name)?,
+                        "published tag replacement changed"
+                    );
+                    Ok(Step::Done(intent.report(item)))
+                }
+                Ok(Outcome::Unpublished) => {
+                    source_unchanged()?;
+                    Err(UnpublishedTag.into())
+                }
+                Ok(Outcome::StageChanged) => {
+                    source_unchanged()?;
+                    Ok(conflict(
+                        FileErrorStage::Verify,
+                        "Verified tag staging entry changed before exchange",
+                    ))
+                }
+                Ok(Outcome::SourceChanged) => {
+                    changed(replacement, "Audio changed after tag planning")
+                }
+                Ok(Outcome::Restored(file)) => changed(
+                    &file.proof,
+                    "Tag exchange displaced unexpected audio; restored that file",
+                ),
+                Ok(Outcome::Pending(reason)) => {
+                    preserve_intent = true;
+                    anyhow::bail!("cannot acknowledge published tags: {reason}")
+                }
+            };
+        }
         let mut source = match open_regular_file(&dir, name) {
             Err(error)
                 if !published_only
@@ -1204,36 +1273,12 @@ fn advance_mode(
             other => other.context("open source audio for tag write")?,
         };
         let source_id = FileIdentity::from_file(&source)?;
-        if published_only && intent.output_identity() != Some(&source_id) {
-            if source_id == intent.source {
-                return Err(UnpublishedTag.into());
-            }
-            anyhow::bail!("published tag output is not at the original path");
-        }
-        let conflict = |stage, cause| Step::Done(intent.report_conflict(stage, cause));
-        let finished = |id| {
-            result(root, &intent.path, id, ItemStatus::Updated, None)
-                .map(|item| Step::Done(intent.report(item)))
-        };
-        if let Phase::Ready { replacement, .. } = &intent.phase
-            && source_id == *replacement
-        {
-            exchanged = true;
-            let _published = match activity::try_guard(root, &intent.path, Some(replacement))? {
-                GuardResult::Ready(guard) => guard,
-                GuardResult::Busy => return Err(TagBusy::Locked.into()),
-                GuardResult::Changed => anyhow::bail!("published tag replacement changed"),
-            };
-            if let Some(old) = existing(&dir, &temp_name)? {
-                if FileIdentity::from_file(&old)? != intent.source {
-                    anyhow::bail!(
-                        "cannot acknowledge published tags: staging entry is not the displaced source"
-                    );
-                }
-                unlink_checked(&dir, &temp_name, &intent.source)?;
-            }
-            fs::fsync(&dir)?;
-            return finished(replacement);
+        if published_only {
+            ensure!(
+                source_id == intent.source,
+                "published tag output is not at the original path"
+            );
+            return Err(UnpublishedTag.into());
         }
         let source_conflict = if source_id != intent.source {
             Some("Audio identity changed after tag planning")
@@ -1248,22 +1293,6 @@ fn advance_mode(
             if intent.report.is_some() {
                 return retry();
             }
-            // Only a fully verified, unpublished replacement can be removed here.
-            if let Phase::Ready {
-                replacement,
-                change_time: time,
-                ..
-            } = &intent.phase
-            {
-                let staged = open_regular_file(&dir, &temp_name)
-                    .context("check unpublished staged tag replacement")?;
-                ensure!(
-                    FileIdentity::from_file(&staged)? == *replacement
-                        && change_time(&staged)? == *time,
-                    "cannot prove tag write has not published: staging entry changed"
-                );
-                unlink_checked(&dir, &temp_name, replacement)?;
-            }
             return Ok(conflict(FileErrorStage::Verify, cause));
         }
         let guard = match activity::try_guard(root, &intent.path, Some(&source_id))? {
@@ -1276,18 +1305,7 @@ fn advance_mode(
         {
             return retry();
         }
-        let permission = fs::openat(
-            &dir,
-            name,
-            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .context("open source audio for write permission check")?;
-        ensure!(
-            FileIdentity::from_file(&permission)? == source_id
-                && source.metadata()?.mode() & 0o222 != 0,
-            "music file is read-only or replaced"
-        );
+        check_permission()?;
         let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         match &intent.phase {
             Phase::Planned => {
@@ -1360,11 +1378,11 @@ fn advance_mode(
                         let item =
                             result(root, &intent.path, &source_id, ItemStatus::Unchanged, None)
                                 .map_err(tag_read_error)?;
-                        unlink_checked(&dir, &temp_name, &FileIdentity::from_file(&temp)?)?;
+                        unlink_checked(&dir, &temp_name, &FileProof::from_file(&temp)?)?;
                         return Ok(Step::Done(intent.report(item)));
                     }
                     Err(error) => {
-                        let cleanup = FileIdentity::from_file(&temp)
+                        let cleanup = FileProof::from_file(&temp)
                             .and_then(|id| unlink_checked(&dir, &temp_name, &id));
                         return Err(match cleanup {
                             Ok(()) => error,
@@ -1376,9 +1394,14 @@ fn advance_mode(
                     }
                 };
                 current_parent()?;
-                let replacement = FileIdentity::from_file(&temp)?;
+                let original = FileProof::from_file(&source)?;
                 ensure!(
-                    FileIdentity::from_file(&open_regular_file(&dir, &temp_name)?)? == replacement,
+                    original.identity() == &intent.source && original.changed == intent.change_time,
+                    TagBusy::Changed
+                );
+                let replacement = FileProof::from_file(&temp)?;
+                ensure!(
+                    open_exact(&dir, &temp_name, &replacement, false)?.is_some(),
                     "staged file replaced"
                 );
                 let mut next = intent.clone();
@@ -1386,8 +1409,8 @@ fn advance_mode(
                     report.apply_updated(changed);
                 }
                 next.phase = Phase::Ready {
-                    replacement,
-                    change_time: change_time(&temp)?,
+                    original: Box::new(original),
+                    replacement: Box::new(replacement),
                     sidecar: (!intent.overwrite && intent.values.lyrics.is_some())
                         .then_some(sidecar),
                     lyrics_checked: true,
@@ -1396,144 +1419,21 @@ fn advance_mode(
                 next.patch = None;
                 Ok(Step::Checkpoint(next))
             }
-            Phase::Ready {
-                replacement,
-                change_time: staged_time,
-                sidecar,
-                ..
-            } => {
-                let staged = open_regular_file(&dir, &temp_name)
-                    .context("open verified tag staging file for exchange")?;
-                let staged_conflict = || {
-                    current_parent()?;
-                    let original = open_regular_file(&dir, name)?;
-                    ensure!(
-                        FileIdentity::from_file(&original)? == source_id
-                            && change_time(&original)? == intent.change_time,
-                        "cannot prove tag write has not published: source and staged replacement changed"
-                    );
-                    Ok(conflict(
-                        FileErrorStage::Verify,
-                        "Verified tag staging entry changed before exchange",
-                    ))
-                };
-                if FileIdentity::from_file(&staged)? != *replacement
-                    || staged.metadata()?.nlink() != 1
-                    || change_time(&staged)? != *staged_time
-                {
-                    return staged_conflict();
-                }
-                let _replacement_guard = {
-                    let staged_path = intent.path.rsplit_once('/').map_or_else(
-                        || temp_name.clone(),
-                        |(parent, _)| format!("{parent}/{temp_name}"),
-                    );
-                    match activity::try_guard(root, &staged_path, Some(replacement))? {
-                        GuardResult::Ready(guard) if change_time(guard.file())? == *staged_time => {
-                            guard
-                        }
-                        GuardResult::Busy => return Err(TagBusy::Locked.into()),
-                        GuardResult::Ready(_) | GuardResult::Changed => {
-                            return staged_conflict();
-                        }
-                    }
-                };
-                if let Some(was) = sidecar
-                    && *was
-                        != has_sidecar(&dir, name)
-                            .context("recheck lyrics sidecar before tag exchange")?
-                {
-                    if intent.report.is_some() {
-                        return retry();
-                    }
-                    unlink_checked(&dir, &temp_name, replacement)?;
-                    return Ok(conflict(
-                        FileErrorStage::Verify,
-                        "Lyrics sidecar changed after tag planning",
-                    ));
-                }
-                before_publish().inspect_err(|_| validation_failed = true)?;
-                current_parent()?;
-                if !guard.recheck()? || change_time(guard.file())? != intent.change_time {
-                    return retry();
-                }
-                let current = existing(&dir, name)?
-                    .as_ref()
-                    .map(FileIdentity::from_file)
-                    .transpose()?;
-                if current.as_ref() != Some(&source_id)
-                    || change_time(&source)? != intent.change_time
-                {
-                    if intent.report.is_some() {
-                        return retry();
-                    }
-                    anyhow::bail!("music file changed before exchange");
-                }
-                let publication = activity::publishing(&intent.path);
-                if let Err(error) = exchange(&dir, &temp_name, name) {
-                    if error == Errno::BUSY || would_block(error) {
-                        return Err(TagBusy::Locked.into());
-                    }
-                    return Err(
-                        anyhow::Error::from(error).context("exchange audio and staged tag file")
-                    );
-                }
-                exchanged = true;
-                fs::fsync(&dir).context("sync parent directory after tag exchange")?;
-                let installed = FileIdentity::from_file(&open_regular_file(&dir, name)?)
-                    .context("identify installed tagged audio")?;
-                let displaced = FileIdentity::from_file(&open_regular_file(&dir, &temp_name)?)
-                    .context("identify audio displaced by tag exchange")?;
-                if installed != *replacement || displaced != source_id {
-                    // Exchange keeps even an unexpected occupant alive. Restore it
-                    // only while the visible file is still our replacement.
-                    if installed == *replacement {
-                        exchange(&dir, &temp_name, name)
-                            .context("restore audio after raced tag exchange")?;
-                        fs::fsync(&dir).context("sync parent directory after restoring audio")?;
-                        let staged = open_regular_file(&dir, &temp_name)?;
-                        ensure!(
-                            FileIdentity::from_file(&staged)? == *replacement
-                                && FileIdentity::from_file(&open_regular_file(&dir, name)?)?
-                                    == displaced,
-                            "music file changed while reverting tag exchange"
-                        );
-                        if intent.report.is_some() {
-                            let mut next = intent.clone();
-                            next.phase =
-                                Phase::Retry(Some((replacement.clone(), change_time(&staged)?)));
-                            return Ok(Step::Checkpoint(next));
-                        }
-                        unlink_checked(&dir, &temp_name, replacement)?;
-                        return Ok(conflict(
-                            FileErrorStage::Verify,
-                            "Tag exchange displaced unexpected audio; restored that file",
-                        ));
-                    }
-                    anyhow::bail!(
-                        "cannot reconcile tag exchange: installed audio no longer matches staged replacement"
-                    );
-                }
-                current_parent()?;
-                if let Ok(stat) = fs::fstat(&staged)
-                    && _replacement_guard
-                        .stamp()
-                        .same_after_move(&activity::EntryStamp::of(&stat))
-                {
-                    publication.confirm(
-                        Some(guard.stamp().clone()),
-                        Some(activity::EntryStamp::of(&stat)),
-                    );
-                }
-                unlink_checked(&dir, &temp_name, &source_id)?;
-                finished(replacement)
-            }
-            Phase::Retry(_) => unreachable!("retry handled before opening the source"),
+            Phase::Ready { .. } | Phase::Retry(_) => unreachable!("publication already handled"),
         }
     };
     match run() {
         Ok(step) => Ok(step),
-        Err(error) if published_only || exchanged || validation_failed => Err(error),
+        Err(error) if preserve_intent => Err(error),
+        Err(error)
+            if error.is::<activity::MoveBusy>()
+                || error
+                    .downcast_ref::<Errno>()
+                    .is_some_and(|e| *e == Errno::BUSY || would_block(*e)) =>
+        {
+            Err(TagBusy::Locked.into())
+        }
+        Err(error) if published_only => Err(error),
         Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed) => {
             retry_from_source(&dir, &temp_name, intent)
         }
@@ -1552,19 +1452,15 @@ fn advance_mode(
                 if !matches!(intent.phase, Phase::Planned)
                     && let Some(staged) = existing(&dir, &temp_name)?
                 {
-                    let id = FileIdentity::from_file(&staged)?;
+                    let proof = FileProof::from_file(&staged)?;
                     let ours = match &intent.phase {
                         Phase::Reserved(reservation) => reservation.owns(&staged)?,
-                        Phase::Ready {
-                            replacement,
-                            change_time: timestamp,
-                            ..
-                        } => id == *replacement && change_time(&staged)? == *timestamp,
+                        Phase::Ready { replacement, .. } => **replacement == proof,
                         Phase::Planned => false,
                         Phase::Retry(_) => unreachable!("retry handled before opening the source"),
                     };
                     ensure!(ours, "staging entry no longer belongs to this tag write");
-                    unlink_checked(&dir, &temp_name, &id)?;
+                    unlink_checked(&dir, &temp_name, &proof)?;
                 }
                 Ok(())
             };

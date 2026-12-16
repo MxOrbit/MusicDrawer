@@ -7,7 +7,6 @@ use tokio::task::spawn_blocking;
 use super::{
     AlbumDestination, Application, Deferred, FileIdentity, FolderPlan, GroupSource,
     PublishedPrimary, error_message, mapping_error, move_busy, music::content,
-    planning::annotate_secondary,
 };
 use crate::{
     application::queue::{check_cancelled, spawn_publication},
@@ -50,7 +49,7 @@ impl Application {
         item: &mut JobItem,
         identity: &FileIdentity,
         original_source: &str,
-        scope_source: Option<&GroupSource>,
+        scope_source: &GroupSource,
         destinations: Vec<AlbumDestination>,
         folders: &[FolderPlan],
         content_plan: Option<&content::Plan>,
@@ -87,22 +86,20 @@ impl Application {
                 })
                 .unwrap_or_default();
             if published_only && proof.is_none() {
-                if job.kind == crate::domain::jobs::JobKind::ArchiveMusic {
-                    // Keep the remaining release slots available to an explicit
-                    // resume, even if another slot was already acknowledged.
-                    progress = CopyProgress::AwaitingResume;
-                }
+                // Keep unpublished slots available to an explicit resume.
+                progress = CopyProgress::AwaitingResume;
                 continue;
             }
             if proof.is_none() && self.store.inventory_path_pending(key, &path).await? {
                 return Err(Deferred::new("waiting_for_task", Duration::from_secs(1)).into());
             }
-            let independent = destination.proposed_output.is_some();
-            let capture_mapping =
-                job.archive_music.is_some() && job.selection.is_none() && scope_source.is_some();
+            let proposed = destination
+                .proposed_output
+                .as_ref()
+                .context("Missing planned copy name")?;
+            let capture_mapping = job.selection.is_none();
             let mut existing_assembly = None;
             if proof.is_none()
-                && let Some(proposed) = &destination.proposed_output
                 && let Some(record) = self.store.archive_output(key, &path).await?
                 && record.source == source
                 && record.proposed == *proposed
@@ -125,18 +122,6 @@ impl Application {
             }
             .await;
             let (expected, cache) = self.store.inventory_read(key, &path).await?;
-            let preexisting = if !independent
-                && proof.is_none()
-                && let Some(file) = &expected
-                && self
-                    .registered_group_album(key, &path)
-                    .await?
-                    .is_some_and(|row| destination.matches_registration(&row))
-            {
-                Some(file.identity.clone())
-            } else {
-                None
-            };
             if !published_only {
                 check_cancelled()?;
             }
@@ -261,7 +246,7 @@ impl Application {
                                 evidence.as_mut(),
                                 ProofContext {
                                     previous: proof.as_ref(),
-                                    preexisting_audio: preexisting.as_deref(),
+                                    preexisting_audio: None,
                                     save: &mut persist,
                                 },
                             )
@@ -447,21 +432,20 @@ impl Application {
                             )
                             .await?;
                     }
-                    let own_version = incomplete.is_none() && (changed || published_only);
                     let output = self
                         .store
-                        .record_album_output(key, &observation, own_version)
+                        .record_album_output(key, &observation)
                         .await
                         .with_context(|| format!("Record verified album copy {path:?}"))
                         .map_err(|error| {
                             Deferred::reconciliation(FileErrorStage::Copy, error_message(&error))
                         })?;
-                    if let (Some(frozen), Some(proof)) = (scope_source, mapping.as_ref()) {
+                    if let Some(proof) = &mapping {
                         self.record_music_output(
                             job,
                             &item.path,
                             &item.actual_path,
-                            frozen,
+                            scope_source,
                             format!("copy-{index}"),
                             &path,
                             Some((proof, output)),
@@ -483,9 +467,9 @@ impl Application {
                             Deferred::reconciliation(FileErrorStage::Copy, detail)
                         })?;
                         self.telemetry.grouped_album(&job.id, &folder.target).await;
-                        annotate_secondary(folder, item, original_source);
+                        folder.annotate(item);
                     }
-                    if independent && incomplete.is_none() {
+                    if incomplete.is_none() {
                         let registration = async {
                             let (mut proof, assembly) =
                                 match self.store.copy_proof(&job.id, &item.path, &path).await? {
@@ -524,26 +508,14 @@ impl Application {
                             .await?;
                             // Confirmation is read-only on disk. A cancelled
                             // job may later resume its shared attachments.
-                            if job.archive_music.as_ref().is_some_and(|rules| {
-                                rules.albums.as_ref().is_some_and(|rule| {
-                                    destination.album_rule
-                                        && rule.output == super::ArchiveOutput::Copy
-                                }) || rules.tracks.as_ref().is_some_and(|rule| {
-                                    !destination.album_rule
-                                        && rule.output == super::ArchiveOutput::Copy
-                                })
-                            }) {
-                                self.confirm_output_sidecars(
-                                    job,
-                                    &item.path,
-                                    original_source,
-                                    &path,
-                                    &output_identity,
-                                    destination.folder_plan(),
-                                    destination.album_rule,
-                                )
-                                .await?;
-                            }
+                            self.confirm_output_sidecars(
+                                job,
+                                &item.path,
+                                original_source,
+                                &output_identity,
+                                &destination,
+                            )
+                            .await?;
                             anyhow::Ok(())
                         }
                         .await;

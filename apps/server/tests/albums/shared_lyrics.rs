@@ -51,14 +51,11 @@ impl Staged {
                     {
                         let plan: Value = serde_json::from_str(&payload)?;
                         let merge = &plan["physical"]["Merge"]["movement"]["merge"];
-                        if let Some(name) = merge["shared"]["stage"].as_str()
-                            && !merge["proof"].is_null()
+                        if let Some(name) = merge["shared"][0]["stage"].as_str()
+                            && let Some(proof) = merge["proof"].get(0)
                         {
                             let stage = root.join("Inbox").join(name);
-                            assert_eq!(
-                                merge["proof"]["identity"]["inode"],
-                                stage.metadata()?.ino()
-                            );
+                            assert_eq!(proof["identity"]["inode"], stage.metadata()?.ino());
                             assert_eq!(fs::read(&stage)?, LYRICS);
                             return anyhow::Ok(stage);
                         }

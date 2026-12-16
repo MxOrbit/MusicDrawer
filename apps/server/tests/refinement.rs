@@ -597,7 +597,6 @@ async fn rejects_invalid_requests_and_other_refinement_entry_points() -> Result<
     }
     for uri in [
         "/api/refinement/files",
-        "/api/refinement/cover?path=Inbox/Z.wav",
         "/api/refinement/releases?source=invalid&q=Title&kind=album",
         "/api/refinement/releases?source=musicbrainz&q=Title&kind=invalid",
         "/api/refinement/releases/invalid/release-id",

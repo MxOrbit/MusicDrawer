@@ -11,7 +11,7 @@ use crate::{
         jobs::{ItemStatus, JobPhase},
         organization::{
             AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget,
-            ReleaseMode, music_releases,
+            OutputPolicy, music_releases,
         },
     },
 };
@@ -125,8 +125,6 @@ impl MusicRun {
             }
             Some(MusicBranch::Track) => {
                 let rule = options.tracks.as_ref().context("No track rule")?;
-                report.output = rule.output;
-                report.conflict = rule.output.effective_conflict(rule.conflict);
                 let target = rule.target(path, &member.media, tags)?;
                 report.filename(&target);
                 self.wait_for(app, job, original, &target.path, false)
@@ -136,7 +134,7 @@ impl MusicRun {
                     .as_deref()
                     .unwrap_or_else(|| directory(path));
                 return Ok((
-                    AlbumDestination::plain(anchor.to_owned(), target.path),
+                    AlbumDestination::plain(anchor.to_owned(), target.path, rule.primary_output()),
                     vec![],
                     None,
                 ));
@@ -144,9 +142,6 @@ impl MusicRun {
             Some(MusicBranch::Album) => {}
         }
         let rule = options.albums.as_ref().context("No album rule")?;
-        report.output = rule.output;
-        report.conflict = rule.output.effective_conflict(rule.conflict);
-        report.album_rule = true;
         let tracks = music_releases(tags)?;
         let track = tracks
             .iter()
@@ -165,7 +160,11 @@ impl MusicRun {
             self.wait_for(app, job, original, &target.path, false)
                 .await?;
             return Ok((
-                AlbumDestination::plain(directory(path).to_owned(), target.path),
+                AlbumDestination::plain(
+                    directory(path).to_owned(),
+                    target.path,
+                    rule.primary_output(),
+                ),
                 vec![],
                 None,
             ));
@@ -213,6 +212,7 @@ impl MusicRun {
                 container,
                 &[],
                 rule,
+                rule.primary_output(),
                 multi_disc,
             )
             .await?;
@@ -223,7 +223,7 @@ impl MusicRun {
         let mut others: Vec<AlbumDestination> = Vec::new();
         // Registered independent copies keep their true release slot. They
         // must not fan out the original's alternate releases a second time.
-        let already_grouped = if rule.output == ArchiveOutput::Copy
+        let already_grouped = if primary.policy.mode == ArchiveOutput::Copy
             && member.slot == 0
             && let Some(record) = app
                 .store
@@ -241,7 +241,10 @@ impl MusicRun {
         } else {
             false
         };
-        if member.slot == 0 && !already_grouped && rule.release_mode != ReleaseMode::First {
+        if member.slot == 0
+            && !already_grouped
+            && let Some(policy) = rule.secondary_output()
+        {
             for alternate in tracks.iter().skip(1) {
                 let mut secondary = member.clone();
                 secondary.slot = alternate.slot();
@@ -278,6 +281,7 @@ impl MusicRun {
                         container,
                         &reserved,
                         rule,
+                        policy,
                         info.multi_disc,
                     )
                     .await?;
@@ -286,15 +290,15 @@ impl MusicRun {
                 {
                     continue;
                 }
-                if rule.output == ArchiveOutput::Move
-                    && rule.release_mode == ReleaseMode::Link
+                if primary.policy.mode == ArchiveOutput::Move
+                    && policy.mode == ArchiveOutput::Link
                     && output
                         .has_matching_copy(app, app.inventory_root_key()?, path, &member.identity)
                         .await?
                 {
                     continue;
                 }
-                if rule.output != ArchiveOutput::Move {
+                if primary.policy.mode != ArchiveOutput::Move {
                     self.wait_for(app, job, original, &output.path, false)
                         .await?;
                 }
@@ -316,27 +320,29 @@ impl MusicRun {
                     && !others.iter().any(|other| other.path == link)
                     && !app.same_album_folder(&primary.path, &link).await?
                 {
-                    if rule.output != ArchiveOutput::Move {
+                    if primary.policy.mode != ArchiveOutput::Move {
                         self.wait_for(app, job, original, &link, false).await?;
                     }
-                    others.push(AlbumDestination::plain(extra.clone(), link));
+                    others.push(AlbumDestination::plain(
+                        extra.clone(),
+                        link,
+                        OutputPolicy {
+                            sidecars: None,
+                            ..policy
+                        },
+                    ));
                 }
             }
         }
-        if rule.output == ArchiveOutput::Move && !others.is_empty() {
+        if primary.policy.mode == ArchiveOutput::Move && !others.is_empty() {
             let _checking = app
                 .telemetry
                 .archive_phase(&job.id, JobPhase::CheckingConflicts);
-            let mode = if rule.release_mode == ReleaseMode::Copy {
-                ArchiveOutput::Copy
-            } else {
-                ArchiveOutput::Link
-            };
             let mut allocated = Vec::with_capacity(others.len());
             for mut target in others {
                 // A move reserves audio and all lyric names as a unit for
                 // every release, including the optional extra alias.
-                let chosen = match app.output_path(job, member, mode, &target).await? {
+                let chosen = match app.output_path(job, member, &target).await? {
                     OutputPath::Verified(path) => path,
                     OutputPath::InPlace => continue,
                     OutputPath::Rejected(item) if item.status == ItemStatus::Skipped => continue,

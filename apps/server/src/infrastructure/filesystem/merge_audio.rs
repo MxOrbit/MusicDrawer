@@ -276,7 +276,6 @@ impl TryFrom<archive::Intent> for Intent {
 
     fn try_from(plan: archive::Intent) -> Result<Self> {
         let (parent, _) = split_path(plan.source_path()).context("invalid merge source")?;
-        ensure!(plan.movement.merge.is_some(), "missing merge settings");
         super::validate_move(&plan.movement, parent == plan.parent)?;
         Ok(Self(plan))
     }
@@ -284,12 +283,7 @@ impl TryFrom<archive::Intent> for Intent {
 
 impl Intent {
     pub(crate) fn require_source_stamp(&mut self, changed: (i64, i64)) {
-        self.0
-            .movement
-            .merge
-            .as_mut()
-            .expect("merge settings")
-            .source_stamp = Some(changed);
+        self.0.movement.merge.source_stamp = Some(changed);
     }
 
     pub(crate) fn source_path(&self) -> &str {
@@ -418,10 +412,6 @@ impl Intent {
                     Err(err) => return Err(err),
                 }
             }
-            let mut plan = self.0.clone();
-            plan.movement.lyrics.clear();
-            plan.movement.merge = None;
-            return plan.still_at_source(root);
         }
         self.0.still_at_source(root)
     }
@@ -459,11 +449,7 @@ impl Intent {
     }
 
     fn settings(&self) -> &Settings {
-        self.0
-            .movement
-            .merge
-            .as_ref()
-            .expect("merge planner adds its settings")
+        &self.0.movement.merge
     }
 }
 
@@ -475,9 +461,7 @@ pub(super) struct Settings {
     source_stamp: Option<(i64, i64)>,
     destination_anchor: String,
     renamed: bool,
-    #[serde(with = "super::entries")]
     shared: Vec<shared::SharedLyrics>,
-    #[serde(with = "super::entries")]
     proof: Vec<shared::StageProof>,
 }
 
@@ -868,9 +852,7 @@ pub(crate) fn reconcile(
     evidence: Option<&mut activity::WriteEvidence>,
 ) -> Result<JobItem> {
     let observed = archive::apply_observed(root, &intent.0, true, evidence).map_err(|error| {
-        if !error.is::<super::UnpublishedMove>()
-            && !error.is::<Incomplete>()
-            && intent.0.audio_published(root).unwrap_or(false)
+        if !error.is::<super::UnpublishedMove>() && intent.0.audio_published(root).unwrap_or(false)
         {
             incomplete_error(intent, FileErrorStage::Verify, &error)
         } else {
@@ -1012,8 +994,7 @@ pub(super) fn plan_move(
         ancestors: source.ancestors.clone(),
         audio,
         lyrics,
-        merge: Some(Settings::new(destination_anchor, renamed, originals)),
-        leaves_shared_lyrics: false,
+        merge: Settings::new(destination_anchor, renamed, originals),
         media: media.clone(),
     }))
 }

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DirectoryId, FileIdentity, FileMove, Reasons, activity, apply_move, denied_path,
-    directory_path, item, lock_move_path, merge_audio, open_directory, open_parent, plan_move,
-    relative_path, reopen, reopen_observed, split_path, stat, sync_move_directory, validate_move,
+    directory_path, item, lock_move_path, merge_audio, open_directory, open_parent, relative_path,
+    reopen, reopen_observed, split_path, stat, sync_move_directory, validate_move,
 };
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::FileErrorStage;
@@ -60,14 +60,6 @@ impl Intent {
         self.movement.activity_at(root, &self.parent)
     }
 
-    #[cfg(test)]
-    pub(crate) fn retire_unpublished(&self, root: &Path) -> Result<bool> {
-        if self.movement.merge.is_none() {
-            return Ok(self.activity(root).is_ok());
-        }
-        merge_audio::Intent(self.clone()).retire_unpublished(root)
-    }
-
     /// Verify that the entire pair remains unpublished, even when a foreign
     /// entry has arrived at its planned destination.
     pub(crate) fn still_at_source(&self, root: &Path) -> Result<bool> {
@@ -82,7 +74,13 @@ impl Intent {
             Err(error) if denied_path(&error) => None,
             Err(error) => return Err(error),
         };
-        for entry in std::iter::once(&plan.audio).chain(&plan.lyrics) {
+        // Shared lyrics are private copies checked against their stage proofs by the caller.
+        let exclusive: &[FileMove] = if plan.merge.has_shared_lyrics() {
+            &[]
+        } else {
+            &plan.lyrics
+        };
+        for entry in std::iter::once(&plan.audio).chain(exclusive) {
             if !entry.identity.matches(&source, &entry.source)? {
                 return Ok(false);
             }
@@ -146,32 +144,10 @@ fn paths_fit(root: &Path, parent: &str, movement: &super::Intent) -> bool {
     std::iter::once(&movement.audio)
         .chain(&movement.lyrics)
         .all(|file| fits(&file.destination))
-        && movement.merge.as_ref().is_none_or(|merge| {
-            merge
-                .shared_paths()
-                .all(|(_, destination)| fits(destination))
-        })
-}
-
-/// Plans a physical audio and lyric move to a pre-rendered root-relative path.
-#[cfg(test)]
-pub(super) fn prepare_target(
-    root: &Path,
-    path: &str,
-    media: &Media,
-    destination_anchor: &str,
-    target_path: &str,
-    expected: &FileIdentity,
-) -> Result<Decision> {
-    prepare_move(
-        root,
-        path,
-        media,
-        destination_anchor,
-        target_path,
-        expected,
-        Purpose::Move,
-    )
+        && movement
+            .merge
+            .shared_paths()
+            .all(|(_, destination)| fits(destination))
 }
 
 pub(super) fn prepare_merge(
@@ -195,11 +171,7 @@ pub(super) fn prepare_merge(
 }
 
 enum Purpose {
-    #[cfg(test)]
-    Move,
-    Merge {
-        displace: bool,
-    },
+    Merge { displace: bool },
     Output,
 }
 
@@ -241,11 +213,6 @@ fn prepare_move(
     expected: &FileIdentity,
     purpose: Purpose,
 ) -> Result<Decision> {
-    let merge = match purpose {
-        #[cfg(test)]
-        Purpose::Move => false,
-        Purpose::Merge { .. } | Purpose::Output => true,
-    };
     let displace = matches!(purpose, Purpose::Merge { displace: true });
     let done = |actual: &str, status, reason| {
         Ok(Decision::Done(item(path, actual, status, reason, media)))
@@ -280,9 +247,10 @@ fn prepare_move(
             };
         }
     };
-    let source_stat =
-        stat(&directory, source).with_context(|| format!("Verify archive source {path:?}"))?;
-    let current = source_stat.as_ref().and_then(FileIdentity::of);
+    let current = stat(&directory, source)
+        .with_context(|| format!("Verify archive source {path:?}"))?
+        .as_ref()
+        .and_then(FileIdentity::of);
     if current.as_ref() != Some(expected) {
         if current
             .as_ref()
@@ -339,13 +307,9 @@ fn prepare_move(
     let mut parent_parts = parts;
     let mut resolved_parent = anchor.clone();
     while let Some(component) = parent_parts.next() {
-        let actual = if merge {
-            match merge_audio::component(&dest, &anchor, component)? {
-                Ok(name) => name,
-                Err(error) => return conflict(path, error),
-            }
-        } else {
-            component.to_owned()
+        let actual = match merge_audio::component(&dest, &anchor, component)? {
+            Ok(name) => name,
+            Err(error) => return conflict(path, error),
         };
         let next = relative_path(&anchor, &actual);
         resolved_parent = next.clone();
@@ -382,26 +346,18 @@ fn prepare_move(
         source: source.into(),
         destination: name.into(),
         identity: expected.clone(),
-        changed: if merge {
-            None
-        } else {
-            source_stat.as_ref().map(merge_audio::ctime)
-        },
+        changed: None,
     };
-    let decision = if merge {
-        let max_name = MAX_PATH_BYTES.saturating_sub(root.join(parent).as_os_str().len() + 1);
-        merge_audio::plan_move(
-            path,
-            media,
-            &directory,
-            target,
-            audio,
-            max_name,
-            (destination_anchor, displace),
-        )?
-    } else {
-        plan_move(path, media, &directory, target, parent, audio)?
-    };
+    let max_name = MAX_PATH_BYTES.saturating_sub(root.join(parent).as_os_str().len() + 1);
+    let decision = merge_audio::plan_move(
+        path,
+        media,
+        &directory,
+        target,
+        audio,
+        max_name,
+        (destination_anchor, displace),
+    )?;
     if let super::Decision::Move(plan) = &decision
         && !matches!(purpose, Purpose::Output)
         && plan
@@ -424,49 +380,7 @@ fn prepare_move(
     }))
 }
 
-/// Reconciles the whole set before each rename, including after a partial move.
-#[cfg(test)]
-pub(super) fn apply(root: &Path, intent: &Intent) -> Result<JobItem> {
-    ensure!(
-        intent.movement.merge.is_none(),
-        "Shared lyrics require a durable checkpoint"
-    );
-    apply_observed(root, intent, false, None)
-}
-
-#[cfg(test)]
-pub(super) fn apply_checkpointed(
-    root: &Path,
-    intent: &Intent,
-    evidence: Option<&mut activity::WriteEvidence>,
-    save: &mut dyn FnMut(&Intent) -> Result<()>,
-) -> Result<JobItem> {
-    if intent.movement.merge.is_none() {
-        return super::pending_move(apply_observed(root, intent, false, evidence)?);
-    }
-    merge_audio::apply(
-        root,
-        &merge_audio::Intent(intent.clone()),
-        evidence,
-        &mut |next| save(&next.0),
-    )
-}
-
-pub(crate) fn apply_observed(
-    root: &Path,
-    intent: &Intent,
-    published_only: bool,
-    evidence: Option<&mut activity::WriteEvidence>,
-) -> Result<JobItem> {
-    let outcome = apply_entries(root, intent, published_only, evidence)?;
-    if published_only {
-        super::pending_move(outcome)
-    } else {
-        Ok(outcome)
-    }
-}
-
-fn apply_entries(
+pub(super) fn apply_observed(
     root: &Path,
     intent: &Intent,
     published_only: bool,
@@ -476,16 +390,6 @@ fn apply_entries(
     let (source_parent, _) = split_path(&plan.path).context("invalid archive source")?;
     validate_move(plan, source_parent == intent.parent)?;
     let source = reopen_observed(root, source_parent, &plan.ancestors)?;
-    if !published_only
-        && plan.audio.changed.is_some()
-        && let Ok(directory) = &source
-        && stat(directory, &plan.audio.source)?
-            .as_ref()
-            .is_some_and(|entry| plan.audio.changed_in_place(entry))
-        && intent.activity(root).is_ok()
-    {
-        return Err(crate::infrastructure::discovery::ReadChanged.into());
-    }
     let at_source = match &source {
         Ok(dir) => plan
             .audio
@@ -524,19 +428,17 @@ fn apply_entries(
         if let Err(error) = reopen_observed(root, &anchor, &target.ancestors)? {
             return Ok(conflict(error));
         }
-        if plan.merge.is_some() {
-            match merge_audio::component(&target, &anchor, part)? {
-                Ok(actual) if actual == part => (),
-                Ok(actual) => {
-                    return Ok(done(ItemStatus::Skipped, "destination_exists").with_file_error(
-                        FileErrorStage::Verify,
-                        format!("Archive directory {part:?} now matches on-disk entry {actual:?} in {anchor:?}"),
-                    ));
-                }
-                Err(error) => {
-                    return Ok(done(ItemStatus::Skipped, "destination_exists")
-                        .with_file_error(FileErrorStage::Verify, error_message(&error)));
-                }
+        match merge_audio::component(&target, &anchor, part)? {
+            Ok(actual) if actual == part => (),
+            Ok(actual) => {
+                return Ok(done(ItemStatus::Skipped, "destination_exists").with_file_error(
+                    FileErrorStage::Verify,
+                    format!("Archive directory {part:?} now matches on-disk entry {actual:?} in {anchor:?}"),
+                ));
+            }
+            Err(error) => {
+                return Ok(done(ItemStatus::Skipped, "destination_exists")
+                    .with_file_error(FileErrorStage::Verify, error_message(&error)));
             }
         }
         let next = relative_path(&anchor, part);
@@ -605,39 +507,30 @@ fn apply_entries(
                 .matches(&target, &plan.audio.destination)
                 .with_context(|| format!("Verify audio at archive destination {dest_path:?}"))?
             {
-                let target_error = match &plan.merge {
-                    Some(merge) => {
-                        match merge.verify_without_source(root, &intent.parent, &target, plan)? {
-                            Ok(()) => {
-                                return Ok(item(
-                                    &plan.path,
-                                    &dest_path,
-                                    ItemStatus::Updated,
-                                    None,
-                                    &plan.media,
-                                ));
-                            }
-                            Err(error) => Some(error),
-                        }
-                    }
-                    None => None,
+                let merge = &plan.merge;
+                let Err(target_error) =
+                    merge.verify_without_source(root, &intent.parent, &target, plan)?
+                else {
+                    return Ok(item(
+                        &plan.path,
+                        &dest_path,
+                        ItemStatus::Updated,
+                        None,
+                        &plan.media,
+                    ));
                 };
                 let error = error.context(format!(
                     "Audio is at {dest_path:?}; archive source directory could not be reopened"
                 ));
-                let mut pending = item(
+                return Ok(item(
                     &plan.path,
                     &dest_path,
                     ItemStatus::Failed,
                     Some(ARCHIVE.incomplete),
                     &plan.media,
                 )
-                .with_file_error(FileErrorStage::Verify, error_message(&error));
-                if let Some(error) = target_error {
-                    pending =
-                        pending.with_file_error(FileErrorStage::Verify, error_message(&error));
-                }
-                return Ok(pending);
+                .with_file_error(FileErrorStage::Verify, error_message(&error))
+                .with_file_error(FileErrorStage::Verify, error_message(&target_error)));
             }
             return Ok(conflict(error));
         }
@@ -671,7 +564,7 @@ fn replan_proves_a_foreign_target_without_discarding_a_published_sidecar() -> Re
     fs::write(root.join("source/audio.wav"), b"audio")?;
     fs::write(root.join("source/audio.lrc"), b"lyrics")?;
     let expected = super::identity(&root, "source/audio.wav")?;
-    let Decision::Move(intent) = prepare_target(
+    let merge_audio::Plan::Ready(intent) = merge_audio::prepare(
         &root,
         "source/audio.wav",
         &Media::default(),

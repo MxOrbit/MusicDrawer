@@ -6,6 +6,7 @@ export function makeGroup(paths: string[], pairs: [string, string, DuplicateEvid
     files: paths.map((path, index) => ({
       path,
       media: { has_cover: false },
+      scan_lyrics_bytes: 0,
       codec: 'flac',
       lossless: true,
       duration_ms: 180_000,

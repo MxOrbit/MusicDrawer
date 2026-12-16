@@ -5786,6 +5786,8 @@
         "type": "object",
         "required": [
           "path",
+          "media",
+          "scan_lyrics_bytes",
           "size",
           "modified_ms"
         ],
@@ -5859,12 +5861,9 @@
             "minimum": 0
           },
           "scan_lyrics_bytes": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
-            "description": "Bytes of lyrics that matched this track at comparison time, zero if\nnone qualified. Missing on scans predating per-track lyric evidence.",
+            "description": "Bytes of lyrics that matched this track at comparison time, zero if\nnone qualified.",
             "minimum": 0
           },
           "size": {
@@ -5881,6 +5880,7 @@
           "files",
           "pairs",
           "recommended",
+          "recommendation_reason",
           "state",
           "deleted"
         ],
@@ -5924,14 +5924,7 @@
             "description": "Only pairs with direct audio evidence are listed."
           },
           "recommendation_reason": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/AudioQualityReason"
-              }
-            ]
+            "$ref": "#/components/schemas/AudioQualityReason"
           },
           "recommended": {
             "type": "string"

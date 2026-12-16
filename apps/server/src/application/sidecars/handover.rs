@@ -7,12 +7,6 @@ fn blocked(directory: &str, detail: impl std::fmt::Display) -> anyhow::Error {
     )).into()
 }
 
-#[derive(Deserialize)]
-struct JournalOwner {
-    token: Option<String>,
-    job: Option<String>,
-}
-
 fn covers(directory: &Path, path: &Path) -> bool {
     if directory.as_os_str().is_empty() {
         path.parent() == Some(directory)
@@ -36,35 +30,14 @@ fn claims(kind: &str, payload: &str) -> Result<BTreeSet<PathBuf>> {
 }
 
 impl Application {
-    pub(super) async fn check_pending_claims(
-        &self,
-        source: &str,
-        target: &str,
-        current_kind: &str,
-        current_id: Option<&str>,
-    ) -> Result<()> {
+    pub(super) async fn check_pending_claims(&self, source: &str, target: &str) -> Result<()> {
         let rows = self
             .store
             .overlapping_album_work(self.inventory_root_key()?, &[source, target])
             .await?;
         let from = normalized_path(source);
         let to = normalized_path(target);
-        let mut found = false;
-        for (kind, owner, destination, saved) in rows {
-            if kind == current_kind && owner == source && destination == target {
-                let prior: JournalOwner =
-                    serde_json::from_str(&saved).map_err(|error| blocked(target, error))?;
-                let recorded = if kind == GROUP {
-                    prior.job
-                } else {
-                    prior.token
-                };
-                if current_id.is_some() && recorded.as_deref() == current_id {
-                    found = true;
-                    continue;
-                }
-                return Err(blocked(target, "the active archive checkpoint changed"));
-            }
+        for (kind, owner, _, saved) in rows {
             let paths = claims(&kind, &saved).map_err(|error| blocked(target, error))?;
             if let Some(path) = paths
                 .iter()
@@ -75,9 +48,6 @@ impl Application {
                     format!("attachment {path:?} is reserved by {kind} from {owner:?}"),
                 ));
             }
-        }
-        if current_id.is_some() && !found {
-            return Err(blocked(target, "missing active archive checkpoint"));
         }
         Ok(())
     }
@@ -141,27 +111,28 @@ impl Application {
             ));
         };
         match kind.as_str() {
-            INPUTS if target == options.destination => {
+            INPUTS if target == &options.destination => {
                 let inputs: GroupInputs = serde_json::from_str(saved)?;
                 let (work, payload) = self
                     .promote_displaced(job, directory, target, inputs, saved)
                     .await?;
-                self.finish_displaced(job, work, payload).await?;
+                self.finish_displaced(job, work, payload, &options).await?;
             }
             GROUP => {
                 let work: Work = serde_json::from_str(saved)?;
                 if work.source != directory
                     || work.target != *target
                     || work.anchor != options.destination
-                    || !contains_path(options.destination, target)
-                    || !accepts_group(job, work.music.is_some())
+                    || !contains_path(&options.destination, target)
+                    || work.music.is_none()
                 {
                     return Err(blocked(
                         directory,
                         "pending album work outside the authorized destination",
                     ));
                 }
-                self.finish_displaced(job, work, saved.clone()).await?;
+                self.finish_displaced(job, work, saved.clone(), &options)
+                    .await?;
             }
             _ => {
                 return Err(blocked(
@@ -181,7 +152,7 @@ impl Application {
         inputs: GroupInputs,
         saved: &str,
     ) -> Result<(Work, String)> {
-        if !accepts_group(job, inputs.snapshot.music.is_some())
+        if inputs.snapshot.music.is_none()
             || (inputs.owner != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, directory)))
             || !self
@@ -194,7 +165,7 @@ impl Application {
             ));
         }
         let root = self.root.clone();
-        let (inputs, observed) = spawn_blocking(move || {
+        let (mut inputs, observed) = spawn_blocking(move || {
             let observed = inputs.observe(&root);
             (inputs, observed)
         })
@@ -212,14 +183,7 @@ impl Application {
                 .audio
                 .iter()
                 .any(|(path, _)| inputs.snapshot.requested(path) && !observed.contains_key(path))
-            || observed.iter().any(|(path, moved)| {
-                inputs
-                    .planned
-                    .get(path)
-                    .and_then(|plan| plan.album.as_deref())
-                    .unwrap_or_else(|| parent(&moved.target))
-                    != target
-            })
+            || !inputs.matches_target(target, &observed)
         {
             return Err(blocked(
                 directory,
@@ -239,43 +203,21 @@ impl Application {
         if inputs.owner == job.id && owners.len() != observed.len() {
             return Err(blocked(directory, "missing a verified audio move receipt"));
         }
-        let target = target.to_owned();
-        let mut work = self
-            .plan_track_sidecars(
-                job,
-                directory.to_owned(),
-                target.clone(),
-                observed,
-                inputs.snapshot,
-            )
-            .await?;
-        if owners.is_empty() {
-            work.job = inputs.owner;
-        } else {
-            work.owners = owners;
-        }
-        if let Some(cleanup) = &mut work.cleanup {
+        // Pin the directory for its incoming album before the durable handover.
+        if let Some(cleanup) = &mut inputs.snapshot.cleanup {
             cleanup.protect(&[directory.to_owned()]);
-            self.protect_directories(job, directory, cleanup).await?;
         }
-        let payload = serde_json::to_string(&work)?;
-        ensure!(
-            self.store
-                .promote_group_inputs(
-                    self.inventory_root_key()?,
-                    directory,
-                    anchor,
-                    saved,
-                    &target,
-                    &payload,
-                )
-                .await?,
-            "Concurrent album handover at {directory:?}"
-        );
-        Ok((work, payload))
+        self.promote_observed_group(job, directory, anchor, saved, inputs, observed, owners)
+            .await
     }
 
-    async fn finish_displaced(&self, job: &Job, mut work: Work, mut saved: String) -> Result<()> {
+    async fn finish_displaced(
+        &self,
+        job: &Job,
+        mut work: Work,
+        mut saved: String,
+        options: &GroupOptions,
+    ) -> Result<()> {
         if !self
             .source_archive_directory_allowed(job, &work.source)
             .await?
@@ -288,7 +230,7 @@ impl Application {
             ));
         }
         if work.job != job.id {
-            work.retry_group(job, group_options(job).context("Missing album options")?);
+            work.retry_group(job, options);
         }
         if let Some(cleanup) = &mut work.cleanup {
             cleanup.protect(std::slice::from_ref(&work.source));

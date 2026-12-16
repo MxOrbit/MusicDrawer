@@ -115,7 +115,7 @@ async fn cancelling_the_sender_and_a_follower_leaves_the_same_wire_request_for_t
     for id in ["one", "two"] {
         let mut job = queued(JobKind::Tag, String::new()).unwrap();
         job.id = id.into();
-        store.create(&job).await.unwrap();
+        store.create_scoped(&job, "http-root").await.unwrap();
         store
             .set_status(id, JobStatus::Running, None)
             .await

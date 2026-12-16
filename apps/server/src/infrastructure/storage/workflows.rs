@@ -8,8 +8,8 @@ use super::{
     recovery::{job_recovery, requeue_job},
 };
 use crate::domain::jobs::{
-    CancelJob, CancelPreview, CancelScope, Job, JobRecovery, JobStatus, WorkflowStep,
-    WorkflowStepSummary, WorkflowSummary,
+    CancelJob, CancelPreview, CancelScope, Job, JobRecovery, JobStatus, WorkflowStepSummary,
+    WorkflowSummary,
 };
 
 // The caller holds the root and queue locks until this transaction commits.
@@ -22,7 +22,7 @@ macro_rules! write_workflow {
         let steps = $steps;
         let multi = run.kind == $crate::domain::jobs::JobKind::Workflow;
         if multi {
-            insert_queued_job!($conn, run, Some($root));
+            insert_queued_job!($conn, run, $root);
         }
         for (index, step) in steps.iter().enumerate() {
             let (job, ids) = if let Some(ids) = &step.files {
@@ -32,7 +32,7 @@ macro_rules! write_workflow {
                 (std::borrow::Cow::Borrowed(&step.job), None)
             };
             if multi {
-                insert_job_record!($conn, job.as_ref(), Some($root));
+                insert_job_record!($conn, job.as_ref(), $root);
                 sqlx::query(
                     "INSERT INTO workflow_steps (run_id, step_id, ordinal, step_key)
                      VALUES ($1, $2, $3, $4)",
@@ -44,7 +44,7 @@ macro_rules! write_workflow {
                 .execute($conn)
                 .await?;
             } else {
-                insert_queued_job!($conn, job.as_ref(), Some($root));
+                insert_queued_job!($conn, job.as_ref(), $root);
             }
             if let Some(ids) = ids {
                 save_selected_inputs!($conn, $pg, $root, job.as_ref(), &ids);
@@ -347,11 +347,12 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn create_workflow(
         &self,
         run: &Job,
         root: &str,
-        steps: &[WorkflowStep],
+        steps: &[crate::domain::jobs::WorkflowStep],
     ) -> Result<()> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             lock_queue!(&mut *tx);

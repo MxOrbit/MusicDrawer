@@ -1,16 +1,34 @@
 #[allow(dead_code)]
-#[path = "job_queue/fixture.rs"]
-mod fixture;
+mod fixture {
+    use crate as musicdrawer;
+    include!("../../../tests/job_queue/fixture.rs");
+}
 
+use crate::application::queued;
+use crate::domain::jobs::{
+    CancelPreview, Job, JobKind, JobRecovery, JobStatus, JobTrigger, WorkflowStep,
+};
 use anyhow::{Result, ensure};
 use axum::http::{Method, StatusCode};
 use fixture::{DATE, Fixture, Search, TITLE, eventually, lock_audio};
-use musicdrawer::domain::jobs::{
-    CancelPreview, Job, JobRecovery, JobStatus, JobTrigger, WorkflowStep,
-};
 use rustix::fs::{FlockOperation, flock};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+impl Fixture {
+    async fn submit_steps(&self, directory: &str, mut steps: Vec<WorkflowStep>) -> Result<Job> {
+        let mut run = queued(JobKind::Workflow, directory.into())?;
+        run.trigger = JobTrigger::Automatic;
+        for step in &mut steps {
+            step.job.trigger = run.trigger;
+        }
+        self.store
+            .create_workflow(&run, self.app.inventory_root_key()?, &steps)
+            .await?;
+        self.app.wake.notify_one();
+        Ok(run)
+    }
+}
 
 fn step(key: &str, kind: &str, directory: &str, options: Value) -> Result<WorkflowStep> {
     let job = serde_json::from_value(json!({
@@ -53,7 +71,7 @@ async fn freezes_and_releases_workflow_reservations_and_deduplicates_actual_step
     std::fs::create_dir(f.root.join("Free"))?;
     let first = lock_audio(&f.root.join("Inbox/first.wav"))?;
     let last = lock_audio(&f.root.join("Later/hold.wav"))?;
-    let run = f.app.submit_workflow("Inbox".into(), JobTrigger::Automatic, vec![
+    let run = f.submit_steps("Inbox", vec![
         step("scan", "scan", "Inbox", Value::Null)?,
         step("archive", "archive_music", "Inbox", json!({"tracks": {"destination": "Archive", "directory_template": "", "filename_template": null, "include_album_tracks": true}}))?,
         step("verify", "scan", "Archive", Value::Null)?,
@@ -67,7 +85,13 @@ async fn freezes_and_releases_workflow_reservations_and_deduplicates_actual_step
     f.finished(&free, JobStatus::Completed).await?;
     flock(first, FlockOperation::Unlock)?;
     f.finished(&overlapping, JobStatus::Completed).await?;
-    let progress = summary(&f, &run).await?;
+    // The two Archive scans can run concurrently once the archive writer finishes.
+    // Keep Later locked so both readers must finish before the run can end.
+    let progress = eventually("the workflow reaches the locked final scan", || async {
+        let current = summary(&f, &run).await?;
+        Ok((current.steps[3].job.status == JobStatus::Running).then_some(current))
+    })
+    .await?;
     assert!(
         progress.steps[..3]
             .iter()
@@ -98,10 +122,8 @@ async fn confirmed_run_cancel_preserves_completed_steps_and_restarts_only_the_in
     f.wav("C/last.wav", TITLE, None, None)?;
     let lock = lock_audio(&f.root.join("B/locked.wav"))?;
     let run = f
-        .app
-        .submit_workflow(
-            "".into(),
-            JobTrigger::Automatic,
+        .submit_steps(
+            "",
             vec![
                 step("a", "scan", "A", Value::Null)?,
                 step("b", "scan", "B", Value::Null)?,
@@ -205,10 +227,8 @@ async fn later_selected_step_follows_the_verified_move_and_leaves_a_same_path_re
     let mut last = step("last", "archive_music", "", track("Destination"))?;
     last.files = Some(vec![id.clone()]);
     let run = f
-        .app
-        .submit_workflow(
-            "Source".into(),
-            JobTrigger::Automatic,
+        .submit_steps(
+            "Source",
             vec![
                 step("first", "archive_music", "Source", track("Middle"))?,
                 step("barrier", "scan", "Barrier", Value::Null)?,
@@ -249,10 +269,8 @@ async fn a_stale_step_preview_does_not_cancel_the_new_step_and_step_cancel_keeps
         lock_audio(&f.root.join("B/track.wav"))?,
     ];
     let run = f
-        .app
-        .submit_workflow(
-            String::new(),
-            JobTrigger::Automatic,
+        .submit_steps(
+            "",
             vec![
                 step("a", "scan", "A", Value::Null)?,
                 step("b", "scan", "B", Value::Null)?,
@@ -357,10 +375,8 @@ async fn archive_with_pending_receipt(f: &Fixture) -> Result<Job> {
         }}),
     )?;
     let run = f
-        .app
-        .submit_workflow(
-            String::new(),
-            JobTrigger::Automatic,
+        .submit_steps(
+            "",
             vec![archive, step("next", "scan", "Next", Value::Null)?],
         )
         .await?;

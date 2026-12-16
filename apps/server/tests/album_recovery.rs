@@ -516,7 +516,16 @@ fn restart_rechecks_unstarted_secondaries_and_replays_a_published_copy() -> Resu
             let copy_inode = published
                 .then(|| fs::metadata(&secondary).map(|meta| meta.ino()))
                 .transpose()?;
-            assert!(store.next_intent(&id, None).await?.is_some());
+            let (_, payload) = store.next_intent(&id, None).await?.context("release checkpoint")?;
+            let plan: Value = serde_json::from_str(&payload)?;
+            for (output, path, action) in [
+                (&plan["primary"], PRIMARY, "move"),
+                (&plan["others"][0], SECONDARY, mode),
+            ] {
+                assert_eq!(output["path"], path);
+                assert_eq!(output["policy"]["mode"], action);
+                assert_eq!(output["policy"]["conflict"], "keep_both");
+            }
             Ok((id, copy_inode))
         })?;
 

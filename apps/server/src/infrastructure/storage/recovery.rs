@@ -52,7 +52,6 @@ pub(super) const RECOVERY_EVIDENCE: &str = "
         WHEN EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id)
           OR EXISTS (SELECT 1 FROM own_removals r WHERE r.job_id = j.id)
           OR EXISTS (SELECT 1 FROM job_move_receipts r WHERE r.job_id = j.id)
-          OR EXISTS (SELECT 1 FROM job_file_moves m WHERE m.job_id = j.id)
           OR EXISTS (SELECT 1 FROM job_sidecars s WHERE s.job_id = j.id)
           OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = j.id)
           OR (j.kind IN ('tag', 'archive_music') AND EXISTS (

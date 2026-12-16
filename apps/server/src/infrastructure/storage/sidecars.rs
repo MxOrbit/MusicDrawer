@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 
 use crate::{
     domain::diagnostics::{AttachmentResult, JobFileDetails},
-    infrastructure::filesystem::FileIdentity,
+    infrastructure::filesystem::{FileIdentity, FileObservation},
 };
 
 use super::{Pool, Store, write_result_details};
@@ -10,31 +10,6 @@ use super::{Pool, Store, write_result_details};
 pub(super) fn path_key(path: &str) -> String {
     blake3::hash(path.as_bytes()).to_hex().to_string()
 }
-
-macro_rules! record_job_file_move {
-    ($conn:expr, $job:expr, $original:expr, $source:expr, $target:expr, $identity:expr) => {{
-        let recorded = sqlx::query(
-            "INSERT INTO job_file_moves (job_id, input_key, original_path, source_path, target_path, identity)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (job_id, input_key) DO UPDATE SET target_path = excluded.target_path
-             WHERE job_file_moves.original_path = excluded.original_path
-               AND job_file_moves.source_path = excluded.source_path
-               AND job_file_moves.target_path = excluded.target_path
-               AND job_file_moves.identity = excluded.identity",
-        )
-        .bind($job)
-        .bind($crate::infrastructure::storage::sidecars::path_key($original))
-        .bind($original)
-        .bind($source)
-        .bind($target)
-        .bind(serde_json::to_string($identity)?)
-        .execute($conn)
-        .await?
-        .rows_affected();
-        anyhow::ensure!(recorded == 1, "verified job move disagrees with the existing receipt");
-    }};
-}
-pub(super) use record_job_file_move;
 
 impl Store {
     /// Attach diagnostics after a verified result exists, independently of its status.
@@ -89,17 +64,22 @@ impl Store {
     ) -> Result<Vec<(String, String, String, FileIdentity)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-                "SELECT original_path, source_path, target_path, identity FROM job_file_moves
-                 WHERE job_id = $1 ORDER BY original_path",
+            let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
+                "SELECT original_path, old_path, actual_path, identity, output_observation
+                 FROM job_move_receipts WHERE job_id = $1 AND old_path <> actual_path
+                 ORDER BY original_path",
             )
             .bind(job_id)
             .fetch_all(&mut *tx)
             .await?;
             tx.commit().await?;
             rows.into_iter()
-                .map(|(original, source, target, identity)| {
-                    Ok((original, source, target, serde_json::from_str(&identity)?))
+                .map(|(original, source, target, identity, output)| {
+                    let published = match output {
+                        Some(value) => serde_json::from_str::<FileObservation>(&value)?.identity,
+                        None => serde_json::from_str(&identity)?,
+                    };
+                    Ok((original, source, target, published))
                 })
                 .collect()
         })

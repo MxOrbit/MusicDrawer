@@ -295,9 +295,13 @@ mod tests {
             else {
                 anyhow::bail!("expected an archive move");
             };
-            Ok(serde_json::to_string(&serde_json::json!({
-                "physical": {"Merge": intent}, "identity": identity, "others": []
-            }))?)
+            crate::application::albums::GroupPlan::track_checkpoint(
+                &root,
+                &job,
+                path,
+                target,
+                Some(intent),
+            )
         };
         let payload = saved_plan(path, "after.wav")?;
         let store = Store::connect("sqlite::memory:").await?;

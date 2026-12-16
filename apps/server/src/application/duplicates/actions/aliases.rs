@@ -145,6 +145,7 @@ impl Application {
     pub(super) async fn apply_duplicate_aliases(
         &self,
         root_key: &str,
+        operation: &str,
         job: &str,
         group: &str,
         removal: &mut Removal,
@@ -212,7 +213,8 @@ impl Application {
                 removal.aliases.pop();
             }
             self.store
-                .save_duplicate_action_observed(
+                .save_duplicate_action(
+                    operation,
                     job,
                     group,
                     &serde_json::to_string(removal)?,

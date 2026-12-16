@@ -2,7 +2,8 @@ use super::super::tests::write_wav;
 use super::*;
 use crate::domain::{inventory::CachedMedia, tagging::Artwork};
 use crate::infrastructure::discovery;
-use rustix::fs::FlockOperation;
+use crate::infrastructure::filesystem::publication::tests::on_rename;
+use rustix::fs::{FlockOperation, RenameFlags};
 use std::fs as disk;
 use std::os::unix::fs::PermissionsExt;
 
@@ -34,7 +35,7 @@ fn ready(root: &Path, name: &str, values: &TagValues, overwrite: bool) -> Result
 }
 
 #[test]
-fn timeout_only_discards_an_unpublished_tag_stage_and_legacy_replay_never_blocks() -> Result<()> {
+fn selected_tag_timeout_discards_only_the_unpublished_stage() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     let name = "edit.wav";
@@ -45,8 +46,20 @@ fn timeout_only_discards_an_unpublished_tag_stage_and_legacy_replay_never_blocks
         title: Some("Edit".into()),
         ..Default::default()
     };
-    let intent = ready(&root, name, &values, true)?;
-    assert!(intent.report.is_none());
+    let selected = || {
+        let options = TaggingOptions {
+            fields: vec![TagField::Title],
+            overwrite: true,
+            ..Default::default()
+        };
+        let inspection = inspect_current(&root, name, &options)?;
+        let Plan::Write(intent) = plan_selected(&root, name, &inspection, &values, &options, None)?
+        else {
+            anyhow::bail!("expected selected write")
+        };
+        checkpoint(&root, &checkpoint(&root, &intent)?)
+    };
+    let intent = selected()?;
     let parent = File::open(&root)?;
     fs::flock(&parent, FlockOperation::NonBlockingLockExclusive)?;
     assert_eq!(
@@ -71,7 +84,7 @@ fn timeout_only_discards_an_unpublished_tag_stage_and_legacy_replay_never_blocks
     assert_eq!(disk::read(&path)?, before);
     assert_eq!(disk::read_dir(&root)?.count(), 1);
     fs::flock(&writer, FlockOperation::Unlock)?;
-    let intent = ready(&root, name, &values, true)?;
+    let intent = selected()?;
     let stage = format!(".musicdrawer-{}.tmp", intent.token);
     fs::renameat_with(
         &parent,
@@ -404,7 +417,8 @@ fn unsupported_exchange_and_stage_errors_return_original_and_release_intent() ->
         ..Default::default()
     };
     let intent = ready(&root, "song.wav", &values, false)?;
-    let Step::Done(item) = advance_with(&root, &intent, |_, _, _| Err(Errno::OPNOTSUPP))? else {
+    on_rename(|| Err(Errno::OPNOTSUPP));
+    let Step::Done(item) = advance(&root, &intent)? else {
         panic!("terminal item")
     };
     assert_eq!(item.reason.as_deref(), Some("tag_fs_unsupported"));
@@ -729,3 +743,38 @@ fn completed_stage_retries_if_ready_checkpoint_was_lost() -> Result<()> {
 
 mod lyrics;
 mod refinement;
+
+#[test]
+fn tag_replay_preserves_a_new_hard_link_on_either_exchanged_file() -> Result<()> {
+    for protect_output in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let name = "song.wav";
+        let path = root.join(name);
+        write_wav(&path)?;
+        let original = disk::read(&path)?;
+        let intent = ready(
+            &root,
+            name,
+            &TagValues {
+                title: Some("Edit".into()),
+                ..Default::default()
+            },
+            true,
+        )?;
+        let slot = intent.recovery_stage()?;
+        let stage = root.join(&slot);
+        let edited = disk::read(&stage)?;
+        let parent = File::open(&root)?;
+        fs::renameat_with(&parent, slot.as_str(), &parent, name, RenameFlags::EXCHANGE)?;
+        disk::hard_link(
+            if protect_output { &path } else { &stage },
+            root.join("alias"),
+        )?;
+        assert!(reconcile(&root, &intent).is_err());
+        assert!(advance(&root, &intent).is_err());
+        assert_eq!(disk::read(&path)?, edited);
+        assert_eq!(disk::read(&stage)?, original);
+    }
+    Ok(())
+}

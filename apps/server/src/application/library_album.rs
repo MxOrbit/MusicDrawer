@@ -86,7 +86,6 @@ fn track_releases(record: &FileRecord, native: Option<AlbumTags>) -> Vec<Archive
         albums: media.album.iter().cloned().collect(),
         album_artists: media.album_artist.iter().cloned().collect(),
         track_artists: media.artist.iter().cloned().collect(),
-        dates: media.date.iter().cloned().collect(),
         discs: vec![media.disc],
         tracks: vec![media.track],
         ..Default::default()

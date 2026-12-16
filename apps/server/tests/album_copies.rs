@@ -625,6 +625,97 @@ async fn unified_independent_homonymous_releases_keep_distinct_ids_and_paths() -
 }
 
 #[tokio::test]
+async fn queued_releases_and_companions_keep_the_original_rule_after_an_edit() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    for mode in ["copy", "link"] {
+        let fixture = Fixture::new(true).await?;
+        let root = &fixture.root;
+        let source = root.join(SOURCE);
+        let original = fs::read(&source)?;
+        let book = root.join("Inbox/book.pdf");
+        fs::write(&book, b"source book")?;
+        for folder in [PRIMARY_DIR, SECONDARY_DIR, "Next"] {
+            fs::create_dir(root.join(folder))?;
+            fs::write(root.join(folder).join("book.pdf"), b"occupied")?;
+        }
+        let config = |output: &str, destination: &str, conflict: &str, releases: &str| {
+            json!({"kind":"archive_music","archive_music":{"albums":{
+                "directory_template":"{album}", "lookup_release_date":false,
+                "destination":destination, "output":output, "conflict":conflict,
+                "release_mode":releases
+            }}})
+        };
+        let rule: Value = fixture
+            .request(
+                Method::POST,
+                "/api/rules",
+                json!({"name":"Both editions","config":config(mode, "Albums", "keep_both", "link")}),
+                StatusCode::CREATED,
+            )
+            .await?;
+        let step = json!({"id":"archive","mode":"full",
+            "task":{"kind":"rule","rule_id":rule["id"],"task_kind":"archive_music"}});
+        let folder: Source = fixture
+            .request(
+                Method::POST,
+                "/api/sources",
+                source_config("Inbox", 0, [plan("archive", [step])]),
+                StatusCode::CREATED,
+            )
+            .await?;
+        let lock = fs::File::open(&source)?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        let queued: Job = fixture
+            .request(
+                Method::POST,
+                &run_path(&folder, "archive", "daily"),
+                Value::Null,
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let updated: Value = fixture
+            .request(
+                Method::PUT,
+                &format!("/api/rules/{}", rule["id"].as_str().unwrap()),
+                json!({"version":rule["version"], "name":"One edition",
+                    "config":config("link", "Next", "skip", "first")}),
+                StatusCode::OK,
+            )
+            .await?;
+        assert_eq!(updated["affected_runs"], json!([queued.id]));
+        flock(&lock, FlockOperation::Unlock)?;
+        let (job, _) = fixture.finish(&queued.id).await?;
+        assert_eq!((job.updated, job.failed), (1, 0));
+        assert_eq!(fs::read(&source)?, original);
+        assert_eq!(fs::read_dir(root.join("Next"))?.count(), 1);
+        for (track, album) in [
+            (UNIFIED_PRIMARY, PRIMARY_DIR),
+            (UNIFIED_SECONDARY, SECONDARY_DIR),
+        ] {
+            let target = root.join(track);
+            let directory = root.join(album);
+            assert_eq!(fs::read(directory.join("book.pdf"))?, b"occupied");
+            for (output, input) in [
+                (target.clone(), source.clone()),
+                (target.with_extension("lrc"), source.with_extension("lrc")),
+                (directory.join("book (2).pdf"), book.clone()),
+            ] {
+                assert_eq!(fs::read(&output)?, fs::read(&input)?, "{output:?}");
+                if mode == "link" {
+                    assert!(fs::read_link(&output)?.is_relative());
+                    assert_eq!(output.canonicalize()?, input);
+                } else {
+                    assert!(fs::symlink_metadata(&output)?.is_file());
+                    assert_ne!(fs::metadata(output)?.ino(), fs::metadata(input)?.ino());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn database_archive_plan_copies_the_scanned_file_and_keeps_its_primary_id() -> Result<()> {
     let fixture = Fixture::new(true).await?;
     let copy = inline_step(

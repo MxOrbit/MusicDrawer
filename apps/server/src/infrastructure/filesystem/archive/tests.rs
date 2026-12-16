@@ -1,7 +1,11 @@
 use std::{fs, os::unix::fs::symlink};
 
 use super::*;
-use crate::infrastructure::filesystem::identity;
+use crate::infrastructure::filesystem::{
+    identity,
+    merge_audio::{Intent, Plan},
+    tests::{apply_exclusive, done},
+};
 
 const SOURCE: &str = "in/track.FlAc";
 const TARGET: &str = "out/artist/loose/track.FlAc";
@@ -18,8 +22,8 @@ fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
     Ok((temp, root))
 }
 
-fn prepare_path(root: &Path, path: &str) -> Result<Decision> {
-    prepare_target(
+fn prepare_path(root: &Path, path: &str) -> Result<Plan> {
+    merge_audio::prepare(
         root,
         path,
         &Media::default(),
@@ -30,17 +34,10 @@ fn prepare_path(root: &Path, path: &str) -> Result<Decision> {
 }
 
 fn plan(root: &Path) -> Result<Intent> {
-    let Decision::Move(plan) = prepare_path(root, SOURCE)? else {
+    let Plan::Ready(plan) = prepare_path(root, SOURCE)? else {
         anyhow::bail!("expected a move");
     };
     Ok(serde_json::from_slice(&serde_json::to_vec(&plan)?)?)
-}
-
-fn done(decision: Decision) -> JobItem {
-    match decision {
-        Decision::Done(item) => item,
-        other => panic!("expected terminal outcome, got {other:?}"),
-    }
 }
 
 #[test]
@@ -49,7 +46,7 @@ fn pre_rendered_path_preserves_archive_checks_and_sidecars() -> Result<()> {
     let target = "out/new/release/02 - Track.FlAc";
     let expected = identity(&root, SOURCE)?;
     let prepare = |anchor, target| {
-        prepare_target(&root, SOURCE, &Media::default(), anchor, target, &expected)
+        merge_audio::prepare(&root, SOURCE, &Media::default(), anchor, target, &expected)
     };
     assert_eq!(
         done(prepare("in", target)?).reason.as_deref(),
@@ -59,7 +56,7 @@ fn pre_rendered_path_preserves_archive_checks_and_sidecars() -> Result<()> {
         done(prepare("out", "out/new/track.mp3")?).reason.as_deref(),
         Some("invalid_filename")
     );
-    let Decision::Move(plan) = prepare("out", target)? else {
+    let Plan::Ready(plan) = prepare("out", target)? else {
         panic!("expected pre-rendered archive move");
     };
     assert_eq!(plan.source_path(), SOURCE);
@@ -68,14 +65,14 @@ fn pre_rendered_path_preserves_archive_checks_and_sidecars() -> Result<()> {
     assert!(!root.join("out/new").exists());
 
     let plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
-    assert_eq!(apply(&root, &plan)?.actual_path, target);
+    assert_eq!(apply_exclusive(&root, &plan)?.actual_path, target);
     assert_eq!(fs::read(root.join(target))?, b"audio");
     assert_eq!(
         fs::read(root.join("out/new/release/02 - Track.lrc"))?,
         b"lyrics"
     );
     assert!(!root.join(SOURCE_LYRICS).exists());
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply_exclusive(&root, &plan)?.status, ItemStatus::Updated);
     Ok(())
 }
 
@@ -96,7 +93,7 @@ fn creates_generated_directories_after_prepare_and_replays_either_partial_pair()
             fs::rename(root.join(source), dest.join(name))?;
         }
         for _ in 0..2 {
-            let item = apply(&root, &plan)?;
+            let item = apply_exclusive(&root, &plan)?;
             assert_eq!(item.status, ItemStatus::Updated);
             assert_eq!(item.path, SOURCE);
             assert_eq!(item.actual_path, TARGET);
@@ -121,7 +118,7 @@ fn refuses_replaced_existing_prefix_and_symlink_in_generated_suffix() -> Result<
     let intent = plan(&root)?;
     fs::rename(root.join("out/artist"), root.join("saved"))?;
     fs::create_dir(root.join("out/artist"))?;
-    let blocked = apply(&root, &intent)?;
+    let blocked = apply_exclusive(&root, &intent)?;
     assert_eq!(blocked.reason.as_deref(), Some("archive_conflict"));
     assert_eq!(blocked.actual_path, SOURCE);
     assert!(!root.join("out/artist/loose").exists());
@@ -129,7 +126,7 @@ fn refuses_replaced_existing_prefix_and_symlink_in_generated_suffix() -> Result<
     fs::rename(root.join("saved"), root.join("out/artist"))?;
     symlink(outside.path(), root.join("out/artist/loose"))?;
     assert_eq!(
-        apply(&root, &intent)?.reason.as_deref(),
+        apply_exclusive(&root, &intent)?.reason.as_deref(),
         Some("archive_conflict")
     );
     assert_eq!(
@@ -148,7 +145,7 @@ fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
     let intent = plan(&root)?;
     symlink("track.FlAc", root.join("in/link.flac"))?;
     for path in ["in/link.flac", "in/../in/track.FlAc", "/in/track.FlAc"] {
-        let result = done(prepare_target(
+        let result = done(merge_audio::prepare(
             &root,
             path,
             &Media::default(),
@@ -160,7 +157,7 @@ fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
         assert_eq!(result.reason.as_deref(), Some("archive_conflict"));
     }
     assert_eq!(
-        done(prepare_target(
+        done(merge_audio::prepare(
             &root,
             SOURCE,
             &Media::default(),
@@ -175,10 +172,10 @@ fn rejects_invalid_sources_missing_base_and_tampered_intents() -> Result<()> {
     assert!(!root.join("missing").exists());
     let mut corrupt = serde_json::to_value(&intent)?;
     corrupt["parent"] = "out/../in".into();
-    assert!(apply(&root, &serde_json::from_value(corrupt)?).is_err());
+    assert!(apply_exclusive(&root, &serde_json::from_value(corrupt)?).is_err());
     fs::rename(root.join(SOURCE), root.join("in/saved"))?;
     fs::write(root.join(SOURCE), b"replacement")?;
-    let result = apply(&root, &intent)?;
+    let result = apply_exclusive(&root, &intent)?;
     assert!(result.actual_path.is_empty());
     assert_eq!(result.reason.as_deref(), Some("archive_conflict"));
     assert!(!root.join("out/artist").exists());
@@ -194,13 +191,20 @@ fn collisions_before_either_move_report_the_source_audio_path() -> Result<()> {
     fs::create_dir_all(&dest)?;
     for name in ["track.FlAc", "track.lrc", "track.lrC"] {
         symlink("missing", dest.join(name))?;
-        let planned = done(prepare_path(&root, SOURCE)?);
-        let blocked = apply(&root, &intent)?;
-        for item in [planned, blocked] {
-            assert_eq!(item.status, ItemStatus::Skipped, "{name}");
-            assert_eq!(item.reason.as_deref(), Some("destination_exists"), "{name}");
-            assert_eq!(item.actual_path, SOURCE, "{name}");
-        }
+        let replanned = plan(&root)?;
+        assert_eq!(replanned.target_path(), "out/artist/loose/track (2).FlAc");
+        assert_eq!(
+            replanned.lyric_target().as_deref(),
+            Some("out/artist/loose/track (2).lrc")
+        );
+        let blocked = apply_exclusive(&root, &intent)?;
+        assert_eq!(blocked.status, ItemStatus::Skipped, "{name}");
+        assert_eq!(
+            blocked.reason.as_deref(),
+            Some("destination_exists"),
+            "{name}"
+        );
+        assert_eq!(blocked.actual_path, SOURCE, "{name}");
         assert_eq!(fs::read_link(dest.join(name))?, Path::new("missing"));
         assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
         assert_eq!(fs::read(root.join(SOURCE_LYRICS))?, b"lyrics");
@@ -229,7 +233,10 @@ fn collisions_after_either_move_report_the_observed_audio_path() -> Result<()> {
         };
         let collision = dest.join(collision);
         fs::write(&collision, b"existing")?;
-        let blocked = apply(&root, &intent)?;
+        let blocked = apply_exclusive(&root, &intent)
+            .unwrap_err()
+            .downcast::<merge_audio::Incomplete>()?
+            .item;
         assert_eq!(blocked.status, ItemStatus::Failed);
         assert_eq!(blocked.reason.as_deref(), Some("archive_incomplete"));
         assert_eq!(blocked.actual_path, audio);
@@ -238,7 +245,7 @@ fn collisions_after_either_move_report_the_observed_audio_path() -> Result<()> {
         assert_eq!(fs::read(&collision)?, b"existing");
 
         fs::remove_file(collision)?;
-        let recovered = apply(&root, &intent)?;
+        let recovered = apply_exclusive(&root, &intent)?;
         assert_eq!(recovered.status, ItemStatus::Updated);
         assert_eq!(recovered.actual_path, TARGET);
         assert_eq!(fs::read(root.join(TARGET))?, b"audio");
@@ -254,11 +261,14 @@ fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
     let (_temp, root) = fixture()?;
     let intent = plan(&root)?;
     fs::create_dir_all(root.join("out/artist/loose"))?;
-    for sibling in ["in/track.m4A", "out/artist/loose/track.Opus"] {
+    for (sibling, reason) in [
+        ("in/track.m4A", "lyrics_conflict"),
+        ("out/artist/loose/track.Opus", "destination_exists"),
+    ] {
         fs::write(root.join(sibling), b"other")?;
         assert_eq!(
-            apply(&root, &intent)?.reason.as_deref(),
-            Some("lyrics_conflict")
+            apply_exclusive(&root, &intent)?.reason.as_deref(),
+            Some(reason)
         );
         assert_eq!(fs::read(root.join(SOURCE))?, b"audio");
         assert_eq!(fs::read(root.join("in/track.LrC"))?, b"lyrics");
@@ -268,7 +278,7 @@ fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
     let shared = plan(&root)?;
     let mut saved = None;
     assert_eq!(
-        apply_checkpointed(&root, &shared, None, &mut |next| {
+        merge_audio::apply(&root, &shared, None, &mut |next| {
             saved = Some(serde_json::to_vec(next)?);
             Ok(())
         })?
@@ -277,7 +287,7 @@ fn rechecks_shared_sidecars_in_both_directories() -> Result<()> {
     );
     let checkpoint = serde_json::from_slice(&saved.unwrap())?;
     assert_eq!(
-        apply_observed(&root, &checkpoint, true, None)?.status,
+        merge_audio::reconcile(&root, &checkpoint, None)?.status,
         ItemStatus::Updated
     );
     assert_eq!(fs::read(root.join("in/track.LrC"))?, b"lyrics");
@@ -296,19 +306,19 @@ fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_sta
     let original = plan(&root)?;
     assert_eq!(original.affected_paths().len(), 8);
     let mut payload = None;
-    let error = apply_checkpointed(&root, &original, None, &mut |saved| {
+    let error = merge_audio::apply(&root, &original, None, &mut |saved| {
         payload = Some(serde_json::to_vec(saved)?);
         anyhow::bail!("interrupted after checkpoint")
     })
     .unwrap_err();
     assert!(error.is::<merge_audio::CheckpointError>());
     let staged: Intent = serde_json::from_slice(&payload.unwrap())?;
-    assert_eq!(staged.movement.lyrics.len(), 3);
-    let cancelled = apply_observed(&root, &staged, true, None).unwrap_err();
+    assert_eq!(staged.0.movement.lyrics.len(), 3);
+    let cancelled = merge_audio::reconcile(&root, &staged, None).unwrap_err();
     assert!(cancelled.is::<super::super::UnpublishedMove>());
     assert!(!root.join("out/artist").exists());
     assert!(root.join(SOURCE).exists());
-    for entry in &staged.movement.lyrics {
+    for entry in &staged.0.movement.lyrics {
         assert_eq!(
             identity(&root, &format!("in/{}", entry.source))?,
             entry.identity
@@ -317,21 +327,21 @@ fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_sta
     let target = root.join("out/artist/loose");
     fs::create_dir_all(&target)?;
     fs::rename(root.join(SOURCE), root.join(TARGET))?;
-    let first = &staged.movement.lyrics[0];
+    let first = &staged.0.movement.lyrics[0];
     fs::rename(
         root.join("in").join(&first.source),
         target.join(&first.destination),
     )?;
     assert!(!staged.retire_unpublished(&root)?);
-    let partial = apply_observed(&root, &staged, true, None).unwrap_err();
+    let partial = merge_audio::reconcile(&root, &staged, None).unwrap_err();
     assert!(partial.is::<merge_audio::Incomplete>());
     assert_eq!(fs::read_dir(&target)?.count(), 2);
-    let item = apply_checkpointed(&root, &staged, None, &mut |_| {
+    let item = merge_audio::apply(&root, &staged, None, &mut |_| {
         panic!("already checkpointed")
     })?;
     assert_eq!(item.status, ItemStatus::Updated);
     assert_eq!(
-        apply_observed(&root, &staged, true, None)?.status,
+        merge_audio::reconcile(&root, &staged, None)?.status,
         ItemStatus::Updated
     );
     for (source, name) in [
@@ -353,7 +363,7 @@ fn shared_multilingual_archive_cancellation_preserves_originals_and_verified_sta
 #[test]
 fn same_directory_archive_renames_and_replays() -> Result<()> {
     let (_temp, root) = fixture()?;
-    let Decision::Move(intent) = prepare_target(
+    let Plan::Ready(intent) = merge_audio::prepare(
         &root,
         SOURCE,
         &Media::default(),
@@ -365,7 +375,7 @@ fn same_directory_archive_renames_and_replays() -> Result<()> {
         anyhow::bail!("expected an in-place move");
     };
     for _ in 0..2 {
-        assert_eq!(apply(&root, &intent)?.actual_path, "in/new.FlAc");
+        assert_eq!(apply_exclusive(&root, &intent)?.actual_path, "in/new.FlAc");
     }
     assert_eq!(fs::read(root.join("in/new.lrc"))?, b"lyrics");
     Ok(())
@@ -383,7 +393,7 @@ fn skips_a_different_volume_before_creating_directories() -> Result<()> {
     }
     let path = root.join(SOURCE);
     let relative = path.strip_prefix("/")?.to_str().unwrap();
-    let result = done(prepare_target(
+    let result = done(merge_audio::prepare(
         Path::new("/"),
         relative,
         &Media::default(),
@@ -410,7 +420,7 @@ fn absolute_archive_path_must_fit_before_creating_any_folder() -> Result<()> {
     }
     components.push("z".repeat(bytes));
     let proposed = format!("out/{}/track.FlAc", components.join("/"));
-    let result = done(prepare_target(
+    let result = done(merge_audio::prepare(
         &root,
         SOURCE,
         &Media::default(),

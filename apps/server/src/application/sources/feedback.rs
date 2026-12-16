@@ -8,9 +8,7 @@ use crate::{
 };
 
 impl Application {
-    /// `own_outputs` describes historical audio versions. It has neither the
-    /// notification time nor the ctime of the directory entry. A candidate may
-    /// also belong to an unrelated attachment, so only test the actual names.
+    /// Only the published entry and its notification window can establish ownership.
     pub(super) async fn own_event(&self, event: &WatchEvent) -> Result<bool> {
         let writes = &self.activity.publications;
         let window = event.window;

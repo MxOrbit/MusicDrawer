@@ -1,40 +1,22 @@
-use std::{
-    fs::File,
-    io::{Read, Write},
-    os::unix::fs::MetadataExt,
-};
-
 use anyhow::{Context, ensure};
-use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::*;
 use crate::infrastructure::filesystem::{
-    DirectoryId, FileIdentity, album_copy::CopyProof, open_parent, relative_path,
+    DirectoryId, FileIdentity,
+    album_copy::CopyProof,
+    open_parent,
+    publication::{
+        FileProof as Proof, MAX_BYTES, Outcome, Placement, Target, open_exact, read_text,
+        write_stage,
+    },
+    relative_path,
 };
 use crate::{
     domain::lyrics::{LyricAnalysis, LyricCarrier, LyricGroup, analyze_bytes},
-    infrastructure::{
-        discovery::{self, ReadChanged},
-        filesystem::activity,
-    },
+    infrastructure::{discovery::ReadChanged, filesystem::activity},
 };
-
-const TEXT_LIMIT: u64 = 1024 * 1024;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Proof {
-    identity: FileIdentity,
-    changed: (i64, i64),
-    digest: [u8; 32],
-}
-
-impl Proof {
-    fn same_content(&self, other: &Self) -> bool {
-        self.identity == other.identity && self.digest == other.digest
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Input {
@@ -43,8 +25,6 @@ pub(crate) struct Input {
     #[serde(with = "base64_bytes")]
     bytes: Vec<u8>,
     proof: Proof,
-    #[serde(default)]
-    physical: String,
 }
 
 impl Input {
@@ -61,7 +41,6 @@ impl Input {
             path: self.path.clone(),
             suffix: self.suffix.clone(),
             proof: self.proof.clone(),
-            physical: self.physical.clone(),
         }
     }
 }
@@ -71,7 +50,6 @@ pub(crate) struct SourceProof {
     path: String,
     suffix: String,
     proof: Proof,
-    physical: String,
 }
 
 impl SourceProof {
@@ -89,74 +67,12 @@ impl SourceProof {
             self.path.rsplit('/').next().ok_or(ReadChanged)?.to_owned()
         };
         ensure!(owners(&directory, &name)? == [audio_name], ReadChanged);
-        let (current, _) = read_entry(&directory, &name)?;
         ensure!(
-            physical_identity(&directory, &name, &current)? == self.physical
-                && if relocated {
-                    current.same_content(&self.proof)
-                } else {
-                    current == self.proof
-                },
+            open_exact(&directory, &name, &self.proof, relocated)?.is_some(),
             ReadChanged
         );
         Ok(())
     }
-}
-
-fn open(directory: &PinnedDirectory, name: &str) -> Result<File> {
-    Ok(File::from(fs::openat(
-        directory,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?))
-}
-
-fn stamp(file: &File) -> Result<(FileIdentity, (i64, i64))> {
-    let identity = FileIdentity::from_file(file)?;
-    let meta = file.metadata()?;
-    Ok((identity, (meta.ctime(), meta.ctime_nsec())))
-}
-
-fn read(file: &File) -> Result<(Proof, Vec<u8>)> {
-    let prior = stamp(file)?;
-    ensure!(
-        prior.0.size <= TEXT_LIMIT,
-        "archive lyrics exceed the read limit"
-    );
-    let mut bytes = Vec::new();
-    file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        stamp(file)? == prior && bytes.len() as u64 == prior.0.size,
-        ReadChanged
-    );
-    Ok((
-        Proof {
-            identity: prior.0,
-            changed: prior.1,
-            digest: *blake3::hash(&bytes).as_bytes(),
-        },
-        bytes,
-    ))
-}
-
-fn read_entry(directory: &PinnedDirectory, name: &str) -> Result<(Proof, Vec<u8>)> {
-    let file = activity::guard_for_removal(open(directory, name)?)?;
-    let result = read(file.file())?;
-    ensure!(
-        stamp(&open(directory, name)?)? == (result.0.identity.clone(), result.0.changed),
-        ReadChanged
-    );
-    Ok(result)
-}
-
-fn physical_identity(directory: &PinnedDirectory, name: &str, proof: &Proof) -> Result<String> {
-    let file = open(directory, name)?;
-    ensure!(
-        stamp(&file)? == (proof.identity.clone(), proof.changed),
-        ReadChanged
-    );
-    discovery::physical_identity(&file, &proof.identity)
 }
 
 /// Only exact, exclusively owned lyrics can be sourced by archive assembly.
@@ -172,13 +88,13 @@ pub(crate) fn observe(root: &Path, path: &str) -> Result<(Vec<Input>, bool)> {
         };
         if FileIdentity::of(&entry).is_none()
             || entry.st_nlink != 1
-            || entry.st_size as u64 > TEXT_LIMIT
+            || entry.st_size as u64 > MAX_BYTES as u64
             || owners(&directory, name)? != [audio]
         {
             protected = true;
             continue;
         }
-        let (proof, bytes) = read_entry(&directory, name)?;
+        let (opened, bytes) = read_text(&directory, name)?;
         let suffix = lyric_suffix(audio, name)
             .context("invalid archive lyric suffix")?
             .to_owned();
@@ -186,8 +102,7 @@ pub(crate) fn observe(root: &Path, path: &str) -> Result<(Vec<Input>, bool)> {
             path: relative_path(parent, name),
             suffix,
             bytes,
-            physical: physical_identity(&directory, name, &proof)?,
-            proof,
+            proof: opened.proof,
         });
     }
     ensure!(
@@ -215,7 +130,8 @@ enum State {
     },
     Published {
         output: Proof,
-        replaced: Option<FileIdentity>,
+        name: String,
+        displaced: Option<Proof>,
     },
     Present(Proof),
 }
@@ -247,22 +163,20 @@ impl WriteLyric {
                     entry.st_nlink == 1,
                     "archive lyric destination has another hard link"
                 );
-                let (current, _) = read_entry(&directory, &name)?;
+                let current = read_text(&directory, &name)?.0.proof;
                 if current.digest == selected.proof.digest {
                     State::Present(current)
                 } else {
                     let old = replaced.context("archive lyric destination is occupied")?;
                     let authorized = if let Some(copy) = copied {
-                        let entry = open(&directory, &name)?;
                         copy.copied_lyric(&name, &old.path).is_some_and(|output| {
                             output.identity == current.identity
                                 && !output.identity.same_file(&old.proof.identity)
                                 && current.digest == old.proof.digest
-                                && discovery::physical_identity(&entry, &current.identity)
-                                    .is_ok_and(|physical| physical == output.physical_identity)
+                                && current.physical == output.physical_identity
                         })
                     } else {
-                        current.same_content(&old.proof)
+                        old.proof.matches(&current, true)
                     };
                     ensure!(
                         authorized,
@@ -306,30 +220,43 @@ impl WriteLyric {
             Ok(())
         };
         current_output()?;
+        let placement = |slot| Placement {
+            directory: &directory,
+            target: &self.name,
+            stage: &directory,
+            slot,
+        };
         match &self.state {
-            State::Present(_) | State::Published { .. } => Ok(true),
-            State::Planned(prior) => {
-                ensure!(!published_only, "archive lyric has not been published");
-                let name = format!(".musicdrawer-{}.tmp", Uuid::new_v4());
-                let mut file = File::from(fs::openat(
-                    &directory,
-                    name.as_str(),
-                    OFlags::WRONLY
-                        | OFlags::NOFOLLOW
-                        | OFlags::CREATE
-                        | OFlags::EXCL
-                        | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(0o644),
-                )?);
-                file.write_all(&self.input.bytes)?;
-                file.sync_all()?;
-                fs::fsync(&directory)?;
-                let (staged, _) = read_entry(&directory, &name)?;
+            State::Present(proof) => {
                 ensure!(
-                    staged.identity == FileIdentity::from_file(&file)?
-                        && staged.digest == self.input.proof.digest,
+                    open_exact(&directory, &self.name, proof, false)?.is_some(),
                     ReadChanged
                 );
+                Ok(true)
+            }
+            State::Published {
+                output,
+                name,
+                displaced,
+            } => {
+                let installed =
+                    open_exact(&directory, &self.name, output, false)?.ok_or(ReadChanged)?;
+                if let Some(old) = displaced {
+                    ensure!(
+                        placement(name).cleanup(&installed, old, current_output)?,
+                        ReadChanged
+                    );
+                }
+                Ok(true)
+            }
+            State::Planned(prior) => {
+                ensure!(!published_only, "archive lyric has not been published");
+                ensure!(
+                    self.input.proof.matches_content(&self.input.bytes),
+                    ReadChanged
+                );
+                let name = format!(".musicdrawer-{}.tmp", Uuid::new_v4());
+                let staged = write_stage(&directory, &name, &self.input.bytes, None)?;
                 self.state = State::Staged {
                     prior: prior.clone(),
                     name,
@@ -346,89 +273,43 @@ impl WriteLyric {
                     audio.rsplit_once('/').map_or("", |(parent, _)| parent),
                     &self.name,
                 );
-                let publication = activity::publishing(&path);
-                let before = stat(&directory, &self.name)?;
-                let placed =
-                    before.as_ref().and_then(FileIdentity::of).as_ref() == Some(&staged.identity);
-                if !placed {
-                    ensure!(!published_only, "archive lyric has not been published");
-                    ensure!(read_entry(&directory, name)?.0 == *staged, ReadChanged);
-                    match prior {
-                        Some(prior) => {
-                            ensure!(read_entry(&directory, &self.name)?.0 == *prior, ReadChanged)
-                        }
-                        None => ensure!(stat(&directory, &self.name)?.is_none(), ReadChanged),
+                let result = placement(name).publish(
+                    staged,
+                    prior.as_ref().map_or(Target::Vacant, Target::Replace),
+                    published_only,
+                    before_publish,
+                    current_output,
+                    Some(activity::publishing(&path)),
+                )?;
+                match result {
+                    Outcome::Published { output, displaced } => {
+                        // Persist both post-exchange versions before removing the old lyric.
+                        self.state = State::Published {
+                            name: name.clone(),
+                            output: output.proof,
+                            displaced: displaced.map(|file| file.proof),
+                        };
+                        Ok(false)
                     }
-                    before_publish()?;
-                    current_output()?;
-                    fs::renameat_with(
-                        &directory,
-                        name.as_str(),
-                        &directory,
-                        self.name.as_str(),
-                        if prior.is_some() {
-                            RenameFlags::EXCHANGE
-                        } else {
-                            RenameFlags::NOREPLACE
-                        },
-                    )?;
-                }
-                let (output, _) = read_entry(&directory, &self.name)?;
-                ensure!(output.same_content(staged), ReadChanged);
-                if let Some(entry) = stat(&directory, name)? {
-                    let old = prior.as_ref().context("unrecognized archive lyric stage")?;
-                    let displaced = read_entry(&directory, name);
-                    if !displaced
-                        .as_ref()
-                        .is_ok_and(|(found, _)| old.same_content(found))
-                    {
-                        // Restore an exchanged foreign occupant and keep the proof for review.
-                        if !placed
-                            && stat(&directory, name)?
-                                .as_ref()
-                                .map(activity::EntryStamp::of)
-                                == Some(activity::EntryStamp::of(&entry))
-                            && read_entry(&directory, &self.name)?.0 == output
-                        {
-                            fs::renameat_with(
-                                &directory,
-                                name.as_str(),
-                                &directory,
-                                self.name.as_str(),
-                                RenameFlags::EXCHANGE,
-                            )?;
-                            fs::fsync(&directory)?;
-                        }
-                        return Err(ReadChanged.into());
+                    Outcome::Unpublished => anyhow::bail!("archive lyric has not been published"),
+                    Outcome::Pending(reason) => {
+                        Err(anyhow::Error::new(ReadChanged).context(reason))
                     }
-                    let (displaced, _) = displaced?;
-                    ensure!(read_entry(&directory, name)?.0 == displaced, ReadChanged);
-                    fs::unlinkat(&directory, name.as_str(), AtFlags::empty())?;
+                    _ => Err(ReadChanged.into()),
                 }
-                fs::fsync(&directory)?;
-                current_output()?;
-                if !placed
-                    && let Ok(Some(after)) = stat(&directory, &self.name)
-                    && FileIdentity::of(&after).as_ref() == Some(&output.identity)
-                    && activity::EntryStamp::of(&after).change_time() == output.changed
-                {
-                    publication.confirm(
-                        before.as_ref().map(activity::EntryStamp::of),
-                        Some(activity::EntryStamp::of(&after)),
-                    );
-                }
-                self.state = State::Published {
-                    output,
-                    replaced: prior.as_ref().map(|old| old.identity.clone()),
-                };
-                Ok(false)
             }
         }
     }
 
     pub(crate) fn receipt(&self) -> Result<Receipt> {
         let (proof, changed, replaced) = match &self.state {
-            State::Published { output, replaced } => (output, true, replaced.clone()),
+            State::Published {
+                output, displaced, ..
+            } => (
+                output,
+                true,
+                displaced.as_ref().map(|old| old.identity.clone()),
+            ),
             State::Present(proof) => (proof, false, None),
             _ => anyhow::bail!("archive lyric has not been confirmed"),
         };
@@ -479,7 +360,7 @@ impl Receipt {
         ensure!(
             owners(&directory, &self.name)? == [audio_name]
                 && existing_name(&directory, audio_name, &self.name)? == self.name
-                && read_entry(&directory, &self.name)?.0 == self.proof,
+                && open_exact(&directory, &self.name, &self.proof, false)?.is_some(),
             ReadChanged
         );
         Ok(())

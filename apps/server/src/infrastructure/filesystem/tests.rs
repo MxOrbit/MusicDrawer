@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 
 use super::*;
-use archive::{Decision, Intent, apply, apply_checkpointed, prepare_target};
+use merge_audio::{Intent, Plan};
 
 fn media() -> Media {
     Media {
@@ -18,8 +18,8 @@ fn renamed_target(path: &str) -> String {
     relative_path(directory, &format!("Artist - Title.{extension}"))
 }
 
-fn prepare(root: &Path, path: &str) -> Result<Decision> {
-    prepare_target(
+fn prepare(root: &Path, path: &str) -> Result<Plan> {
+    merge_audio::prepare(
         root,
         path,
         &media(),
@@ -30,19 +30,21 @@ fn prepare(root: &Path, path: &str) -> Result<Decision> {
 }
 
 fn intent(root: &Path, path: &str) -> Result<Intent> {
-    let Decision::Move(intent) = prepare(root, path)? else {
+    let Plan::Ready(intent) = prepare(root, path)? else {
         anyhow::bail!("expected a move for {path}");
     };
-    Ok(intent)
+    Ok(*intent)
 }
 
-fn reconcile(root: &Path, intent: &Intent) -> Result<JobItem> {
-    archive::apply_observed(root, intent, true, None)
+pub(super) fn apply_exclusive(root: &Path, intent: &Intent) -> Result<JobItem> {
+    merge_audio::apply(root, intent, None, &mut |_| {
+        panic!("unexpected shared lyric stage")
+    })
 }
 
-fn done(decision: Decision) -> JobItem {
-    match decision {
-        Decision::Done(item) => item,
+pub(super) fn done(plan: Plan) -> JobItem {
+    match plan {
+        Plan::Done(item) => item,
         other => panic!("expected a terminal result, got {other:?}"),
     }
 }
@@ -60,7 +62,7 @@ fn renames_pair_and_replays_serialized_intent() -> Result<()> {
     assert!(plan.activity(&root).is_ok());
 
     for _ in 0..2 {
-        let item = apply(&root, &plan)?;
+        let item = apply_exclusive(&root, &plan)?;
         assert_eq!(item.status, ItemStatus::Updated);
         assert_eq!(item.actual_path, "album/Artist - Title.FLAC");
         assert_eq!(item.media, Some(media()));
@@ -90,7 +92,7 @@ fn resumes_either_partial_pair() -> Result<()> {
         } else {
             fs::rename(root.join("old.lrc"), root.join("Artist - Title.lrc"))?;
         }
-        let item = apply(&root, &plan)?;
+        let item = apply_exclusive(&root, &plan)?;
         assert_eq!(item.status, ItemStatus::Updated);
         assert_eq!(fs::read(root.join("Artist - Title.mp3"))?, b"audio");
         assert_eq!(fs::read(root.join("Artist - Title.lrc"))?, b"lyrics");
@@ -107,7 +109,10 @@ fn reports_partial_collision_and_can_finish_after_it_clears() -> Result<()> {
     let plan = intent(&root, "old.mp3")?;
     fs::rename(root.join("old.mp3"), root.join("Artist - Title.mp3"))?;
     fs::write(root.join("Artist - Title.lrc"), b"other lyrics")?;
-    let item = apply(&root, &plan)?;
+    let item = apply_exclusive(&root, &plan)
+        .unwrap_err()
+        .downcast::<merge_audio::Incomplete>()?
+        .item;
     assert_eq!(item.status, ItemStatus::Failed);
     assert_eq!(item.reason.as_deref(), Some("archive_incomplete"));
     assert_eq!(item.actual_path, "Artist - Title.mp3");
@@ -115,7 +120,7 @@ fn reports_partial_collision_and_can_finish_after_it_clears() -> Result<()> {
     assert_eq!(fs::read(root.join("Artist - Title.lrc"))?, b"other lyrics");
 
     fs::remove_file(root.join("Artist - Title.lrc"))?;
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply_exclusive(&root, &plan)?.status, ItemStatus::Updated);
     assert_eq!(fs::read(root.join("Artist - Title.lrc"))?, b"lyrics");
     Ok(())
 }
@@ -129,9 +134,13 @@ fn checks_both_destinations_before_moving_either_entry() -> Result<()> {
     let plan = intent(&root, "old.mp3")?;
     for path in ["Artist - Title.mp3", "Artist - Title.lrc"] {
         symlink("missing", root.join(path))?;
-        let planned = done(prepare(&root, "old.mp3")?);
-        assert_eq!(planned.reason.as_deref(), Some("destination_exists"));
-        let item = apply(&root, &plan)?;
+        let replanned = intent(&root, "old.mp3")?;
+        assert_eq!(replanned.target_path(), "Artist - Title (2).mp3");
+        assert_eq!(
+            replanned.lyric_target().as_deref(),
+            Some("Artist - Title (2).lrc")
+        );
+        let item = apply_exclusive(&root, &plan)?;
         assert_eq!(item.status, ItemStatus::Skipped);
         assert_eq!(item.reason.as_deref(), Some("destination_exists"));
         assert_eq!(item.actual_path, "old.mp3");
@@ -159,7 +168,7 @@ fn multilingual_rename_locks_the_last_lyric_and_recovers_only_remaining_entries(
     assert_eq!(plan.affected_paths().len(), 10);
     let locked = File::open(root.join("简单爱.繁体.VTT"))?;
     flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
-    let error = apply(&root, &plan).unwrap_err();
+    let error = apply_exclusive(&root, &plan).unwrap_err();
     assert_eq!(activity::busy_path(&error), Some("简单爱.繁体.VTT"));
     assert!(root.join(audio).exists());
     assert!(!root.join(plan.target_path()).exists());
@@ -168,17 +177,26 @@ fn multilingual_rename_locks_the_last_lyric_and_recovers_only_remaining_entries(
     fs::rename(root.join("简单爱.lrc"), root.join("Artist - Title.lrc"))?;
     let occupied = root.join("Artist - Title.繁体.VTT");
     fs::write(&occupied, b"external")?;
-    let pending = reconcile(&root, &plan).unwrap_err();
+    let pending = merge_audio::reconcile(&root, &plan, None).unwrap_err();
     assert!(pending.is::<merge_audio::Incomplete>());
     assert!(root.join("简单爱.en.sRt").exists());
     assert!(!plan.retire_unpublished(&root)?);
-    let error = apply_checkpointed(&root, &plan, None, &mut |_| unreachable!()).unwrap_err();
+    let error = merge_audio::apply(&root, &plan, None, &mut |_| unreachable!()).unwrap_err();
     assert!(error.is::<merge_audio::Incomplete>());
     assert!(root.join("简单爱.en.sRt").exists());
     assert_eq!(fs::read(&occupied)?, b"external");
     fs::remove_file(occupied)?;
-    assert_eq!(reconcile(&root, &plan)?.status, ItemStatus::Updated);
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert!(
+        merge_audio::reconcile(&root, &plan, None)
+            .unwrap_err()
+            .is::<merge_audio::Incomplete>()
+    );
+    assert!(root.join("简单爱.en.sRt").exists());
+    assert_eq!(apply_exclusive(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(
+        merge_audio::reconcile(&root, &plan, None)?.status,
+        ItemStatus::Updated
+    );
     for suffix in suffixes {
         assert!(!root.join(format!("简单爱{suffix}")).exists());
         assert_eq!(
@@ -205,29 +223,32 @@ fn stale_language_owner_and_untrusted_serialized_suffix_never_move_the_audio() -
         "Artist - Title.en.srt",
     ] {
         payload["movement"]["lyrics"][0]["destination"] = invalid.into();
-        assert!(apply(&root, &serde_json::from_value(payload.clone())?).is_err());
+        assert!(serde_json::from_value::<Intent>(payload.clone()).is_err());
     }
     fs::write(root.join("Artist - Title.en.flac"), b"external")?;
     assert_eq!(
-        apply(&root, &plan)?.reason.as_deref(),
-        Some("lyrics_conflict")
+        apply_exclusive(&root, &plan)?.reason.as_deref(),
+        Some("destination_exists")
     );
     fs::remove_file(root.join("Artist - Title.en.flac"))?;
     fs::write(root.join("song.en.flac"), b"literal stem")?;
     assert_eq!(
-        apply(&root, &plan)?.reason.as_deref(),
+        apply_exclusive(&root, &plan)?.reason.as_deref(),
         Some("lyrics_conflict")
     );
     let current = intent(&root, "song.wav")?;
-    assert_eq!(current.movement.lyrics.len(), 1);
-    assert_eq!(apply(&root, &current)?.status, ItemStatus::Updated);
+    assert_eq!(current.lyric_moves().len(), 1);
+    assert_eq!(
+        apply_exclusive(&root, &current)?.status,
+        ItemStatus::Updated
+    );
     assert_eq!(fs::read(root.join("song.en.lrc"))?, b"en");
     assert_eq!(fs::read(root.join("Artist - Title.zh.lrc"))?, b"zh");
     Ok(())
 }
 
 #[test]
-fn shared_lyric_moves_in_both_layouts_replan_if_audio_changes_during_staging() -> Result<()> {
+fn shared_lyric_moves_in_both_layouts_stop_if_audio_changes_during_staging() -> Result<()> {
     for same_directory in [false, true] {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
@@ -254,21 +275,21 @@ fn shared_lyric_moves_in_both_layouts_replan_if_audio_changes_during_staging() -
             "out/New.wav"
         };
         let anchor = if same_directory { "" } else { "out" };
-        let archive::Decision::Move(plan) =
-            prepare_target(&root, "Old.wav", &media(), anchor, target, &original)?
+        let Plan::Ready(mut plan) =
+            merge_audio::prepare(&root, "Old.wav", &media(), anchor, target, &original)?
         else {
             anyhow::bail!("expected a move plan");
         };
+        let observed = crate::infrastructure::discovery::observe_file(&root, "Old.wav", &original)?;
+        plan.require_source_stamp(observed.changed);
         let mut payload = None;
-        let error = apply_checkpointed(&root, &plan, None, &mut |next| {
+        let result = merge_audio::apply(&root, &plan, None, &mut |next| {
             payload = Some(serde_json::to_vec(next)?);
             edit()
-        })
-        .unwrap_err();
-        assert!(error.is::<ReadChanged>(), "{error:#}");
+        })?;
+        assert_eq!(result.reason.as_deref(), Some("album_archive_conflict"));
         let staged: Intent = serde_json::from_slice(&payload.unwrap())?;
-        assert!(staged.activity(&root)?.1);
-        assert!(staged.retire_unpublished(&root)?);
+        assert!(staged.still_at_source(&root)?);
         assert_eq!(fs::read_dir(root.join("out"))?.count(), 0);
         assert_eq!(fs::read(&source)?, b"Bad");
         assert_eq!(fs::read(root.join("Old.mp3"))?, b"peer");
@@ -297,7 +318,7 @@ fn changed_lyric_with_restored_mtime_and_size_never_moves_other_inputs() -> Resu
         .set_modified(original_time)?;
     assert_eq!(identity(&root, "song.en.vtt")?, original);
     assert!(plan.activity(&root)?.1);
-    let result = apply(&root, &plan)?;
+    let result = apply_exclusive(&root, &plan)?;
     assert_eq!(result.reason.as_deref(), Some("archive_conflict"));
     assert!(root.join("song.wav").exists());
     assert!(!root.join(plan.target_path()).exists());
@@ -316,7 +337,7 @@ fn fresh_plan_retires_only_unpublished_private_lyrics_after_audio_edit() -> Resu
     fs::write(root.join("song.en.vtt"), b"en")?;
     let initial = intent(&root, "song.wav")?;
     let mut checkpoint = None;
-    let error = apply_checkpointed(&root, &initial, None, &mut |staged| {
+    let error = merge_audio::apply(&root, &initial, None, &mut |staged| {
         checkpoint = Some(staged.clone());
         anyhow::bail!("interrupt before publication")
     })
@@ -342,7 +363,7 @@ fn keeps_shared_lyrics_and_rechecks_ownership_on_replay() -> Result<()> {
     fs::write(root.join("old.lrc"), b"lyrics")?;
     let exclusive = intent(&root, "old.mp3")?;
     fs::write(root.join("old.m4A"), b"other track")?;
-    let item = apply(&root, &exclusive)?;
+    let item = apply_exclusive(&root, &exclusive)?;
     assert_eq!(item.status, ItemStatus::Skipped);
     assert_eq!(item.reason.as_deref(), Some("lyrics_conflict"));
     assert_eq!(item.actual_path, "old.mp3");
@@ -351,7 +372,7 @@ fn keeps_shared_lyrics_and_rechecks_ownership_on_replay() -> Result<()> {
     let original = identity(&root, "old.lrc")?;
     let mut saved = None;
     assert_eq!(
-        apply_checkpointed(&root, &shared, None, &mut |next| {
+        merge_audio::apply(&root, &shared, None, &mut |next| {
             saved = Some(serde_json::to_vec(next)?);
             Ok(())
         })?
@@ -359,7 +380,10 @@ fn keeps_shared_lyrics_and_rechecks_ownership_on_replay() -> Result<()> {
         ItemStatus::Updated
     );
     let checkpoint = serde_json::from_slice(&saved.unwrap())?;
-    assert_eq!(reconcile(&root, &checkpoint)?.status, ItemStatus::Updated);
+    assert_eq!(
+        merge_audio::reconcile(&root, &checkpoint, None)?.status,
+        ItemStatus::Updated
+    );
     assert_eq!(fs::read(root.join("old.lrc"))?, b"lyrics");
     assert_eq!(fs::read(root.join("old.m4A"))?, b"other track");
     assert_eq!(fs::read(root.join("Artist - Title.lrc"))?, b"lyrics");
@@ -388,7 +412,7 @@ fn rejects_traversal_symlinks_and_changed_ancestors() -> Result<()> {
         "symlink.mp3",
     ] {
         assert_eq!(
-            done(prepare_target(
+            done(merge_audio::prepare(
                 &root,
                 path,
                 &media(),
@@ -402,7 +426,7 @@ fn rejects_traversal_symlinks_and_changed_ancestors() -> Result<()> {
         );
     }
     for _ in 0..2 {
-        let item = apply(&root, &plan)?;
+        let item = apply_exclusive(&root, &plan)?;
         assert_eq!(item.status, ItemStatus::Failed);
         assert_eq!(item.reason.as_deref(), Some("archive_conflict"));
         assert!(item.actual_path.is_empty());
@@ -431,10 +455,13 @@ fn replay_preserves_same_inode_collision_and_rejects_replacement() -> Result<()>
     let plan = intent(&root, "old.mp3")?;
     let dest = root.join("Artist - Title.mp3");
     fs::hard_link(root.join("old.mp3"), &dest)?;
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Failed);
+    let pending = apply_exclusive(&root, &plan)
+        .unwrap_err()
+        .downcast::<merge_audio::Incomplete>()?;
+    assert_eq!(pending.item.status, ItemStatus::Failed);
     assert_eq!(
-        done(prepare(&root, "old.mp3")?).reason.as_deref(),
-        Some("destination_exists")
+        intent(&root, "old.mp3")?.target_path(),
+        "Artist - Title (2).mp3"
     );
     assert_eq!(fs::read(&dest)?, b"old audio");
     assert_eq!(fs::read(root.join("old.mp3"))?, b"old audio");
@@ -442,7 +469,7 @@ fn replay_preserves_same_inode_collision_and_rejects_replacement() -> Result<()>
 
     fs::rename(root.join("old.mp3"), root.join("saved.mp3"))?;
     fs::write(root.join("old.mp3"), b"new audio")?;
-    let checked = done(prepare_target(
+    let checked = done(merge_audio::prepare(
         &root,
         "old.mp3",
         &media(),
@@ -451,7 +478,7 @@ fn replay_preserves_same_inode_collision_and_rejects_replacement() -> Result<()>
         &observed,
     )?);
     assert_eq!(checked.reason.as_deref(), Some("archive_conflict"));
-    let replay = apply(&root, &plan)?;
+    let replay = apply_exclusive(&root, &plan)?;
     assert_eq!(replay.reason.as_deref(), Some("archive_conflict"));
     assert_eq!(fs::read(root.join("old.mp3"))?, b"new audio");
     assert!(!dest.exists());
@@ -469,7 +496,7 @@ fn renames_one_entry_of_an_existing_hard_link() -> Result<()> {
         FileIdentity::from_file(&File::open(root.join("old.mp3"))?)?,
         original
     );
-    let Decision::Move(plan) = prepare_target(
+    let Plan::Ready(plan) = merge_audio::prepare(
         &root,
         "old.mp3",
         &media(),
@@ -480,12 +507,12 @@ fn renames_one_entry_of_an_existing_hard_link() -> Result<()> {
     else {
         anyhow::bail!("a hard link at another name should not block renaming");
     };
-    let item = apply(&root, &plan)?;
+    let item = apply_exclusive(&root, &plan)?;
     assert_eq!(item.status, ItemStatus::Updated);
     assert_eq!(identity(&root, "retained.mp3")?, original);
     assert_eq!(identity(&root, &item.actual_path)?, original);
     assert!(!root.join("old.mp3").exists());
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply_exclusive(&root, &plan)?.status, ItemStatus::Updated);
     Ok(())
 }
 
@@ -500,16 +527,27 @@ fn rename_yields_without_moving_audio_or_lyrics_when_directory_is_locked() -> Re
     for path in ["album", "album/old.flac", "album/old.lrc"] {
         let locker = File::open(root.join(path))?;
         rustix::fs::flock(&locker, rustix::fs::FlockOperation::LockExclusive)?;
-        assert!(apply(&root, &plan).unwrap_err().is::<activity::MoveBusy>());
+        assert!(
+            apply_exclusive(&root, &plan)
+                .unwrap_err()
+                .is::<activity::MoveBusy>()
+        );
         assert_eq!(fs::read(root.join("album/old.flac"))?, b"audio");
         assert_eq!(fs::read(root.join("album/old.lrc"))?, b"lyrics");
         rustix::fs::flock(&locker, rustix::fs::FlockOperation::Unlock)?;
     }
-    assert!(reconcile(&root, &plan).unwrap_err().is::<UnpublishedMove>());
+    assert!(
+        merge_audio::reconcile(&root, &plan, None)
+            .unwrap_err()
+            .is::<UnpublishedMove>()
+    );
     assert_eq!(fs::read(root.join("album/old.flac"))?, b"audio");
     assert_eq!(fs::read(root.join("album/old.lrc"))?, b"lyrics");
-    assert_eq!(apply(&root, &plan)?.status, ItemStatus::Updated);
-    assert_eq!(reconcile(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(apply_exclusive(&root, &plan)?.status, ItemStatus::Updated);
+    assert_eq!(
+        merge_audio::reconcile(&root, &plan, None)?.status,
+        ItemStatus::Updated
+    );
     Ok(())
 }
 

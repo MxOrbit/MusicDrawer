@@ -262,10 +262,7 @@ async fn scan_and_strict_duplicates_agree_on_usable_lyrics_after_an_in_place_edi
 
     let group = duplicate_group(&library).await?;
     assert_eq!(group.recommended, DECLARED_TRACK);
-    assert_eq!(
-        group.recommendation_reason,
-        Some(AudioQualityReason::ValidLyrics)
-    );
+    assert_eq!(group.recommendation_reason, AudioQualityReason::ValidLyrics);
     assert_eq!(group.pairs.len(), 1);
     assert_eq!(group.pairs[0].evidence, DuplicateEvidence::IdenticalPcm);
     assert_duplicate_lyrics(&group, &blank);
@@ -290,10 +287,7 @@ async fn scan_and_strict_duplicates_agree_on_usable_lyrics_after_an_in_place_edi
     assert_duplicate_lyrics(&group, &updated);
     assert_duplicate_lyrics(&group, &declared);
     assert_eq!(group.recommended, BLANK_TRACK);
-    assert_eq!(
-        group.recommendation_reason,
-        Some(AudioQualityReason::StableOrder)
-    );
+    assert_eq!(group.recommendation_reason, AudioQualityReason::StableOrder);
     assert_eq!(fs::read(library.path(BROKEN_SIDECAR))?, BROKEN);
     Ok(())
 }
@@ -330,10 +324,7 @@ async fn recommendations_reject_wrong_lyrics_and_preserve_scan_evidence_after_re
     let groups = format!("/api/jobs/{}/duplicates", job.id);
     let [first]: [DuplicateGroup; 1] = library.get(&groups).await?;
     assert_eq!(first.recommended, "B.wav");
-    assert_eq!(
-        first.recommendation_reason,
-        Some(AudioQualityReason::ValidLyrics)
-    );
+    assert_eq!(first.recommendation_reason, AudioQualityReason::ValidLyrics);
     let snapshot = |group: &DuplicateGroup| {
         let mut values: Vec<_> = group
             .files
@@ -345,10 +336,7 @@ async fn recommendations_reject_wrong_lyrics_and_preserve_scan_evidence_after_re
     };
     assert_eq!(
         snapshot(&first),
-        [
-            ("A.wav".into(), Some(0)),
-            ("B.wav".into(), Some(EXTERNAL.len() as u64))
-        ]
+        [("A.wav".into(), 0), ("B.wav".into(), EXTERNAL.len() as u64)]
     );
     fs::rename(library.path("B.lrc"), library.path("A.lrc"))?;
     library.scan("").await?;

@@ -8,41 +8,29 @@ mod publication;
 
 const CONFIRMED: &str = "/confirmed/";
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-struct Rule {
-    album: bool,
-    mode: ArchiveOutput,
-    conflict: OutputConflict,
+fn output_key(branch: MusicBranch, directory: &str) -> String {
+    format!("/outputs/{branch:?}/{directory}")
 }
 
-impl Rule {
-    fn for_job(job: &Job, album: bool) -> Option<(Self, &str)> {
-        let options = job.archive_music.as_ref()?;
-        let (mode, conflict, anchor) = if album {
-            let rule = options.albums.as_ref()?;
-            (rule.output, rule.conflict, rule.destination.as_deref()?)
-        } else {
-            let rule = options.tracks.as_ref()?;
-            (rule.output, rule.conflict, rule.destination.as_deref()?)
-        };
-        (mode != ArchiveOutput::Move).then_some((
-            Self {
-                album,
-                mode,
-                conflict,
-            },
-            anchor,
-        ))
-    }
-
-    fn key(&self, directory: &str) -> String {
-        format!("/outputs/{}/{directory}", self.album)
+// A different job can pick up unfinished work only with the same authority.
+fn permits_output(job: &Job, policy: OutputPolicy, anchor: &str) -> bool {
+    let Some(options) = &job.archive_music else {
+        return false;
+    };
+    match policy.sidecars {
+        Some(MusicBranch::Album) => options.albums.as_ref().is_some_and(|rule| {
+            rule.destination.as_deref() == Some(anchor) && rule.primary_output() == policy
+        }),
+        Some(MusicBranch::Track) => options.tracks.as_ref().is_some_and(|rule| {
+            rule.destination.as_deref() == Some(anchor) && rule.primary_output() == policy
+        }),
+        None => false,
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Output {
-    rule: Rule,
+    rule: OutputPolicy,
     members: Vec<Member>,
     pending: Option<Pending>,
 }
@@ -52,13 +40,9 @@ impl Output {
         self.pending = None;
     }
 
-    pub(super) fn for_contribution(mode: ArchiveOutput, conflict: OutputConflict) -> Self {
+    pub(super) fn for_contribution(rule: OutputPolicy) -> Self {
         Self {
-            rule: Rule {
-                album: true,
-                mode,
-                conflict,
-            },
+            rule,
             members: Vec::new(),
             pending: None,
         }
@@ -146,7 +130,8 @@ impl Member {
 #[derive(Serialize, Deserialize)]
 struct Confirmation {
     directory: String,
-    album: bool,
+    policy: OutputPolicy,
+    anchor: String,
     member: Member,
     folder: Option<FolderPlan>,
     destination: attachments::Directory,
@@ -171,14 +156,15 @@ impl Application {
         &self,
         job: &Job,
         source: &str,
-        target: &str,
         identity: &FileIdentity,
-        folder_plan: Option<&FolderPlan>,
-        album_rule: bool,
+        destination: &AlbumDestination,
     ) -> Result<()> {
-        let Some((rule, anchor)) = Rule::for_job(job, album_rule) else {
+        let Some(branch) = destination.policy.sidecars else {
             return Ok(());
         };
+        let target = &destination.path;
+        let anchor = &destination.anchor;
+        let folder_plan = destination.folder_plan();
         let directory = self.sidecar_directory(job, source).await?;
         let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
         if !self
@@ -194,7 +180,7 @@ impl Application {
         );
         let protected =
             Box::pin(self.finish_before_reuse(job, &directory, folder, parent(target))).await?;
-        let key = rule.key(&directory);
+        let key = output_key(branch, &directory);
         if self.store.has_job_sidecars(&job.id, &key).await? {
             return Ok(());
         }
@@ -250,28 +236,29 @@ impl Application {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::application) async fn confirm_output_sidecars(
         &self,
         job: &Job,
         original: &str,
         source: &str,
-        target: &str,
         expected: &FileIdentity,
-        folder_plan: Option<&FolderPlan>,
-        album_rule: bool,
+        destination: &AlbumDestination,
     ) -> Result<()> {
-        let Some((rule, anchor)) = Rule::for_job(job, album_rule) else {
+        let policy = destination.policy;
+        let Some(branch) = policy.sidecars else {
             return Ok(());
         };
+        let target = &destination.path;
+        let anchor = &destination.anchor;
+        let folder_plan = destination.folder_plan();
         let directory = self.sidecar_directory(job, source).await?;
         let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
         let ordinary = folder != directory
             && self
                 .store
-                .has_job_sidecars(&job.id, &rule.key(&directory))
+                .has_job_sidecars(&job.id, &output_key(branch, &directory))
                 .await?;
-        let contribution = album_rule
+        let contribution = branch == MusicBranch::Album
             && folder_plan.is_some()
             && self.expects_album_contribution(job, original).await?;
         if !ordinary && !contribution {
@@ -281,7 +268,7 @@ impl Application {
             contains_path(anchor, folder) && contains_path(folder, target),
             "Unapproved output directory"
         );
-        let link = if rule.mode == ArchiveOutput::Link {
+        let link = if policy.mode == ArchiveOutput::Link {
             let Some(receipt) = self
                 .store
                 .managed_link(self.inventory_root_key()?, target)
@@ -302,11 +289,13 @@ impl Application {
         let target = target.to_owned();
         let expected = expected.clone();
         let plan = folder_plan.cloned();
+        let anchor = anchor.clone();
         let receipt = spawn_blocking(move || {
             let member = Member::capture(&root, original, source, target, expected, link)?;
             anyhow::Ok(Confirmation {
                 directory,
-                album: album_rule,
+                policy,
+                anchor,
                 member,
                 folder: plan,
                 destination: attachments::Directory::capture_at(&root, &folder)?,
@@ -319,8 +308,14 @@ impl Application {
                 .await?;
         }
         if contribution && let Some(folder) = receipt.folder {
-            self.save_album_contribution_output(job, receipt.member, folder, receipt.destination)
-                .await?;
+            self.save_album_contribution_output(
+                job,
+                receipt.member,
+                folder,
+                receipt.destination,
+                policy,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -330,9 +325,6 @@ impl Application {
         job: &Job,
         moves: &BTreeMap<String, BTreeMap<String, Movement>>,
     ) -> Result<()> {
-        if Rule::for_job(job, true).is_none() && Rule::for_job(job, false).is_none() {
-            return Ok(());
-        }
         let mut groups = BTreeMap::<_, Vec<Confirmation>>::new();
         let mut after = CONFIRMED.to_owned();
         while let Some((key, payload, state)) =
@@ -383,7 +375,7 @@ impl Application {
                     || !self
                         .source_archive_directory_allowed(job, &work.source)
                         .await?
-                    || Rule::for_job(job, rule.album) != Some((rule, &work.anchor))
+                    || !permits_output(job, rule, &work.anchor)
                     || update_cue(job) != work.update_cue
                 {
                     continue;
@@ -396,11 +388,16 @@ impl Application {
         }
         for ((directory, target), members) in groups {
             check_cancelled()?;
-            let (rule, anchor) =
-                Rule::for_job(job, members[0].album).context("Missing output rule")?;
+            let rule = members[0].policy;
+            let anchor = &members[0].anchor;
+            let branch = rule.sidecars.context("Missing attachment owner")?;
+            ensure!(
+                contains_path(anchor, &target),
+                "Unapproved output directory"
+            );
             let Some((payload, _)) = self
                 .store
-                .job_sidecars(&job.id, &rule.key(&directory))
+                .job_sidecars(&job.id, &output_key(branch, &directory))
                 .await?
             else {
                 continue;
@@ -486,7 +483,7 @@ impl Work {
         &mut self,
         root: &Path,
         mut inputs: music::Inputs,
-        rule: Rule,
+        rule: OutputPolicy,
         members: Vec<Confirmation>,
         mixed: bool,
     ) {
@@ -505,7 +502,8 @@ impl Work {
             receipt.destination.verify(root).is_ok()
                 && receipt.member.verify(root).is_ok()
                 && inputs.captured.contains_key(&receipt.member.source)
-                && receipt.album == rule.album
+                && receipt.policy == rule
+                && receipt.anchor == self.anchor
         });
         self.files.retain(|file| {
             let reason = if !captured {

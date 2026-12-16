@@ -59,18 +59,7 @@ impl SavedEdit {
         let fields = EditField::ALL
             .into_iter()
             .filter(|&field| field.supplied_by(&patch.set))
-            .map(|field| match field {
-                EditField::Title => TagField::Title,
-                EditField::Artist => TagField::Artist,
-                EditField::Album => TagField::Album,
-                EditField::AlbumArtist => TagField::AlbumArtist,
-                EditField::Date => TagField::Date,
-                EditField::RecordingId => TagField::RecordingId,
-                EditField::ReleaseId => TagField::ReleaseId,
-                EditField::Lyrics => TagField::Lyrics,
-                EditField::Track => TagField::Track,
-                EditField::Disc => TagField::Disc,
-            })
+            .map(TagField::from)
             .collect();
         Some(SourceLookup {
             catalog,
@@ -117,7 +106,6 @@ struct ReleaseSelection {
 
 #[derive(Serialize, Deserialize)]
 struct Confirmation {
-    #[serde(default)]
     single_edit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<ReleaseSelection>,

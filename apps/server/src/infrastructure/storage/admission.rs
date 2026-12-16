@@ -22,7 +22,7 @@ use crate::{
 pub struct AdmissionEntry {
     pub job: Job,
     pub position: i64,
-    pub root_key: Option<String>,
+    pub root_key: String,
     pub single_edit: bool,
     pub paths: Option<Vec<String>>,
     pub extra_paths: Vec<String>,
@@ -523,10 +523,9 @@ impl Store {
             let mut discs = HashMap::<String, DiscFolders>::new();
             for entry in &queue {
                 if entry.job.uses_shared_sheets()
-                    && let Some(root) = &entry.root_key
                     && (entry.paths.is_some() || !entry.extra_paths.is_empty())
                 {
-                    let folders = discs.entry(root.clone()).or_default();
+                    let folders = discs.entry(entry.root_key.clone()).or_default();
                     folders.collect(entry.paths.as_deref().unwrap_or_default());
                     folders.collect(&entry.extra_paths);
                 }
@@ -555,12 +554,12 @@ impl Store {
             let cleanup_roots: BTreeSet<_> = queue
                 .iter()
                 .filter(|entry| entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
-                .filter_map(|entry| entry.root_key.as_deref())
+                .map(|entry| entry.root_key.as_str())
                 .collect();
             let alias_roots: BTreeSet<_> = queue
                 .iter()
                 .filter(|entry| !entry.single_edit && updates_aliases(&entry.job))
-                .filter_map(|entry| entry.root_key.as_deref())
+                .map(|entry| entry.root_key.as_str())
                 .chain(cleanup_roots.iter().copied())
                 .collect();
             let alias_roots = alias_roots.into_iter().collect::<Vec<_>>();
@@ -591,7 +590,7 @@ impl Store {
                     continue;
                 }
                 if entry.job.uses_shared_sheets()
-                    && let Some(folders) = entry.root_key.as_ref().and_then(|root| discs.get(root))
+                    && let Some(folders) = discs.get(&entry.root_key)
                 {
                     folders.extend(
                         &mut entry.companion_folders,
@@ -599,11 +598,7 @@ impl Store {
                         &entry.extra_paths,
                     );
                 }
-                let links = entry
-                    .root_key
-                    .as_ref()
-                    .filter(|_| !entry.single_edit)
-                    .and_then(|key| aliases.get(key));
+                let links = aliases.get(&entry.root_key).filter(|_| !entry.single_edit);
                 entry.extra_paths = extra_paths(
                     &entry.job,
                     entry.paths.as_deref(),
@@ -612,10 +607,7 @@ impl Store {
                     &entry.companion_folders,
                 );
                 if (entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
-                    && let Some(links) = entry
-                        .root_key
-                        .as_ref()
-                        .and_then(|root| cleanup_aliases.get(root))
+                    && let Some(links) = cleanup_aliases.get(&entry.root_key)
                 {
                     let paths = if entry.job.event_scope().is_some() {
                         let ignored = entry.job.automation_ignore();

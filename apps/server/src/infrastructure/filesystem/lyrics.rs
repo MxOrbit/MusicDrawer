@@ -11,48 +11,6 @@ use crate::infrastructure::audio::is_music;
 
 pub(crate) mod archive;
 
-pub(super) struct Sidecars {
-    pub(super) source_lyrics: Vec<String>,
-    pub(super) destination_lyrics: Vec<String>,
-    pub(super) source_shared: bool,
-    pub(super) destination_shared: bool,
-}
-
-impl Sidecars {
-    pub(super) fn inspect(
-        directory: &PinnedDirectory,
-        source: &str,
-        target: Option<&PinnedDirectory>,
-        destination: &str,
-    ) -> Result<Self> {
-        let source_lyrics = lyric_names(directory, source)?;
-        let destination_lyrics = target
-            .map(|dir| lyric_names(dir, destination))
-            .transpose()?
-            .unwrap_or_default();
-        let check_sharing = !source_lyrics.is_empty() && destination_lyrics.is_empty();
-        let destination_shared = if check_sharing && let Some(dir) = target {
-            // A literal track named `new.en` would claim `new.en.lrc` after
-            // publication, even if there is no other track named `new`.
-            let mut keys = HashSet::from([stem_key(stem(destination))]);
-            for name in &source_lyrics {
-                if let Some(new) = for_target(name, source, destination) {
-                    keys.insert(stem_key(stem(&new)));
-                }
-            }
-            !matching_audio(dir, |name| keys.contains(&stem_key(stem(name))))?.is_empty()
-        } else {
-            false
-        };
-        Ok(Self {
-            source_shared: check_sharing && has_other_audio(directory, source)?,
-            destination_shared,
-            source_lyrics,
-            destination_lyrics,
-        })
-    }
-}
-
 pub(crate) fn matches(audio: &str, lyric: &str) -> bool {
     lyric_suffix(audio, lyric).is_some()
 }

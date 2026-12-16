@@ -42,10 +42,7 @@ struct Removal {
     intent: Intent,
     audio: Vec<String>,
     files: Vec<InventoryInput>,
-    // Old actions only recorded registry rows and never authorized unlinking aliases.
-    #[serde(default)]
     aliases: Vec<AliasWork>,
-    #[serde(default)]
     completion: Option<Completion>,
 }
 
@@ -187,11 +184,7 @@ impl Application {
         let (_, mut group, _) = self.open_duplicate_group(job, id).await?;
         group.state = DuplicateState::Kept;
         group.deletion_timed_out = false;
-        if !self
-            .store
-            .begin_duplicate_action(&job.id, id, &group, None)
-            .await?
-        {
+        if !self.store.keep_duplicate_group(&job.id, &group).await? {
             return Err(DuplicateError::Conflict.into());
         }
         Ok(group)
@@ -281,8 +274,8 @@ impl Application {
         if let Err(error) = &released {
             tracing::warn!(operation, %error, "could not release duplicate queue entry");
         }
-        // An unacknowledged mutation retains its place until the repair pass
-        // verifies the last checkpoint. It consumes no file or write permit.
+        // An unacknowledged mutation retains its place until the dispatcher
+        // retries the last checkpoint. It consumes no file or write permit.
         if !matches!(released, Ok(true)) {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
@@ -410,12 +403,7 @@ impl Application {
                 .await?
                 .ok_or(DuplicateError::NotFound)?;
             return self
-                .apply_duplicate_removal(
-                    &job_id,
-                    group,
-                    serde_json::from_str(&payload)?,
-                    Some(operation),
-                )
+                .apply_duplicate_removal(&job_id, group, serde_json::from_str(&payload)?, operation)
                 .await;
         }
         self.delete_confirmed(
@@ -475,13 +463,18 @@ impl Application {
         group.deletion_timed_out = false;
         if !self
             .store
-            .begin_duplicate_action(&job.id, id, &group, Some(&serde_json::to_string(&removal)?))
+            .begin_duplicate_deletion(
+                operation,
+                &job.id,
+                &group,
+                &serde_json::to_string(&removal)?,
+            )
             .await?
         {
             return Err(DuplicateError::Conflict.into());
         }
         self.wake.notify_one();
-        self.apply_duplicate_removal(&job.id, group, removal, Some(operation))
+        self.apply_duplicate_removal(&job.id, group, removal, operation)
             .await
     }
 
@@ -490,7 +483,7 @@ impl Application {
         job: &str,
         mut group: DuplicateGroup,
         mut removal: Removal,
-        operation: Option<&str>,
+        operation: &str,
     ) -> Result<DuplicateGroup> {
         let key = self
             .store
@@ -519,17 +512,13 @@ impl Application {
                 Ok(step) => step,
                 Err(error) if error.is::<activity::MoveBusy>() => {
                     let limit = self.queue.file_busy_timeout;
-                    let timer = operation.unwrap_or(job);
-                    let input = operation.unwrap_or(&group.id);
                     if !limit.is_zero()
                         && let Some(locked) = error.downcast_ref::<disk::LockedOperands>()
                         && self
                             .activity
-                            .busy_for(timer, input, &locked.0, Instant::now())
+                            .busy_for(operation, operation, &locked.0, Instant::now())
                             >= limit
-                        && removal
-                            .intent
-                            .stop_for_locked_keeper(locked, operation.is_some())
+                        && removal.intent.stop_for_locked_keeper(locked)
                     {
                         continue;
                     }
@@ -537,7 +526,7 @@ impl Application {
                 }
                 Err(error) => {
                     return self
-                        .record_pending_duplicate_removal(job, group, &removal, error)
+                        .record_pending_duplicate_removal(operation, job, group, &removal, error)
                         .await;
                 }
             };
@@ -551,7 +540,8 @@ impl Application {
                     }
                     removal.intent = *next;
                     self.store
-                        .save_duplicate_action_observed(
+                        .save_duplicate_action(
+                            operation,
                             job,
                             &group.id,
                             &serde_json::to_string(&removal)?,
@@ -587,6 +577,7 @@ impl Application {
                 Step::Pending(reason) => {
                     return self
                         .record_pending_duplicate_removal(
+                            operation,
                             job,
                             group,
                             &removal,
@@ -597,7 +588,8 @@ impl Application {
             }
             if removal.completion.is_some() && !removal.aliases.is_empty() {
                 self.store
-                    .save_duplicate_action_observed(
+                    .save_duplicate_action(
+                        operation,
                         job,
                         &group.id,
                         &serde_json::to_string(&removal)?,
@@ -608,11 +600,11 @@ impl Application {
             }
         }
         if let Err(error) = self
-            .apply_duplicate_aliases(&key, job, &group.id, &mut removal)
+            .apply_duplicate_aliases(&key, operation, job, &group.id, &mut removal)
             .await
         {
             return self
-                .record_pending_duplicate_removal(job, group, &removal, error)
+                .record_pending_duplicate_removal(operation, job, group, &removal, error)
                 .await;
         }
         let previous_diagnostic = group.diagnostic.take();
@@ -625,7 +617,7 @@ impl Application {
         group.deleted = removal.intent.deleted_audio().to_vec();
         if let Err(error) = self
             .store
-            .finish_duplicate_action_observed(job, &group, &removal.files)
+            .finish_duplicate_action(operation, job, &group, &removal.files)
             .await
         {
             let error = error.context("commit duplicate deletion result");
@@ -633,6 +625,7 @@ impl Application {
             group.diagnostic = previous_diagnostic;
             if let Err(save_error) = self
                 .record_pending_duplicate_removal(
+                    operation,
                     job,
                     group,
                     &removal,
@@ -644,14 +637,13 @@ impl Application {
             }
             return Err(error);
         }
-        self.store
-            .hydrate_duplicate_group(Some(&key), &mut group)
-            .await?;
+        self.store.hydrate_duplicate_group(&key, &mut group).await?;
         Ok(group)
     }
 
     async fn record_pending_duplicate_removal(
         &self,
+        operation: &str,
         job: &str,
         mut group: DuplicateGroup,
         removal: &Removal,
@@ -669,7 +661,8 @@ impl Application {
             tracing::warn!(%job, group=%group.id, ?staging_path, message=%diagnostic.message, "duplicate deletion pending");
             group.diagnostic = Some(diagnostic);
             self.store
-                .save_duplicate_action_observed(
+                .save_duplicate_action(
+                    operation,
                     job,
                     &group.id,
                     &serde_json::to_string(removal)?,
@@ -679,46 +672,6 @@ impl Application {
                 .await?;
         }
         Ok(group)
-    }
-
-    pub(in crate::application) async fn repair_duplicate_actions(&self) -> Result<bool> {
-        let mut pending = false;
-        let key = root_key(&self.root)?;
-        let mut cursor: Option<(String, String)> = None;
-        loop {
-            // Read the checkpoint under the same guard used by confirmation.
-            // A concurrent request may finish or replace it before we acquire the guard.
-            let _guard = self.mutation.lock().await;
-            let Some((job, id, payload)) = self
-                .store
-                .next_duplicate_action(&key, cursor.as_ref().map(|(j, g)| (j.as_str(), g.as_str())))
-                .await?
-            else {
-                break;
-            };
-            let repair: Result<DuplicateGroup> = async {
-                let (group, _) = self
-                    .store
-                    .duplicate_group(&job, &id)
-                    .await?
-                    .context("missing duplicate group")?;
-                self.apply_duplicate_removal(&job, group, serde_json::from_str(&payload)?, None)
-                    .await
-            }
-            .await;
-            match repair {
-                Ok(group) => {
-                    self.activity.reset_busy(&job, &id);
-                    pending |= group.state == DuplicateState::Deleting;
-                }
-                Err(error) => {
-                    pending = true;
-                    tracing::warn!(%job, group=%id, message=%error_message(&error), "could not resume duplicate deletion");
-                }
-            }
-            cursor = Some((job, id));
-        }
-        Ok(pending)
     }
 }
 

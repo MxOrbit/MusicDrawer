@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::application::diagnostics::error_message;
 use crate::domain::diagnostics::{AttachmentAction, AttachmentResult};
 
+use super::publication::{FileProof, MAX_BYTES, open_exact, read_text};
 use super::{DirectoryId, FileIdentity, open_directory, open_parent, relative_path, split_path};
-use files::{FileProof, cue_names, free_target, read_cue, valid_cue_path};
+use files::{cue_names, free_target, valid_cue_path};
 use publish::Prepared;
 
 pub(crate) use files::resolve_parent;
@@ -97,7 +98,7 @@ impl Captured {
         ensure!(
             dir.ancestors == self.source.ancestors
                 && self.source.proof.matches_content(&self.bytes)
-                && files::open_exact(&dir, name, &self.source.proof, false)?.is_some(),
+                && open_exact(&dir, name, &self.source.proof, false)?.is_some(),
             "Original CUE changed after capture at {:?}",
             self.path()
         );
@@ -106,10 +107,7 @@ impl Captured {
         }
         let (parent, _) = split_path(self.path()).context("Invalid captured CUE path")?;
         let bytes = text::rewrite(&self.bytes, parent, target_parent, paths)?;
-        ensure!(
-            bytes.len() <= files::MAX_BYTES,
-            "Rewritten CUE exceeds size limit"
-        );
+        ensure!(bytes.len() <= MAX_BYTES, "Rewritten CUE exceeds size limit");
         Ok((bytes != self.bytes).then_some(bytes))
     }
 }
@@ -117,7 +115,7 @@ impl Captured {
 pub(crate) fn capture(root: &Path, path: &str) -> Result<Captured> {
     ensure!(valid_cue_path(root, path), "Invalid CUE path {path:?}");
     let (dir, name) = open_parent(root, path)?;
-    let (opened, bytes) = read_cue(&dir, name).with_context(|| format!("Read CUE {path:?}"))?;
+    let (opened, bytes) = read_text(&dir, name).with_context(|| format!("Read CUE {path:?}"))?;
     ensure!(
         open_parent(root, path)?.0.ancestors == dir.ancestors && opened.still_named(&dir, name)?,
         "CUE replaced during capture {path:?}"
@@ -272,13 +270,12 @@ pub(crate) fn prepare(
         "Invalid captured CUE path"
     );
     ensure!(
-        captured.bytes.len() <= files::MAX_BYTES
-            && captured.source.proof.matches_content(&captured.bytes),
+        captured.bytes.len() <= MAX_BYTES && captured.source.proof.matches_content(&captured.bytes),
         "Captured CUE bytes do not match their proof"
     );
     let (source_dir, _) = open_parent(root, captured.path())?;
     if source_dir.ancestors != captured.source.ancestors
-        || files::open_exact(&source_dir, name, &captured.source.proof, false)?.is_none()
+        || open_exact(&source_dir, name, &captured.source.proof, false)?.is_none()
     {
         return Ok(Preparation::Done(retained(
             captured.path(),
@@ -332,10 +329,7 @@ fn select_output(
     if source_parent == target_parent && bytes == original {
         return Ok(Selection::Retain(None));
     }
-    ensure!(
-        bytes.len() <= files::MAX_BYTES,
-        "Rewritten CUE exceeds size limit"
-    );
+    ensure!(bytes.len() <= MAX_BYTES, "Rewritten CUE exceeds size limit");
     Ok(Selection::Output(bytes))
 }
 

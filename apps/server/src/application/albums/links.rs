@@ -11,13 +11,13 @@ use tokio::task::spawn_blocking;
 
 use super::{
     AlbumDestination, AssemblyReplacement, Deferred, FolderPlan, MovedFile, error_message,
-    has_automation_exclusions, planning::annotate_secondary,
+    has_automation_exclusions,
 };
 use crate::{
     application::{Application, queue, root_key},
     domain::{
         diagnostics::{AttachmentAction, AttachmentResult, FileError, FileErrorStage},
-        jobs::{ItemStatus, Job, JobItem, JobKind},
+        jobs::{ItemStatus, Job, JobItem},
     },
     infrastructure::{
         filesystem::{
@@ -96,10 +96,8 @@ pub(in crate::application) struct LinkWork {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     album_folders: Vec<FolderPlan>,
-    #[serde(default)]
     link_output: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    scope_source: Option<super::GroupSource>,
+    scope_source: super::GroupSource,
 }
 
 impl LinkWork {
@@ -480,7 +478,7 @@ impl Application {
             .store
             .root_key(&job.id)
             .await?
-            .unwrap_or(root_key(&self.root)?);
+            .context("missing album link job")?;
         let ignored = job.output_ignore();
         let replaced_audio = replaced_targets.remove(&item.actual_path);
         if !item.actual_path.is_empty()
@@ -524,7 +522,7 @@ impl Application {
             }
         }
         if matches!(item.status, ItemStatus::Updated | ItemStatus::Unchanged) {
-            let lyrics = if job.kind == JobKind::ArchiveMusic && !others.is_empty() {
+            let lyrics = if !others.is_empty() {
                 let music_root = self.root.clone();
                 let track = item.actual_path.clone();
                 let expected = identity.clone();
@@ -781,14 +779,12 @@ impl Application {
                         if let Some(lyric) = &task.lyric {
                             // New lyric outputs have a destination anchor.
                             // Maintenance tasks only update an existing alias.
-                            if task.anchor.is_some()
-                                && let Some(frozen) = &work.scope_source
-                            {
+                            if task.anchor.is_some() {
                                 self.record_music_lyric_link(
                                     job,
                                     &work.item.path,
                                     &work.item.actual_path,
-                                    frozen,
+                                    &work.scope_source,
                                     &row,
                                 )
                                 .await
@@ -805,47 +801,37 @@ impl Application {
                             );
                         } else {
                             if let Some(destination) = &task.destination {
-                                if let Some(frozen) = &work.scope_source {
-                                    let proposed =
-                                        destination.proposed_output.as_deref().unwrap_or(link);
-                                    self.record_music_output(
-                                        job,
-                                        &work.item.path,
-                                        &target,
-                                        frozen,
-                                        format!(
-                                            "link-{}",
-                                            blake3::hash(proposed.as_bytes()).to_hex()
-                                        ),
-                                        link,
-                                        None,
-                                    )
-                                    .await
-                                    .map_err(|error| {
-                                        super::mapping_error(FileErrorStage::Link, link, error)
-                                    })?;
-                                }
+                                let proposed = destination
+                                    .proposed_output
+                                    .as_deref()
+                                    .context("Missing planned link name")?;
+                                self.record_music_output(
+                                    job,
+                                    &work.item.path,
+                                    &target,
+                                    &work.scope_source,
+                                    format!("link-{}", blake3::hash(proposed.as_bytes()).to_hex()),
+                                    link,
+                                    None,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    super::mapping_error(FileErrorStage::Link, link, error)
+                                })?;
                                 destination.confirm_link_folder(self, &receipt).await?;
                                 let folder = destination.folder_plan();
                                 if let Some(folder) = folder {
-                                    let source = work.source_path().to_owned();
-                                    annotate_secondary(folder, &mut work.item, &source);
+                                    folder.annotate(&mut work.item);
                                 }
-                                if work.link_output
-                                    && (destination.album_rule || job.archive_music.as_ref()
-                                        .and_then(|options| options.tracks.as_ref())
-                                        .is_some_and(|rule| rule.output == crate::domain::organization::ArchiveOutput::Link))
-                                {
-                                    self.confirm_output_sidecars(
-                                        job,
-                                        &work.item.path,
-                                        &target,
-                                        link,
-                                        receipt.target_identity(),
-                                        folder,
-                                        destination.album_rule,
-                                    ).boxed().await?;
-                                }
+                                self.confirm_output_sidecars(
+                                    job,
+                                    &work.item.path,
+                                    &target,
+                                    receipt.target_identity(),
+                                    destination,
+                                )
+                                .boxed()
+                                .await?;
                             }
                             work.item.links.push(link.clone());
                             companions = task.companions.clone();
@@ -869,10 +855,7 @@ impl Application {
                             "Reconcile pending link using staged path {staging:?}"
                         )),
                     );
-                    if work.link_output || job.kind == JobKind::ArchiveMusic {
-                        return Err(Deferred::reconciliation(FileErrorStage::Link, detail).into());
-                    }
-                    return self.pending_link(job, &work, detail).await;
+                    return Err(Deferred::reconciliation(FileErrorStage::Link, detail).into());
                 }
                 Ok(Progress::Unsupported(error)) => Some(("album_link_unsupported", error, true)),
                 Ok(Progress::Disowned(error)) => {

@@ -156,12 +156,6 @@ pub(super) fn stage(
         ));
     };
     lock_move_path(&directory, source_parent)?;
-    if stat(&directory, audio)?
-        .as_ref()
-        .is_some_and(|entry| movement.audio.changed_in_place(entry))
-    {
-        return Err(crate::infrastructure::discovery::ReadChanged.into());
-    }
     if !movement.audio.identity.matches(&directory, audio)? {
         return Ok(failure(
             "",
@@ -211,7 +205,7 @@ pub(super) fn stage(
         }
     }
     let movement = &mut intent.0.movement;
-    let settings = movement.merge.as_mut().expect("merge settings");
+    let settings = &mut movement.merge;
     for (shared, (name, proof, _)) in settings.shared.iter_mut().zip(staged) {
         shared.stage.clone_from(&name);
         movement.lyrics.push(FileMove {

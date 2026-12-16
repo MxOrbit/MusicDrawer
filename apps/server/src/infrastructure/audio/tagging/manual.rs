@@ -719,21 +719,6 @@ fn edit_signature(
     ))
 }
 
-fn tag_field(field: EditField) -> TagField {
-    match field {
-        EditField::Title => TagField::Title,
-        EditField::Artist => TagField::Artist,
-        EditField::Album => TagField::Album,
-        EditField::AlbumArtist => TagField::AlbumArtist,
-        EditField::Date => TagField::Date,
-        EditField::RecordingId => TagField::RecordingId,
-        EditField::ReleaseId => TagField::ReleaseId,
-        EditField::Lyrics => TagField::Lyrics,
-        EditField::Track => TagField::Track,
-        EditField::Disc => TagField::Disc,
-    }
-}
-
 enum ManualEdit {
     Id3(Id3v2Tag),
     Vorbis(VorbisComments),
@@ -1215,7 +1200,7 @@ fn verify_stage(
         if field_signature(original, field, &original_tags, true)?
             != field_signature(&written, field, &written_tags, true)?
         {
-            changed.push(tag_field(field));
+            changed.push(TagField::from(field));
         }
     }
     Ok(changed)

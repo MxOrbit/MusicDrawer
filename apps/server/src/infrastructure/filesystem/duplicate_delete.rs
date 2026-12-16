@@ -744,8 +744,8 @@ impl Intent {
         self.stop_reason.get_or_insert_with(|| reason.to_owned());
     }
 
-    pub(crate) fn stop_for_locked_keeper(&mut self, locked: &LockedOperands, queued: bool) -> bool {
-        if queued && self.cursor == 0 && !matches!(self.phase, Phase::Staged { .. }) {
+    pub(crate) fn stop_for_locked_keeper(&mut self, locked: &LockedOperands) -> bool {
+        if self.cursor == 0 && !matches!(self.phase, Phase::Staged { .. }) {
             return false;
         }
         let Some(path) = self

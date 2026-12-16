@@ -183,7 +183,7 @@ pub fn archive_release_track(
         .and_then(|key| {
             evidence
                 .iter()
-                .position(|entry| entry.identity.matches_key(key))
+                .position(|entry| entry.identity.key() == key)
         })
         .unwrap_or(0);
     let selected = evidence

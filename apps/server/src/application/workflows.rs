@@ -1,61 +1,16 @@
 use anyhow::{Context, Result, ensure};
 use futures_util::FutureExt;
 
-use super::{Application, queue, queued, root_key};
+use super::{Application, queue, root_key};
 use crate::domain::{
     diagnostics::{FileError, FileErrorStage},
-    jobs::{
-        Job, JobKind, JobPhase, JobProgress, JobRecovery, JobStatus, JobTrigger, WorkflowStep,
-        WorkflowSummary,
-    },
+    jobs::{Job, JobKind, JobPhase, JobProgress, JobRecovery, JobStatus, WorkflowSummary},
 };
 
-impl Application {
-    /// Submit resolved directory steps as one run. Existing task adapters own
-    /// their per-step discovery, results and recovery evidence.
-    pub async fn submit_workflow(
-        &self,
-        directory: String,
-        trigger: JobTrigger,
-        mut steps: Vec<WorkflowStep>,
-    ) -> Result<Job> {
-        ensure!(
-            steps.len() >= 2,
-            "a composite workflow needs at least two steps"
-        );
-        let root = self.inventory_root_key()?;
-        let mut run = queued(JobKind::Workflow, directory)?;
-        run.trigger = trigger;
-        for step in &mut steps {
-            ensure!(
-                !step.key.trim().is_empty(),
-                "workflow step requires a stable key"
-            );
-            ensure!(
-                matches!(
-                    step.job.kind,
-                    JobKind::Scan | JobKind::Tag | JobKind::ArchiveMusic | JobKind::CleanupScan
-                ),
-                "unsupported workflow step"
-            );
-            ensure!(
-                step.job.status == JobStatus::Queued
-                    && step.job.origin.is_none()
-                    && step.job.selection.is_none(),
-                "workflow requires a new step with resolved options"
-            );
-            ensure!(
-                step.files.is_none()
-                    || matches!(step.job.kind, JobKind::Tag | JobKind::ArchiveMusic),
-                "this workflow step only supports directory inputs"
-            );
-            step.job.trigger = trigger;
-        }
-        self.store.create_workflow(&run, root, &steps).await?;
-        self.wake.notify_one();
-        Ok(run)
-    }
+#[cfg(test)]
+mod tests;
 
+impl Application {
     pub(super) async fn run_workflow(&self, run: &Job) -> Result<()> {
         let current_root = root_key(&self.root)?;
         if self.store.root_key(&run.id).await?.as_deref() != Some(&current_root) {

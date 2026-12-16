@@ -41,16 +41,9 @@ pub struct MediaCache {
     pub hints: Option<SearchHints>,
     extension: String,
     lyrics: Option<PreferredLyrics>,
-    #[serde(default)]
-    lyric_version: u8,
-    #[serde(default)]
-    album_version: u8,
 }
 
 impl MediaCache {
-    const LYRIC_VERSION: u8 = 3;
-    const ALBUM_VERSION: u8 = 1;
-
     pub(crate) fn new(
         albums: AlbumTags,
         changed: (i64, i64),
@@ -65,8 +58,6 @@ impl MediaCache {
             hints: None,
             extension: extension.into(),
             lyrics,
-            lyric_version: Self::LYRIC_VERSION,
-            album_version: Self::ALBUM_VERSION,
         }
     }
 
@@ -76,12 +67,7 @@ impl MediaCache {
         extension: &str,
         lyrics: Option<&PreferredLyrics>,
     ) -> bool {
-        self.lyric_version == Self::LYRIC_VERSION
-            && self.album_version == Self::ALBUM_VERSION
-            && self.changed == changed
-            && self.extension == extension
-            && self.lyrics.as_ref() == lyrics
-            && (self.albums.dates.is_empty() || self.albums.release_dates.is_some())
+        self.changed == changed && self.extension == extension && self.lyrics.as_ref() == lyrics
     }
 }
 
@@ -89,7 +75,6 @@ impl MediaCache {
 /// Only verified lyrics contribute bytes to the display and ranking.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PreferredLyrics {
-    #[serde(default)]
     pub(crate) digest: String,
     pub(crate) size: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

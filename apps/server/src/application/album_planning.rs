@@ -151,14 +151,13 @@ fn includes_member(row: &AlbumDirectory, path: &str) -> Result<bool> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct FolderPlan {
     pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_directory: Option<String>,
+    pub member_directory: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disc_templates: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     container_identity: Option<String>,
     proposed: String,
-    source: Option<String>,
+    source: String,
     adjustment: Option<AlbumCause>,
     existing: Option<AlbumCause>,
     pub output: AlbumDirectory,
@@ -187,10 +186,6 @@ impl FolderPlan {
     }
 
     pub fn annotate(&self, item: &mut JobItem) {
-        self.annotate_output(item, None);
-    }
-
-    pub fn annotate_output(&self, item: &mut JobItem, physical_source: Option<&str>) {
         if item.status != ItemStatus::Updated {
             return;
         }
@@ -212,13 +207,7 @@ impl FolderPlan {
         };
         item.reason.get_or_insert_with(|| reason.to_owned());
         let plan = AlbumPlan {
-            source: self.source.clone().unwrap_or_else(|| {
-                physical_source
-                    .unwrap_or(&item.path)
-                    .rsplit_once('/')
-                    .map_or("", |(parent, _)| parent)
-                    .to_owned()
-            }),
+            source: self.source.clone(),
             proposed: self.proposed.clone(),
             target: self.target.clone(),
             action,
@@ -241,24 +230,12 @@ struct FolderRequest<'a> {
     proposed: &'a str,
     release: &'a ReleaseIdentity,
     reserved: &'a [FolderPlan],
-    music: Option<&'a MusicFolder>,
+    music: &'a MusicFolder,
 }
 
 impl FolderRequest<'_> {
-    fn source(&self) -> Option<&str> {
-        self.music.map(|music| music.source.as_str())
-    }
-
     fn container(&self) -> Option<&str> {
-        self.music.and_then(|music| music.container.as_deref())
-    }
-
-    fn disc(&self) -> Option<&str> {
-        self.music.and_then(|music| music.disc.as_deref())
-    }
-
-    fn templates(&self) -> &[String] {
-        self.music.map_or(&[], |music| music.templates.as_slice())
+        self.music.container.as_deref()
     }
 
     fn reserves(&self, path: &str) -> bool {
@@ -280,7 +257,7 @@ impl FolderRequest<'_> {
         if prior.container.as_deref() == self.container()
             || (self.container().is_some()
                 && (prior.original_container.as_deref() == self.container()
-                    || (self.source() == Some(directory)
+                    || (self.music.source == directory
                         && prior.target_identity.as_deref() == self.container())))
         {
             return Ok(true);
@@ -299,9 +276,7 @@ impl FolderRequest<'_> {
         let Some(container) = self.container() else {
             return Ok(true);
         };
-        if self.source() == Some(folder.path.as_str())
-            || folder.existing != Some(AlbumCause::SameRelease)
-        {
+        if self.music.source == folder.path || folder.existing != Some(AlbumCause::SameRelease) {
             return Ok(true);
         }
         if !folder.physical {
@@ -393,23 +368,6 @@ impl Application {
         .await?
     }
 
-    pub(super) async fn group_folder(
-        &self,
-        destination: &str,
-        proposed: &str,
-        release: &ReleaseIdentity,
-        reserved: &[FolderPlan],
-    ) -> Result<FolderPlan> {
-        self.choose_folder(FolderRequest {
-            destination,
-            proposed,
-            release,
-            reserved,
-            music: None,
-        })
-        .await
-    }
-
     pub(super) async fn music_folder(
         &self,
         destination: &str,
@@ -427,7 +385,7 @@ impl Application {
             proposed,
             release,
             reserved,
-            music: Some(&music),
+            music: &music,
         })
         .await
     }
@@ -626,49 +584,34 @@ impl Application {
             {
                 continue;
             }
-            let old = evidence(&row)?;
-            if old
-                .as_ref()
-                .is_some_and(|prior| !release.same_release(&prior.release))
+            let Some(prior) = evidence(&row)? else {
+                continue;
+            };
+            if !release.same_release(&prior.release)
+                || prior.attempt == 0
+                || prior.proposed != request.proposed
+                || !request.same_container(&row.directory, &prior)?
+                || !album_candidate(suffix, &prior.release, prior.attempt).is_some_and(|name| {
+                    normalized(&Path::new(destination).join(name).to_string_lossy())
+                        == row.normalized_path
+                })
             {
                 continue;
-            }
-            if request.music.is_none()
-                && old.as_ref().is_some_and(|prior| prior.container.is_some())
-            {
-                continue;
-            }
-            let mut attempt = 0;
-            if request.music.is_some() {
-                let Some(prior) = old else {
-                    continue;
-                };
-                if prior.attempt == 0
-                    || prior.proposed != request.proposed
-                    || !request.same_container(&row.directory, &prior)?
-                    || !album_candidate(suffix, &prior.release, prior.attempt).is_some_and(|name| {
-                        normalized(&Path::new(destination).join(name).to_string_lossy())
-                            == row.normalized_path
-                    })
-                {
-                    continue;
-                }
-                attempt = prior.attempt;
             }
             let observed = self
                 .observe_folder(
                     destination,
                     &row.directory,
                     release,
-                    request.disc(),
-                    request.templates(),
+                    request.music.disc.as_deref(),
+                    &request.music.templates,
                 )
                 .await?;
             if let Candidate::Usable(folder) = observed
                 && folder.registration.as_ref() == Some(&row)
                 && folder.existing == Some(AlbumCause::SameRelease)
             {
-                return Ok(Some((*folder, attempt)));
+                return Ok(Some((*folder, prior.attempt)));
             }
         }
         Ok(None)
@@ -679,9 +622,7 @@ impl Application {
         request: &FolderRequest<'_>,
         suffix: &str,
     ) -> Result<Option<(ObservedFolder, usize)>> {
-        let Some(music) = request.music else {
-            return Ok(None);
-        };
+        let music = request.music;
         let Some(template) = &music.link_template else {
             return Ok(None);
         };
@@ -722,8 +663,8 @@ impl Application {
                     request.destination,
                     &path,
                     request.release,
-                    request.disc(),
-                    request.templates(),
+                    request.music.disc.as_deref(),
+                    &request.music.templates,
                 )
                 .await?
             else {
@@ -844,8 +785,8 @@ impl Application {
                         destination,
                         &candidate,
                         release,
-                        request.disc(),
-                        request.templates(),
+                        request.music.disc.as_deref(),
+                        &request.music.templates,
                     )
                     .await?
                 {
@@ -866,7 +807,6 @@ impl Application {
         let (folder, attempt, adjustment) = self.resolve_candidate(&request).await?;
         let container = request.container().map(str::to_owned);
         let primary_container = request.primary_container()?;
-        let source = request.source().map(str::to_owned);
         let FolderRequest {
             destination,
             release,
@@ -883,11 +823,10 @@ impl Application {
         // Check the old registration independently of the template target.
         // A successful move or merge can supersede it if verified. If it
         // cannot be verified, preserve it and report the reason.
-        if music.is_some()
-            && let Some(row) = self
-                .store
-                .album_by_container(root, destination, &release.key(), container.as_deref())
-                .await?
+        if let Some(row) = self
+            .store
+            .album_by_container(root, destination, &release.key(), container.as_deref())
+            .await?
             && !previous.contains(&row)
         {
             match self
@@ -927,28 +866,22 @@ impl Application {
             container: container.clone(),
             target_identity: None,
             discs: BTreeSet::new(),
-            disc_templates: music
-                .map(|music| music.templates.clone())
-                .unwrap_or_default(),
-            verified_multi_disc: music.is_some_and(|music| music.verified_multi_disc),
+            disc_templates: music.templates.clone(),
+            verified_multi_disc: music.verified_multi_disc,
         };
         if let Some(row) = &folder.registration
             && let Some(old) = evidence(row)?
         {
-            if music.is_none() {
-                naming = old;
-            } else {
-                if naming.container.is_some() && naming.original_container.is_none() {
-                    naming.original_container = old
-                        .original_container
-                        .or(old.container)
-                        .filter(|origin| Some(origin) != naming.container.as_ref());
-                }
-                if old.release.key() == release.key() {
-                    naming.verified_multi_disc |= old.verified_multi_disc;
-                }
-                naming.discs = old.discs;
+            if naming.container.is_some() && naming.original_container.is_none() {
+                naming.original_container = old
+                    .original_container
+                    .or(old.container)
+                    .filter(|origin| Some(origin) != naming.container.as_ref());
             }
+            if old.release.key() == release.key() {
+                naming.verified_multi_disc |= old.verified_multi_disc;
+            }
+            naming.discs = old.discs;
         }
         naming.discs.extend(folder.observed_discs);
         if let Some(disc) = &folder.disc {
@@ -966,13 +899,13 @@ impl Application {
         Ok(FolderPlan {
             disc_templates: naming.disc_templates,
             container_identity: container,
-            member_directory: music.map(|_| match folder.disc {
+            member_directory: match folder.disc {
                 Some(disc) => format!("{}/{disc}", folder.path),
                 None => folder.path.clone(),
-            }),
+            },
             target: folder.path,
             proposed: proposed.into(),
-            source,
+            source: music.source.clone(),
             adjustment,
             existing: folder.existing,
             output,
@@ -986,36 +919,35 @@ impl Application {
             return Ok(());
         }
         let mut output = plan.output.clone();
-        if let Some(member) = plan.member_directory.as_deref() {
-            let mut naming =
-                evidence(&plan.output)?.context("Missing album registration evidence")?;
-            if naming.container.is_some() || naming.verified_multi_disc {
-                naming.target_identity = Some(self.directory_identity(&plan.target).await?);
-            }
-            let disc = member
-                .strip_prefix(&plan.target)
-                .and_then(|path| path.strip_prefix('/'));
-            let checked = self
-                .observe_folder(
-                    &plan.output.destination,
-                    &plan.target,
-                    &naming.release,
-                    disc,
-                    plan.disc_templates(),
-                )
-                .await?;
-            if !matches!(checked, Candidate::Usable(folder) if folder.physical && folder.path == plan.target && folder.disc.as_deref() == disc)
-            {
-                return Ok(());
-            }
-            if let Some(expected) = &naming.target_identity {
-                ensure!(
-                    self.directory_identity(&plan.target).await? == *expected,
-                    "Album directory changed during confirmation"
-                );
-                output.evidence = Some(serde_json::to_string(&naming)?);
-            }
+        let member = &plan.member_directory;
+        let mut naming = evidence(&plan.output)?.context("Missing album registration evidence")?;
+        if naming.container.is_some() || naming.verified_multi_disc {
+            naming.target_identity = Some(self.directory_identity(&plan.target).await?);
         }
+        let disc = member
+            .strip_prefix(&plan.target)
+            .and_then(|path| path.strip_prefix('/'));
+        let checked = self
+            .observe_folder(
+                &plan.output.destination,
+                &plan.target,
+                &naming.release,
+                disc,
+                plan.disc_templates(),
+            )
+            .await?;
+        if !matches!(checked, Candidate::Usable(folder) if folder.physical && folder.path == plan.target && folder.disc.as_deref() == disc)
+        {
+            return Ok(());
+        }
+        if let Some(expected) = &naming.target_identity {
+            ensure!(
+                self.directory_identity(&plan.target).await? == *expected,
+                "Album directory changed during confirmation"
+            );
+            output.evidence = Some(serde_json::to_string(&naming)?);
+        }
+        let source = &plan.source;
         let root = self.inventory_root_key()?;
         if !self
             .store
@@ -1025,21 +957,16 @@ impl Application {
             // A newer acknowledged write has already superseded this plan.
             // Its association must survive a late replay of the older move.
             tracing::debug!(target=%plan.target, "album mapping changed while acknowledging an earlier move");
-        } else if plan.member_directory.is_some()
-            && let Some(source) = plan.source.as_deref()
-            && !source.is_empty()
-            && source != plan.target
+        } else if !source.is_empty()
+            && source != &plan.target
             && let Some(previous) = self.store.album_by_path(root, &normalized(source)).await?
-            && previous.directory == source
+            && &previous.directory == source
             && previous.release_key == plan.output.release_key
-        {
-            let naming = evidence(&plan.output)?.context("Missing album registration evidence")?;
-            if let Err(error) = self
+            && let Err(error) = self
                 .observe_folder(&previous.destination, source, &naming.release, None, &[])
                 .await
-            {
-                tracing::warn!(%source, %error, "Could not verify the previous album directory");
-            }
+        {
+            tracing::warn!(%source, %error, "Could not verify the previous album directory");
         }
         Ok(())
     }
@@ -1237,7 +1164,7 @@ impl Application {
             if physical > 0 && !self.current_album_directory(&row).await? {
                 self.store.release_album_directory(root, &row).await?;
             } else if audio[..physical].iter().flatten().any(|member| {
-                member.matches_key(&row.release_key)
+                member.key() == row.release_key
                     || old
                         .as_ref()
                         .is_some_and(|old| old.release.same_release(member))

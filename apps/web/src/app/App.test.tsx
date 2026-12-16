@@ -1113,7 +1113,12 @@ describe('jobs started from the inspector', () => {
     const user = userEvent.setup();
     const original = makeJob({
       kind: 'archive_music', directory: 'Old Inbox', updated: 2,
-      archive_music: { albums: null, tracks: { destination: 'Historical Shelf', filename_template: 'Old - {title}' }, update_cue: false },
+      archive_music: {
+        mode: 'scan',
+        albums: null,
+        tracks: { destination: 'Historical Shelf', output: 'move', filename_template: 'Old - {title}', custom_filename: true },
+        update_cue: false,
+      },
     });
     const files = [makeFile(1, { path: 'Archive/Artist B/c.flac' }), makeFile(2, { path: 'Inbox/d.flac' })];
     const { created } = renderApp('/jobs/job-1', {

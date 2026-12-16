@@ -181,7 +181,7 @@ pub(crate) fn inspect_cached(
     let embedded = tagged.as_ref().map_or(0, |tagged| {
         EmbeddedLyrics::read(tagged).suitable_bytes(track)
     });
-    display.scan_lyrics_bytes = Some(embedded + external);
+    display.scan_lyrics_bytes = embedded + external;
 
     let fingerprint = if include_weak {
         match file
@@ -283,7 +283,7 @@ fn display_file(
         _ => None,
     });
     DuplicateFile {
-        scan_lyrics_bytes: None,
+        scan_lyrics_bytes: 0,
         path: path.into(),
         file_id: None,
         media,

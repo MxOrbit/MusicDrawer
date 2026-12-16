@@ -70,7 +70,7 @@ impl RecoveryEvidence {
         }
         for entry in app.store.admission_queue().await? {
             if entry.job.status != JobStatus::Running
-                || entry.root_key.as_deref() != Some(key)
+                || entry.root_key != key
                 || (entry.deletion.is_none()
                     && !matches!(
                         entry.job.kind,

@@ -97,6 +97,7 @@ async fn plan(
             container,
             &[],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -105,7 +106,7 @@ async fn plan(
         .context("Expected an album folder")?;
     assert_eq!(
         destination.path,
-        format!("{}/one.wav", folder.member_directory.as_deref().unwrap())
+        format!("{}/one.wav", folder.member_directory)
     );
     Ok(folder.clone())
 }
@@ -156,6 +157,7 @@ async fn destination_rechecks_unseen_custom_and_unknown_disc_siblings() -> Resul
                 None,
                 &[],
                 &rule,
+                rule.primary_output(),
                 false,
             )
             .await?;
@@ -173,6 +175,7 @@ async fn destination_rechecks_unseen_custom_and_unknown_disc_siblings() -> Resul
                 None,
                 &[],
                 &rule,
+                rule.primary_output(),
                 false,
             )
             .await?;
@@ -207,6 +210,7 @@ async fn custom_discs_are_verified_again_after_the_rule_changes() -> Result<()> 
             None,
             &[],
             &rule,
+            rule.primary_output(),
             false,
         )
         .await?;
@@ -270,6 +274,7 @@ async fn multidisc_evidence_includes_existing_unregistered_peers_and_verified_on
             None,
             &[],
             &rule,
+            rule.primary_output(),
             true,
         )
         .await?;
@@ -290,6 +295,7 @@ async fn multidisc_evidence_includes_existing_unregistered_peers_and_verified_on
             None,
             &[],
             &rule,
+            rule.primary_output(),
             false,
         )
         .await?;
@@ -380,6 +386,7 @@ async fn replacing_a_directory_revokes_both_planned_and_registered_membership() 
             Some(source),
             &[],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -445,10 +452,7 @@ async fn independent_sets_survive_lower_vacancies_and_stale_replays() -> Result<
     )
     .await?;
     assert_eq!(same.target, second.target);
-    assert_eq!(
-        same.member_directory.as_deref(),
-        Some("Library/Record - Artist/Part Two")
-    );
+    assert_eq!(same.member_directory, "Library/Record - Artist/Part Two");
     app.confirm_folder(&same).await?;
     app.confirm_folder(&second).await?;
     check_confirmed(app.music_registration(member).await?.unwrap(), &same)?;
@@ -525,6 +529,7 @@ async fn concurrent_independent_container_and_root_input_recheck_the_same_vacanc
             Some(container),
             &[],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -550,12 +555,17 @@ async fn flat_paths_never_claim_the_library_or_reserve_a_release() -> Result<()>
             Some(""),
             &[],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
     assert_eq!(flat.path, "Library/song.wav");
     assert!(flat.folder_plan().is_none());
-    let mut track = AlbumDestination::plain(String::new(), "song.wav".into());
+    let mut track = AlbumDestination::plain(
+        String::new(),
+        "song.wav".into(),
+        AlbumRule::default().primary_output(),
+    );
     let mut reserved = vec![];
     assert!(track.recheck(&app, &mut reserved).await?);
     assert!(reserved.is_empty());
@@ -612,6 +622,7 @@ async fn independent_secondary_reuses_only_its_own_verified_links_and_copies() -
             Some("Inbox"),
             std::slice::from_ref(&primary),
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -630,6 +641,7 @@ async fn independent_secondary_reuses_only_its_own_verified_links_and_copies() -
             Some("Unrelated"),
             &[foreign],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -651,6 +663,7 @@ async fn independent_secondary_reuses_only_its_own_verified_links_and_copies() -
             Some(base),
             &[regrouped],
             &AlbumRule::default(),
+            AlbumRule::default().primary_output(),
             false,
         )
         .await?;
@@ -678,10 +691,6 @@ async fn unified_template_wins_and_requires_physical_consistent_outputs() -> Res
     let new_target = "Library/Artist/Record";
     let new = plan(&app, new_target, "Library/Record", None, None).await?;
     assert_eq!(new.target, new_target);
-    let legacy = app
-        .group_folder("Library", new_target, &release(), &[])
-        .await?;
-    assert_eq!(legacy.target, old.target);
     let member = "Library/Artist/Record/one.wav";
     write_audio(&app, member, RELEASE)?;
     write_audio(&app, "Library/Artist/Record/two.wav", OTHER)?;

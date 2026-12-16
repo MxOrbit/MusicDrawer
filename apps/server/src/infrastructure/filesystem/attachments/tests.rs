@@ -891,11 +891,8 @@ fn mount_root_and_empty_cleanup_recheck_every_ancestor_and_preserve_unknowns() -
     let inventory = inventory(&root, "in")?;
     let plan = cleanup_plan(&root, &inventory)?;
     fs::rename(root.join("in/track.wav"), root.join("out/track.wav"))?;
-    assert!(!audio_remains(&root, "in")?);
     fs::write(root.join("in/unknown.bin"), "keep")?;
-    assert!(!audio_remains(&root, "in")?);
     symlink("../out/track.wav", root.join("in/alias.wav"))?;
-    assert!(audio_remains(&root, "in")?);
     let mut protected = plan.clone();
     protected.protect(&["in/Scans/600dpi".into()]);
     cleanup(&root, &protected, &mut |_, _, _| {})?;

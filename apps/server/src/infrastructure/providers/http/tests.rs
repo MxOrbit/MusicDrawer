@@ -68,7 +68,7 @@ async fn telemetry() -> Telemetry {
     for id in ["one", "two"] {
         let mut job = queued(JobKind::Tag, String::new()).unwrap();
         job.id = id.into();
-        store.create(&job).await.unwrap();
+        store.create_scoped(&job, "http-root").await.unwrap();
     }
     Telemetry::new(store)
 }

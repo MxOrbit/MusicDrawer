@@ -126,8 +126,7 @@ impl FileGuard {
         };
         Ok(visible.ancestors == self.parent.ancestors
             && same_entry(&visible, name.as_ref(), self.file(), &self.stamp)?
-            && (!matches!(self.reader.lock, ReaderLock::ObservePosix)
-                || posix_writer_absent(self.file())?))
+            && self.reader.writer_absent()?)
     }
 }
 
@@ -281,6 +280,10 @@ impl FileReader {
 
     fn busy(&self) -> bool {
         matches!(self.lock, ReaderLock::FlockBusy | ReaderLock::PosixBusy)
+    }
+
+    pub(super) fn writer_absent(&self) -> Result<bool> {
+        Ok(!matches!(self.lock, ReaderLock::ObservePosix) || posix_writer_absent(self.file())?)
     }
 }
 

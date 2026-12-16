@@ -7,10 +7,7 @@ use tokio::task::spawn_blocking;
 use super::{Application, Deferred, FileIdentity, GroupPlan};
 use crate::{
     application::album_planning::{FolderPlan, LinkFolderTemplate, MusicFolder, disc_templates},
-    domain::{
-        jobs::JobItem,
-        organization::{AlbumRule, ReleaseIdentity},
-    },
+    domain::organization::{AlbumRule, OutputPolicy, ReleaseIdentity},
     infrastructure::{
         filesystem::{
             activity::{FileGuard, GuardResult, try_guard},
@@ -24,11 +21,10 @@ use crate::{
 mod registry_tests;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct AlbumDestination {
-    pub(super) path: String,
-    pub(super) anchor: String,
-    #[serde(default)]
-    pub(super) album_rule: bool,
+pub(in crate::application) struct AlbumDestination {
+    pub(in crate::application) path: String,
+    pub(in crate::application) anchor: String,
+    pub(in crate::application) policy: OutputPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) proposed_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,8 +36,7 @@ struct AlbumFolder {
     proposed: String,
     release: ReleaseIdentity,
     plan: FolderPlan,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    music: Option<MusicFolder>,
+    music: MusicFolder,
 }
 
 impl AlbumFolder {
@@ -51,22 +46,17 @@ impl AlbumFolder {
         anchor: &str,
         reserved: &[FolderPlan],
     ) -> Result<FolderPlan> {
-        if let Some(music) = &self.music {
-            app.music_folder(anchor, &self.proposed, &self.release, music, reserved)
-                .await
-        } else {
-            app.group_folder(anchor, &self.proposed, &self.release, reserved)
-                .await
-        }
+        app.music_folder(anchor, &self.proposed, &self.release, &self.music, reserved)
+            .await
     }
 }
 
 impl AlbumDestination {
-    pub(super) fn plain(anchor: String, path: String) -> Self {
+    pub(super) fn plain(anchor: String, path: String, policy: OutputPolicy) -> Self {
         Self {
             anchor,
             path,
-            album_rule: false,
+            policy,
             proposed_output: None,
             folder: None,
         }
@@ -75,10 +65,10 @@ impl AlbumDestination {
     pub(super) fn matches_registration(&self, registration: &AlbumDirectory) -> bool {
         self.folder
             .as_ref()
-            .is_some_and(|folder| folder.release.matches_key(&registration.release_key))
+            .is_some_and(|folder| folder.release.key() == registration.release_key)
     }
 
-    pub(super) fn folder_plan(&self) -> Option<&FolderPlan> {
+    pub(in crate::application) fn folder_plan(&self) -> Option<&FolderPlan> {
         self.folder.as_ref().map(|folder| &folder.plan)
     }
 
@@ -87,10 +77,9 @@ impl AlbumDestination {
         app: &Application,
         receipt: &links::Receipt,
     ) -> Result<()> {
-        if let Some(folder) = &self.folder
-            && let Some(music) = &folder.music
-        {
-            app.record_link_folder(&folder.plan, music, receipt).await?;
+        if let Some(folder) = &self.folder {
+            app.record_link_folder(&folder.plan, &folder.music, receipt)
+                .await?;
         }
         Ok(())
     }
@@ -189,6 +178,7 @@ impl Application {
         container: Option<&str>,
         reserved: &[FolderPlan],
         rule: &AlbumRule,
+        policy: OutputPolicy,
         verified_multi_disc: bool,
     ) -> Result<AlbumDestination> {
         anyhow::ensure!(
@@ -203,9 +193,7 @@ impl Application {
             } else {
                 format!("{anchor}/{relative}")
             };
-            let mut destination = AlbumDestination::plain(anchor.to_owned(), path);
-            destination.album_rule = true;
-            return Ok(destination);
+            return Ok(AlbumDestination::plain(anchor.to_owned(), path, policy));
         }
         let music = MusicFolder {
             source: source_album.to_owned(),
@@ -218,10 +206,7 @@ impl Application {
         let plan = self
             .music_folder(anchor, proposed, release, &music, reserved)
             .await?;
-        let parent = plan
-            .member_directory
-            .as_ref()
-            .context("Missing music destination")?;
+        let parent = &plan.member_directory;
         let filename = relative
             .rsplit('/')
             .next()
@@ -229,13 +214,13 @@ impl Application {
         Ok(AlbumDestination {
             path: format!("{parent}/{filename}"),
             anchor: anchor.to_owned(),
-            album_rule: true,
+            policy,
             proposed_output: None,
             folder: Some(AlbumFolder {
                 proposed: proposed.to_owned(),
                 release: release.clone(),
                 plan,
-                music: Some(music),
+                music,
             }),
         })
     }
@@ -284,8 +269,4 @@ impl GroupPlan {
 
 pub(super) fn replan() -> Deferred {
     Deferred::new("waiting_for_task", Duration::from_millis(100))
-}
-
-pub(super) fn annotate_secondary(folder: &FolderPlan, item: &mut JobItem, source: &str) {
-    folder.annotate_output(item, Some(source));
 }

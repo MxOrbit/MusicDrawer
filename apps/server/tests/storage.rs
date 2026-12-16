@@ -24,7 +24,7 @@ use musicdrawer::{
         tagging::{MatchMode, TagField, TaggingOptions},
     },
     infrastructure::{
-        filesystem::observe_identity,
+        filesystem::{FileIdentity, observe_identity},
         storage::{
             AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, ManagedLink, Store,
         },
@@ -132,7 +132,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         .execute(
             "CREATE TABLE unrelated_table (probe TEXT NOT NULL);
              INSERT INTO unrelated_table VALUES ('existing data');
-             CREATE TABLE jobs (old_shape TEXT NOT NULL);
+             CREATE TABLE jobs (probe TEXT NOT NULL);
              INSERT INTO jobs VALUES ('original job')",
         )
         .await?;
@@ -146,7 +146,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     );
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
-        let original: String = sqlx::query_scalar("SELECT old_shape FROM jobs")
+        let original: String = sqlx::query_scalar("SELECT probe FROM jobs")
             .fetch_one(&mut *tx)
             .await?;
         assert_eq!(original, "original job");
@@ -154,148 +154,24 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     });
     fixture.execute("DROP TABLE jobs").await?;
 
-    let script = match fixture {
-        Fixture::Sqlite(_) => include_str!("../migrations/sqlite/0001_initial.sql"),
-        Fixture::Postgres(_) => include_str!("../migrations/postgres/0001_initial.sql"),
-    };
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        // A failure after the entire real DDL leaves no partially created schema.
-        sqlx::raw_sql(script).execute(&mut *tx).await?;
-        assert!(
-            sqlx::raw_sql("CREATE TABLE jobs (obstruction TEXT)")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture.execute(script).await?;
+    // A conflict late in the same transaction rolls back both schema scripts.
     fixture
-        .execute(
-            "INSERT INTO album_directories (root_key, destination, release_key, directory, normalized_path)
-             VALUES ('verified-album-root', 'Legacy', 'release-a', 'Legacy/现场', 'legacy/现场')",
-        )
-        .await?;
-    fixture
-        .execute("CREATE INDEX album_directories_by_title ON unrelated_table (probe)")
+        .execute("CREATE TABLE job_preferences (probe TEXT NOT NULL)")
         .await?;
     let rejected = Store::connect(url)
         .await
         .err()
-        .context("a conflicting title index should abort the album metadata upgrade")?;
-    assert!(format!("{rejected:#}").contains("adding album directory metadata"));
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT revision FROM album_directories")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT payload FROM album_work")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture
-        .execute("DROP INDEX album_directories_by_title")
-        .await?;
-    fixture
-        .execute("CREATE TABLE source_links (old_shape TEXT NOT NULL)")
-        .await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("a conflicting source links table should abort the source cache upgrade")?;
-    assert!(format!("{rejected:#}").contains("initializing source cache and bindings"));
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT payload FROM source_cache")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture.execute("DROP TABLE source_links").await?;
-    fixture
-        .execute("CREATE INDEX job_processed_albums ON unrelated_table (probe)")
-        .await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("a conflicting relation should abort the job observability upgrade")?;
-    assert!(format!("{rejected:#}").contains("adding job observability statistics"));
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT usage_complete FROM jobs")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT requests_started FROM job_provider_statistics")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture.execute("DROP INDEX job_processed_albums").await?;
-    fixture
-        .execute("CREATE TABLE cleanup_members (old_shape TEXT NOT NULL)")
-        .await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("a conflicting member table should abort the cleanup scan upgrade")?;
-    assert!(format!("{rejected:#}").contains("initializing cleanup scans"));
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT cleanup_scan FROM jobs")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-        let mut tx = conn.begin().await?;
-        assert!(
-            sqlx::query("SELECT id FROM cleanup_candidates")
-                .execute(&mut *tx)
-                .await
-                .is_err()
-        );
-        tx.rollback().await?;
-    });
-    fixture.execute("DROP TABLE cleanup_members").await?;
-    fixture
-        .execute("CREATE INDEX task_rule_references_by_rule ON unrelated_table (probe)")
-        .await?;
-    let rejected = Store::connect(url)
-        .await
-        .err()
-        .context("a conflicting index should abort the task rule migration")?;
-    assert!(format!("{rejected:#}").contains("initializing task rules"));
+        .context("a table collision should abort initialization")?;
+    assert!(format!("{rejected:#}").contains("initializing the MusicDrawer database schema"));
     for query in [
-        "SELECT config FROM task_rules",
+        "SELECT id FROM jobs",
+        "SELECT file_id FROM job_inventory_inputs",
         "SELECT rule_id FROM task_rule_references",
+        "SELECT last_position FROM queue_clock",
     ] {
         assert!(fixture.execute(query).await.is_err(), "{query}");
     }
-    fixture
-        .execute("DROP INDEX task_rule_references_by_rule")
-        .await?;
+    fixture.execute("DROP TABLE job_preferences").await?;
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
@@ -320,7 +196,7 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let entries = store.admission_queue().await?;
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].job, first);
-    assert_eq!(entries[0].root_key.as_deref(), Some(root));
+    assert_eq!(entries[0].root_key, root);
     assert!(entries[0].paths.is_none());
     assert!(entries[0].position < entries[1].position);
     let position = entries[0].position;
@@ -1676,7 +1552,7 @@ async fn music_archive_contract(url: &str, store: &Store, fixture: &mut Fixture)
 fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup, String) {
     let files = (0..=evidence.len())
         .map(|index| DuplicateFile {
-            scan_lyrics_bytes: None,
+            scan_lyrics_bytes: 0,
             file_id: None,
             path: format!("音楽/{id}-{index}.flac"),
             media: Media::default(),
@@ -1704,7 +1580,7 @@ fn duplicate_group(id: &str, evidence: &[DuplicateEvidence]) -> (DuplicateGroup,
         DuplicateGroup {
             id: id.into(),
             recommended: files[0].path.clone(),
-            recommendation_reason: None,
+            recommendation_reason: musicdrawer::domain::quality::AudioQualityReason::StableOrder,
             files,
             pairs,
             state: DuplicateState::Open,
@@ -1818,43 +1694,41 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
 
     let mut kept = weak.0.clone();
     kept.state = DuplicateState::Kept;
-    assert!(
-        store
-            .begin_duplicate_action(id, &kept.id, &kept, None)
-            .await?
-    );
-    assert!(
-        !store
-            .begin_duplicate_action(id, &kept.id, &kept, None)
-            .await?
-    );
-    assert!(
-        store
-            .save_duplicate_action(id, &kept.id, "late", None)
-            .await
-            .is_err()
-    );
+    assert!(store.keep_duplicate_group(id, &kept).await?);
+    assert!(!store.keep_duplicate_group(id, &kept).await?);
     assert_eq!(
         reopened.duplicate_group(id, &kept.id).await?,
         Some((kept, weak.1))
     );
-    assert_eq!(reopened.next_duplicate_action(root, None).await?, None);
 
     let mut deleting = strict.0;
     deleting.state = DuplicateState::Deleting;
+    let paths = deleting
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    let request = serde_json::json!({"paths": &paths[1..], "token": "confirmed"}).to_string();
     let (left, right) = tokio::join!(
-        store.begin_duplicate_action(id, &deleting.id, &deleting, Some("left")),
-        reopened.begin_duplicate_action(id, &deleting.id, &deleting, Some("right")),
+        store.enqueue_deletion("left", root, id, &deleting.id, &paths, &request),
+        reopened.enqueue_deletion("right", root, id, &deleting.id, &paths, &request),
     );
     let (left, right) = (left?, right?);
     assert_ne!(left, right);
-    let winning_payload = if left { "left" } else { "right" };
+    let operation = if left { "left" } else { "right" };
     assert_eq!(
-        reopened.next_duplicate_action(root, None).await?,
-        Some((id.into(), deleting.id.clone(), winning_payload.into()))
+        reopened.claim_deletion(operation).await?,
+        Some((id.into(), deleting.id.clone(), request.clone()))
     );
+    assert!(
+        store
+            .begin_duplicate_deletion(operation, id, &deleting, "initial")
+            .await?
+    );
+    assert!(!reopened.release_deletion(operation).await?);
     let mut progress = deleting.clone();
     progress.deleted.push(first_removed.path.clone());
+    let update = Some((&progress, progress.deleted.as_slice()));
     let (block_items, unblock_items) = match fixture {
         Fixture::Sqlite(_) => (
             "CREATE TRIGGER block_duplicate_item BEFORE UPDATE OF actual_path ON job_items
@@ -1877,13 +1751,13 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     fixture.execute(block_items).await?;
     assert!(
         store
-            .save_duplicate_action(id, &deleting.id, "checkpoint", Some(&progress))
+            .save_duplicate_action(operation, id, &deleting.id, "checkpoint", update, &[])
             .await
             .is_err()
     );
     assert_eq!(
-        reopened.next_duplicate_action(root, None).await?,
-        Some((id.into(), deleting.id.clone(), winning_payload.into()))
+        reopened.deletion_checkpoint(operation).await?.as_deref(),
+        Some("initial")
     );
     assert_eq!(
         reopened.duplicate_group(id, &deleting.id).await?,
@@ -1896,10 +1770,10 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     );
     fixture.execute(unblock_items).await?;
     store
-        .save_duplicate_action(id, &deleting.id, "checkpoint", Some(&progress))
+        .save_duplicate_action(operation, id, &deleting.id, "checkpoint", update, &[])
         .await?;
     store
-        .save_duplicate_action(id, &deleting.id, "checkpoint", None)
+        .save_duplicate_action(operation, id, &deleting.id, "checkpoint", None, &[])
         .await?;
     assert_eq!(
         reopened.duplicate_group(id, &deleting.id).await?,
@@ -1949,14 +1823,6 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         ),
         (1, 0, 1, 1, 1)
     );
-    let mut deleting_mixed = mixed.0;
-    deleting_mixed.state = DuplicateState::Deleting;
-    assert!(
-        store
-            .begin_duplicate_action(id, &deleting_mixed.id, &deleting_mixed, Some("mixed"))
-            .await?
-    );
-
     let mut another_scan = scan.clone();
     another_scan.id = "duplicates-z".into();
     another_scan.status = JobStatus::Running;
@@ -1966,41 +1832,40 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     store
         .publish_duplicate_groups(&another_scan.id, &[repeated_group])
         .await?;
+    let other = "other-operation";
     assert!(
         store
-            .begin_duplicate_action(&another_scan.id, &deleting.id, &deleting, Some("other job"))
+            .enqueue_deletion(
+                other,
+                root,
+                &another_scan.id,
+                &deleting.id,
+                &paths,
+                &request
+            )
+            .await?
+    );
+    assert!(store.claim_deletion(other).await?.is_some());
+    assert!(
+        store
+            .begin_duplicate_deletion(other, &another_scan.id, &deleting, "other job")
             .await?
     );
     let restarted = Store::connect(url).await?;
     assert_eq!(
-        restarted.next_duplicate_action("other-root", None).await?,
-        None
+        restarted.deletion_checkpoint(operation).await?.as_deref(),
+        Some("checkpoint")
     );
     assert_eq!(
-        restarted.next_duplicate_action(root, None).await?,
-        Some((id.into(), deleting.id.clone(), "checkpoint".into()))
+        restarted.deletion_checkpoint(other).await?.as_deref(),
+        Some("other job")
     );
-    assert_eq!(
+    // Identical group names on different scans must not authorize each other's writes.
+    assert!(
         restarted
-            .next_duplicate_action(root, Some((id, &deleting.id)))
-            .await?,
-        Some((id.into(), deleting_mixed.id.clone(), "mixed".into()))
-    );
-    assert_eq!(
-        restarted
-            .next_duplicate_action(root, Some((id, &deleting_mixed.id)))
-            .await?,
-        Some((
-            another_scan.id.clone(),
-            deleting.id.clone(),
-            "other job".into()
-        ))
-    );
-    assert_eq!(
-        restarted
-            .next_duplicate_action(root, Some((&another_scan.id, &deleting.id)))
-            .await?,
-        None
+            .save_duplicate_action(other, id, &deleting.id, "wrong job", None, &[])
+            .await
+            .is_err()
     );
 
     let removed = &deleting.files[1].path;
@@ -2030,7 +1895,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     fixture.execute(block_items).await?;
     assert!(
         store
-            .finish_duplicate_action(id, &final_group)
+            .finish_duplicate_action(operation, id, &final_group, &[])
             .await
             .is_err()
     );
@@ -2039,8 +1904,8 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         Some((progress, strict.1.clone()))
     );
     assert_eq!(
-        restarted.next_duplicate_action(root, None).await?,
-        Some((id.into(), deleting.id.clone(), "checkpoint".into()))
+        restarted.deletion_checkpoint(operation).await?.as_deref(),
+        Some("checkpoint")
     );
     assert_eq!(restarted.snapshot(id).await?, Some(checkpoint_snapshot));
     assert_eq!(
@@ -2048,8 +1913,12 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         std::slice::from_ref(&last_removed)
     );
     fixture.execute(unblock_items).await?;
-    restarted.finish_duplicate_action(id, &final_group).await?;
-    restarted.finish_duplicate_action(id, &final_group).await?;
+    restarted
+        .finish_duplicate_action(operation, id, &final_group, &[])
+        .await?;
+    restarted
+        .finish_duplicate_action(operation, id, &final_group, &[])
+        .await?;
     assert_eq!(
         restarted.items(&another_scan.id, 0, 10, None).await?,
         std::slice::from_ref(&last_removed)
@@ -2079,7 +1948,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         ),
         (2, 0, 1, 0, 1)
     );
-    // Historical path-only completion cannot release an unverified alias receipt.
+    // Only verified alias work can release a managed-link receipt.
     assert!(store.managed_link(root, "alias.flac").await?.is_some());
     assert!(store.managed_link(root, "retained.flac").await?.is_some());
     assert!(
@@ -2094,21 +1963,14 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     );
     assert!(
         store
-            .save_duplicate_action(id, &deleting.id, "late", None)
+            .save_duplicate_action(operation, id, &deleting.id, "late", None, &[])
             .await
             .is_err()
     );
-    deleting_mixed.state = DuplicateState::Resolved;
-    restarted
-        .finish_duplicate_action(id, &deleting_mixed)
-        .await?;
+    assert!(restarted.release_deletion(operation).await?);
     assert_eq!(
-        store.next_duplicate_action(root, None).await?,
-        Some((
-            another_scan.id.clone(),
-            deleting.id.clone(),
-            "other job".into()
-        ))
+        store.deletion_checkpoint(other).await?.as_deref(),
+        Some("other job")
     );
     // The group and pending deletion cascade with their job.
     fixture
@@ -2120,7 +1982,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .await?,
         None
     );
-    assert_eq!(store.next_duplicate_action(root, None).await?, None);
+    assert!(store.claim_deletion(other).await?.is_none());
     Ok(())
 }
 
@@ -2237,26 +2099,8 @@ fn verified_mapping(destination: &str, release_key: &str, directory: &str) -> Al
 
 async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<()> {
     let root = "verified-album-root";
-    let legacy = store.album_by_path(root, "legacy/现场").await?.unwrap();
-    assert_eq!(
-        legacy,
-        AlbumDirectory {
-            destination: "Legacy".into(),
-            release_key: "release-a".into(),
-            directory: "Legacy/现场".into(),
-            normalized_path: "legacy/现场".into(),
-            evidence: None,
-            normalized_title: None,
-            revision: String::new(),
-        }
-    );
-    assert!(
-        store
-            .album_candidates(root, "Legacy", "现场")
-            .await?
-            .is_empty()
-    );
-
+    let original = verified_mapping("Inbox", "release-a", "Inbox/现场");
+    assert!(store.confirm_album_directory(root, &original, &[]).await?);
     let elsewhere = verified_mapping("Archive", "release-a", "Archive/Old/现场");
     let sibling = AlbumDirectory {
         evidence: Some(r#"{"date":"2017","title":"现场"}"#.into()),
@@ -2281,12 +2125,12 @@ async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<(
     );
     assert!(
         !store
-            .confirm_album_directory(root, &archived, std::slice::from_ref(&legacy))
+            .confirm_album_directory(root, &archived, std::slice::from_ref(&original))
             .await?
     );
     assert_eq!(
-        store.album_by_path(root, "legacy/现场").await?,
-        Some(legacy.clone())
+        store.album_by_path(root, "inbox/现场").await?,
+        Some(original.clone())
     );
     let stale = AlbumDirectory {
         evidence: None,
@@ -2295,22 +2139,22 @@ async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<(
     assert!(!store.release_album_directory(root, &stale).await?);
     assert!(
         !store
-            .confirm_album_directory(root, &archived, &[legacy.clone(), stale])
+            .confirm_album_directory(root, &archived, &[original.clone(), stale])
             .await?
     );
     assert_eq!(
-        store.album_by_path(root, "legacy/现场").await?,
-        Some(legacy.clone())
+        store.album_by_path(root, "inbox/现场").await?,
+        Some(original.clone())
     );
 
-    let observed = [legacy.clone(), elsewhere.clone()];
+    let observed = [original.clone(), elsewhere.clone()];
     assert!(
         store
             .confirm_album_directory(root, &archived, &observed)
             .await?
     );
     let reopened = Store::connect(url).await?;
-    assert_eq!(reopened.album_by_path(root, "legacy/现场").await?, None);
+    assert_eq!(reopened.album_by_path(root, "inbox/现场").await?, None);
     assert_eq!(
         reopened
             .album_by_path(root, &elsewhere.normalized_path)
@@ -2321,7 +2165,7 @@ async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<(
         reopened.album_by_key(root, "Archive", "release-a").await?,
         Some(archived.clone())
     );
-    let reimported = verified_mapping("Legacy", "release-a", "Legacy/现场");
+    let reimported = verified_mapping("Inbox", "release-a", "Inbox/现场");
     assert!(
         reopened
             .confirm_album_directory(root, &reimported, &[])
@@ -2332,9 +2176,9 @@ async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<(
             .confirm_album_directory(root, &archived, &observed)
             .await?
     );
-    assert!(!reopened.release_album_directory(root, &legacy).await?);
+    assert!(!reopened.release_album_directory(root, &original).await?);
     assert_eq!(
-        reopened.album_by_path(root, "legacy/现场").await?,
+        reopened.album_by_path(root, "inbox/现场").await?,
         Some(reimported)
     );
     assert_eq!(
@@ -2541,7 +2385,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
 async fn concurrency_contract(store: &Store) -> Result<()> {
     let mut shared = job("parallel", 200);
     shared.kind = JobKind::Scan;
-    store.create(&shared).await?;
+    store.create_scoped(&shared, "parallel-root").await?;
     let mut clients = JoinSet::new();
     for client in 0..16 {
         let store = store.clone();
@@ -2568,7 +2412,7 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
     for n in 0..101 {
         let mut recent = job(&format!("recent-{n:03}"), 201 + n / 2);
         recent.status = JobStatus::Completed;
-        store.create(&recent).await?;
+        store.create_scoped(&recent, "parallel-root").await?;
     }
     let first_page = store.list_job_page(0, 100).await?;
     assert_eq!(first_page.len(), 100);
@@ -2589,7 +2433,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     let queued = "queue-idle";
     assert!(!store.request_cancel("missing-queue-job").await?);
     assert!(!store.cancel_requested("missing-queue-job").await?);
-    store.create(&job(queued, 1)).await?;
+    store.create_scoped(&job(queued, 1), "queue-root").await?;
     store
         .defer_file(queued, "waiting.flac", "grace_period", 1)
         .await?;
@@ -2604,7 +2448,9 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(store.earliest_deferred(queued).await?, None);
 
     let start_race = "queue-start-cas";
-    store.create(&job(start_race, 2)).await?;
+    store
+        .create_scoped(&job(start_race, 2), "queue-root")
+        .await?;
     let (requested, started) = tokio::join!(
         store.request_cancel(start_race),
         store.set_status(start_race, JobStatus::Running, None)
@@ -2750,7 +2596,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         if find_duplicates {
             candidate.kind = JobKind::FindDuplicates;
         }
-        store.create(&candidate).await?;
+        store.create_scoped(&candidate, "queue-root").await?;
         store.set_status(id, JobStatus::Running, None).await?;
         let finish = async {
             if find_duplicates {
@@ -2785,7 +2631,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     let duplicate_cancelled = "queue-cancel-before-publication";
     let mut candidate = job(duplicate_cancelled, 4);
     candidate.kind = JobKind::FindDuplicates;
-    store.create(&candidate).await?;
+    store.create_scoped(&candidate, "queue-root").await?;
     store
         .set_status(duplicate_cancelled, JobStatus::Running, None)
         .await?;
@@ -2806,7 +2652,41 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
-async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
+impl Fixture {
+    async fn removal(&mut self, root: &str, path: &str) -> Result<Option<(String, String)>> {
+        with_fixture!(self, conn, {
+            Ok(sqlx::query_as(
+                "SELECT job_id, file_id FROM own_removals WHERE root_key = $1 AND path = $2",
+            )
+            .bind(root)
+            .bind(path)
+            .fetch_optional(conn)
+            .await?)
+        })
+    }
+
+    async fn move_receipt(
+        &mut self,
+        root: &str,
+        source: &str,
+        identity: &FileIdentity,
+    ) -> Result<Option<(String, String, Option<String>)>> {
+        with_fixture!(self, conn, {
+            Ok(sqlx::query_as(
+                "SELECT job_id, actual_path, output_observation FROM job_move_receipts
+                 WHERE root_key = $1 AND source_key = $2 AND old_path = $3 AND identity = $4",
+            )
+            .bind(root)
+            .bind(blake3::hash(source.as_bytes()).to_hex().to_string())
+            .bind(source)
+            .bind(serde_json::to_string(identity)?)
+            .fetch_optional(conn)
+            .await?)
+        })
+    }
+}
+
+async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let music = directory.path().canonicalize()?;
     let original = music.join("original.flac");
@@ -2862,35 +2742,105 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         missing: Vec::new(),
         ..item("original.flac")
     };
+    let movement = InventoryObservation {
+        path: result.actual_path.clone(),
+        expected: None,
+        change: ObservationChange::Move {
+            source: result.path.clone(),
+            prior: prior.clone(),
+            identity: prior.identity.clone(),
+            version: "moved-version".into(),
+            media: Media::default(),
+        },
+    };
+    let source = (result.path.as_str(), identity);
+    let (block, unblock) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER hold_move BEFORE DELETE ON file_intents
+             WHEN OLD.job_id = 'move-receipt' BEGIN SELECT RAISE(ABORT, 'move blocked'); END;",
+            "DROP TRIGGER hold_move",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION hold_move() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'move blocked'; END; $$;
+             CREATE TRIGGER hold_move BEFORE DELETE ON file_intents
+             FOR EACH ROW WHEN (OLD.job_id = 'move-receipt') EXECUTE FUNCTION hold_move();",
+            "DROP TRIGGER hold_move ON file_intents; DROP FUNCTION hold_move()",
+        ),
+    };
+    fixture.execute(block).await?;
+    let blocked = store
+        .complete_inventory_move(id, &result, source, None, Some(&movement), false)
+        .await;
+    fixture.execute(unblock).await?;
+    assert!(format!("{:#}", blocked.unwrap_err()).contains("move blocked"));
+    assert!(store.job_file_moves(id).await?.is_empty());
+    assert!(
+        fixture
+            .move_receipt(root, &result.path, identity)
+            .await?
+            .is_none()
+    );
+    assert!(store.file_intent(id, &result.path).await?.is_some());
+    assert!(store.items(id, 0, 1, None).await?.is_empty());
+    assert_eq!(
+        store.inventory_path(root, &result.path).await?.as_ref(),
+        Some(&prior)
+    );
+    assert!(
+        store
+            .inventory_path(root, &result.actual_path)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .job_inventory_input(waiting, &result.path)
+            .await?
+            .is_none()
+    );
+    assert_eq!(fixture.removal(root, &result.path).await?, None);
+
     store
-        .complete_inventory_move(
-            id,
-            &result,
-            ("original.flac", identity),
-            None,
-            Some(&InventoryObservation {
-                path: "actual.flac".into(),
-                expected: None,
-                change: ObservationChange::Move {
-                    source: "original.flac".into(),
-                    prior: prior.clone(),
-                    identity: prior.identity.clone(),
-                    version: "moved-version".into(),
-                    media: Media::default(),
-                },
-            }),
-            true,
-        )
+        .complete_inventory_move(id, &result, source, None, Some(&movement), true)
         .await?;
     assert!(store.file_intent(id, "original.flac").await?.is_some());
     let reopened = Store::connect(url).await?;
+    assert_eq!(
+        fixture.removal(root, &result.path).await?,
+        Some((id.into(), prior.id.clone()))
+    );
+    assert_eq!(fixture.removal("another-root", &result.path).await?, None);
+    // After a lost acknowledgement the caller verifies the already published target.
+    let published = reopened
+        .inventory_path(root, &result.actual_path)
+        .await?
+        .unwrap();
+    let reread = InventoryObservation {
+        path: result.actual_path.clone(),
+        change: ObservationChange::Read {
+            identity: published.identity.clone(),
+            version: published.version.clone(),
+            media: Media::default(),
+        },
+        expected: Some(published.clone()),
+    };
+    reopened
+        .complete_inventory_move(id, &result, source, None, Some(&reread), true)
+        .await?;
+    assert_eq!(
+        store.inventory_path(root, &result.actual_path).await?,
+        Some(published)
+    );
+    assert_eq!(store.job_file_moves(id).await?.len(), 1);
+    assert_eq!(store.snapshot(id).await?.unwrap().updated, 1);
     let target = reopened
         .job_inventory_input(waiting, "original.flac")
         .await?
         .context("pending input lost its file ID after the move")?;
     assert_eq!(
         (target.file.id, target.file.version),
-        (prior.id, String::new())
+        (prior.id.clone(), String::new())
     );
     let expected = reopened
         .bound_file_identity(waiting, "original.flac")
@@ -2926,10 +2876,11 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         reopened.bound_file_identity(waiting, "race.flac").await?,
         Some(winner.identity)
     );
-    let (path, replacement_receipt) = reopened
-        .file_transition(root, "original.flac", &expected)
+    let (owner, path, replacement_receipt) = fixture
+        .move_receipt(root, "original.flac", &expected)
         .await?
         .context("missing move receipt")?;
+    assert_eq!(owner, id);
     assert_eq!(path, "actual.flac");
     assert!(replacement_receipt.is_none());
     for (root, path, identity) in [
@@ -2937,13 +2888,37 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
         (root, "Original.flac", identity),
         ("another-root", "original.flac", identity),
     ] {
+        assert!(fixture.move_receipt(root, path, identity).await?.is_none());
+    }
+    for (owner, input, from, physical) in [
+        (waiting, "original.flac", "original.flac", identity),
+        (id, "other.flac", "original.flac", identity),
+        (id, "original.flac", "other.flac", identity),
+        (id, "original.flac", "original.flac", &replacement.identity),
+    ] {
+        let conflict = JobItem {
+            path: input.into(),
+            ..result.clone()
+        };
         assert!(
             reopened
-                .file_transition(root, path, identity)
-                .await?
-                .is_none()
+                .complete_inventory_move(owner, &conflict, (from, physical), None, None, false)
+                .await
+                .is_err()
         );
     }
+    assert!(store.job_file_moves(waiting).await?.is_empty());
+    assert!(store.items(waiting, 0, 1, None).await?.is_empty());
+    assert!(store.file_intent(id, &result.path).await?.is_some());
+    assert_eq!(
+        store.job_file_moves(id).await?,
+        [(
+            result.path.clone(),
+            result.path.clone(),
+            result.actual_path.clone(),
+            identity.clone()
+        )]
+    );
     reopened
         .complete_inventory_move(
             id,
@@ -2960,7 +2935,114 @@ async fn move_receipt_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(rows[0].path, result.path);
     assert_eq!(rows[0].actual_path, result.actual_path);
     assert_eq!(rows[0].status, result.status);
-    assert!(!store.is_own_output(root, "actual.flac", "version").await?);
+
+    // An unrelated new occupant and its later disappearance are not our removal.
+    store
+        .observe_file(
+            root,
+            &InventoryObservation {
+                path: result.path.clone(),
+                expected: None,
+                change: ObservationChange::Read {
+                    identity: "new-occupant".into(),
+                    version: "new-version".into(),
+                    media: Media::default(),
+                },
+            },
+        )
+        .await?;
+    assert_eq!(fixture.removal(root, &result.path).await?, None);
+    store
+        .observe_file(
+            root,
+            &InventoryObservation {
+                path: result.path.clone(),
+                expected: store.inventory_path(root, &result.path).await?,
+                change: ObservationChange::Missing,
+            },
+        )
+        .await?;
+    assert_eq!(fixture.removal(root, &result.path).await?, None);
+    assert!(
+        fixture
+            .move_receipt(root, &result.path, identity)
+            .await?
+            .is_some()
+    );
+
+    let other = "move-other-root";
+    store.create_scoped(&job(other, 1), "another-root").await?;
+    store
+        .complete_inventory_move(other, &result, source, None, None, false)
+        .await?;
+    fixture
+        .execute("DELETE FROM jobs WHERE id = 'move-receipt'")
+        .await?;
+    assert!(reopened.job_file_moves(id).await?.is_empty());
+    assert!(
+        fixture
+            .move_receipt(root, &result.path, identity)
+            .await?
+            .is_none()
+    );
+    assert!(
+        fixture
+            .move_receipt("another-root", &result.path, identity)
+            .await?
+            .is_some()
+    );
+    assert_eq!(reopened.job_file_moves(other).await?.len(), 1);
+    assert_eq!(
+        reopened
+            .job_inventory_input(waiting, &result.path)
+            .await?
+            .unwrap()
+            .file
+            .id,
+        prior.id
+    );
+
+    // Returning to a previous source retires its lookup, not its job history.
+    let root = "another-root";
+    for (owner, from, to) in [
+        ("move-next", "actual.flac", "third.flac"),
+        ("move-return", "third.flac", "original.flac"),
+        ("move-again", "original.flac", "last.flac"),
+    ] {
+        let next = JobItem {
+            path: from.into(),
+            actual_path: to.into(),
+            ..result.clone()
+        };
+        store.create_scoped(&job(owner, 1), root).await?;
+        store
+            .complete_inventory_move(owner, &next, (from, identity), None, None, false)
+            .await?;
+        if owner == "move-next" {
+            reopened
+                .complete_inventory_move(other, &result, source, None, None, false)
+                .await?;
+            assert_eq!(
+                fixture.move_receipt(root, from, identity).await?.unwrap().1,
+                to
+            );
+        }
+    }
+    assert!(
+        store
+            .complete_inventory_move(other, &result, source, None, None, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.job_file_moves(other).await?[0].2, "actual.flac");
+    assert_eq!(
+        fixture
+            .move_receipt(root, &result.path, identity)
+            .await?
+            .unwrap()
+            .1,
+        "last.flac"
+    );
     Ok(())
 }
 
@@ -2972,9 +3054,10 @@ async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> R
     let duplicate = "statistics-rollback-duplicates";
     let mut scan = job(duplicate, 0);
     scan.kind = JobKind::FindDuplicates;
-    store.create(&job(running, 0)).await?;
-    store.create(&job(queued, 0)).await?;
-    store.create(&scan).await?;
+    let root = "statistics-rollback-root";
+    store.create_scoped(&job(running, 0), root).await?;
+    store.create_scoped(&job(queued, 0), root).await?;
+    store.create_scoped(&scan, root).await?;
     store.set_status(running, JobStatus::Running, None).await?;
     store
         .set_status(duplicate, JobStatus::Running, None)
@@ -3058,84 +3141,6 @@ fn candidate(path: &str, version: &str) -> (String, String) {
     (path.into(), version.into())
 }
 
-async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
-    let target = source("target", "output-root", "target/现场%_");
-    let other_root = source("different-root", "other-output-root", "");
-    assert!(store.create_folder_automation(&target).await?);
-    assert!(store.create_folder_automation(&other_root).await?);
-    let mover = job("output-origin", 600);
-    store.create_scoped(&mover, &target.root_key).await?;
-    let input = "elsewhere/source.flac";
-    let output = "target/现场%_/out.flac";
-    let mut moved = item(input);
-    moved.actual_path = output.into();
-    // A failed item can still have a verified move output.
-    moved.status = ItemStatus::Failed;
-    store.save_intent(&mover.id, input, "active").await?;
-    store
-        .complete_intent_observed(&mover.id, &moved, Some("recorded"))
-        .await?;
-    let reopened = Store::connect(url).await?;
-    assert_eq!(reopened.next_intent(&mover.id, None).await?, None);
-    assert_eq!(reopened.items(&mover.id, 0, 10, None).await?, [moved]);
-    assert!(
-        reopened
-            .is_own_output(&target.root_key, output, "recorded")
-            .await?
-    );
-    assert!(
-        !reopened
-            .is_own_output(&target.root_key, input, "recorded")
-            .await?
-    );
-    assert!(
-        !reopened
-            .is_own_output(&other_root.root_key, output, "recorded")
-            .await?
-    );
-    for outside in [
-        "target/现场%_X/wrong.flac",
-        "target/现场XY/wrong.flac",
-        "target/现场%_",
-    ] {
-        let mut move_out = item(outside);
-        move_out.status = ItemStatus::Updated;
-        store
-            .complete_intent_observed(&mover.id, &move_out, Some("outside"))
-            .await?;
-        assert!(
-            !reopened
-                .is_own_output(&target.root_key, outside, "outside")
-                .await?
-        );
-    }
-    let old = job("unscoped-output", 601);
-    store.create(&old).await?;
-    store
-        .complete_intent_observed(&old.id, &item(output), Some("unscoped"))
-        .await?;
-    assert!(
-        !reopened
-            .is_own_output(&target.root_key, output, "unscoped")
-            .await?
-    );
-
-    let root_level = "root-level.flac";
-    let root_job = job("root-output", 602);
-    store.create_scoped(&root_job, &other_root.root_key).await?;
-    let mut updated = item(root_level);
-    updated.status = ItemStatus::Updated;
-    store
-        .complete_intent_observed(&root_job.id, &updated, Some("root"))
-        .await?;
-    assert!(
-        reopened
-            .is_own_output(&other_root.root_key, root_level, "root")
-            .await?
-    );
-    Ok(())
-}
-
 async fn link_repair_contract(url: &str, store: &Store) -> Result<()> {
     let watched = source("repair-source", "repair-root", "Albums");
     let root = &watched.root_key;
@@ -3185,11 +3190,6 @@ async fn link_repair_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(
         reopened.items(&earlier.id, 0, 1, None).await?,
         [pending.clone()]
-    );
-    assert!(
-        reopened
-            .is_own_output(root, &pending.actual_path, "published")
-            .await?
     );
 
     store
@@ -3424,7 +3424,7 @@ async fn storage_contract() -> Result<()> {
     }
     let mut unrelated = job("unrelated-job", -1);
     unrelated.status = JobStatus::Completed;
-    store.create(&unrelated).await?;
+    store.create_scoped(&unrelated, "unrelated-root").await?;
     admission_contract(url, &store, &mut fixture).await?;
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
@@ -3437,10 +3437,9 @@ async fn storage_contract() -> Result<()> {
     inventory_contract(&store, &mut fixture).await?;
     job_outcome_contract(&store, &mut fixture).await?;
     concurrency_contract(&store).await?;
-    own_output_contract(url, &store).await?;
     link_repair_contract(url, &store).await?;
     queue_contract(url, &store).await?;
-    move_receipt_contract(url, &store).await?;
+    move_receipt_contract(url, &store, &mut fixture).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
     statistics::contract(url, &store).await?;
     job_failure_contract(url, &store).await?;
@@ -4001,10 +4000,11 @@ async fn album_work_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         store.items(id, 0, 1, None).await?,
         std::slice::from_ref(&moved)
     );
-    let (receipt_target, replacement) = store
-        .file_transition(root, source, &identity)
+    let (owner, receipt_target, replacement) = fixture
+        .move_receipt(root, source, &identity)
         .await?
         .unwrap();
+    assert_eq!(owner, id);
     assert_eq!(receipt_target, target);
     assert!(replacement.is_none());
     assert_eq!(
@@ -4193,7 +4193,7 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
     let failed = job("diagnostics-failed", 5);
     let cancelled = job("diagnostics-cancelled", 6);
     for job in [&failed, &cancelled] {
-        store.create(job).await?;
+        store.create_scoped(job, "failure-root").await?;
         store.set_status(&job.id, JobStatus::Running, None).await?;
     }
     let cause = FileError {
@@ -4270,7 +4270,7 @@ async fn sqlite_archive_scope_registry() -> Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_album_directory_upgrade_and_confirmation() -> Result<()> {
+async fn sqlite_album_directory_confirmation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -4282,7 +4282,7 @@ async fn sqlite_album_directory_upgrade_and_confirmation() -> Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_source_cache_upgrade_and_contract() -> Result<()> {
+async fn sqlite_source_cache_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -4294,7 +4294,7 @@ async fn sqlite_source_cache_upgrade_and_contract() -> Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_album_work_upgrade_and_recovery() -> Result<()> {
+async fn sqlite_album_work_recovery() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("work.db").display());
     let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
@@ -4309,7 +4309,7 @@ async fn sqlite_default_creation_and_memory() -> Result<()> {
     let url = format!("sqlite://{}", tmp.path().join("new.db").display());
     for url in [url.as_str(), "sqlite::memory:"] {
         let store = Store::connect(url).await?;
-        store.create(&job("job", 1)).await?;
+        store.create_scoped(&job("job", 1), "root").await?;
         assert_eq!(store.get("job").await?.unwrap().id, "job");
         assert!(
             store

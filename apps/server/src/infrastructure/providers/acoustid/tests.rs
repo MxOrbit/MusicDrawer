@@ -195,7 +195,9 @@ async fn caches_only_positive_lookups_and_partitions_fingerprint_duration_origin
     let store = Store::connect("sqlite::memory:").await?;
     providers.use_cache(store.clone(), root.path().to_owned());
     let job = queued(JobKind::Tag, String::new())?;
-    store.create(&job).await?;
+    store
+        .create_scoped(&job, &crate::application::root_key(root.path())?)
+        .await?;
     let telemetry = Telemetry::new(store);
     let track = telemetry.track(&job.id, "song.wav");
     let service = AcoustId::new(&first_origin, "client".into(), "user".into())?;

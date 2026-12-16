@@ -29,11 +29,7 @@ impl Candidate {
             sample_rate: self.file.sample_rate,
             bitrate_kbps: self.file.bitrate_kbps,
             modified_nanos: self.modified_nanos,
-            valid_lyrics: self
-                .file
-                .scan_lyrics_bytes
-                .or(self.file.media.lyrics_bytes)
-                .is_some_and(|bytes| bytes > 0),
+            valid_lyrics: self.file.scan_lyrics_bytes > 0,
             path: &self.file.path,
         }
     }
@@ -90,7 +86,7 @@ pub fn groups(candidates: &[Candidate]) -> Vec<DuplicateGroup> {
                     })
                     .collect(),
                 recommended: candidates[keeper].file.path.clone(),
-                recommendation_reason: Some(reason),
+                recommendation_reason: reason,
                 state: DuplicateState::Open,
                 deletion_timed_out: false,
                 deleted: Vec::new(),
@@ -597,7 +593,7 @@ mod tests {
     fn candidate(path: &str) -> Candidate {
         Candidate {
             file: DuplicateFile {
-                scan_lyrics_bytes: None,
+                scan_lyrics_bytes: 0,
                 path: path.into(),
                 file_id: None,
                 media: Media {
@@ -668,10 +664,7 @@ mod tests {
         let group = &result[0];
         assert_eq!(group.id, "1");
         assert_eq!(group.recommended, "x.wav");
-        assert_eq!(
-            group.recommendation_reason,
-            Some(AudioQualityReason::StableOrder)
-        );
+        assert_eq!(group.recommendation_reason, AudioQualityReason::StableOrder);
         assert_eq!(group.state, DuplicateState::Open);
         assert!(group.deleted.is_empty());
         assert_eq!(
@@ -719,25 +712,16 @@ mod tests {
         second.file.sample_rate = Some(192_000);
         second.file.bit_depth = Some(32);
         second.file.media.has_cover = true;
-        second.file.media.lyrics_bytes = Some(10_000);
+        second.file.scan_lyrics_bytes = 10_000;
         first.pcm = Some("decoded frames".into());
-        let mut group = groups(&[first, second]).remove(0);
+        let group = groups(&[first, second]).remove(0);
         assert_eq!(group.recommended, "first");
-        let mut wire = serde_json::to_value(&group).unwrap();
+        let wire = serde_json::to_value(&group).unwrap();
         assert_eq!(wire["recommendation_reason"], "decodable");
         assert_eq!(
-            serde_json::from_value::<DuplicateGroup>(wire.clone()).unwrap(),
+            serde_json::from_value::<DuplicateGroup>(wire).unwrap(),
             group
         );
-        wire.as_object_mut()
-            .unwrap()
-            .remove("recommendation_reason");
-        group.recommendation_reason = None;
-        assert_eq!(
-            serde_json::from_value::<DuplicateGroup>(wire.clone()).unwrap(),
-            group
-        );
-        assert_eq!(serde_json::to_value(group).unwrap(), wire);
     }
 
     fn release(id: &str) -> ReleaseIdentity {
@@ -895,20 +879,20 @@ mod tests {
         assert_eq!(result[0].recommended, "old.flac");
         assert_eq!(
             result[0].recommendation_reason,
-            Some(AudioQualityReason::Lossless)
+            AudioQualityReason::Lossless
         );
 
         candidates[2].file.lossless = Some(true);
         candidates[3].file.lossless = Some(true);
-        candidates[2].file.media.lyrics_bytes = Some(0);
-        candidates[3].file.media.lyrics_bytes = Some(10);
+        candidates[2].file.scan_lyrics_bytes = 0;
+        candidates[3].file.scan_lyrics_bytes = 10;
         let result = groups(&candidates);
         assert_eq!(result[0].recommended, "more-lyrics.wav");
         assert_eq!(
             result[0].recommendation_reason,
-            Some(AudioQualityReason::ValidLyrics)
+            AudioQualityReason::ValidLyrics
         );
-        candidates[2].file.media.lyrics_bytes = Some(1);
+        candidates[2].file.scan_lyrics_bytes = 1;
         candidates.reverse();
         assert_eq!(groups(&candidates)[0].recommended, "first-lyrics.wav");
 
@@ -917,7 +901,7 @@ mod tests {
         assert_eq!(result[0].recommended, "old.flac");
         assert_eq!(
             result[0].recommendation_reason,
-            Some(AudioQualityReason::ModifiedTime)
+            AudioQualityReason::ModifiedTime
         );
     }
 
@@ -1027,7 +1011,7 @@ mod tests {
         assert_eq!(result[0].recommended, "first");
         assert_eq!(
             result[0].recommendation_reason,
-            Some(AudioQualityReason::Lossless)
+            AudioQualityReason::Lossless
         );
         use DuplicateEvidence::SimilarAudio;
         assert_eq!(

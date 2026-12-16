@@ -1367,7 +1367,7 @@ export interface components {
             duration_ms?: number | null;
             file_id?: string | null;
             lossless?: boolean | null;
-            media?: components["schemas"]["Media"];
+            media: components["schemas"]["Media"];
             /** Format: int64 */
             modified_ms: number;
             path: string;
@@ -1376,9 +1376,9 @@ export interface components {
             /**
              * Format: int64
              * @description Bytes of lyrics that matched this track at comparison time, zero if
-             *     none qualified. Missing on scans predating per-track lyric evidence.
+             *     none qualified.
              */
-            scan_lyrics_bytes?: number | null;
+            scan_lyrics_bytes: number;
             /** Format: int64 */
             size: number;
         };
@@ -1392,7 +1392,7 @@ export interface components {
             id: string;
             /** @description Only pairs with direct audio evidence are listed. */
             pairs: components["schemas"]["DuplicatePair"][];
-            recommendation_reason?: null | components["schemas"]["AudioQualityReason"];
+            recommendation_reason: components["schemas"]["AudioQualityReason"];
             recommended: string;
             state: components["schemas"]["DuplicateState"];
         };

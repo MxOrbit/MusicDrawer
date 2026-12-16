@@ -283,13 +283,13 @@ impl Store {
     /// leaves the scan running so the caller can resolve its publication again.
     pub async fn finish_scan(&self, job: &Job, publication: &ScanPublication) -> Result<bool> {
         with_source_write!(&self.pool, tx, pg, {
-            let root: Option<Option<String>> = sqlx::query_scalar(
+            let root: Option<String> = sqlx::query_scalar(
                 "SELECT root_key FROM jobs WHERE id = $1 AND kind = 'scan' AND cleanup_scan IS NULL",
             )
             .bind(&job.id)
             .fetch_optional(&mut *tx)
             .await?;
-            let root = root.flatten().context("scan missing root")?;
+            let root = root.context("scan missing root")?;
             lock_root!(tx, pg, &root);
             let state: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT j.status, b.run_id FROM jobs j

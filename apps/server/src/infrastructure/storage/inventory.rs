@@ -1539,7 +1539,7 @@ impl Store {
     ) -> Result<()> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             let (frozen, ids) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
-            insert_job!(&mut *tx, &frozen, Some(root));
+            insert_job!(&mut *tx, &frozen, root);
             save_selected_inputs!(&mut *tx, pg, root, &frozen, &ids);
             super::preferences::update!(&mut *tx, job, preferences);
             tx.commit().await?;
@@ -1758,12 +1758,11 @@ impl Store {
     pub async fn clear_file_inventory_scope(&self, job_id: &str, key: &str) -> Result<()> {
         begin_write!(&self.pool, pool, tx, {
             let pg = matches!(&self.pool, Pool::Postgres(_));
-            let root: Option<String> = sqlx::query_scalar(
-                "SELECT root_key FROM jobs WHERE id = $1 AND root_key IS NOT NULL",
-            )
-            .bind(job_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let root: Option<String> =
+                sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
+                    .bind(job_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             if let Some(root) = root {
                 lock_inventory_root!(tx, pg, &root);
                 sqlx::query(

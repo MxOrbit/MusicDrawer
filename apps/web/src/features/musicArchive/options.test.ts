@@ -22,9 +22,9 @@ describe('music archive rules', () => {
     expect(options()).not.toHaveProperty('include_target_extras');
   });
 
-  it('reads legacy move with its explicit release choice and normalizes settings independently by branch', () => {
+  it('defaults to move and preserves the explicit release choice and per-branch output options', () => {
     const form = toMusicArchiveForm({
-      albums: { destination: 'Albums', release_mode: 'copy', additional_directory: 'Old aliases' },
+      albums: { destination: 'Albums', release_mode: 'copy', additional_directory: 'Aliases' },
       tracks: { destination: 'Singles' },
     });
     expect(form.albums.output).toBe('move');
@@ -37,7 +37,7 @@ describe('music archive rules', () => {
     form.tracks.conflict = 'keep_both';
     const options = toMusicArchiveOptions(form);
     expect(options).toMatchObject({
-      albums: { destination: 'Albums', output: 'link', conflict: 'skip', release_mode: 'link', additional_directory: 'Old aliases', merge_albums: true, attachment_policy: 'keep_all' },
+      albums: { destination: 'Albums', output: 'link', conflict: 'skip', release_mode: 'link', additional_directory: 'Aliases', merge_albums: true, attachment_policy: 'keep_all' },
       tracks: { destination: 'Singles', output: 'copy', conflict: 'keep_both' },
     });
     expect(toMusicArchiveOptions(toMusicArchiveForm(options))).toEqual(options);

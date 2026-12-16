@@ -408,12 +408,7 @@ impl Application {
         original_path: &str,
     ) -> Result<Result<ResolvedInput, FileError>> {
         let key = root_key(&self.root)?;
-        if self
-            .store
-            .root_key(&job.id)
-            .await?
-            .is_some_and(|saved| saved != key)
-        {
+        if self.store.root_key(&job.id).await?.as_deref() != Some(key.as_str()) {
             return Ok(Err(verification_issue("The job's music root changed")));
         }
         let imported = job.origin.is_some() && self.store.is_imported_run(&job.id).await?;

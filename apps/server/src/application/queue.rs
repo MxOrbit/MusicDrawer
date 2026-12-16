@@ -599,7 +599,6 @@ impl Application {
         self.repair_terminal_files().await?;
         self.repair_archive_dispositions(None).await?;
         self.repair_album_links().await?;
-        self.repair_duplicate_actions().await?;
         Ok(())
     }
 

@@ -26,11 +26,6 @@ pub(super) fn generic_tags(file: &TaggedFile) -> AlbumTags {
 
 fn from_tag(tag: &Tag) -> AlbumTags {
     let values = |key| tag.get_strings(key).map(str::to_owned).collect::<Vec<_>>();
-    let dates = [ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year]
-        .into_iter()
-        .map(values)
-        .find(|values| values.iter().any(|value| !value.trim().is_empty()))
-        .unwrap_or_default();
     let positions = |key| tag.get_strings(key).map(position).collect();
     let totals: Vec<_> = tag.get_strings(ItemKey::DiscTotal).map(positive).collect();
     let disc_totals = if totals.is_empty() {
@@ -45,7 +40,6 @@ fn from_tag(tag: &Tag) -> AlbumTags {
         release_ids: values(ItemKey::MusicBrainzReleaseId),
         album_artists: values(ItemKey::AlbumArtist),
         track_artists: values(ItemKey::TrackArtist),
-        dates,
         release_dates: Some(values(ItemKey::ReleaseDate)),
         discs: positions(ItemKey::DiscNumber),
         disc_totals,
@@ -98,17 +92,11 @@ pub(super) fn mp4_tags(ilst: &Ilst) -> AlbumTags {
             })
             .collect()
     };
-    let dates = [ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year]
-        .into_iter()
-        .map(values)
-        .find(|values| values.iter().any(|value| !value.trim().is_empty()))
-        .unwrap_or_default();
     AlbumTags {
         albums: values(ItemKey::AlbumTitle),
         release_ids: values(ItemKey::MusicBrainzReleaseId),
         album_artists: values(ItemKey::AlbumArtist),
         track_artists: values(ItemKey::TrackArtist),
-        dates,
         release_dates: Some(values(ItemKey::ReleaseDate)),
         discs: positions(*b"disk", 2),
         disc_totals: positions(*b"disk", 4),
@@ -238,14 +226,12 @@ mod tests {
         id3.save_to_path(&file, WriteOptions::default())?;
 
         let (_, _, tags) = read_albums(&root, path)?;
-        assert_eq!(tags.dates, ["2001-02-03"]);
         assert_eq!(tags.release_dates, Some(vec![]));
 
         id3.insert(timestamp("TDRL", "2003-06-07")?);
         id3.save_to_path(&file, WriteOptions::default())?;
 
         let (_, _, tags) = read_albums(&root, path)?;
-        assert_eq!(tags.dates, ["2003-06-07"]);
         assert_eq!(tags.release_dates.unwrap(), ["2003-06-07"]);
         Ok(())
     }

@@ -114,7 +114,7 @@ async fn library_delete_confirmation_storage_contract() -> Result<()> {
         .admission_queue()
         .await?
         .into_iter()
-        .filter(|entry| entry.root_key.as_deref() == Some(&root))
+        .filter(|entry| entry.root_key == root)
         .collect();
     assert_eq!(
         entries
@@ -406,8 +406,12 @@ async fn cleanup_storage_contract() -> Result<()> {
     store
         .create_scoped(&job(JOB, JobKind::CleanupScan), ROOT)
         .await?;
-    store.create(&job(OTHER, JobKind::CleanupScan)).await?;
-    store.create(&job(ORDINARY, JobKind::Scan)).await?;
+    store
+        .create_scoped(&job(OTHER, JobKind::CleanupScan), ROOT)
+        .await?;
+    store
+        .create_scoped(&job(ORDINARY, JobKind::Scan), ROOT)
+        .await?;
 
     let start = revision(&store, JOB).await?;
     store.clear_cleanup_records(JOB).await?;
@@ -836,7 +840,7 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         .admission_queue()
         .await?
         .into_iter()
-        .filter(|entry| entry.root_key.as_deref() == Some(&root))
+        .filter(|entry| entry.root_key == root)
         .collect();
     assert_eq!(
         queue

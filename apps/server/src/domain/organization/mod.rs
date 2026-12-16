@@ -13,6 +13,7 @@ pub use archive_albums::{
     ArchiveReleaseTrack, ArchiveReleaseTrackError, album_root_for, archive_release_track,
     music_releases,
 };
+pub(crate) use music_archive::OutputPolicy;
 pub use music_archive::{
     AlbumRule, ArchiveMode, ArchiveOutput, DiscMode, LoserDisposition, MetadataPreference,
     MusicArchiveOptions, MusicBranch, MusicTarget, OutputConflict, TrackRule, UnitSelection,

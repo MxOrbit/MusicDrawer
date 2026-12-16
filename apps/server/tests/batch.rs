@@ -578,7 +578,6 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     for body in [
         json!({"kind":"scan", "selection":from_results}),
         json!({"kind":"tag", "selection":{"mode":"missing_tags", "job_id":"nonexistent"}}),
-        json!({"kind":"tag", "selection":{"mode":"paths","paths":["outside.wav"]}}),
     ] {
         let (status, _) = request(&app, "POST", "/api/jobs", body).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);

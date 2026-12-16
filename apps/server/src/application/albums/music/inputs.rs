@@ -434,9 +434,7 @@ impl Application {
         {
             let mut track = tracks.first();
             if let Some(row) = self.music_registration(&path).await?
-                && let Some(selected) = tracks
-                    .iter()
-                    .find(|t| t.release().matches_key(&row.release_key))
+                && let Some(selected) = tracks.iter().find(|t| t.release().key() == row.release_key)
             {
                 album = row.directory;
                 registered = true;

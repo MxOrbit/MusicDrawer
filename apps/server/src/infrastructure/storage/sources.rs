@@ -12,7 +12,7 @@ use crate::domain::{
 use crate::infrastructure::discovery;
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
-use super::{Pool, Store, postgres, sqlite};
+use super::{Pool, Store, postgres, sidecars::path_key, sqlite};
 
 struct FileTransition<'a> {
     source: &'a str,
@@ -115,38 +115,6 @@ macro_rules! source_step_exists {
             })
         })
     }};
-}
-
-macro_rules! own_output {
-    ($tx:ident, $root:expr, $path:expr, $version:expr) => {
-        sqlx::query("SELECT 1 FROM own_outputs WHERE root_key = $1 AND path = $2 AND version = $3")
-            .bind($root)
-            .bind($path)
-            .bind($version)
-            .fetch_optional(&mut *$tx)
-            .await?
-            .is_some()
-    };
-}
-
-macro_rules! record_own_output {
-    ($tx:ident, $root:expr, $path:expr, $version:expr) => {
-        sqlx::query(
-            "INSERT INTO own_outputs (root_key, path, version)
-             SELECT $1, $2, $3 WHERE EXISTS (
-                 SELECT 1 FROM sources
-                 WHERE root_key = $1 AND (
-                     directory = '' OR substr($2, 1, length(directory) + 1) = directory || '/'
-                 )
-             )
-             ON CONFLICT (root_key, path, version) DO NOTHING",
-        )
-        .bind($root)
-        .bind($path)
-        .bind($version)
-        .execute(&mut *$tx)
-        .await?;
-    };
 }
 
 macro_rules! record_claim {
@@ -517,31 +485,8 @@ impl Store {
         })
     }
 
-    /// Claim paths for an automation run. Replaying a page returns unfinished claims.
-    pub async fn claim_source_page(
-        &self,
-        job: &Job,
-        root_key: &str,
-        candidates: &[(String, String)],
-    ) -> Result<Vec<String>> {
-        let candidates = candidates
-            .iter()
-            .map(|(path, version)| {
-                (
-                    path.as_str(),
-                    ClaimCandidate {
-                        version: Some(version),
-                        observation: None,
-                        imported: None,
-                    },
-                )
-            })
-            .collect();
-        self.claim_source_candidates(job, root_key, candidates)
-            .await
-    }
-
-    pub(crate) async fn claim_observed_source_page(
+    /// Claim a directory scan page with the observation captured for each file.
+    pub async fn claim_observed_source_page(
         &self,
         job: &Job,
         root: &str,
@@ -600,10 +545,8 @@ impl Store {
             observation: Some(observed),
             imported: None,
         };
-        let claimed = self
-            .claim_source_candidates(job, root, BTreeMap::from([(path, candidate)]))
-            .await?;
-        Ok(!claimed.is_empty())
+        self.claim_source_candidates(job, root, BTreeMap::from([(path, candidate)]))
+            .await
     }
 
     async fn claim_source_candidates<'a>(
@@ -611,9 +554,9 @@ impl Store {
         job: &Job,
         root_key: &str,
         candidates: BTreeMap<&'a str, ClaimCandidate<'a>>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<bool> {
         let Some(origin) = &job.origin else {
-            return Ok(Vec::new());
+            return Ok(false);
         };
         let step = origin
             .step_id
@@ -638,7 +581,7 @@ impl Store {
                 == 1;
             if !active {
                 tx.commit().await?;
-                return Ok(Vec::new());
+                return Ok(false);
             }
             let run: Option<(String, bool)> =
                 sqlx::query_as("SELECT mode, sealed FROM source_runs WHERE job_id = $1")
@@ -647,12 +590,12 @@ impl Store {
                     .await?;
             let Some((mode, sealed)) = run else {
                 tx.commit().await?;
-                return Ok(Vec::new());
+                return Ok(false);
             };
             let imported = mode == StepMode::Imported.as_str();
             let incremental = mode == StepMode::Incremental.as_str();
             let step_exists = source_step_exists!(tx, root_key, origin, step);
-            let mut paths = Vec::new();
+            let mut accepted = false;
             for (
                 path,
                 ClaimCandidate {
@@ -681,7 +624,7 @@ impl Store {
                 }
                 if let Some(claimed) = claimed {
                     if claimed == version.unwrap_or_default() {
-                        paths.push(path.to_owned());
+                        accepted = true;
                     }
                     continue;
                 }
@@ -741,23 +684,14 @@ impl Store {
                         if bound.rows_affected() == 0
                             && let Some(observation) = observation
                         {
-                            sqlx::query(
-                                "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
-                                 ON CONFLICT (job_id, path) DO UPDATE SET identity = excluded.identity
-                                 WHERE job_path_identities.identity IS NULL",
-                            )
-                            .bind(&job.id)
-                            .bind(path)
-                            .bind(serde_json::to_string(observation)?)
-                            .execute(&mut *tx)
-                            .await?;
+                            bind_path_observation!(&mut *tx, &job.id, path, observation);
                         }
                     }
-                    paths.push(path.to_owned());
+                    accepted = true;
                 }
             }
             tx.commit().await?;
-            Ok(paths)
+            Ok(accepted)
         })
     }
 
@@ -816,36 +750,6 @@ impl Store {
             .await?;
             tx.commit().await?;
             Ok(paths)
-        })
-    }
-
-    pub async fn is_own_output(&self, root_key: &str, path: &str, version: &str) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let exists = own_output!(tx, root_key, path, version);
-            tx.commit().await?;
-            Ok(exists)
-        })
-    }
-
-    /// Only call after a rooted observation confirmed the path is absent.
-    pub async fn is_own_removal(&self, root: &str, path: &str, known: bool) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let own = sqlx::query_scalar(
-                "SELECT ($3 OR EXISTS (SELECT 1 FROM own_removals WHERE root_key = $1 AND path = $2)
-                     OR EXISTS (SELECT 1 FROM job_move_receipts WHERE root_key = $1 AND old_path = $2))
-                     AND NOT EXISTS (SELECT 1 FROM inventory_files WHERE root_key = $1
-                         AND (path = $2 OR substr(path, 1, length($2) + 1) = $2 || '/')
-                         AND availability IN ('available', 'unreadable'))",
-            )
-            .bind(root)
-            .bind(path)
-            .bind(known)
-            .fetch_one(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(own)
         })
     }
 
@@ -984,6 +888,17 @@ impl Store {
             original,
             replacement: None,
         };
+        if let Some(observation) = observation {
+            ensure!(
+                observation.path == item.actual_path
+                    && match &observation.change {
+                        ObservationChange::Move { source: from, .. } => from == source,
+                        ObservationChange::Read { .. } => true,
+                        _ => false,
+                    },
+                "inventory observation does not match the verified move"
+            );
+        }
         let file_id = observation.and_then(|observation| match &observation.change {
             ObservationChange::Move { prior, .. } => Some(prior.id.as_str()),
             _ => observation.expected.as_ref().map(|file| file.id.as_str()),
@@ -1081,9 +996,8 @@ impl Store {
         &self,
         root: &str,
         observation: &InventoryObservation,
-        created: bool,
     ) -> Result<FileVersion> {
-        let ObservationChange::Read { version, .. } = &observation.change else {
+        let ObservationChange::Read { .. } = &observation.change else {
             anyhow::bail!("expected a verified album output");
         };
         with_source_write!(&self.pool, tx, pg, {
@@ -1101,9 +1015,6 @@ impl Store {
             .bind(&id)
             .fetch_one(&mut *tx)
             .await?;
-            if created {
-                record_own_output!(tx, root, &observation.path, version);
-            }
             tx.commit().await?;
             Ok(FileVersion {
                 id,
@@ -1143,148 +1054,162 @@ impl Store {
             let mut file_id = inventory.file_id.map(ToOwned::to_owned);
             let mut replaced_id = None;
             let mut published_inventory = false;
-            let root: Option<Option<String>> =
-                sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            ensure!(
-                inventory.links.is_empty() || root.as_ref().is_some_and(Option::is_some),
-                "source links require a root-scoped inventory publication",
-            );
-            if let Some(root) = root.flatten() {
-                lock_root!(tx, pg, &root);
-                if let Some(observation) = inventory.observation {
-                    let Publish::Applied {
-                        file_id: published,
-                        replaced_file_id,
-                        ..
-                    } = super::inventory::publish(&mut tx, &root, observation).await?
-                    else {
-                        anyhow::bail!("inventory changed before publishing verified mutation");
-                    };
-                    if !inventory.links.is_empty() {
-                        let published = published
-                            .as_deref()
-                            .context("verified tag output has no inventory ID for source links")?;
-                        for link in inventory.links {
-                            super::source_links::upsert(&mut tx, &root, published, link).await?;
-                        }
-                    }
-                    if let Some((scope, expected, proof)) = inventory.archive_scope
-                        && published.as_deref() == Some(expected)
-                    {
-                        super::archive_scope::record_primary_archive_scope!(
-                            &mut *tx,
-                            &root,
-                            scope,
-                            expected,
-                            &observation.path,
-                            proof
-                        );
-                    }
-                    let prior = match &observation.change {
-                        ObservationChange::Move { source, prior, .. }
-                        | ObservationChange::MoveAndWrite { source, prior, .. } => {
-                            Some((source.as_str(), prior))
-                        }
-                        ObservationChange::Write { .. } => observation
-                            .expected
-                            .as_ref()
-                            .map(|prior| (observation.path.as_str(), prior)),
-                        _ => None,
-                    };
-                    if let (Some((path, prior)), Some(published)) = (prior, published.as_deref()) {
-                        Box::pin(bind_pending_inputs(
-                            &mut *tx,
-                            pg,
-                            &root,
-                            id,
-                            path,
-                            (prior, movement.as_ref().map(|change| change.original)),
-                            published,
-                        ))
-                        .await?;
-                    }
-                    file_id = published.or(file_id);
-                    replaced_id = replaced_file_id;
-                    published_inventory = true;
-                    if let ObservationChange::Move { source, prior, .. }
-                    | ObservationChange::MoveAndWrite { source, prior, .. } = &observation.change
-                    {
-                        sqlx::query(
-                            "INSERT INTO own_removals (root_key, path, file_id, job_id) VALUES ($1, $2, $3, $4)
-                             ON CONFLICT (root_key, path) DO UPDATE SET file_id = excluded.file_id, job_id = excluded.job_id",
-                        )
-                        .bind(&root)
-                        .bind(source)
-                        .bind(&prior.id)
-                        .bind(id)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                }
-                if let Some(change) = movement.as_ref() {
+            let root: String = sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+            lock_root!(tx, pg, &root);
+            if let Some(change) = &movement {
+                let input_key = path_key(&item.path);
+                let original = serde_json::to_string(change.original)?;
+                // On a return move, retire the previous lookup for this identity.
+                // A replay of A -> B must never retire a later B -> C.
+                if change.source != item.actual_path && change.replacement.is_none() {
                     sqlx::query(
-                        "INSERT INTO job_move_receipts (root_key, old_path, identity, job_id, actual_path, output_version, output_observation)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7)
-                         ON CONFLICT (root_key, old_path, identity) DO UPDATE SET
-                           job_id = excluded.job_id, actual_path = excluded.actual_path,
-                           output_version = excluded.output_version,
-                           output_observation = excluded.output_observation",
+                        "UPDATE job_move_receipts SET source_key = NULL
+                         WHERE root_key = $1 AND source_key = $2 AND old_path = $3 AND identity = $4
+                           AND NOT EXISTS (SELECT 1 FROM job_move_receipts
+                                           WHERE job_id = $5 AND input_key = $6)",
                     )
                     .bind(&root)
-                    .bind(change.source)
-                    .bind(serde_json::to_string(change.original)?)
-                    .bind(id)
+                    .bind(path_key(&item.actual_path))
                     .bind(&item.actual_path)
-                    .bind(version)
-                    .bind(change.replacement.map(serde_json::to_string).transpose()?)
+                    .bind(&original)
+                    .bind(id)
+                    .bind(&input_key)
                     .execute(&mut *tx)
                     .await?;
                 }
-                if let Some(version) = version {
-                    sqlx::query(
-                        "INSERT INTO source_output_transitions (
-                         root_key, input_path, input_version, output_path, output_version
-                     )
-                     SELECT $1, $2, version, $3, $4 FROM source_claims
-                     WHERE job_id = $5 AND path = $2
-                     ON CONFLICT DO NOTHING",
-                    )
-                    .bind(&root)
-                    .bind(&item.path)
-                    .bind(&item.actual_path)
-                    .bind(version)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                    let input: Option<String> = sqlx::query_scalar(
-                        "SELECT version FROM source_claims WHERE job_id = $1 AND path = $2",
-                    )
-                    .bind(id)
-                    .bind(&item.path)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    let previous = input.as_deref().unwrap_or(version);
-                    sqlx::query(
-                        "INSERT INTO source_step_seen (source_id, plan_id, step_id, path, version, job_id)
-                         SELECT a.source_id, a.plan_id, a.step_id, $4, $5, a.job_id
-                         FROM source_step_seen a JOIN sources s ON a.source_id = s.id
-                         WHERE s.root_key = $1 AND a.path = $2 AND a.version = $3
-                           AND (s.directory = '' OR substr($4, 1, length(s.directory) + 1) = s.directory || '/')
-                         ON CONFLICT (source_id, plan_id, step_id, path) DO UPDATE SET
-                             version = excluded.version, job_id = excluded.job_id",
-                    )
-                    .bind(&root)
-                    .bind(&item.path)
-                    .bind(previous)
-                    .bind(&item.actual_path)
-                    .bind(version)
-                    .execute(&mut *tx)
-                    .await?;
-                    record_own_output!(tx, &root, &item.actual_path, version);
+                // Match a retry by physical source, then verify the full path,
+                // owning input and output before allowing the transaction to finish.
+                let recorded = sqlx::query(
+                    "INSERT INTO job_move_receipts AS r
+                        (job_id, input_key, original_path, root_key, source_key, old_path,
+                         identity, actual_path, output_observation)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                     ON CONFLICT (root_key, source_key, identity) DO UPDATE SET actual_path = excluded.actual_path
+                     WHERE r.old_path = excluded.old_path AND r.job_id = excluded.job_id
+                       AND r.input_key = excluded.input_key AND r.original_path = excluded.original_path
+                       AND r.actual_path = excluded.actual_path
+                       AND r.output_observation IS NOT DISTINCT FROM excluded.output_observation",
+                )
+                .bind(id)
+                .bind(input_key)
+                .bind(&item.path)
+                .bind(&root)
+                .bind(path_key(change.source))
+                .bind(change.source)
+                .bind(original)
+                .bind(&item.actual_path)
+                .bind(change.replacement.map(serde_json::to_string).transpose()?)
+                .execute(&mut *tx)
+                .await?;
+                ensure!(
+                    recorded.rows_affected() == 1,
+                    "verified job move disagrees with the existing receipt"
+                );
+            }
+            if let Some(observation) = inventory.observation {
+                let Publish::Applied {
+                    file_id: published,
+                    replaced_file_id,
+                    ..
+                } = super::inventory::publish(&mut tx, &root, observation).await?
+                else {
+                    anyhow::bail!("inventory changed before publishing verified mutation");
+                };
+                if !inventory.links.is_empty() {
+                    let published = published
+                        .as_deref()
+                        .context("verified tag output has no inventory ID for source links")?;
+                    for link in inventory.links {
+                        super::source_links::upsert(&mut tx, &root, published, link).await?;
+                    }
                 }
+                if let Some((scope, expected, proof)) = inventory.archive_scope
+                    && published.as_deref() == Some(expected)
+                {
+                    super::archive_scope::record_primary_archive_scope!(
+                        &mut *tx,
+                        &root,
+                        scope,
+                        expected,
+                        &observation.path,
+                        proof
+                    );
+                }
+                let prior = match &observation.change {
+                    ObservationChange::Move { source, prior, .. }
+                    | ObservationChange::MoveAndWrite { source, prior, .. } => {
+                        Some((source.as_str(), prior))
+                    }
+                    ObservationChange::Write { .. } => observation
+                        .expected
+                        .as_ref()
+                        .map(|prior| (observation.path.as_str(), prior)),
+                    _ => None,
+                };
+                if let (Some((path, prior)), Some(published)) = (prior, published.as_deref()) {
+                    Box::pin(bind_pending_inputs(
+                        &mut *tx,
+                        pg,
+                        &root,
+                        id,
+                        path,
+                        (prior, movement.as_ref().map(|change| change.original)),
+                        published,
+                    ))
+                    .await?;
+                }
+                file_id = published.or(file_id);
+                replaced_id = replaced_file_id;
+                published_inventory = true;
+                if let ObservationChange::Move { source, prior, .. }
+                | ObservationChange::MoveAndWrite { source, prior, .. } = &observation.change
+                {
+                    record_own_removal!(&mut *tx, &root, source, &prior.id, id);
+                }
+            }
+            if let Some(version) = version {
+                sqlx::query(
+                    "INSERT INTO source_output_transitions (
+                     root_key, input_path, input_version, output_path, output_version
+                 )
+                 SELECT $1, $2, version, $3, $4 FROM source_claims
+                 WHERE job_id = $5 AND path = $2
+                 ON CONFLICT DO NOTHING",
+                )
+                .bind(&root)
+                .bind(&item.path)
+                .bind(&item.actual_path)
+                .bind(version)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                let input: Option<String> = sqlx::query_scalar(
+                    "SELECT version FROM source_claims WHERE job_id = $1 AND path = $2",
+                )
+                .bind(id)
+                .bind(&item.path)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let previous = input.as_deref().unwrap_or(version);
+                sqlx::query(
+                    "INSERT INTO source_step_seen (source_id, plan_id, step_id, path, version, job_id)
+                     SELECT a.source_id, a.plan_id, a.step_id, $4, $5, a.job_id
+                     FROM source_step_seen a JOIN sources s ON a.source_id = s.id
+                     WHERE s.root_key = $1 AND a.path = $2 AND a.version = $3
+                       AND (s.directory = '' OR substr($4, 1, length(s.directory) + 1) = s.directory || '/')
+                     ON CONFLICT (source_id, plan_id, step_id, path) DO UPDATE SET
+                         version = excluded.version, job_id = excluded.job_id",
+                )
+                .bind(&root)
+                .bind(&item.path)
+                .bind(previous)
+                .bind(&item.actual_path)
+                .bind(version)
+                .execute(&mut *tx)
+                .await?;
             }
             // Archive progress commits before optional secondaries. The
             // normal completion still owns the final result and intent.
@@ -1296,19 +1221,6 @@ impl Store {
                     file_id.as_deref(),
                     replaced_id.as_deref(),
                     None
-                );
-            }
-            if let Some(change) = movement.filter(|change| change.source != item.actual_path) {
-                let output = change
-                    .replacement
-                    .map_or(change.original, |file| &file.identity);
-                super::sidecars::record_job_file_move!(
-                    &mut *tx,
-                    id,
-                    &item.path,
-                    change.source,
-                    &item.actual_path,
-                    output
                 );
             }
             if clear_intent {
@@ -1649,6 +1561,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moved_assembly_recovers_by_original_but_exposes_the_published_identity() -> Result<()>
+    {
+        let store = Store::connect("sqlite::memory:").await?;
+        let writer = queued(JobKind::Tag, String::new())?;
+        store.create_scoped(&writer, ROOT).await?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let source = "intermediate.wav";
+        let item = updated_item("assembled.wav");
+        std::fs::write(root.join(source), b"original")?;
+        std::fs::write(root.join(&item.actual_path), b"assembled")?;
+        let before = observe_identity(&root, source)?.identity;
+        let output = observe_identity(&root, &item.actual_path)?;
+        store.save_intent(&writer.id, PATH, "assembly").await?;
+        let observation = InventoryObservation {
+            path: item.actual_path.clone(),
+            expected: None,
+            change: ObservationChange::Read {
+                identity: "assembled".into(),
+                version: "published".into(),
+                media: Default::default(),
+            },
+        };
+        store
+            .complete_inventory_assembly(
+                &writer.id,
+                &item,
+                (source, &before, &output),
+                &observation,
+                true,
+                None,
+            )
+            .await?;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!()
+        };
+        let (path, saved): (String, String) = sqlx::query_as(
+            "SELECT actual_path, output_observation FROM job_move_receipts
+             WHERE root_key = $1 AND source_key = $2 AND old_path = $3 AND identity = $4
+               AND job_id = $5 AND original_path = $6",
+        )
+        .bind(ROOT)
+        .bind(path_key(source))
+        .bind(source)
+        .bind(serde_json::to_string(&before)?)
+        .bind(&writer.id)
+        .bind(PATH)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(path, item.actual_path);
+        assert_eq!(saved, serde_json::to_string(&output)?);
+        assert_eq!(
+            store.job_file_moves(&writer.id).await?,
+            [(PATH.into(), source.into(), path, output.identity.clone())]
+        );
+        for identity in [&before, &output.identity] {
+            assert!(
+                store
+                    .complete_inventory_move(
+                        &writer.id,
+                        &item,
+                        (source, identity),
+                        None,
+                        None,
+                        false
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(store.file_intent(&writer.id, PATH).await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn later_write_receipt_only_binds_matching_frozen_audio_on_resume() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let directory = tempfile::tempdir()?;
@@ -1790,12 +1777,13 @@ mod tests {
             .execute(pool)
             .await?;
         assert_eq!(store.prune_job_history(1, 10).await?, 1);
-        assert!(
-            store
-                .file_transition(ROOT, PATH, &physical)
-                .await?
-                .is_none()
-        );
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM own_removals WHERE job_id = $1")
+                .bind(&writer.id)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(remaining, 0);
+        assert!(store.job_file_moves(&writer.id).await?.is_empty());
         assert!(store.resume(&pending.id, ROOT).await?);
         let input = store
             .job_inventory_input(&pending.id, PATH)
@@ -1831,6 +1819,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn observed_claim_fills_only_unbound_paths_in_its_directory_and_transaction() -> Result<()>
+    {
+        let store = Store::connect("sqlite::memory:").await?;
+        let mut source = tag_source(&[("ordinary", StepMode::WholeDirectory)]);
+        source.config.directory = "in".into();
+        assert!(store.create_folder_automation(&source).await?);
+        let job = enqueue_tag(&store, &source, 0).await?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        std::fs::write(root.join("first"), b"first")?;
+        std::fs::write(root.join("second"), b"second")?;
+        let first = observe_identity(&root, "first")?;
+        let second = observe_identity(&root, "second")?;
+        let path = "in/a.wav";
+        store
+            .freeze_file_inputs(&job.id, ROOT, &[(path.into(), None)])
+            .await?;
+        store
+            .bind_file_observation(&job.id, "in/b.wav", &first)
+            .await?;
+        let page = [
+            (path.into(), "a".into(), second.clone()),
+            ("in/b.wav".into(), "b".into(), second.clone()),
+            ("in-other/c.wav".into(), "c".into(), second.clone()),
+        ];
+        store
+            .claim_observed_source_page(&job, "other", &page)
+            .await?;
+        assert!(matches!(
+            store.bound_file_observation(&job.id, path).await?,
+            Some(None)
+        ));
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!()
+        };
+        sqlx::raw_sql(
+            "CREATE TRIGGER hold_binding BEFORE INSERT ON job_path_identities
+             WHEN NEW.path = 'in/b.wav' BEGIN SELECT RAISE(ABORT, 'blocked binding'); END;",
+        )
+        .execute(pool)
+        .await?;
+        let result = store.claim_observed_source_page(&job, ROOT, &page).await;
+        sqlx::raw_sql("DROP TRIGGER hold_binding")
+            .execute(pool)
+            .await?;
+        assert!(format!("{:#}", result.unwrap_err()).contains("blocked binding"));
+        assert!(matches!(
+            store.bound_file_observation(&job.id, path).await?,
+            Some(None)
+        ));
+        assert!(store.source_version(&job.id, path).await?.is_none());
+        store.claim_observed_source_page(&job, ROOT, &page).await?;
+        let saved = store
+            .bind_file_observation(&job.id, path, &first)
+            .await?
+            .unwrap();
+        assert_eq!(saved.identity, second.identity);
+        assert_eq!(saved.birth, second.birth);
+        assert_eq!(
+            store.bound_file_identity(&job.id, "in/b.wav").await?,
+            Some(first.identity)
+        );
+        assert!(
+            store
+                .bound_file_observation(&job.id, "in-other/c.wav")
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn ordinary_claims_bind_at_exact_version_and_verified_write() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
         let source = tag_source(&[("ordinary", StepMode::WholeDirectory)]);
@@ -1838,22 +1898,36 @@ mod tests {
         let early = enqueue_tag(&store, &source, 0).await?;
         let stale = enqueue_tag(&store, &source, 0).await?;
         let exact = enqueue_tag(&store, &source, 0).await?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        std::fs::write(root.join(PATH), b"original")?;
+        let physical = observe_identity(&root, PATH)?;
         for (job, version) in [(&early, "before"), (&stale, "old")] {
+            store
+                .claim_observed_source_page(
+                    job,
+                    ROOT,
+                    &[(PATH.into(), version.into(), physical.clone())],
+                )
+                .await?;
             assert_eq!(
-                store
-                    .claim_source_page(job, ROOT, &[(PATH.into(), version.into())])
-                    .await?,
-                [PATH]
+                store.source_version(&job.id, PATH).await?.as_deref(),
+                Some(version)
+            );
+            assert_eq!(
+                store.bound_file_identity(&job.id, PATH).await?,
+                Some(physical.identity.clone())
             );
             assert!(store.job_inventory_input(&job.id, PATH).await?.is_none());
         }
         let original = register_file(&store, "pre-write-inode", "before").await?;
-        assert_eq!(
-            store
-                .claim_source_page(&exact, ROOT, &[(PATH.into(), "before".into())])
-                .await?,
-            [PATH]
-        );
+        store
+            .claim_observed_source_page(
+                &exact,
+                ROOT,
+                &[(PATH.into(), "before".into(), physical.clone())],
+            )
+            .await?;
         let exact_before = store
             .job_inventory_input(&exact.id, PATH)
             .await?
@@ -1862,10 +1936,6 @@ mod tests {
 
         let writer = queued(JobKind::Tag, String::new())?;
         store.create_scoped(&writer, ROOT).await?;
-        let dir = tempfile::tempdir()?;
-        let root = dir.path().canonicalize()?;
-        std::fs::write(root.join(PATH), b"original")?;
-        let physical = observe_identity(&root, PATH)?;
         std::fs::write(root.join("staged.wav"), b"replacement")?;
         let staged = observe_identity(&root, "staged.wav")?;
         store
@@ -1878,6 +1948,25 @@ mod tests {
                 &staged,
             )
             .await?;
+        assert!(store.job_file_moves(&writer.id).await?.is_empty());
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!()
+        };
+        let (target, output, removed): (String, String, bool) = sqlx::query_as(
+            "SELECT actual_path, output_observation,
+                    EXISTS (SELECT 1 FROM own_removals WHERE root_key = $1 AND path = $2)
+             FROM job_move_receipts WHERE root_key = $1 AND old_path = $2 AND identity = $3
+               AND job_id = $4",
+        )
+        .bind(ROOT)
+        .bind(PATH)
+        .bind(serde_json::to_string(&physical.identity)?)
+        .bind(&writer.id)
+        .fetch_one(pool)
+        .await?;
+        assert!(!removed);
+        assert_eq!(target, PATH);
+        assert_eq!(output, serde_json::to_string(&staged)?);
         assert!(store.job_inventory_input(&early.id, PATH).await?.is_none());
         store
             .complete_inventory_replacement(
@@ -1908,7 +1997,6 @@ mod tests {
             Some(exact_before)
         );
         assert!(store.job_inventory_input(&stale.id, PATH).await?.is_none());
-        assert!(store.is_own_output(ROOT, PATH, "after").await?);
         Ok(())
     }
 
@@ -1991,13 +2079,21 @@ mod tests {
         let source = tag_source(&[("incremental", StepMode::Incremental)]);
         assert!(store.create_folder_automation(&source).await?);
         let expired = enqueue_tag(&store, &source, 0).await?;
-        let page = [
-            ("recorded.wav".into(), "first".into()),
-            ("unfinished.wav".into(), "second".into()),
-        ];
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let mut page = Vec::new();
+        for (path, version) in [("recorded.wav", "first"), ("unfinished.wav", "second")] {
+            std::fs::write(root.join(path), version)?;
+            page.push((path.into(), version.into(), observe_identity(&root, path)?));
+        }
+        store
+            .claim_observed_source_page(&expired, ROOT, &page)
+            .await?;
         assert_eq!(
-            store.claim_source_page(&expired, ROOT, &page).await?.len(),
-            2
+            store
+                .unprocessed_source_paths(&expired.id, None, 10)
+                .await?,
+            ["recorded.wav", "unfinished.wav"]
         );
         store
             .put_item(
@@ -2011,8 +2107,11 @@ mod tests {
         assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
         assert!(store.snapshot(&expired.id).await?.is_none());
         let retry = enqueue_tag(&store, &source, 0).await?;
+        store
+            .claim_observed_source_page(&retry, ROOT, &page)
+            .await?;
         assert_eq!(
-            store.claim_source_page(&retry, ROOT, &page).await?,
+            store.unprocessed_source_paths(&retry.id, None, 10).await?,
             ["unfinished.wav"]
         );
         Ok(())

@@ -98,15 +98,6 @@ pub(crate) fn inventory(root: &Path, directory: &str) -> Result<Inventory> {
     release_archive::inventory_with_root(root, directory, true)
 }
 
-pub(crate) fn audio_remains(root: &Path, album: &str) -> Result<bool> {
-    let inventory = release_archive::inventory_with_root(root, album, false)?;
-    Ok(!inventory.audio().is_empty()
-        || inventory
-            .retained()
-            .iter()
-            .any(|path| super::is_music(Path::new(path))))
-}
-
 pub(crate) fn album_inventories(
     root: &Path,
     album: &str,

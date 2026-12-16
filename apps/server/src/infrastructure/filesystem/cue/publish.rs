@@ -7,17 +7,19 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::infrastructure::discovery::ReadChanged;
+
 use super::super::{
     FileIdentity, PinnedDirectory,
     activity::{EntryStamp, entry_stamp, lock_move_directory},
+    publication::{
+        FileProof, MAX_BYTES, Outcome, Placement, Target, open_exact, read_text, write_stage,
+    },
     reopen_observed, split_path, stat, sync_move_directory,
 };
 use super::{
     Intent, Phase, Selection, Step,
-    files::{
-        FileProof, MAX_BYTES, ORIGINAL, OUTPUT, Opened, StageProof, free_target, occupied,
-        open_exact, read_exact, valid_cue_path, write_stage,
-    },
+    files::{ORIGINAL, OUTPUT, StageProof, free_target, occupied, valid_cue_path},
     retained, select_output,
 };
 
@@ -76,10 +78,6 @@ impl<'a> Parents<'a> {
     fn sync_source(&self) -> Result<()> {
         sync_move_directory(&self.from, self.from_path)
     }
-
-    fn sync_target(&self) -> Result<()> {
-        sync_move_directory(&self.to, self.to_path)
-    }
 }
 
 /// Re-evaluate an unpublished CUE with the current job's setting. Persist a
@@ -119,8 +117,11 @@ pub(crate) fn reconsider(
         Phase::Discarding { previous, .. } => Some(previous),
         _ => None,
     };
-    let (source, bytes) = read_exact(&dirs.from, dirs.source, &intent.source.proof, false)?
-        .context("Original CUE changed before applying the new update setting")?;
+    let (source, bytes) = read_text(&dirs.from, dirs.source)?;
+    ensure!(
+        source.proof == intent.source.proof,
+        "Original CUE changed before applying the new update setting"
+    );
     let selection = select_output(&bytes, dirs.from_path, dirs.to_path, paths, update)?;
     ensure!(
         dirs.attached()? && source.still_named(&dirs.from, dirs.source)?,
@@ -257,7 +258,7 @@ fn stage_output(intent: &Intent, dirs: &Parents<'_>, bytes: &[u8]) -> Result<Ste
         return Ok(intent.retain("Original CUE changed after capture"));
     };
     let (stage, directory) = StageProof::create(&dirs.from)?;
-    let output = match write_stage(&directory, bytes, &intent.source.proof) {
+    let output = match write_stage(&directory, OUTPUT, bytes, Some(&intent.source.proof)) {
         Ok(output) => output,
         Err(error) => {
             let _ = stage.discard_unpublished(&dirs.from, None);
@@ -265,7 +266,6 @@ fn stage_output(intent: &Intent, dirs: &Parents<'_>, bytes: &[u8]) -> Result<Ste
         }
     };
     let durable = || -> Result<()> {
-        fs::fsync(&directory).context("Sync private CUE stage")?;
         dirs.sync_source()?;
         ensure!(
             stage.still_attached(&dirs.from)?
@@ -295,96 +295,87 @@ fn publish(
     let Some(stage) = proof.stage.open(&dirs.from)? else {
         return Ok(intent.pending(format!("Saved CUE stage {:?} is missing", proof.stage.name)));
     };
-    if let Some(output) = open_exact(&dirs.to, dirs.target, &proof.output, true)? {
-        // Lost Ready acknowledgment crosses an unchecked time boundary.
-        // Bytes and a recycled birthless inode cannot authorize deleting a CUE.
-        if !proof.output.has_birth_time()
-            || (intent.in_place() && !intent.source.proof.has_birth_time())
-        {
-            return Ok(intent.pending(
-                "Cannot prove an unacknowledged CUE publication without file birth times",
-            ));
-        }
-        let displaced = if intent.in_place() {
-            open_exact(&stage, OUTPUT, &intent.source.proof, true)?
-        } else {
-            None
-        };
-        if (intent.in_place() && displaced.is_none())
-            || (!intent.in_place()
-                && (stat(&stage, OUTPUT)?.is_some() || stat(&stage, ORIGINAL)?.is_some()))
-        {
-            return Ok(intent.pending(format!(
-                "Published CUE found, but its stage {:?} cannot be verified",
-                proof.stage.name
-            )));
-        }
-        return checkpoint_publication(intent, dirs, proof, &stage, &output, displaced.as_ref());
-    }
-    if published_only {
-        return Ok(intent.pending("No verified CUE output was published"));
-    }
-    let Some(staged) = open_exact(&stage, OUTPUT, &proof.output, false)? else {
-        return Ok(intent.pending(format!(
-            "Cannot verify staged CUE output in {:?}",
-            proof.stage.name
-        )));
+    let placement = Placement {
+        directory: &dirs.to,
+        target: dirs.target,
+        stage: &stage,
+        slot: OUTPUT,
     };
-    let Some(source) = open_exact(&dirs.from, dirs.source, &intent.source.proof, false)? else {
-        return Ok(intent.pending("Original CUE changed before publication"));
-    };
-    if !intent.in_place() && occupied(&dirs.to, dirs.target)? {
-        return choose_suffix(intent, dirs);
-    }
-    if !dirs.attached()?
-        || !proof.stage.still_attached(&dirs.from)?
-        || !source.still_named(&dirs.from, dirs.source)?
-        || !staged.still_named(&stage, OUTPUT)?
-    {
-        return Ok(intent.pending("CUE input, stage or destination changed before publication"));
-    }
-    let flags = if intent.in_place() {
-        RenameFlags::EXCHANGE
+    let target = if intent.in_place() {
+        Target::Replace(&intent.source.proof)
     } else {
-        RenameFlags::NOREPLACE
+        Target::Vacant
     };
-    match fs::renameat_with(&stage, OUTPUT, &dirs.to, dirs.target, flags) {
-        Ok(()) => {}
-        Err(Errno::EXIST | Errno::NOTEMPTY) if !intent.in_place() => {
+    let mut source = None;
+    let authorize = || {
+        if !intent.in_place() {
+            source = open_exact(&dirs.from, dirs.source, &intent.source.proof, false)?;
+            let original = source.as_ref().ok_or(ReadChanged)?;
+            if occupied(&dirs.to, dirs.target)? {
+                return Err(Errno::EXIST.into());
+            }
+            ensure!(original.still_named(&dirs.from, dirs.source)?, ReadChanged);
+        }
+        Ok(())
+    };
+    let result = placement.publish(
+        &proof.output,
+        target,
+        published_only,
+        authorize,
+        || proof.validate_stage(dirs),
+        None,
+    );
+    let outcome = match result {
+        Err(error)
+            if !intent.in_place()
+                && matches!(
+                    error.downcast_ref::<Errno>(),
+                    Some(&Errno::EXIST | &Errno::NOTEMPTY)
+                ) =>
+        {
             return choose_suffix(intent, dirs);
         }
-        Err(error) => {
-            return Err(error).with_context(|| format!("Publish CUE {:?}", intent.target_path()));
+        Err(error) if error.is::<ReadChanged>() => {
+            return Ok(intent.pending("CUE input or output changed during publication"));
         }
-    }
-    let Some(output) = open_exact(&dirs.to, dirs.target, &proof.output, true)? else {
-        return Ok(intent.pending("Published CUE identity changed; original CUE retained"));
+        other => other.with_context(|| format!("Publish CUE {:?}", intent.target_path()))?,
     };
-    let displaced = if intent.in_place() {
-        open_exact(&stage, OUTPUT, &intent.source.proof, true)?
-    } else {
-        None
-    };
-    if intent.in_place() && displaced.is_none() {
-        // An uncooperative writer may replace the path between the final stat
-        // and EXCHANGE. Restore the displaced entry if the exchange is still
-        // observable under the pinned parents. Never unlink the displaced object.
-        if stat(&stage, OUTPUT)?.is_some()
-            && dirs.attached()?
-            && proof.stage.still_attached(&dirs.from)?
-            && output.still_named(&dirs.to, dirs.target)?
-        {
-            fs::renameat_with(&stage, OUTPUT, &dirs.to, dirs.target, RenameFlags::EXCHANGE)
-                .context("Restore CUE entry displaced during exchange")?;
-            fs::fsync(&stage)?;
-            dirs.sync_target()?;
+    Ok(match outcome {
+        Outcome::Published { output, displaced } => {
+            if !intent.in_place() {
+                if stat(&stage, ORIGINAL)?.is_some() {
+                    return Ok(intent.pending("Cannot verify the published CUE stage"));
+                }
+                dirs.sync_source()?;
+            }
+            intent.checkpoint(Phase::Published(Prepared {
+                stage: proof.stage.clone(),
+                output: output.proof,
+                displaced: displaced.map(|file| file.proof),
+            }))
         }
-        return Ok(intent.pending(format!(
-            "Original CUE changed during exchange; verify the retained stage {:?}",
+        Outcome::Unpublished => intent.pending("No verified CUE output was published"),
+        Outcome::SourceChanged => intent.pending("Original CUE changed before publication"),
+        Outcome::StageChanged => intent.pending("Cannot verify staged CUE output"),
+        Outcome::Restored(_) => {
+            intent.pending("Original CUE changed during exchange and was restored")
+        }
+        Outcome::Pending(reason) => intent.pending(format!(
+            "{reason}; retained CUE stage {:?}",
             proof.stage.name
-        )));
+        )),
+    })
+}
+
+impl Prepared {
+    fn validate_stage(&self, dirs: &Parents<'_>) -> Result<()> {
+        ensure!(
+            dirs.attached()? && self.stage.still_attached(&dirs.from)?,
+            "CUE directory or stage changed"
+        );
+        Ok(())
     }
-    checkpoint_publication(intent, dirs, proof, &stage, &output, displaced.as_ref())
 }
 
 fn choose_suffix(intent: &Intent, dirs: &Parents<'_>) -> Result<Step> {
@@ -396,34 +387,6 @@ fn choose_suffix(intent: &Intent, dirs: &Parents<'_>) -> Result<Step> {
     Ok(Step::Checkpoint(Box::new(Intent {
         target,
         ..intent.clone()
-    })))
-}
-
-fn checkpoint_publication(
-    intent: &Intent,
-    dirs: &Parents<'_>,
-    proof: &Prepared,
-    stage: &PinnedDirectory,
-    output: &Opened,
-    displaced: Option<&Opened>,
-) -> Result<Step> {
-    fs::fsync(stage).context("Sync CUE publication stage")?;
-    dirs.sync_target()?;
-    dirs.sync_source()?;
-    ensure!(
-        dirs.attached()?
-            && proof.stage.still_attached(&dirs.from)?
-            && output.still_named(&dirs.to, dirs.target)?
-            && match displaced {
-                Some(original) => original.still_named(stage, OUTPUT)?,
-                None => true,
-            },
-        "CUE placement changed during publication checkpoint"
-    );
-    Ok(intent.checkpoint(Phase::Published(Prepared {
-        stage: proof.stage.clone(),
-        output: output.proof.clone(),
-        displaced: displaced.map(|original| original.proof.clone()),
     })))
 }
 
@@ -539,24 +502,17 @@ fn cleanup(intent: &Intent, dirs: &Parents<'_>, proof: &Prepared) -> Result<Step
             .displaced
             .as_ref()
             .context("Missing retired CUE proof")?;
-        if let Some(original) = open_exact(&stage, slot, expected, false)? {
-            if !dirs.attached()?
-                || !proof.stage.still_attached(&dirs.from)?
-                || !output.still_named(&dirs.to, dirs.target)?
-                || !original.still_named(&stage, slot)?
-            {
-                return Ok(intent.pending("CUE output or retired original changed before cleanup"));
-            }
-            fs::unlinkat(&stage, slot, AtFlags::empty()).context("Remove verified retired CUE")?;
-        } else if stat(&stage, slot)?.is_some() {
+        let placement = Placement {
+            directory: &dirs.to,
+            target: dirs.target,
+            stage: &stage,
+            slot,
+        };
+        if !placement.cleanup(&output, expected, || proof.validate_stage(dirs))? {
             return Ok(intent.pending(format!(
-                "Retired CUE was replaced in stage {:?}",
+                "CUE output or retired original changed in stage {:?}",
                 proof.stage.name
             )));
-        }
-        fs::fsync(&stage).context("Sync private CUE stage after cleanup")?;
-        if !dirs.attached()? || !proof.stage.still_attached(&dirs.from)? {
-            return Ok(intent.pending("CUE staging directory moved during cleanup"));
         }
         match fs::unlinkat(&dirs.from, proof.stage.name.as_str(), AtFlags::REMOVEDIR) {
             Ok(()) => {}

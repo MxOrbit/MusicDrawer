@@ -12,7 +12,7 @@ pub struct AlbumDirectory {
     /// Serialized release and naming evidence supplied by the planner.
     pub evidence: Option<String>,
     pub normalized_title: Option<String>,
-    /// CAS token. Rows created by the old registry have an empty token.
+    /// CAS token generated for each confirmed publication.
     pub revision: String,
 }
 

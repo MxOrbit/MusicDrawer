@@ -97,7 +97,6 @@ pub(super) fn deletion(paths: &mut ProtectedPaths, payload: &str) -> Result<()> 
     #[derive(Deserialize)]
     struct Removal {
         intent: duplicate_delete::Intent,
-        #[serde(default)]
         aliases: Vec<Alias>,
     }
     #[derive(Deserialize)]

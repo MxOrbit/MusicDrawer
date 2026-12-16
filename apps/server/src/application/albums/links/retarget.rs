@@ -186,7 +186,7 @@ impl Application {
                     }
                 } else if !cfg!(target_vendor = "apple") && receipt.target_identity() != &original {
                     // For an inode replacement the old descriptor is gone.
-                    // A legacy version mismatch is insufficient Linux proof.
+                    // Without birth time, inode reuse requires an exact pre-write stamp.
                     return Ok(None);
                 }
                 ensure!(

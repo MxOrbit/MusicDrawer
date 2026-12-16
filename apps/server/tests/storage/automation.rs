@@ -1,4 +1,4 @@
-use super::{Fixture, candidate, item, job, source};
+use super::{Fixture, item, job, observe_identity, source};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
@@ -326,31 +326,42 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         ]
     );
 
-    let candidates = [
-        candidate(PATH, "v1"),
-        candidate("Inbox/现场/.TRASH/a.flac", "skip"),
-    ];
+    let audio = tempfile::tempdir()?;
+    let root = audio.path().canonicalize()?;
+    std::fs::create_dir_all(root.join(DIR).join(".TRASH"))?;
+    let mut candidates = Vec::new();
+    for (path, version) in [(PATH, "v1"), ("Inbox/现场/.TRASH/a.flac", "skip")] {
+        std::fs::write(root.join(path), version)?;
+        candidates.push((path.into(), version.into(), observe_identity(&root, path)?));
+    }
     for step in steps.iter().chain(&manual_step).chain(&parallel_step) {
+        let key = if step.job.id == parallel.id {
+            &other.root_key
+        } else {
+            ROOT
+        };
+        store
+            .claim_observed_source_page(&step.job, key, &candidates)
+            .await?;
         assert_eq!(
-            store
-                .claim_source_page(
-                    &step.job,
-                    if step.job.id == parallel.id {
-                        &other.root_key
-                    } else {
-                        ROOT
-                    },
-                    &candidates
-                )
+            reopened
+                .unprocessed_source_paths(&step.job.id, None, 10)
                 .await?,
             [PATH]
         );
+        assert_eq!(
+            reopened.bound_file_identity(&step.job.id, PATH).await?,
+            Some(candidates[0].2.identity.clone())
+        );
     }
-    assert_eq!(
-        store
-            .claim_source_page(&second_trigger[0].job, ROOT, &candidates)
-            .await?,
-        Vec::<String>::new()
+    store
+        .claim_observed_source_page(&second_trigger[0].job, ROOT, &candidates)
+        .await?;
+    assert!(
+        reopened
+            .source_version(&second_trigger[0].job.id, PATH)
+            .await?
+            .is_none()
     );
     store.put_item(&steps[0].job.id, &item(PATH)).await?;
     store.seal_automation(&steps[0].job.id).await?;
@@ -511,12 +522,10 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
             .overwrite
     );
     for step in &reordered {
-        assert!(
-            store
-                .claim_source_page(&step.job, ROOT, &candidates)
-                .await?
-                .is_empty()
-        );
+        store
+            .claim_observed_source_page(&step.job, ROOT, &candidates)
+            .await?;
+        assert!(reopened.source_version(&step.job.id, PATH).await?.is_none());
     }
     let (old_tick, old_steps) = prepare_run(
         "automation-old-tick",
@@ -1089,13 +1098,19 @@ async fn listener_history_index(fixture: &mut Fixture) -> Result<()> {
     };
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
-        sqlx::raw_sql(
+        sqlx::query(
             "WITH RECURSIVE sample(n) AS (
                  SELECT 1 UNION ALL SELECT n + 1 FROM sample WHERE n < 4096
              )
-             INSERT INTO jobs (id, kind, directory, created_at, status)
-             SELECT 'history-' || n, 'tag', 'Other', n, 'completed' FROM sample;
-             INSERT INTO listener_batches (run_id, source_id, scan_id, input_count, ordinal)
+             INSERT INTO jobs (id, root_key, kind, directory, created_at, status, tagging)
+             SELECT 'history-' || n, $1, 'tag', 'Other', n, 'completed', $2 FROM sample",
+        )
+        .bind(ROOT)
+        .bind(serde_json::to_string(&TaggingOptions::default())?)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO listener_batches (run_id, source_id, scan_id, input_count, ordinal)
              SELECT id, 'other-history', NULL, 1, created_at
              FROM jobs WHERE id LIKE 'history-%';
              ANALYZE listener_batches",

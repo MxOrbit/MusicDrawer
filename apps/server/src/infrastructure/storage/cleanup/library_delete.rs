@@ -45,7 +45,7 @@ impl Store {
         let id = job.id.as_str();
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
-            let existing: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            let existing: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT j.root_key, c.fingerprint FROM jobs j
                  LEFT JOIN library_delete_confirmations c ON c.job_id = j.id AND j.kind = 'library_delete'
                  WHERE j.id = $1",
@@ -55,8 +55,9 @@ impl Store {
             .await?;
             if let Some((existing_root, existing_fingerprint)) = existing {
                 tx.rollback().await?;
-                return Ok(existing_root.as_deref() == Some(root)
-                    && existing_fingerprint.as_deref() == Some(fingerprint));
+                return Ok(
+                    existing_root == root && existing_fingerprint.as_deref() == Some(fingerprint)
+                );
             }
             ensure!(
                 job.kind == JobKind::LibraryDelete && job.status == JobStatus::Queued,
@@ -66,7 +67,7 @@ impl Store {
             let total = i64::try_from(selected.len())?;
             let reservation = serde_json::to_string(reservation_paths)?;
 
-            insert_queued_job!(&mut *tx, job, Some(root));
+            insert_queued_job!(&mut *tx, job, root);
             sqlx::query(
                 "INSERT INTO library_delete_confirmations (job_id, fingerprint, reservation_paths)
                  VALUES ($1, $2, $3)",

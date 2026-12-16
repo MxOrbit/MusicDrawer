@@ -247,7 +247,11 @@ mod tests {
                 title: Some("Song".into()),
                 album: tags.albums.first().cloned(),
                 album_artist: tags.album_artists.first().cloned(),
-                date: tags.dates.first().cloned(),
+                date: tags
+                    .release_dates
+                    .as_ref()
+                    .and_then(|dates| dates.first())
+                    .cloned(),
                 disc: tags.discs.first().copied().flatten(),
                 track: tags.tracks.first().copied().flatten(),
                 cache: Some(Box::new(MediaCache::new(
@@ -275,15 +279,15 @@ mod tests {
 
     #[tokio::test]
     async fn title_only_proposes_a_name_without_promoting_a_recording_date() -> Result<()> {
-        let (_temp, app, job, member) = fixture(AlbumTags {
+        let (_temp, app, job, mut member) = fixture(AlbumTags {
             albums: vec!["Greatest Hits".into()],
-            dates: vec!["1997".into()],
             release_dates: Some(vec![]),
             discs: vec![Some(1)],
             disc_totals: vec![Some(1)],
             ..Default::default()
         })
         .await?;
+        member.media.date = Some("1997".into());
         let rule = AlbumRule {
             destination: Some("Library".into()),
             directory_template: "{album} ({date})".into(),

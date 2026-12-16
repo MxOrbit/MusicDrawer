@@ -47,7 +47,7 @@ impl Store {
 
     /// Confirmation joins the same FIFO as jobs. Keep the scan immutable and
     /// use its original group evidence again when the deletion reaches the front.
-    pub(crate) async fn enqueue_deletion(
+    pub async fn enqueue_deletion(
         &self,
         id: &str,
         root: &str,
@@ -98,7 +98,7 @@ impl Store {
         })
     }
 
-    pub(crate) async fn deletion_checkpoint(&self, id: &str) -> Result<Option<String>> {
+    pub async fn deletion_checkpoint(&self, id: &str) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let checkpoint = sqlx::query_scalar(
@@ -178,10 +178,7 @@ impl Store {
         })
     }
 
-    pub(crate) async fn claim_deletion(
-        &self,
-        id: &str,
-    ) -> Result<Option<(String, String, String)>> {
+    pub async fn claim_deletion(&self, id: &str) -> Result<Option<(String, String, String)>> {
         begin_write!(&self.pool, pool, tx, {
             let request = sqlx::query_as(
                 "UPDATE duplicate_queue SET started = TRUE WHERE id = $1
@@ -209,7 +206,7 @@ impl Store {
 
     /// A checkpoint takes precedence over an HTTP result, including an error
     /// returned while committing the last filesystem receipt.
-    pub(crate) async fn release_deletion(&self, id: &str) -> Result<bool> {
+    pub async fn release_deletion(&self, id: &str) -> Result<bool> {
         begin_write!(&self.pool, pool, tx, {
             let released = sqlx::query(
                 "DELETE FROM duplicate_queue WHERE id = $1 AND NOT EXISTS (

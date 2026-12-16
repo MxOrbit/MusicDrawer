@@ -125,8 +125,7 @@ pub(in crate::application::albums) struct Plan {
     sidecars: Vec<Sidecar>,
     contributions: BTreeMap<String, String>,
     protected: BTreeSet<String>,
-    #[serde(default)]
-    inputs: Option<Vec<FrozenInput>>,
+    inputs: Vec<FrozenInput>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -153,7 +152,7 @@ impl Plan {
             sidecars: Vec::new(),
             contributions: BTreeMap::new(),
             protected: BTreeSet::new(),
-            inputs: Some(Vec::new()),
+            inputs: Vec::new(),
         };
         let mut decision_applied = false;
         let mut current = None;
@@ -276,7 +275,7 @@ impl Plan {
                     plan.protected.insert(input.path.clone());
                 }
             }
-            plan.inputs = Some(proofs);
+            plan.inputs = proofs;
             for lyric in &merge.lyrics {
                 let donor = pick(lyric.source.candidate)?;
                 plan.add_lyric(
@@ -308,7 +307,7 @@ impl Plan {
     }
 
     pub(super) fn protects(&self, source: &str) -> bool {
-        self.inputs.is_none() || self.protected.contains(source)
+        self.protected.contains(source)
     }
 
     pub(in crate::application::albums) fn verify_inputs(&self, root: &Path) -> Result<()> {
@@ -316,7 +315,7 @@ impl Plan {
     }
 
     fn verify_inputs_at(&self, root: &Path, relocated: &BTreeMap<String, String>) -> Result<()> {
-        for input in self.inputs.iter().flatten() {
+        for input in &self.inputs {
             input.verify(root, relocated)?;
         }
         Ok(())
@@ -505,7 +504,7 @@ impl Plan {
             tags,
             audio: None,
             sidecars,
-            inputs: self.inputs.clone().unwrap_or_default(),
+            inputs: self.inputs.clone(),
             relocated,
         })
     }
@@ -578,9 +577,7 @@ pub(in crate::application::albums) struct Work {
     tags: Option<tagging::TagIntent>,
     audio: Option<AudioReceipt>,
     sidecars: Vec<lyric_files::WriteLyric>,
-    #[serde(default)]
     inputs: Vec<FrozenInput>,
-    #[serde(default)]
     relocated: BTreeMap<String, String>,
 }
 

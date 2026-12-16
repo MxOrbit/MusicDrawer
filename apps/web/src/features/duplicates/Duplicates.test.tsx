@@ -78,23 +78,6 @@ describe('duplicate results', () => {
     expect(screen.getByRole('note')).toHaveTextContent('Transcoding can make a copy appear higher quality.');
   });
 
-  it.each([undefined, null])('labels a historical recommendation without preselecting a strict match (%s)', async (recommendation_reason) => {
-    const user = userEvent.setup();
-    renderApp('/jobs/job-1', {
-      jobs: [duplicateJob(true)],
-      items: {},
-      duplicates: { 'job-1': [threeCopies({ recommendation_reason })] },
-    });
-
-    const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
-    expect(card.getByText('Historical recommendation · Copy 1')).toBeVisible();
-    expect(card.queryByText(/^Keep copy 1 ·/)).not.toBeInTheDocument();
-    for (const checkbox of card.getAllByRole('checkbox')) expect(checkbox).not.toBeChecked();
-    expect(card.getByRole('button', { name: 'Delete 0 selected copies…' })).toBeDisabled();
-    await user.click(card.getByRole('checkbox', { name: 'Delete copy 2' }));
-    expect(card.getByRole('button', { name: 'Delete 1 selected copy…' })).toBeEnabled();
-  });
-
   it('shows the supplied recommendation reason and puts that copy first without renumbering', async () => {
     const recommendation = {
       ...threeCopies({ recommended: twin }),
@@ -108,25 +91,19 @@ describe('duplicate results', () => {
 
     const card = within(await screen.findByRole('article', { name: '01 Song.flac' }));
     expect(card.getByText('Keep copy 2 · had valid lyrics')).toBeVisible();
-    expect(card.getByRole('row', { name: /^Valid lyrics/ })).not.toHaveTextContent('At scan time');
     expect(card.getAllByRole('columnheader').map((header) =>
       within(header).getByRole('checkbox').getAttribute('aria-label'))).toEqual(['Delete copy 2', 'Delete copy 1', 'Delete copy 3']);
     expect(card.getByRole('checkbox', { name: 'Delete copy 1' })).toBeChecked();
     expect(card.getByRole('checkbox', { name: 'Delete copy 3' })).not.toBeChecked();
   });
 
-  it('keeps scan-time lyric evidence and shows where older results use library metadata', async () => {
-    const older = 'Music/Older/01 Song.flac';
-    const group = makeGroup([original, twin, lossy, older], [
+  it('shows the lyric evidence recorded when the copies were scanned', async () => {
+    const group = makeGroup([original, twin], [
       [twin, original, 'identical_pcm'],
-      [twin, lossy, 'identical_pcm'],
-      [twin, older, 'identical_pcm'],
     ], { recommended: twin, recommendation_reason: 'valid_lyrics' });
     const files = [
       { ...group.files[0]!, scan_lyrics_bytes: 0, media: { has_cover: false, lyrics_bytes: 1024 } },
       { ...group.files[1]!, scan_lyrics_bytes: 1_025, media: { has_cover: false } },
-      { ...group.files[2]!, scan_lyrics_bytes: null, media: { has_cover: false, lyrics_bytes: 512 } },
-      { ...group.files[3]!, media: { has_cover: false, lyrics_bytes: 128 } },
     ];
     renderApp('/jobs/job-1', {
       jobs: [duplicateJob(false)],
@@ -140,32 +117,27 @@ describe('duplicate results', () => {
     expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
       'At scan time · 1,025 B',
       'At scan time · No matching lyrics',
-      'Library metadata · 512 B',
-      'Library metadata · 128 B',
     ]);
   });
 
   it('shows unverified lyrics alongside valid lyrics and avoids claiming absence', async () => {
     const group = makeGroup([original, twin, lossy], [
       [original, twin, 'identical_file'],
-      [original, lossy, 'identical_pcm'],
     ]);
     const files = [
       { ...group.files[0]!, scan_lyrics_bytes: 0, media: { has_cover: false, lyrics_unknown: true } },
       { ...group.files[1]!, scan_lyrics_bytes: 1024, media: { has_cover: false, lyrics_unknown: true } },
-      { ...group.files[2]!, media: { has_cover: false, lyrics_unknown: true, lyrics_bytes: 256 } },
     ];
     renderApp('/jobs/job-1', {
       jobs: [duplicateJob(false)], items: {}, duplicates: { 'job-1': [{ ...group, files }] },
     });
 
     const row = await screen.findByRole('row', { name: /^Valid lyrics/ });
-    const [unknown, scanned, library] = within(row).getAllByRole('cell');
+    const [unknown, scanned] = within(row).getAllByRole('cell');
     const unverified = appI18n.t('files.lyricsUnknown');
-    for (const cell of [unknown, scanned, library]) expect(cell).toHaveTextContent(unverified);
+    for (const cell of [unknown, scanned]) expect(cell).toHaveTextContent(unverified);
     expect(within(row).queryByText('No matching lyrics')).not.toBeInTheDocument();
     expect(scanned).toHaveTextContent('At scan time · 1,024 B');
-    expect(library).toHaveTextContent('Library metadata · 256 B');
   });
 
   it('hides the comparison edge hint after scrolling to the last column', async () => {

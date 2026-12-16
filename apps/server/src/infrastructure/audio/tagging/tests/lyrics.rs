@@ -213,7 +213,7 @@ fn empty_uslt_does_not_hide_a_valid_second_sylt() -> Result<()> {
 }
 
 #[test]
-fn only_proven_empty_lyrics_are_fillable_and_legacy_cache_is_ignored() -> Result<()> {
+fn only_proven_empty_lyrics_are_fillable() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let name = "empty.wav";
@@ -226,15 +226,10 @@ fn only_proven_empty_lyrics_are_fillable_and_legacy_cache_is_ignored() -> Result
     native.save_to_path(&path, WriteOptions::default())?;
     let options = lyrics_only();
     let id = FileIdentity::from_file(&File::open(&path)?)?;
-    let mut cached = cached_media(&root, name, &id)?;
+    let cached = cached_media(&root, name, &id)?;
     assert_eq!(cached.media.lyrics_bytes, None);
     assert!(!cached.media.lyrics_unknown);
     assert_eq!(inspect_edit(&root, name)?.tags.lyrics, None);
-    let mut legacy = serde_json::to_value(cached.media.cache.take())?;
-    legacy.as_object_mut().unwrap().remove("lyric_version");
-    legacy["present"] = serde_json::json!(["lyrics"]);
-    cached.media.cache = serde_json::from_value(legacy)?;
-    cached.media.lyrics_bytes = Some(123);
     assert_eq!(
         discovery::read_cached(&root, name, &id, Some(&cached))?
             .0
@@ -667,9 +662,9 @@ fn unknown_is_independent_of_valid_bytes_in_cache_viewer_and_inspection() -> Res
     let valid = read(&root, name)?;
     assert_eq!(valid.lyrics_bytes, Some(5));
     assert!(!valid.lyrics_unknown);
-    let legacy = serde_json::to_value(&valid)?;
-    assert!(legacy.get("lyrics_unknown").is_none());
-    assert!(!serde_json::from_value::<Media>(legacy)?.lyrics_unknown);
+    let serialized = serde_json::to_value(&valid)?;
+    assert!(serialized.get("lyrics_unknown").is_none());
+    assert!(!serde_json::from_value::<Media>(serialized)?.lyrics_unknown);
 
     disk::write(&subtitle, [0xff, 0xfe, 1])?;
     let id = FileIdentity::from_file(&File::open(&path)?)?;

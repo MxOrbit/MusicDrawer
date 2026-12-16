@@ -175,19 +175,18 @@ impl Application {
         if job.kind == JobKind::LibraryDelete {
             return self.run_library_delete(job).boxed().await;
         }
-        if let Some(expected) = self.store.root_key(&job.id).await? {
-            let checked = root_key(&self.root).and_then(|actual| {
-                anyhow::ensure!(
-                    actual == expected,
-                    "The music root points to a different directory than when this job was queued"
-                );
-                Ok(())
-            });
-            if let Err(error) = checked {
-                return self
-                    .fail_job(job, "music_root_changed", FileErrorStage::Discover, &error)
-                    .await;
-            }
+        let expected = self.store.root_key(&job.id).await?.context("missing job")?;
+        let checked = root_key(&self.root).and_then(|actual| {
+            anyhow::ensure!(
+                actual == expected,
+                "The music root points to a different directory than when this job was queued"
+            );
+            Ok(())
+        });
+        if let Err(error) = checked {
+            return self
+                .fail_job(job, "music_root_changed", FileErrorStage::Discover, &error)
+                .await;
         }
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;

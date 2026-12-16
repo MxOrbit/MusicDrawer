@@ -223,10 +223,32 @@ pub enum DiscMode {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MusicBranch {
     Album,
     Track,
+}
+
+/// The job already contains normalized rules. Each destination carries the
+/// applicable decision, including whether it owns shared attachments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OutputPolicy {
+    pub mode: ArchiveOutput,
+    pub conflict: OutputConflict,
+    pub sidecars: Option<MusicBranch>,
+}
+
+impl TrackRule {
+    pub(crate) fn primary_output(&self) -> OutputPolicy {
+        OutputPolicy {
+            mode: self.output,
+            conflict: self.conflict,
+            sidecars: (self.destination.is_some()
+                && (self.output != ArchiveOutput::Move || self.include_album_tracks))
+                .then_some(MusicBranch::Track),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -346,7 +368,7 @@ impl MusicArchiveOptions {
                     .chain(
                         self.albums
                             .iter()
-                            .filter_map(AlbumRule::effective_additional_directory),
+                            .filter_map(|rule| rule.additional_directory.as_deref()),
                     )
                     .all(|destination| {
                         let target = normalized_path(destination);
@@ -490,6 +512,28 @@ fn disc_template(template: &str) -> bool {
 }
 
 impl AlbumRule {
+    pub(crate) fn primary_output(&self) -> OutputPolicy {
+        OutputPolicy {
+            mode: self.output,
+            conflict: self.conflict,
+            sidecars: self.destination.as_ref().map(|_| MusicBranch::Album),
+        }
+    }
+
+    pub(crate) fn secondary_output(&self) -> Option<OutputPolicy> {
+        let mode = match self.release_mode {
+            ReleaseMode::First => return None,
+            ReleaseMode::Copy => ArchiveOutput::Copy,
+            ReleaseMode::Link => ArchiveOutput::Link,
+        };
+        Some(OutputPolicy {
+            mode,
+            conflict: self.conflict,
+            // A moved album takes its public files to the primary only.
+            sidecars: (self.output != ArchiveOutput::Move).then_some(MusicBranch::Album),
+        })
+    }
+
     pub fn effective_release_mode(&self) -> ReleaseMode {
         if self.destination.is_none() || self.release_mode == ReleaseMode::First {
             return ReleaseMode::First;
@@ -499,12 +543,6 @@ impl AlbumRule {
             ArchiveOutput::Copy => ReleaseMode::Copy,
             ArchiveOutput::Link => ReleaseMode::Link,
         }
-    }
-
-    pub fn effective_additional_directory(&self) -> Option<&str> {
-        self.additional_directory
-            .as_deref()
-            .filter(|_| self.effective_release_mode() == ReleaseMode::Link)
     }
 
     fn valid(&self) -> bool {
@@ -523,7 +561,8 @@ impl AlbumRule {
                 || self.disc_template.as_deref().is_some_and(disc_template)
                     && self.fallback_disc.as_deref().is_none_or(disc_template))
             && self
-                .effective_additional_directory()
+                .additional_directory
+                .as_deref()
                 .is_none_or(albums::valid_directory)
     }
 
@@ -810,7 +849,6 @@ mod tests {
     fn album_tags() -> AlbumTags {
         AlbumTags {
             albums: vec!["Record".into()],
-            dates: vec!["1999".into()],
             release_dates: Some(vec![]),
             ..Default::default()
         }
@@ -945,20 +983,6 @@ mod tests {
 
     #[test]
     fn output_rules_are_independent_and_only_effective_targets_enter_scope() {
-        let legacy =
-            options(json!({"albums":{"destination":"Albums"},"tracks":{"destination":"Singles"}}));
-        let album = legacy.albums.as_ref().unwrap();
-        let track = legacy.tracks.as_ref().unwrap();
-        assert_eq!(
-            (album.output, track.output),
-            (ArchiveOutput::Move, ArchiveOutput::Move)
-        );
-        assert_eq!(
-            (album.conflict, track.conflict),
-            (OutputConflict::KeepBoth, OutputConflict::KeepBoth)
-        );
-        assert_eq!(album.release_mode, ReleaseMode::Link);
-
         let mixed = options(json!({
             "albums":{"destination":"Albums","output":"copy","additional_directory":"../Aliases"},
             "tracks":{"destination":"Singles","output":"link","conflict":"keep_both"},

@@ -6,10 +6,10 @@ use tokio::task::spawn_blocking;
 
 use super::{Application, Input, Job, directory, scope::Known};
 use crate::{
-    application::{album_planning::normalized, queue::Deferred},
+    application::{album_planning::normalized, albums::AlbumDestination, queue::Deferred},
     domain::{
         music_unit::{is_lyric, language_base, lyric_suffix, stem, stem_key},
-        organization::{ArchiveMode, ArchiveOutput, MusicBranch},
+        organization::{ArchiveMode, ArchiveOutput},
     },
     infrastructure::{
         audio::is_music,
@@ -25,33 +25,21 @@ pub(super) async fn permits(
     known: &Known,
     original: &str,
     input: &Input,
-    target: &str,
+    destination: &AlbumDestination,
 ) -> Result<bool> {
-    let Some(options) = &job.archive_music else {
-        return Ok(true);
-    };
-    let rule = match input.branch {
-        Some(MusicBranch::Album) => options
-            .albums
-            .as_ref()
-            .map(|rule| (rule.output, rule.destination.as_deref())),
-        Some(MusicBranch::Track) => options
-            .tracks
-            .as_ref()
-            .map(|rule| (rule.output, rule.destination.as_deref())),
-        None => None,
-    };
-    let Some((ArchiveOutput::Move, destination)) = rule else {
-        return Ok(true);
-    };
     let member = &input.member;
-    if options.mode != ArchiveMode::Database || member.path == target {
+    let target = &destination.path;
+    if destination.policy.mode != ArchiveOutput::Move
+        || !job
+            .archive_music
+            .as_ref()
+            .is_some_and(|rule| rule.mode == ArchiveMode::Database)
+        || member.path == *target
+    {
         return Ok(true);
     }
     let root = app.root.clone();
-    let anchor = destination
-        .unwrap_or_else(|| directory(&member.path))
-        .to_owned();
+    let anchor = destination.anchor.clone();
     let source = member.path.clone();
     let expected = member.identity.clone();
     let media = member.media.clone();

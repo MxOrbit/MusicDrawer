@@ -599,12 +599,12 @@ async fn advance(
             State::Delete(removal) => remove_unit::advance(journal, &unit, *removal, mode).await?,
         };
         let mut preview_changed = false;
-        if let State::Delete(removal) = &next
-            && let Some(preview) = removal.preview(path)
-            && work.deletion_previews.get(path) != Some(&preview)
-        {
-            work.deletion_previews.insert(path.to_owned(), preview);
-            preview_changed = true;
+        if let State::Delete(removal) = &next {
+            let preview = removal.preview(path);
+            if work.deletion_previews.get(path) != Some(&preview) {
+                work.deletion_previews.insert(path.to_owned(), preview);
+                preview_changed = true;
+            }
         }
         work.states.insert(path.to_owned(), next);
         journal

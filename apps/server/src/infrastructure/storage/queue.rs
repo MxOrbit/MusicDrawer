@@ -309,19 +309,9 @@ impl Store {
         path: &str,
         observed: &FileObservation,
     ) -> Result<Option<FileObservation>> {
-        let identity = serde_json::to_string(observed)?;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            sqlx::query(
-                "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
-                 ON CONFLICT (job_id, path) DO UPDATE SET identity = excluded.identity
-                 WHERE job_path_identities.identity IS NULL",
-            )
-            .bind(job)
-            .bind(path)
-            .bind(&identity)
-            .execute(&mut *tx)
-            .await?;
+            bind_path_observation!(&mut *tx, job, path, observed);
             let saved: Option<String> = sqlx::query_scalar(
                 "SELECT identity FROM job_path_identities WHERE job_id = $1 AND path = $2",
             )
@@ -360,36 +350,6 @@ impl Store {
             Ok(saved
                 .map(|value| value.as_deref().map(serde_json::from_str).transpose())
                 .transpose()?)
-        })
-    }
-
-    /// Look up a verified transition. The caller still checks the destination on disk.
-    pub async fn file_transition(
-        &self,
-        root_key: &str,
-        old_path: &str,
-        expected: &FileIdentity,
-    ) -> Result<Option<(String, Option<FileObservation>)>> {
-        let identity = serde_json::to_string(expected)?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let row: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT actual_path, output_observation FROM job_move_receipts
-                 WHERE root_key = $1 AND old_path = $2 AND identity = $3",
-            )
-            .bind(root_key)
-            .bind(old_path)
-            .bind(&identity)
-            .fetch_optional(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            row.map(|(path, output)| {
-                Ok((
-                    path,
-                    output.as_deref().map(serde_json::from_str).transpose()?,
-                ))
-            })
-            .transpose()
         })
     }
 
@@ -1254,9 +1214,26 @@ mod tests {
         for job in [&moved, &active, &recent] {
             store.create_scoped(job, root).await?;
         }
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("new.wav"), b"moved")?;
+        let identity = crate::infrastructure::filesystem::observe_identity(
+            &dir.path().canonicalize()?,
+            "new.wav",
+        )?
+        .identity;
+        let mut item = JobItem::failed("Jazz/old.wav".into(), "album_link_pending");
+        item.actual_path = "Jazz/new.wav".into();
+        store.save_intent(&moved.id, &item.path, "links").await?;
+        store
+            .complete_inventory_move(&moved.id, &item, (&item.path, &identity), None, None, true)
+            .await?;
         store
             .set_status(&moved.id, JobStatus::Completed, None)
             .await?;
+        assert_eq!(
+            store.snapshot(&moved.id).await?.unwrap().status,
+            JobStatus::PartiallyFailed
+        );
         store
             .set_status(&active.id, JobStatus::Running, None)
             .await?;
@@ -1270,17 +1247,18 @@ mod tests {
             .bind(&moved.id)
             .execute(pool)
             .await?;
-        sqlx::query(
-            "INSERT INTO job_move_receipts (root_key, old_path, identity, job_id, actual_path)
-             VALUES ($1, 'Jazz/old.wav', 'old-identity', $2, 'Jazz/new.wav')",
-        )
-        .bind(root)
-        .bind(&moved.id)
-        .execute(pool)
-        .await?;
-
+        assert_eq!(store.prune_job_history(2, 10).await?, 0);
+        assert_eq!(store.job_file_moves(&moved.id).await?.len(), 1);
+        store.complete_intent(&moved.id, &item).await?;
         assert_eq!(store.prune_job_history(2, 10).await?, 1);
         assert!(store.snapshot(&moved.id).await?.is_none());
+        assert!(store.job_file_moves(&moved.id).await?.is_empty());
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_move_receipts WHERE job_id = $1")
+                .bind(&moved.id)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(remaining, 0);
         assert_eq!(
             store.snapshot(&active.id).await?.unwrap().status,
             JobStatus::Running

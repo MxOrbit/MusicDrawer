@@ -96,8 +96,9 @@ export function HistoryPage() {
     if (entry.kind !== 'listener' || !entry.listener.active) return [];
     const { batch, node } = entry.listener;
     const cleanup = entry.listener.cleanup.filter((operation) => matches(operation.kind, operation.status, 'manual'));
+    const listenerTrigger = batch?.job.origin?.trigger;
     const showBatch = batch && isJobActive(batch.job) && matches(batch.job.kind, node?.status ?? batch.job.status,
-      batch.job.origin?.trigger === 'filesystem' ? 'filesystem' : 'scan_added');
+      listenerTrigger === 'filesystem' || listenerTrigger === 'scan_added' ? listenerTrigger : undefined);
     if (!showBatch && cleanup.length === 0) return [];
     return [{ ...entry.listener, cleanup, batch: showBatch ? batch : null, node: showBatch ? node : undefined }];
   });

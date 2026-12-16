@@ -6,7 +6,6 @@ import { FileEventSummary } from '../listeners/ListenerPage';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { ScheduleDescription } from '../sources/ScheduleDescription';
 import { catalogName } from '../tagging/catalogs';
-import { normalizeTagging } from '../tagging/options';
 import classes from './JobSettings.module.css';
 import { JobOriginText } from './JobRunStatus';
 import { jobScopeLabel, selectedTagFieldLabel } from './labels';
@@ -16,7 +15,7 @@ export function JobSettings({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
   const format = useFormatters();
   const origin = job.origin;
-  const tagging = normalizeTagging(job.tagging);
+  const tagging = job.tagging;
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const archive = job.kind === 'archive_music' ? job.archive_music : null;
   const autoClean = job.cleanup_scan?.auto_clean ?? [];
@@ -102,7 +101,7 @@ export function JobSettings({ job }: { job: Job }) {
         ) : null}
       </>
     ) : null}
-    {job.kind === 'tag' ? (
+    {job.kind === 'tag' && tagging ? (
       <>
         <div>
           <dt>{t('jobControl.sourceOrder')}</dt>

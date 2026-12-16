@@ -1136,12 +1136,7 @@ async fn timestamp_only_keeper_lyrics_invalidate_the_recommended_deletion() -> R
     let job = fixture.submit(json!({"kind":"find_duplicates"})).await?;
     let group = fixture.only_group(&job).await?;
     assert_eq!(group.recommended, keep);
-    assert!(
-        group
-            .files
-            .iter()
-            .all(|file| file.scan_lyrics_bytes.unwrap_or_default() > 0)
-    );
+    assert!(group.files.iter().all(|file| file.scan_lyrics_bytes > 0));
     let url = group_url(&job, &group);
     let preview = fixture.preview(&url, &[remove]).await?;
     assert_eq!(preview.lyrics, ["Inbox/B.lrc"]);

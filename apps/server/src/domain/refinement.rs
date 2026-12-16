@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::tagging::TagField;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditableTags {
@@ -33,6 +35,23 @@ pub enum EditField {
     Lyrics,
     Track,
     Disc,
+}
+
+impl From<EditField> for TagField {
+    fn from(field: EditField) -> Self {
+        match field {
+            EditField::Title => Self::Title,
+            EditField::Artist => Self::Artist,
+            EditField::Album => Self::Album,
+            EditField::AlbumArtist => Self::AlbumArtist,
+            EditField::Date => Self::Date,
+            EditField::RecordingId => Self::RecordingId,
+            EditField::ReleaseId => Self::ReleaseId,
+            EditField::Lyrics => Self::Lyrics,
+            EditField::Track => Self::Track,
+            EditField::Disc => Self::Disc,
+        }
+    }
 }
 
 impl EditField {

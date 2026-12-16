@@ -18,7 +18,7 @@ use crate::{
     },
     domain::{
         cleanup::{CleanupCategory, CleanupFindingKind as Finding, CleanupOptions},
-        jobs::{JobItem, JobKind, JobStatus},
+        jobs::{JobKind, JobStatus},
     },
     infrastructure::{
         filesystem::{
@@ -210,10 +210,9 @@ async fn interrupted_album_copy_retains_proven_abandoned_stage() -> Result<()> {
         .save_intent(
             &job.id,
             SOURCE,
-            &serde_json::to_string(&json!({
-                "physical": {"InPlace": JobItem::failed(SOURCE.into(), "fixture")},
-                "identity": input, "others": []
-            }))?,
+            &crate::application::albums::GroupPlan::track_checkpoint(
+                &root, &job, SOURCE, TARGET, None,
+            )?,
         )
         .await?;
     app.store

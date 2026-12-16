@@ -350,7 +350,7 @@ mod tests {
             job.id = id.into();
             job.created_at = 10 - ordinal;
             job.status = status;
-            insert_job_record!(&mut *tx, &job, Some(source.root_key.as_str()));
+            insert_job_record!(&mut *tx, &job, &source.root_key);
             sqlx::query("INSERT INTO queue_entries (job_id, position) VALUES ($1, $2)")
                 .bind(id)
                 .bind(ordinal + 10)

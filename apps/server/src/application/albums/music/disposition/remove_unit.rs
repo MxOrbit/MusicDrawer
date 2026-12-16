@@ -15,9 +15,7 @@ pub(super) struct Delete {
     intent: duplicate_delete::Intent,
     aliases: Vec<aliases::Alias>,
     completed: bool,
-    #[serde(default)]
-    prepared_managed_links: Option<usize>,
-    #[serde(default)]
+    prepared_managed_links: usize,
     removed_managed_links: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protection: Option<String>,
@@ -29,30 +27,19 @@ impl Delete {
             .stop_archive("the archive winner is no longer published");
     }
 
-    pub(super) fn preview(&self, path: &str) -> Option<ArchiveDeletionPreview> {
+    pub(super) fn preview(&self, path: &str) -> ArchiveDeletionPreview {
         let (prepared_lyrics, removed_lyrics) = self.intent.archive_lyric_counts();
-        Some(ArchiveDeletionPreview {
+        ArchiveDeletionPreview {
             path: path.to_owned(),
             prepared: ArchiveDeletionCounts {
                 exclusive_lyrics: prepared_lyrics,
-                managed_links: self.prepared_managed_links?,
+                managed_links: self.prepared_managed_links,
             },
             removed: ArchiveDeletionCounts {
                 exclusive_lyrics: removed_lyrics,
                 managed_links: self.removed_managed_links,
             },
-        })
-    }
-
-    async fn capture_aliases(&mut self, journal: &Journal<'_>, unit: &VerifiedUnit) -> Result<()> {
-        self.aliases = aliases::capture(journal, unit, Some(&self.intent)).await?;
-        self.prepared_managed_links = Some(
-            self.aliases
-                .iter()
-                .filter(|alias| alias.verified_for_delete())
-                .count(),
-        );
-        Ok(())
+        }
     }
 }
 
@@ -95,15 +82,19 @@ pub(super) async fn prepare(
     {
         return Ok(State::Finished(Outcome::Protected(link_issue(detail))));
     }
-    let mut removal = Delete {
+    let aliases = aliases::capture(journal, unit, Some(&intent)).await?;
+    let prepared_managed_links = aliases
+        .iter()
+        .filter(|alias| alias.verified_for_delete())
+        .count();
+    let removal = Delete {
         intent,
-        aliases: Vec::new(),
+        aliases,
         completed: false,
-        prepared_managed_links: None,
+        prepared_managed_links,
         removed_managed_links: 0,
         protection: None,
     };
-    removal.capture_aliases(journal, unit).await?;
     Ok(State::Delete(Box::new(removal)))
 }
 
@@ -111,22 +102,10 @@ pub(super) async fn advance(
     journal: &Journal<'_>,
     unit: &VerifiedUnit,
     mut removal: Delete,
-    mut mode: Mode,
+    mode: Mode,
 ) -> Result<(State, Option<InventoryObservation>)> {
     let app = journal.app;
     let root = app.root.clone();
-    if removal.prepared_managed_links.is_none() {
-        // An older intent can acquire a verified preview only before it starts.
-        if mode == Mode::AfterPlacement
-            && !removal.completed
-            && removal.intent.staging_path().is_none()
-            && removal.intent.deleted_audio().is_empty()
-        {
-            removal.capture_aliases(journal, unit).await?;
-            return Ok((State::Delete(Box::new(removal)), None));
-        }
-        mode = Mode::Reconcile;
-    }
     if !removal.completed {
         if mode == Mode::Reconcile
             && removal.intent.staging_path().is_none()

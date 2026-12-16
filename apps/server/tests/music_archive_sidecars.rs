@@ -250,6 +250,8 @@ fn chain_secures_outgoing_companions_before_reusing_the_intermediate_folder() ->
         fs::write(root.join("Inbox/B/book.pdf"), b"B")?;
         fs::write(root.join("Inbox/A/list.cue"), b"FILE A.wav WAVE\n")?;
         fs::write(root.join("Inbox/B/list.cue"), b"FILE B.wav WAVE\n")?;
+        // Keep the outgoing directory open so recreation cannot reuse its inode.
+        let intermediate = fs::File::open(root.join("Inbox/B"))?;
         let book = fs::File::open(root.join("Inbox/B/book.pdf"))?;
         if restart {
             flock(&book, FlockOperation::NonBlockingLockExclusive)?;
@@ -276,6 +278,10 @@ fn chain_secures_outgoing_companions_before_reusing_the_intermediate_folder() ->
         assert_eq!((job.updated, job.failed), (2, 0), "{job:?}");
         first.check(&library, "Inbox/B/A.wav")?;
         second.check(&library, "Inbox/C/B.wav")?;
+        assert_eq!(
+            fs::metadata(root.join("Inbox/B"))?.ino(),
+            intermediate.metadata()?.ino()
+        );
         assert_eq!(
             fs::metadata(root.join("Inbox/C/book.pdf"))?.ino(),
             book.metadata()?.ino()

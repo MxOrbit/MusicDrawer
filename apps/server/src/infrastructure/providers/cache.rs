@@ -1,6 +1,12 @@
 //! An application-scoped store, with a read policy and counters for each
 //! individual lookup. No database transaction spans a provider request.
-use std::{cell::Cell, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,6 +36,43 @@ struct Resources {
     ttl_days: u64,
     root: PathBuf,
     root_key: Option<String>,
+    metadata_reads: Mutex<HashMap<String, Weak<MetadataRead>>>,
+}
+
+// A database read started before a cache commit can still return a miss after
+// the HTTP request is complete. Retain the validated response for those readers.
+struct MetadataRead {
+    cache: Arc<Resources>,
+    key: String,
+    response: OnceLock<serde_json::Value>,
+}
+
+impl MetadataRead {
+    fn start(cache: &Arc<Resources>, key: &str) -> Arc<Self> {
+        let mut reads = cache.metadata_reads.lock().unwrap();
+        if let Some(read) = reads.get(key).and_then(Weak::upgrade) {
+            return read;
+        }
+        let read = Arc::new(Self {
+            cache: cache.clone(),
+            key: key.to_owned(),
+            response: OnceLock::new(),
+        });
+        reads.insert(key.to_owned(), Arc::downgrade(&read));
+        read
+    }
+}
+
+impl Drop for MetadataRead {
+    fn drop(&mut self) {
+        let mut reads = self.cache.metadata_reads.lock().unwrap();
+        if reads
+            .get(&self.key)
+            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+        {
+            reads.remove(&self.key);
+        }
+    }
 }
 
 struct Lookup {
@@ -52,6 +95,7 @@ impl Providers {
             store,
             ttl_days: self.cache_ttl_days,
             root_key: root_key(&root).ok(),
+            metadata_reads: Mutex::default(),
             root,
         });
         let weak = Arc::downgrade(&cache);
@@ -203,6 +247,7 @@ pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
     };
     let cache = cache.0;
     let kind = SourceCacheKind::Metadata;
+    let read = (prefer_cache && cache.ttl_days > 0).then(|| MetadataRead::start(&cache, key));
     if prefer_cache {
         match cache.store.source_cache_get(kind, key, now()).await {
             Ok(Some(entry)) => {
@@ -220,6 +265,13 @@ pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
             Ok(None) => {}
             Err(error) => tracing::debug!(%error, "source metadata cache unavailable"),
         }
+        if let Some(payload) = read.as_ref().and_then(|read| read.response.get())
+            && let Ok(data) = T::deserialize(payload)
+            && valid(&data)
+        {
+            shared_request(provider);
+            return Ok(Some(data));
+        }
     }
     let result = query.await?;
     if cache.ttl_days > 0
@@ -227,9 +279,13 @@ pub(super) async fn metadata<T: Serialize + DeserializeOwned>(
     {
         let save = async {
             let payload = serde_json::to_value(data)?;
+            let payload = match &read {
+                Some(read) => read.response.get_or_init(|| payload),
+                None => &payload,
+            };
             cache
                 .store
-                .source_cache_put(kind, key, &payload, now(), cache.ttl_days)
+                .source_cache_put(kind, key, payload, now(), cache.ttl_days)
                 .await
         };
         if let Err(error) = save.await {
@@ -414,5 +470,57 @@ impl Providers {
                 tracing::debug!(%error, "could not cache written provider asset");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::{Connection, SqliteConnection};
+
+    #[tokio::test]
+    async fn a_late_reader_shares_validated_metadata_until_commit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            temp.path().join("cache.db").display()
+        );
+        let store = Store::connect(&url).await?;
+        let mut db = SqliteConnection::connect(&url).await?;
+        let lock = db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut providers = Providers::new()?.with_cache_ttl_days(1);
+        providers.use_cache(store, temp.path().to_owned());
+        let (received, ready) = tokio::sync::oneshot::channel();
+        let fetch = async {
+            received.send(()).unwrap();
+            Ok(Some(42_u32))
+        };
+        let provider = Provider::Musicbrainz;
+        let first = providers.lookup_scope(true, metadata(provider, "release", fetch, |_| true));
+        tokio::pin!(first);
+        tokio::select! {
+            result = &mut first => panic!("write finished while locked: {result:?}"),
+            signal = ready => signal?,
+        }
+        let read = || {
+            providers.lookup_scope(
+                true,
+                metadata(
+                    provider,
+                    "release",
+                    async { anyhow::bail!("unexpected second request") },
+                    |value: &u32| *value == 42,
+                ),
+            )
+        };
+        let (late, usage) = read().await;
+        assert_eq!(late?, Some(42));
+        assert_eq!((usage.shared_requests, usage.cache_hits), (1, 0));
+        lock.rollback().await?;
+        assert_eq!(first.await.0?, Some(42));
+        let (cached, usage) = read().await;
+        assert_eq!(cached?, Some(42));
+        assert_eq!((usage.shared_requests, usage.cache_hits), (0, 1));
+        Ok(())
     }
 }

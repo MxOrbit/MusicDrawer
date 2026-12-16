@@ -15,7 +15,7 @@ use musicdrawer::{
         jobs::{Job, JobStatus},
     },
     http::router,
-    infrastructure::{filesystem::duplicate_delete as disk, providers::Providers, storage::Store},
+    infrastructure::{providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -87,49 +87,47 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
             )
             .await?;
             let job = job["id"].as_str().context("job id")?;
-            tokio::time::timeout(Duration::from_secs(10), async {
+            let id = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     if let Some(group) = store.duplicate_groups(job, None, 0, 1).await?.pop() {
-                        return anyhow::Ok((job.to_owned(), group.id));
+                        return anyhow::Ok(group.id);
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
-            .await?
-        })?;
-        runtime(async {
-            let store = Store::connect(&url).await?;
-            let (mut group, snapshots) =
-                store.duplicate_group(&job, &id).await?.context("group")?;
-            let evidence: Vec<disk::Evidence> = serde_json::from_str(&snapshots)?;
-            let (selected, keepers): (Vec<_>, Vec<_>) = evidence
-                .into_iter()
-                .partition(|item| item.path() == "remove.wav");
-            let preview = disk::preview(&root, &selected, &keepers)?.context("preview")?;
-            let mut intent =
-                disk::prepare(&root, &selected, &keepers, &preview.token)?.context("intent")?;
-            for _ in 0..2 {
-                let disk::Step::Checkpoint(next) = disk::advance(&root, &intent, true)? else {
-                    anyhow::bail!("expected staging checkpoint");
-                };
-                intent = *next;
-            }
-            assert!(!root.join("remove.wav").exists());
-            let action = json!({"intent":intent, "audio":preview.audio, "files":[], "links":[]});
-            group.state = DuplicateState::Deleting;
-            assert!(
-                store
-                    .begin_duplicate_action(&job, &id, &group, Some(&action.to_string()))
-                    .await?
-            );
+            .await??;
+            let endpoint = format!("/api/jobs/{job}/duplicates/{id}");
+            let preview = post(
+                &app,
+                &format!("{endpoint}/preview"),
+                json!({"paths":["remove.wav"]}),
+                StatusCode::OK,
+            )
+            .await?;
+            // Lose the first checkpoint after the rename, leaving the queued
+            // operation responsible for the file in the reserved workspace.
             let mut db = SqliteConnection::connect(&url).await?;
-            sqlx::query("INSERT INTO duplicate_queue (id, position, job_id, group_id, paths, request, started)
-                    VALUES ('late-delete', 2, $1, $2, $3, $4, TRUE)")
-                    .bind(&job).bind(&id)
-                    .bind(json!(["keep.wav","keep.en.lrc","remove.wav","remove.en.lrc"]).to_string())
-                    .bind(json!({"paths":preview.audio,"token":preview.token}).to_string())
-                    .execute(&mut db).await?;
-            Ok(())
+            sqlx::query(
+                "CREATE TRIGGER fail_stage_ack BEFORE UPDATE OF action ON duplicate_groups
+                 WHEN json_extract(NEW.action, '$.intent.phase.phase') = 'staged'
+                 BEGIN SELECT RAISE(ABORT, 'injected staging failure'); END",
+            )
+            .execute(&mut db)
+            .await?;
+            post(
+                &app,
+                &format!("{endpoint}/delete"),
+                json!({"paths":["remove.wav"],"token":preview["token"]}),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .await?;
+            assert!(!root.join("remove.wav").exists());
+            let queued = store.admission_queue().await?;
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].job.id, job);
+            assert_eq!(queued[0].job.status, JobStatus::Running);
+            assert!(queued[0].deletion.is_some());
+            Ok((job.to_owned(), id))
         })?;
         let lyric = root.join("keep.en.lrc");
         let lock = fs::File::open(&lyric)?;
@@ -140,6 +138,10 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
         }
         runtime(async {
             let store = Store::connect(&url).await?;
+            let mut db = SqliteConnection::connect(&url).await?;
+            sqlx::query("DROP TRIGGER fail_stage_ack")
+                .execute(&mut db)
+                .await?;
             let _app = Application::start_with_file_busy_timeout(
                 root.clone(),
                 store.clone(),
@@ -149,7 +151,9 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
             let group = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     let (group, _) = store.duplicate_group(&job, &id).await?.context("group")?;
-                    if group.state != DuplicateState::Deleting {
+                    if group.state != DuplicateState::Deleting
+                        && store.admission_queue().await?.is_empty()
+                    {
                         return anyhow::Ok(group);
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;

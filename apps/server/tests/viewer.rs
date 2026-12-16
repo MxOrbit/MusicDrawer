@@ -350,15 +350,6 @@ async fn rejects_escapes_symlinks_nonregular_files_and_stale_replacements() -> R
             .status(),
         StatusCode::NOT_FOUND
     );
-    let former_path_query = library
-        .router
-        .clone()
-        .oneshot(
-            Request::get("/api/viewer/file?path=..%2FOutside%2Foutside.wav").body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(former_path_query.status(), StatusCode::BAD_REQUEST);
-
     let opened = library.request("audio", &id, revision, "GET", &[]).await?;
     assert_eq!(opened.status(), StatusCode::OK);
     let previous_size = fs::metadata(&disk)?.len();

@@ -49,6 +49,7 @@ struct Donor {
 
 #[derive(Serialize, Deserialize)]
 struct Winner {
+    policy: OutputPolicy,
     member: outputs::Member,
     directory: attachments::Directory,
     folder: FolderPlan,
@@ -181,8 +182,8 @@ impl Donor {
             target_directory: Some(primary.directory.clone()),
             music: Some(music::Evidence::for_contribution(primary.folder.clone())),
             sheet_scope: None,
-            output: (rule.output != ArchiveOutput::Move)
-                .then(|| outputs::Output::for_contribution(rule.output, rule.conflict)),
+            output: (primary.policy.mode != ArchiveOutput::Move)
+                .then(|| outputs::Output::for_contribution(primary.policy)),
             contribution: Some(Evidence {
                 layout: self.layout,
                 releases: self.releases,
@@ -201,9 +202,13 @@ impl Evidence {
         source: &str,
         target: &str,
     ) -> Result<BTreeMap<String, (FileIdentity, (i64, i64))>> {
-        let output = rule(job)
-            .context("Album contribution is outside the archive rule")?
-            .output;
+        rule(job).context("Album contribution is outside the archive rule")?;
+        let output = self
+            .winners
+            .first()
+            .context("Missing album winner")?
+            .policy
+            .mode;
         for path in self.tracks.keys() {
             ensure!(
                 app.source_path_owned(job, path).await?,
@@ -402,17 +407,19 @@ impl Application {
         job: &Job,
         original: &str,
         source: &str,
-        target: &str,
-        folder: &FolderPlan,
+        destination: &AlbumDestination,
         expected: &FileIdentity,
     ) -> Result<()> {
+        let Some(folder) = destination.folder_plan() else {
+            return Ok(());
+        };
         if !self.expects_album_contribution(job, original).await? {
             return Ok(());
         }
         let root = self.root.clone();
         let original = original.to_owned();
         let source = source.to_owned();
-        let target = target.to_owned();
+        let target = destination.path.clone();
         let expected = expected.clone();
         let folder_path = folder.target.clone();
         let (member, directory) = spawn_blocking(move || {
@@ -421,8 +428,14 @@ impl Application {
             anyhow::Ok((member, directory))
         })
         .await??;
-        self.save_album_contribution_output(job, member, folder.clone(), directory)
-            .await
+        self.save_album_contribution_output(
+            job,
+            member,
+            folder.clone(),
+            directory,
+            destination.policy,
+        )
+        .await
     }
 
     pub(super) async fn save_album_contribution_output(
@@ -431,6 +444,7 @@ impl Application {
         member: outputs::Member,
         folder: FolderPlan,
         directory: attachments::Directory,
+        policy: OutputPolicy,
     ) -> Result<()> {
         let anchor = rule(job).and_then(|rule| rule.destination.as_deref());
         ensure!(
@@ -453,6 +467,7 @@ impl Application {
             return Ok(());
         }
         outputs.push(Winner {
+            policy,
             member,
             directory,
             folder,
@@ -471,12 +486,7 @@ impl Application {
         Ok(())
     }
 
-    async fn contribution_winners(
-        &self,
-        job: &Job,
-        rule: &AlbumRule,
-        donor: &Donor,
-    ) -> Result<Vec<Winner>> {
+    async fn contribution_winners(&self, job: &Job, donor: &Donor) -> Result<Vec<Winner>> {
         let owners = donor.owners();
         let mut by_folder = BTreeMap::<String, Vec<_>>::new();
         for owner in &owners {
@@ -501,7 +511,7 @@ impl Application {
             let mut seen = BTreeSet::new();
             for output in outputs {
                 if output.member.original != *owner
-                    || (rule.output == ArchiveOutput::Move && output.member.target != path)
+                    || (output.policy.mode == ArchiveOutput::Move && output.member.target != path)
                 {
                     continue;
                 }
@@ -553,7 +563,7 @@ impl Application {
                 after.strip_prefix(DONORS) == Some(donor.directory.path()),
                 "Album contribution source changed"
             );
-            let winners = self.contribution_winners(job, rule, &donor).await?;
+            let winners = self.contribution_winners(job, &donor).await?;
             let in_place = winners.first().is_some_and(|winner| {
                 normalized_path(&winner.folder.target) == normalized_path(donor.directory.path())
             });

@@ -14,7 +14,6 @@ export interface ApiJob {
   failed: number;
   missing_tags: number;
   selected_count?: number | null;
-  origin?: { source_id: string; trigger: string; batch_id?: string | null } | null;
 }
 
 export interface ApiMedia {
@@ -144,11 +143,10 @@ export async function readFolder(request: APIRequestContext, directory: string):
   return new Map((await allItems(request, id)).map((item) => [item.actual_path === '' ? item.path : item.actual_path, item]));
 }
 
-/** Asserts that a job request body selects files by stable ID and never by path. */
-export function expectIdSelection(body: { selection?: { mode: string; ids?: string[]; paths?: unknown } | null }) {
+/** Asserts that a job request body selects files by stable ID. */
+export function expectIdSelection(body: { selection?: { mode: string; ids?: string[] } | null }) {
   expect(body.selection?.mode).toBe('files');
   expect(body.selection?.ids?.length).toBeGreaterThan(0);
-  expect(body.selection).not.toHaveProperty('paths');
 }
 
 export async function jobStatus(request: APIRequestContext, jobId: string): Promise<ApiJob> {

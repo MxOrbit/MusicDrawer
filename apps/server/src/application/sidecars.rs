@@ -20,7 +20,7 @@ use super::{
     Application,
     activity::Activity,
     album_planning::FolderPlan,
-    albums::{AssemblyReplacement, AudioReceipt},
+    albums::{AlbumDestination, AssemblyReplacement, AudioReceipt},
     companions::{CompanionOptions, CompanionWork},
     diagnostics::error_message,
     queue::{Deferred, check_cancelled, interruptible, spawn_publication},
@@ -29,8 +29,11 @@ use crate::{
     domain::{
         admission::normalized_path,
         diagnostics::{AttachmentAction, AttachmentResult, JobFileDetails},
-        jobs::{ItemStatus, Job, JobItem, JobKind, TagSelection},
-        organization::{ArchiveOutput, AttachmentPolicy, OutputConflict, album_root_for},
+        jobs::{ItemStatus, Job, JobItem, JobKind},
+        organization::{
+            ArchiveOutput, AttachmentPolicy, MusicBranch, OutputConflict, OutputPolicy,
+            album_root_for,
+        },
         rules::RuleConfig,
         sources::{StepTask, contains_path},
     },
@@ -60,7 +63,7 @@ impl std::error::Error for DestinationPending {}
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     audio: Vec<(String, FileIdentity)>,
-    #[serde(default)]
+    group: Option<GroupOptions>,
     pinned_target: Option<String>,
     files: Vec<Companion>,
     notices: Vec<AttachmentResult>,
@@ -141,17 +144,17 @@ struct Movement {
     identity: FileIdentity,
 }
 
-#[derive(Clone, Copy)]
-struct GroupOptions<'a> {
-    destination: &'a str,
+#[derive(Serialize, Deserialize)]
+struct GroupOptions {
+    destination: String,
     attachment_policy: AttachmentPolicy,
 }
 
-fn group_options(job: &Job) -> Option<GroupOptions<'_>> {
+fn group_options(job: &Job) -> Option<GroupOptions> {
     let options = job.archive_music.as_ref()?;
     if let Some(albums) = &options.albums {
         return (albums.output == ArchiveOutput::Move).then_some(GroupOptions {
-            destination: albums.destination.as_deref()?,
+            destination: albums.destination.clone()?,
             attachment_policy: albums.attachment_policy,
         });
     }
@@ -160,21 +163,9 @@ fn group_options(job: &Job) -> Option<GroupOptions<'_>> {
         .as_ref()
         .filter(|rule| rule.include_album_tracks && rule.output == ArchiveOutput::Move)?;
     Some(GroupOptions {
-        destination: tracks.destination.as_deref()?,
+        destination: tracks.destination.clone()?,
         attachment_policy: AttachmentPolicy::KeepAll,
     })
-}
-
-fn accepts_group(job: &Job, unified: bool) -> bool {
-    if unified {
-        return job.kind == JobKind::ArchiveMusic;
-    }
-    job.selection.is_none()
-        && job
-            .archive_music
-            .as_ref()
-            .and_then(|options| options.albums.as_ref())
-            .is_some_and(|rule| rule.destination.is_some())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +188,16 @@ struct PlannedOutput {
 }
 
 impl GroupInputs {
+    fn matches_target(&self, target: &str, observed: &BTreeMap<String, Movement>) -> bool {
+        observed.iter().all(|(path, movement)| {
+            self.planned
+                .get(path)
+                .and_then(|plan| plan.album.as_deref())
+                .unwrap_or_else(|| parent(&movement.target))
+                == target
+        })
+    }
+
     fn observe(&self, root: &Path) -> Result<BTreeMap<String, Movement>> {
         self.snapshot
             .source_directory
@@ -408,6 +409,7 @@ fn capture(
     );
     Ok(Snapshot {
         audio,
+        group: None,
         pinned_target: group.map(|(target, _)| target.to_owned()),
         files,
         notices,
@@ -436,31 +438,8 @@ fn processes_sidecars(job: &Job) -> bool {
     job.kind == JobKind::ArchiveMusic
 }
 
-fn shared_destination<'a>(
-    job: &Job,
-    source: &'a str,
-    snapshot: &Snapshot,
-    moves: &'a BTreeMap<String, Movement>,
-) -> &'a str {
-    if job.kind == JobKind::ArchiveMusic
-        && !snapshot.audio.is_empty()
-        && moves.len() == snapshot.audio.len()
-        && let Some(first) = moves.values().next()
-    {
-        let folder = parent(&first.target);
-        if snapshot.audio.iter().all(|(path, expected)| {
-            moves.get(path).is_some_and(|movement| {
-                movement.identity == *expected && parent(&movement.target) == folder
-            })
-        }) {
-            return folder;
-        }
-    }
-    source
-}
-
 impl Work {
-    fn retry_group(&mut self, job: &Job, options: GroupOptions<'_>) {
+    fn retry_group(&mut self, job: &Job, options: &GroupOptions) {
         if self.policy != AttachmentPolicy::KeepAll {
             self.policy = options.attachment_policy;
         }
@@ -524,13 +503,6 @@ impl Work {
             if let Some(source) = &self.source_directory {
                 source.verify(root)?;
             }
-            if self.source != self.target && self.music.is_none() {
-                ensure!(
-                    !attachments::audio_remains(root, &self.source)?,
-                    "Other music remains in {:?}",
-                    self.source
-                );
-            }
             let (source, target) = companion_locations(
                 &file.path,
                 file.source_disc.as_deref(),
@@ -575,13 +547,11 @@ impl Application {
         &self,
         job: &Job,
         source: &str,
-        target: &str,
-        group_identity: Option<&FileIdentity>,
-        album_plan: Option<&FolderPlan>,
+        identity: &FileIdentity,
+        destination: &AlbumDestination,
     ) -> Result<()> {
-        if !processes_sidecars(job) {
-            return Ok(());
-        }
+        let target = &destination.path;
+        let album_plan = destination.folder_plan();
         let album_root = album_plan.map(|plan| plan.target.as_str());
         let directory = self.sidecar_directory(job, source).await?;
         if !self
@@ -591,46 +561,37 @@ impl Application {
         {
             return Ok(());
         }
-        let options = group_options(job).filter(|options| {
-            job.archive_music.is_none()
-                || album_root.is_some()
-                || job
+        let options = destination.policy.sidecars.map(|branch| GroupOptions {
+            destination: destination.anchor.clone(),
+            attachment_policy: match branch {
+                MusicBranch::Album => job
                     .archive_music
                     .as_ref()
-                    .is_some_and(|music| music.albums.is_none())
-                || (options.destination == parent(target)
-                    && job
-                        .archive_music
-                        .as_ref()
-                        .and_then(|music| music.albums.as_ref())
-                        .is_some_and(|album| album.directory_template.is_empty()))
+                    .and_then(|options| options.albums.as_ref())
+                    .map_or(AttachmentPolicy::KeepAll, |album| album.attachment_policy),
+                MusicBranch::Track => AttachmentPolicy::KeepAll,
+            },
         });
         let folder = album_root.unwrap_or_else(|| parent(target));
-        if let Some(options) = options {
+        if let Some(options) = &options {
             ensure!(
-                contains_path(options.destination, folder) && contains_path(folder, target),
+                contains_path(&options.destination, folder) && contains_path(folder, target),
                 "Album path outside the approved destination"
             );
         }
-        let protected = if job.kind == JobKind::ArchiveMusic {
-            Box::pin(self.finish_before_reuse(job, &directory, folder, parent(target))).await?
-        } else {
-            BTreeSet::new()
-        };
-        let protect_occupants = job.kind == JobKind::ArchiveMusic
-            && directory != folder
-            && self.store.has_job_sidecars(&job.id, folder).await?;
-        if let Some(options) = options
-            && let Some(identity) = group_identity
-        {
+        let protected =
+            Box::pin(self.finish_before_reuse(job, &directory, folder, parent(target))).await?;
+        let protect_occupants =
+            directory != folder && self.store.has_job_sidecars(&job.id, folder).await?;
+        if let Some(options) = &options {
             let root = self.inventory_root_key()?;
             if let Some(saved) = self
                 .store
-                .album_work(root, INPUTS, &directory, options.destination)
+                .album_work(root, INPUTS, &directory, &options.destination)
                 .await?
             {
                 let mut inputs: GroupInputs = serde_json::from_str(&saved)?;
-                if !accepts_group(job, inputs.snapshot.music.is_some()) {
+                if inputs.snapshot.music.is_none() {
                     return Ok(());
                 }
                 let mut replace = false;
@@ -662,7 +623,7 @@ impl Application {
                                 root,
                                 INPUTS,
                                 &directory,
-                                options.destination,
+                                &options.destination,
                                 &saved
                             )
                             .await?,
@@ -671,7 +632,7 @@ impl Application {
                 } else {
                     return self
                         .save_group_input(
-                            job,
+                            &destination.anchor,
                             inputs,
                             Some(&saved),
                             source,
@@ -698,8 +659,7 @@ impl Application {
             let directory = directory.clone();
             let job = job.clone();
             let target = folder.to_owned();
-            let policy = options.map(|options| options.attachment_policy);
-            let unified = job.archive_music.is_some();
+            let policy = options.as_ref().map(|options| options.attachment_policy);
             let folder_plan = album_plan.cloned();
             spawn_blocking(move || {
                 let group = policy.map(|policy| (target.as_str(), policy));
@@ -718,12 +678,10 @@ impl Application {
                         )
                     })
                     .and_then(|mut snapshot| {
-                        if unified {
-                            snapshot.capture_music(&job, &root, &directory, layout, folder_plan)?;
-                            if protect_occupants {
-                                for companion in &mut snapshot.files {
-                                    companion.work.preserve_occupants();
-                                }
+                        snapshot.capture_music(&job, &root, &directory, layout, folder_plan)?;
+                        if protect_occupants {
+                            for companion in &mut snapshot.files {
+                                companion.work.preserve_occupants();
                             }
                         }
                         Ok(snapshot)
@@ -775,18 +733,14 @@ impl Application {
                     .collect(),
             );
         }
+        snapshot.group = options;
         let payload = serde_json::to_string(&snapshot)?;
-        if let Some(identity) = group_identity
-            && snapshot.pinned_target.is_some()
-            && (snapshot.music.is_none() || snapshot.pinned_target.as_deref() != Some(&directory))
+        if snapshot.music.is_some()
+            && snapshot
+                .pinned_target
+                .as_deref()
+                .is_some_and(|target| target != directory)
             && (!snapshot.files.is_empty() || snapshot.cleanup.is_some())
-            && (snapshot.music.is_some()
-                || job
-                    .selection
-                    .as_ref()
-                    .is_none_or(|TagSelection::Paths { paths }| {
-                        snapshot.audio.iter().all(|(path, _)| paths.contains(path))
-                    }))
         {
             let inputs = GroupInputs {
                 owner: job.id.clone(),
@@ -794,8 +748,15 @@ impl Application {
                 planned: BTreeMap::new(),
                 destination: None,
             };
-            self.save_group_input(job, inputs, None, source, (target, album_root), identity)
-                .await?;
+            self.save_group_input(
+                &destination.anchor,
+                inputs,
+                None,
+                source,
+                (target, album_root),
+                identity,
+            )
+            .await?;
         }
         self.store
             .save_job_sidecars(&job.id, &directory, &payload)
@@ -805,7 +766,7 @@ impl Application {
 
     async fn save_group_input(
         &self,
-        job: &Job,
+        anchor: &str,
         mut inputs: GroupInputs,
         previous: Option<&str>,
         path: &str,
@@ -819,9 +780,6 @@ impl Application {
             .context("Missing source directory for an album input")?
             .path()
             .to_owned();
-        let anchor = group_options(job)
-            .context("Missing group options")?
-            .destination;
         let root = self.root.clone();
         let source = path.to_owned();
         let target = target.to_owned();
@@ -856,15 +814,16 @@ impl Application {
         &self,
         job: &Job,
         path: &str,
-        output: &str,
+        output: &AlbumDestination,
         replacement: Option<&AssemblyReplacement>,
     ) -> Result<()> {
         let root = self.inventory_root_key()?;
-        let Some(options) = group_options(job) else {
+        if output.policy.sidecars.is_none() {
             return Ok(());
-        };
+        }
         let source = self.sidecar_directory(job, path).await?;
-        let anchor = options.destination;
+        let anchor = &output.anchor;
+        let output = output.path.as_str();
         let Some(saved) = self.store.album_work(root, INPUTS, &source, anchor).await? else {
             return Ok(());
         };
@@ -922,13 +881,59 @@ impl Application {
         Ok(())
     }
 
+    /// Both recovery and directory handover promote the exact inputs that
+    /// were observed. A later writer must never replace that checkpoint.
+    #[allow(clippy::too_many_arguments)]
+    async fn promote_observed_group(
+        &self,
+        job: &Job,
+        source: &str,
+        anchor: &str,
+        saved: &str,
+        inputs: GroupInputs,
+        observed: BTreeMap<String, Movement>,
+        owners: Vec<String>,
+    ) -> Result<(Work, String)> {
+        let target = inputs
+            .snapshot
+            .pinned_target
+            .clone()
+            .context("Missing planned group folder")?;
+        let mut work = self
+            .plan_track_sidecars(job, source.to_owned(), target, observed, inputs.snapshot)
+            .await?;
+        if owners.is_empty() {
+            work.job = inputs.owner;
+        } else {
+            work.owners = owners;
+        }
+        if let Some(cleanup) = &mut work.cleanup {
+            self.protect_directories(job, source, cleanup).await?;
+        }
+        let payload = serde_json::to_string(&work)?;
+        ensure!(
+            self.store
+                .promote_group_inputs(
+                    self.inventory_root_key()?,
+                    source,
+                    anchor,
+                    saved,
+                    &work.target,
+                    &payload,
+                )
+                .await?,
+            "Concurrent group promotion for {source:?}"
+        );
+        Ok((work, payload))
+    }
+
     async fn recover_group_inputs(
         &self,
         job: &Job,
         folders: &BTreeMap<String, BTreeMap<String, Movement>>,
         recovering: &mut BTreeSet<String>,
+        options: &GroupOptions,
     ) -> Result<()> {
-        let options = group_options(job).context("Missing group options")?;
         let key = self.inventory_root_key()?;
         let mut cursor: Option<(String, String)> = None;
         while let Some((source, anchor, saved)) = self
@@ -948,7 +953,7 @@ impl Application {
                 continue;
             }
             let inputs: GroupInputs = serde_json::from_str(&saved)?;
-            if !accepts_group(job, inputs.snapshot.music.is_some())
+            if inputs.snapshot.music.is_none()
                 || (inputs.owner != job.id
                     && (job.selection.is_some()
                         || (job.origin.is_some() && inputs.snapshot.is_subset())
@@ -1012,14 +1017,7 @@ impl Application {
             }
             let current = folders.get(&source);
             if source == target
-                || observed.iter().any(|(path, movement)| {
-                    inputs
-                        .planned
-                        .get(path)
-                        .and_then(|plan| plan.album.as_deref())
-                        .unwrap_or_else(|| parent(&movement.target))
-                        != target
-                })
+                || !inputs.matches_target(&target, &observed)
                 || current.is_some_and(|moves| {
                     moves.iter().any(|(path, moved)| {
                         observed.get(path).is_none_or(|plan| {
@@ -1072,36 +1070,8 @@ impl Application {
                 }
                 continue;
             }
-            let mut work = self
-                .plan_track_sidecars(
-                    job,
-                    source.clone(),
-                    target.clone(),
-                    observed,
-                    inputs.snapshot,
-                )
+            self.promote_observed_group(job, &source, &anchor, &saved, inputs, observed, owners)
                 .await?;
-            if owners.is_empty() {
-                work.job = inputs.owner;
-            } else {
-                work.owners = owners;
-            }
-            if let Some(cleanup) = &mut work.cleanup {
-                self.protect_directories(job, &source, cleanup).await?;
-            }
-            ensure!(
-                self.store
-                    .promote_group_inputs(
-                        key,
-                        &source,
-                        &anchor,
-                        &saved,
-                        &target,
-                        &serde_json::to_string(&work)?
-                    )
-                    .await?,
-                "Concurrent group promotion for {source:?}"
-            );
             recovering.insert(source);
         }
         Ok(())
@@ -1131,9 +1101,7 @@ impl Application {
                 },
             );
         }
-        if job.archive_music.is_some() {
-            Box::pin(self.finish_output_sidecars(job, &folders)).await?;
-        }
+        Box::pin(self.finish_output_sidecars(job, &folders)).await?;
         let mut active = FuturesUnordered::new();
         let mut recovering = BTreeSet::new();
         if let Some(scope) = music::sheet_scope(job)? {
@@ -1180,7 +1148,7 @@ impl Application {
             }
         }
         if let Some(options) = group_options(job) {
-            self.recover_group_inputs(job, &folders, &mut recovering)
+            self.recover_group_inputs(job, &folders, &mut recovering, &options)
                 .await?;
             let mut after = None;
             while let Some((source, target, payload)) = self
@@ -1201,19 +1169,19 @@ impl Application {
                     work.source == source && work.target == target,
                     "Group attachment paths changed"
                 );
-                if !accepts_group(job, work.music.is_some()) {
+                if work.music.is_none() {
                     continue;
                 }
                 if work.job != job.id {
                     if job.selection.is_some()
                         || work.anchor != options.destination
                         || !contains_path(&job.directory, &source)
-                        || !contains_path(options.destination, &target)
+                        || !contains_path(&options.destination, &target)
                         || !self.source_path_owned(job, &source).await?
                     {
                         continue;
                     }
-                    work.retry_group(job, options);
+                    work.retry_group(job, &options);
                 }
                 recovering.insert(source.clone());
                 active.push(self.process_track_sidecars(job, work, Some(payload)));
@@ -1246,28 +1214,7 @@ impl Application {
             {
                 continue;
             }
-            let mut target = if snapshot.music.is_some() {
-                snapshot.music_destination(&directory, &moves)
-            } else {
-                shared_destination(job, &directory, &snapshot, &moves).to_owned()
-            };
-            if target != directory && snapshot.music.is_none() {
-                let root = self.root.clone();
-                let source = directory.clone();
-                if spawn_blocking(move || attachments::audio_remains(&root, &source))
-                    .await?
-                    .unwrap_or(true)
-                {
-                    target.clone_from(&directory);
-                }
-            }
-            if snapshot
-                .pinned_target
-                .as_ref()
-                .is_some_and(|pinned| pinned != &target)
-            {
-                target.clone_from(&directory);
-            }
+            let target = snapshot.music_destination(&directory, &moves);
             let mut work = self
                 .plan_track_sidecars(job, directory, target, moves, snapshot)
                 .await?;
@@ -1362,7 +1309,7 @@ impl Application {
         } else {
             None
         };
-        let options = group_options(job);
+        let options = snapshot.group;
         let sheet_scope = if source == target && !snapshot.files.is_empty() {
             music::sheet_scope(job)?.map(|scope| format!("{scope}/{}", job.id))
         } else {
@@ -1373,8 +1320,10 @@ impl Application {
             owners,
             source,
             target,
-            anchor: options.map_or_else(String::new, |options| options.destination.to_owned()),
-            policy: options.map_or(AttachmentPolicy::Best, |options| options.attachment_policy),
+            policy: options
+                .as_ref()
+                .map_or(AttachmentPolicy::Best, |options| options.attachment_policy),
+            anchor: options.map_or_else(String::new, |options| options.destination),
             update_cue: update_cue(job),
             paths,
             proofs,
@@ -1571,19 +1520,8 @@ impl Application {
                 return Ok((work, Ok(true)));
             }
         }
-        if work.music.is_none()
-            && work.source != work.target
-            && work.independent(job)
-            && let Err(error) = self
-                .check_pending_claims(&work.source, &work.target, GROUP, Some(&work.job))
-                .await
-        {
-            return Ok((work, Err(error)));
-        }
         if work.contribution.is_some()
-            && let Err(error) = self
-                .check_pending_claims(&work.source, &work.target, GROUP, None)
-                .await
+            && let Err(error) = self.check_pending_claims(&work.source, &work.target).await
         {
             return Ok((work, Err(error)));
         }

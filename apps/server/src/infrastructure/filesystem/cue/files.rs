@@ -1,16 +1,11 @@
 use std::{
-    collections::HashSet,
-    ffi::OsStr,
-    fs::File,
-    io::{Read, Write},
-    os::unix::ffi::OsStrExt,
-    path::Path,
+    collections::HashSet, ffi::OsStr, fs::File, os::unix::ffi::OsStrExt, path::Path,
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
-    fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat},
+    fs::{self, AtFlags, Dir, FileType, Mode},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -18,170 +13,20 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
-use crate::infrastructure::discovery::physical_identity;
 
 use super::super::{
-    DirectoryId, FileIdentity, PinnedDirectory,
-    activity::{
-        EntryStamp, FileReader, entry_stamp, guard_for_removal, lock_move_directory, publishing,
-    },
-    open_directory, relative_path, split_path, stat, sync_move_directory, valid_name,
+    DirectoryId, PinnedDirectory,
+    activity::{EntryStamp, entry_stamp, lock_move_directory, publishing},
+    open_directory,
+    publication::{FileProof, open_exact},
+    relative_path, split_path, stat, sync_move_directory, valid_name,
 };
 
-pub(super) const MAX_BYTES: usize = 1024 * 1024;
 pub(super) const OUTPUT: &str = "output";
 pub(super) const ORIGINAL: &str = "original";
 const STAGE_PREFIX: &str = ".musicdrawer-cue-";
 const STAGE_SUFFIX: &str = ".tmp";
 const STAGE_MODE: Mode = Mode::from_raw_mode(0o700);
-const READ: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NOCTTY);
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) struct FileProof {
-    identity: FileIdentity,
-    physical: String,
-    changed: (i64, i64),
-    mode: u32,
-    owner: (u32, u32),
-    digest: [u8; 32],
-}
-
-#[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-fn ctime(entry: &Stat) -> (i64, i64) {
-    (entry.st_ctime as i64, entry.st_ctime_nsec as i64)
-}
-
-#[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-fn mode(entry: &Stat) -> u32 {
-    entry.st_mode as u32
-}
-
-#[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-fn owner(entry: &Stat) -> (u32, u32) {
-    (entry.st_uid as u32, entry.st_gid as u32)
-}
-
-impl FileProof {
-    pub(super) fn identity(&self) -> &FileIdentity {
-        &self.identity
-    }
-
-    pub(super) fn has_birth_time(&self) -> bool {
-        !self.physical.ends_with(":-")
-    }
-
-    pub(super) fn matches_content(&self, bytes: &[u8]) -> bool {
-        self.digest == *blake3::hash(bytes).as_bytes()
-    }
-
-    pub(super) fn matches_stat(&self, entry: &Stat, renamed: bool) -> bool {
-        entry.st_nlink == 1
-            && FileIdentity::of(entry).as_ref() == Some(&self.identity)
-            && self.mode == mode(entry)
-            && self.owner == owner(entry)
-            && (renamed || self.changed == ctime(entry))
-    }
-
-    fn matches(&self, observed: &Self, renamed: bool) -> bool {
-        self.identity == observed.identity
-            && self.physical == observed.physical
-            && self.mode == observed.mode
-            && self.owner == observed.owner
-            && self.digest == observed.digest
-            && (renamed || self.changed == observed.changed)
-    }
-}
-
-pub(super) struct Opened {
-    _guard: FileReader,
-    pub(super) proof: FileProof,
-}
-
-impl Opened {
-    pub(super) fn still_named(&self, dir: &PinnedDirectory, name: &str) -> Result<bool> {
-        Ok(self
-            .proof
-            .matches_stat(&fs::fstat(self._guard.file())?, false)
-            && stat(dir, name)?.is_some_and(|entry| self.proof.matches_stat(&entry, false)))
-    }
-}
-
-fn snapshot(file: &File) -> Result<(FileProof, Vec<u8>)> {
-    let entry = fs::fstat(file)?;
-    let identity = FileIdentity::of(&entry).context("Expected a regular CUE file")?;
-    ensure!(entry.st_nlink == 1, "CUE file has multiple hard links");
-    ensure!(identity.size <= MAX_BYTES as u64, "CUE exceeds size limit");
-    let physical = physical_identity(file, &identity)?;
-    let mut bytes = Vec::with_capacity(identity.size as usize);
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == identity.size,
-        "CUE changed while reading"
-    );
-    let proof = FileProof {
-        identity,
-        physical,
-        changed: ctime(&entry),
-        mode: mode(&entry),
-        owner: owner(&entry),
-        digest: *blake3::hash(&bytes).as_bytes(),
-    };
-    ensure!(
-        proof.matches_stat(&fs::fstat(file)?, false),
-        "CUE changed while reading"
-    );
-    Ok((proof, bytes))
-}
-
-pub(super) fn read_cue(dir: &PinnedDirectory, name: &str) -> Result<(Opened, Vec<u8>)> {
-    let entry = stat(dir, name)?.with_context(|| format!("Missing CUE {name:?}"))?;
-    ensure!(
-        FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile && entry.st_nlink == 1,
-        "CUE is no longer a regular, independently owned file {name:?}"
-    );
-    let file = File::from(fs::openat(dir, name, READ, Mode::empty())?);
-    let guard = guard_for_removal(file)?;
-    let (proof, bytes) = snapshot(guard.file())?;
-    let opened = Opened {
-        _guard: guard,
-        proof,
-    };
-    ensure!(
-        opened.still_named(dir, name)?,
-        "CUE changed while opening {name:?}"
-    );
-    Ok((opened, bytes))
-}
-
-pub(super) fn open_exact(
-    dir: &PinnedDirectory,
-    name: &str,
-    expected: &FileProof,
-    renamed: bool,
-) -> Result<Option<Opened>> {
-    Ok(read_exact(dir, name, expected, renamed)?.map(|(opened, _)| opened))
-}
-
-pub(super) fn read_exact(
-    dir: &PinnedDirectory,
-    name: &str,
-    expected: &FileProof,
-    renamed: bool,
-) -> Result<Option<(Opened, Vec<u8>)>> {
-    if !stat(dir, name)?.is_some_and(|entry| expected.matches_stat(&entry, renamed)) {
-        return Ok(None);
-    }
-    let (opened, bytes) =
-        read_cue(dir, name).with_context(|| format!("Verify CUE entry {name:?}"))?;
-    Ok(expected
-        .matches(&opened.proof, renamed)
-        .then_some((opened, bytes)))
-}
-
 fn cue_extension(name: &str) -> bool {
     Path::new(name)
         .extension()
@@ -292,7 +137,7 @@ fn directory_birth(dir: &PinnedDirectory) -> Result<Option<SystemTime>> {
 
 fn valid_stage_mode(dir: &PinnedDirectory) -> Result<bool> {
     let entry = fs::fstat(dir)?;
-    Ok(entry.st_uid == rustix::process::geteuid().as_raw() && mode(&entry) & 0o7777 == 0o700)
+    Ok(entry.st_uid == rustix::process::geteuid().as_raw() && entry.st_mode & 0o7777 == 0o700)
 }
 
 impl StageProof {
@@ -362,38 +207,6 @@ impl StageProof {
         }
         Ok(())
     }
-}
-
-pub(super) fn write_stage(
-    stage: &PinnedDirectory,
-    bytes: &[u8],
-    original: &FileProof,
-) -> Result<FileProof> {
-    let mut file = File::from(fs::openat(
-        stage,
-        OUTPUT,
-        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    let result = (|| {
-        file.write_all(bytes)?;
-        #[allow(clippy::unnecessary_cast)] // Mode uses different widths across platforms.
-        fs::fchmod(&file, Mode::from_raw_mode((original.mode & 0o777) as _))?;
-        file.sync_all()?;
-        let (verified, readback) = read_cue(stage, OUTPUT)?;
-        ensure!(readback == bytes, "Staged CUE changed during verification");
-        Ok(verified.proof)
-    })();
-    if result.is_err()
-        && let Ok(opened) = fs::fstat(&file)
-        && let Ok(Some(named)) = stat(stage, OUTPUT)
-        && opened.st_nlink == 1
-        && named.st_nlink == 1
-        && FileIdentity::of(&opened) == FileIdentity::of(&named)
-    {
-        let _ = fs::unlinkat(stage, OUTPUT, AtFlags::empty());
-    }
-    result
 }
 
 type DirectoryChange<'a> = dyn FnMut(&str, Option<EntryStamp>, Option<EntryStamp>) + 'a;

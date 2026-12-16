@@ -21,12 +21,9 @@ pub struct AlbumTags {
     pub(crate) release_ids: Vec<String>,
     pub(crate) album_artists: Vec<String>,
     pub(crate) track_artists: Vec<String>,
-    pub(crate) dates: Vec<String>,
     /// Explicit release dates from a tag that has been checked.
-    #[serde(default)]
     pub(crate) release_dates: Option<Vec<String>>,
     pub(crate) discs: Vec<Option<u32>>,
-    #[serde(default)]
     pub(crate) disc_totals: Vec<Option<u32>>,
     pub(crate) tracks: Vec<Option<u32>>,
     pub(crate) compilation: bool,

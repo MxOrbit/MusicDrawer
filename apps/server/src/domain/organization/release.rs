@@ -21,8 +21,6 @@ pub struct ReleaseIdentity {
     naming_date: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     naming_artist: Option<Box<str>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    legacy_key: Option<Box<str>>,
 }
 
 impl ReleaseIdentity {
@@ -53,7 +51,7 @@ impl ReleaseIdentity {
     }
 
     pub fn matches_key(&self, key: &str) -> bool {
-        self.legacy_key.as_deref() == Some(key) || self.key() == key
+        self.key() == key
     }
 
     /// Enrich a path proposal with trusted release-date evidence. Local evidence
@@ -176,7 +174,6 @@ impl ReleaseIdentity {
             title: self.title.clone(),
             naming_date: None,
             naming_artist: None,
-            legacy_key: self.legacy_key.clone(),
         }
     }
 }
@@ -377,25 +374,6 @@ pub(super) fn release_evidence(
                 same_value(values, normalized_artist)
             });
             let date = detail(release_dates, index, count, date_value);
-            let legacy_key = if id.is_none() {
-                let exact = |value: &str| value.to_owned();
-                let old_artist = detail(&tags.album_artists, index, count, |values| {
-                    same_value(values, exact)
-                });
-                let old_date = detail(&tags.dates, index, count, |values| {
-                    same_value(values, exact)
-                });
-                let old_track_artist = track_artist
-                    .and_then(|_| same_value(&tags.track_artists, exact).ok().flatten());
-                match (old_artist, old_date) {
-                    (Ok(artist), Ok(date)) => artist
-                        .or(old_track_artist)
-                        .map(|artist| tag_key(album, artist, date).into_boxed_str()),
-                    _ => None,
-                }
-            } else {
-                None
-            };
             ReleaseEvidence {
                 artist_ambiguous: artist.is_err(),
                 date_ambiguous: date.is_err(),
@@ -413,7 +391,6 @@ pub(super) fn release_evidence(
                         .filter(|value| normalized_date(value).is_some())
                         .map(Into::into),
                     track_artist: track_artist.map(Into::into),
-                    legacy_key,
                     naming_date: None,
                     naming_artist: None,
                 },
@@ -554,7 +531,6 @@ mod tests {
         release_identities(&AlbumTags {
             albums: vec![title.into()],
             album_artists: vec![artist.into()],
-            dates: vec![date.into()],
             release_dates: Some(vec![date.into()]),
             release_ids: vec![id.into()],
             ..Default::default()
@@ -624,22 +600,19 @@ mod tests {
     }
 
     #[test]
-    fn recording_year_is_only_usable_for_recognizing_a_legacy_key() {
+    fn release_keys_use_normalized_title_and_explicit_release_date() {
         let tags = AlbumTags {
             albums: vec!["Ａlbum".into()],
             album_artists: vec!["Artist".into()],
-            dates: vec!["2017".into()],
             release_dates: Some(vec![]),
             ..Default::default()
         };
         let identity = &release_identities(&tags)[0];
         assert_eq!(identity.date(), None);
-        assert!(identity.matches_key(&tag_key("Ａlbum", "Artist", Some("2017"))));
         assert!(identity.matches_key(&tag_key("album", "artist", None)));
         assert!(
             release_identities(&AlbumTags {
                 albums: vec!["Album".into()],
-                dates: vec!["2017".into()],
                 ..Default::default()
             })
             .is_empty()

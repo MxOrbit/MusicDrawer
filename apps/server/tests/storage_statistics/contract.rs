@@ -52,7 +52,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
 
     let mut job = super::job("statistics-round-trip", 0);
     job.kind = JobKind::Tag;
-    store.create(&job).await?;
+    store.create_scoped(&job, "statistics-root").await?;
     let metrics = Telemetry::new(store.clone());
 
     let queued = metrics.snapshot(&job.id).await?.unwrap();
@@ -232,7 +232,9 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     assert!(metrics.snapshot("nonexistent").await?.is_none());
 
     let before_start = super::job("statistics-cancelled-while-queued", 0);
-    store.create(&before_start).await?;
+    store
+        .create_scoped(&before_start, "statistics-root")
+        .await?;
     assert!(store.request_cancel(&before_start.id).await?);
     let cancelled = metrics.snapshot(&before_start.id).await?.unwrap();
     assert!(cancelled.started_at.is_none());
@@ -241,7 +243,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
 
     let mut duplicate = super::job("statistics-duplicates-finished", 0);
     duplicate.kind = JobKind::FindDuplicates;
-    store.create(&duplicate).await?;
+    store.create_scoped(&duplicate, "statistics-root").await?;
     store
         .set_status(&duplicate.id, JobStatus::Running, None)
         .await?;

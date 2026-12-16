@@ -33,8 +33,7 @@ use crate::{
         diagnostics::{FileErrorStage, SourceLookup},
         jobs::{ItemStatus, Job, JobItem, JobPhase},
         organization::{
-            ArchiveOutput, ArchiveReleaseTrackError, MusicArchiveOptions, MusicBranch,
-            OutputConflict, ReleaseIdentity,
+            ArchiveReleaseTrackError, MusicArchiveOptions, MusicBranch, ReleaseIdentity,
         },
     },
     infrastructure::{discovery, filesystem::FileIdentity},
@@ -190,13 +189,6 @@ impl Validation {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Report {
-    #[serde(default)]
-    pub(super) output: ArchiveOutput,
-    #[serde(default)]
-    pub(super) conflict: OutputConflict,
-    #[serde(default)]
-    pub(super) album_rule: bool,
-    #[serde(default)]
     secondary_numbered: bool,
     sources: Vec<SourceLookup>,
     missing: Vec<String>,
@@ -587,7 +579,7 @@ impl MusicRun {
             Ok((primary, others, edition)) => {
                 let checking = app.telemetry.archive_phase(&job.id, JobPhase::CheckingConflicts);
                 drop(planning);
-                if !occupants::permits(app, job, &self.known, &original, &input, &primary.path).await? {
+                if !occupants::permits(app, job, &self.known, &original, &input, &primary).await? {
                     let failed = JobItem::failed(path.clone(), "archive_unknown_target")
                         .with_file_error(FileErrorStage::Plan, format!(
                             "An unverified file occupies the output for {:?}. Run a scan-based archive to check it.",
@@ -599,7 +591,7 @@ impl MusicRun {
                 let placement = Placement {
                     primary,
                     others,
-                    music: Some(report),
+                    music: report,
                     validation: Some(Validation {
                         state: self.state.clone(),
                         original: original.clone(),

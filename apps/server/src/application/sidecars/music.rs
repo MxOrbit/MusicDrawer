@@ -225,21 +225,11 @@ impl Application {
         if job.kind != JobKind::ArchiveMusic || work.source == work.target {
             return Ok(None);
         }
-        if work.music.is_none() {
-            ensure!(
-                !work.proofs.is_empty()
-                    && work
-                        .proofs
-                        .iter()
-                        .all(|(path, _)| contains_path(&work.target, path)),
-                "Missing verified legacy album members at {:?}",
-                work.target
-            );
-        }
-        let plan = work
+        let music = work
             .music
             .as_ref()
-            .and_then(|music| music.folder.as_deref());
+            .context("Missing archive attachment evidence")?;
+        let plan = music.folder.as_deref();
         let mut discs = work.target_discs(plan)?;
         let mut templates = plan.map_or_else(Vec::new, |folder| folder.disc_templates().to_vec());
         if let Some(rule) = job
@@ -285,11 +275,7 @@ impl Application {
             None
         };
         let source = if donor.is_none() && work.next_path().is_some() {
-            let mut layout = work
-                .music
-                .as_ref()
-                .map(|music| music.layout.clone())
-                .unwrap_or_default();
+            let mut layout = music.layout.clone();
             if let Some(plan) = plan {
                 layout
                     .disc_templates
@@ -312,9 +298,7 @@ impl Application {
             .is_some_and(|options| options.albums.is_none());
         let protected = work.output.is_some();
         let link = work.output.as_ref().is_some_and(outputs::Output::linked);
-        let require_album = !protected
-            || work.contribution.is_some()
-            || work.music.as_ref().is_some_and(|music| music.album);
+        let require_album = !protected || work.contribution.is_some() || music.album;
         let donated = work
             .contribution
             .as_ref()

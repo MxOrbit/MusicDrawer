@@ -525,7 +525,7 @@ mod tests {
                     artist: Some("Artist".into()),
                     ..Default::default()
                 },
-                scan_lyrics_bytes: Some(0),
+                scan_lyrics_bytes: 0,
                 codec: None,
                 lossless: Some(true),
                 duration_ms: Some(40_000),
@@ -568,7 +568,7 @@ mod tests {
                 },
             );
             assert_eq!(results[0].recommended, path);
-            assert_eq!(results[0].recommendation_reason, Some(reason));
+            assert_eq!(results[0].recommendation_reason, reason);
             assert_eq!(audio[best.winner].file.path, path);
             assert_eq!(best.reason, Some(reason));
             assert_eq!(best.peers[0].evidence, Ok(DuplicateEvidence::IdenticalPcm));

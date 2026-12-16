@@ -20,7 +20,7 @@ use crate::{
         inventory::CachedMedia,
         jobs::{ItemStatus, Job, JobItem, JobKind},
         media::Media,
-        organization::{ArchiveOutput, ReleaseMode},
+        organization::ArchiveOutput,
     },
     infrastructure::{
         discovery,
@@ -31,15 +31,14 @@ use crate::{
 use links::AlternateLinks;
 pub(super) use links::{LinkWork, RetargetState};
 pub(super) use music::content::AudioReceipt;
-use planning::{AlbumDestination, replan};
+pub(super) use planning::AlbumDestination;
+use planning::replan;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct GroupPlan {
     physical: GroupFile,
     identity: FileIdentity,
-    #[serde(default)]
-    source: Option<GroupSource>,
-    #[serde(default)]
+    source: GroupSource,
     primary: Option<AlbumDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<PublishedPrimary>,
@@ -47,10 +46,8 @@ pub(super) struct GroupPlan {
     assembly: Option<PendingAssembly>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     alternate_links: AlternateLinks,
-    #[serde(default)]
     checked: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    music: Option<music::Report>,
+    music: music::Report,
     #[serde(skip)]
     validation: Option<music::Validation>,
     others: Vec<AlbumDestination>,
@@ -60,7 +57,6 @@ pub(super) struct GroupPlan {
 struct PendingAssembly {
     item: JobItem,
     lyric_moves: Vec<(String, String, FileIdentity)>,
-    #[serde(default)]
     original_targets: BTreeMap<String, Target>,
     work: music::content::Work,
 }
@@ -122,6 +118,55 @@ impl GroupSource {
 }
 
 impl GroupPlan {
+    #[cfg(test)]
+    pub(super) fn track_checkpoint(
+        root: &Path,
+        job: &Job,
+        path: &str,
+        target: &str,
+        movement: Option<Box<merge_audio::Intent>>,
+    ) -> Result<String> {
+        let rule = job.archive_music.as_ref().unwrap().tracks.as_ref().unwrap();
+        let identity = filesystem::identity(root, path)?;
+        let observed = discovery::observe_file(root, path, &identity)?;
+        let mut output = AlbumDestination::plain(
+            rule.destination.clone().unwrap_or_default(),
+            target.to_owned(),
+            rule.primary_output(),
+        );
+        let (physical, primary, others) = match movement {
+            Some(intent) => (GroupFile::Merge(intent), Some(output), vec![]),
+            None => {
+                output.proposed_output = Some(target.to_owned());
+                let item = JobItem {
+                    path: path.into(),
+                    actual_path: path.into(),
+                    status: ItemStatus::Unchanged,
+                    media: None,
+                    reason: None,
+                    missing: vec![],
+                    updated_fields: vec![],
+                    links: vec![],
+                    details: None,
+                };
+                (GroupFile::InPlace(Box::new(item)), None, vec![output])
+            }
+        };
+        Ok(serde_json::to_string(&Self {
+            physical,
+            identity,
+            source: GroupSource::from_observation(&observed),
+            primary,
+            publication: None,
+            assembly: None,
+            alternate_links: BTreeMap::new(),
+            checked: true,
+            music: music::Report::default(),
+            validation: None,
+            others,
+        })?)
+    }
+
     pub(super) fn source_path(&self) -> &str {
         match &self.physical {
             GroupFile::Merge(intent) => intent.source_path(),
@@ -223,7 +268,7 @@ pub(super) fn has_automation_exclusions(job: &Job) -> bool {
 struct Placement {
     primary: AlbumDestination,
     others: Vec<AlbumDestination>,
-    music: Option<music::Report>,
+    music: music::Report,
     validation: Option<music::Validation>,
     disposition: Option<music::disposition::Plan>,
 }
@@ -233,7 +278,7 @@ struct MovedFile {
     identity: FileIdentity,
     others: Vec<AlbumDestination>,
     link_output: bool,
-    source: Option<GroupSource>,
+    source: GroupSource,
     lyric_moves: Vec<(String, String, FileIdentity)>,
     replacement: Option<AssemblyReplacement>,
     replaced_targets: BTreeMap<String, Target>,
@@ -261,11 +306,7 @@ impl Application {
         input: super::album_naming::NamingMember,
         destination: Placement,
     ) -> Result<()> {
-        if destination
-            .music
-            .as_ref()
-            .is_some_and(|report| report.output != ArchiveOutput::Move)
-        {
+        if destination.primary.policy.mode != ArchiveOutput::Move {
             return Box::pin(self.place_outputs(job, original, input, destination)).await;
         }
         let super::album_naming::NamingMember {
@@ -350,9 +391,7 @@ impl Application {
                 if let Some(folder) = primary.folder_plan() {
                     folder.annotate(&mut item);
                 }
-                if let Some(report) = music {
-                    report.annotate(&mut item);
-                }
+                music.annotate(&mut item);
                 log_physical_details(job, &item, &path, Some(&primary.path));
                 return self
                     .put_observed_item(&job.id, &original, file_id.as_deref(), item)
@@ -383,11 +422,7 @@ impl Application {
         let operation = Operation::Group(Box::new(GroupPlan {
             physical,
             identity,
-            source: Some(GroupSource {
-                identity: observed.identity,
-                version: observed.version,
-                changed: observed.changed,
-            }),
+            source: GroupSource::from_observation(&observed),
             primary: Some(primary),
             publication: None,
             assembly: None,
@@ -509,73 +544,52 @@ impl Application {
         path: String,
         operation: Operation,
     ) -> Result<()> {
-        let source_path = match &operation {
-            Operation::Group(group) => group.source_path(),
-            _ => anyhow::bail!("expected a file move"),
-        }
-        .to_owned();
-        let target_path = match &operation {
-            Operation::Group(group) => match &group.physical {
-                GroupFile::Merge(intent) => Some(intent.target_path()),
-                GroupFile::InPlace(_) => None,
-            },
-            _ => None,
+        let Operation::Group(group) = operation else {
+            anyhow::bail!("expected an archive plan");
         };
-        let output = match &operation {
-            Operation::Group(group) => group
-                .music
-                .as_ref()
-                .map(|report| report.output)
-                .unwrap_or_default(),
-            _ => ArchiveOutput::Move,
+        let source_path = group.source_path().to_owned();
+        let target_path = match &group.physical {
+            GroupFile::Merge(intent) => Some(intent.target_path()),
+            GroupFile::InPlace(_) => None,
         };
-        let copy_mode = match output {
-            ArchiveOutput::Copy => true,
-            ArchiveOutput::Link => false,
-            ArchiveOutput::Move => job
-                .archive_music
-                .as_ref()
-                .and_then(|options| options.albums.as_ref())
-                .is_some_and(|rule| rule.release_mode == ReleaseMode::Copy),
-        };
-        let in_place_copy = copy_mode
-            && matches!(&operation, Operation::Group(group)
-                if matches!(group.physical, GroupFile::InPlace(_)) && !group.others.is_empty());
-        let in_place_assembly = output == ArchiveOutput::Move
-            && matches!(&operation, Operation::Group(group)
-                if matches!(group.physical, GroupFile::InPlace(_))
-                    && group.music.as_ref().is_some_and(|report| report.content.is_some()));
+        let moving = group.primary.is_some();
+        let in_place = matches!(group.physical, GroupFile::InPlace(_));
+        let in_place_copy = in_place
+            && group
+                .others
+                .iter()
+                .any(|d| d.policy.mode == ArchiveOutput::Copy);
+        let link_output = !moving
+            && group
+                .others
+                .iter()
+                .any(|d| d.policy.mode == ArchiveOutput::Link);
+        let in_place_assembly = moving && in_place && group.music.content.is_some();
         let root = self.root.clone();
-        let (mut operation, mut evidence, confirmed_unpublished) = spawn_blocking(move || {
-            let (evidence, unpublished) = match &operation {
-                Operation::Group(group) if group.assembly.is_some() => (None, false),
-                Operation::Group(group) => match &group.physical {
-                    GroupFile::Merge(intent) => (
-                        intent.activity(&root).ok(),
-                        intent.unpublished(&root).map_err(|error| {
-                            Deferred::reconciliation(FileErrorStage::Verify, error_message(&error))
-                        })?,
-                    ),
-                    GroupFile::InPlace(_) => (None, false),
-                },
+        let (mut group, mut evidence, confirmed_unpublished) = spawn_blocking(move || {
+            let (evidence, unpublished) = match &group.physical {
+                GroupFile::Merge(intent) if group.assembly.is_none() => (
+                    intent.activity(&root).ok(),
+                    intent.unpublished(&root).map_err(|error| {
+                        Deferred::reconciliation(FileErrorStage::Verify, error_message(&error))
+                    })?,
+                ),
                 _ => (None, false),
             };
-            anyhow::Ok((operation, evidence, unpublished))
+            anyhow::Ok((group, evidence, unpublished))
         })
         .await
         .context("joining move activity observation")??;
         let published_only = job.status.is_terminal();
         if published_only
-            && (output == ArchiveOutput::Link
-                || (in_place_assembly
-                    && matches!(&operation, Operation::Group(group) if group.assembly.is_none()))
-                || (confirmed_unpublished && matches!(operation, Operation::Group(_))))
+            && (link_output
+                || (in_place_assembly && group.assembly.is_none())
+                || confirmed_unpublished)
         {
             return self.store.clear_file_inventory_scope(&job.id, &path).await;
         }
         if !published_only && confirmed_unpublished {
-            if let Operation::Group(group) = &operation
-                && let GroupFile::Merge(intent) = &group.physical
+            if let GroupFile::Merge(intent) = &group.physical
                 && let Some(excluded) = intent
                     .affected_paths()
                     .iter()
@@ -624,7 +638,6 @@ impl Application {
             }
         }
         if !published_only
-            && let Operation::Group(group) = &mut operation
             && group.assembly.is_none()
             && (confirmed_unpublished
                 || (!group.checked && matches!(group.physical, GroupFile::InPlace(_))))
@@ -649,11 +662,8 @@ impl Application {
                     return Err(replan().into());
                 }
             }
-            if output != ArchiveOutput::Move {
-                let original = group
-                    .source
-                    .as_ref()
-                    .context("Missing original archive input")?;
+            if !moving {
+                let original = &group.source;
                 let identity = group.identity.clone();
                 let source = source_path.clone();
                 let root = self.root.clone();
@@ -668,20 +678,8 @@ impl Application {
                     return Err(Deferred::busy_path(&source_path));
                 }
                 for destination in &group.others {
-                    if !destination.album_rule
-                        && group.music.as_ref().is_some_and(|report| report.album_rule)
-                    {
-                        continue;
-                    }
                     if let Err(error) = self
-                        .capture_output_sidecars(
-                            job,
-                            &source_path,
-                            &destination.path,
-                            &group.identity,
-                            destination.folder_plan(),
-                            destination.album_rule,
-                        )
+                        .capture_output_sidecars(job, &source_path, &group.identity, destination)
                         .await
                     {
                         if error.is::<Deferred>() {
@@ -702,15 +700,12 @@ impl Application {
                     }
                 }
             }
-            if group.primary.is_some() || output != ArchiveOutput::Move {
-                group.checked = true;
-                self.store
-                    .save_intent(&job.id, &path, &serde_json::to_string(&operation)?)
-                    .await?;
-            }
+            group.checked = true;
+            self.store
+                .save_intent(&job.id, &path, &serde_json::to_string(&group)?)
+                .await?;
         }
         if !published_only
-            && let Operation::Group(group) = &operation
             && group.assembly.is_none()
             && let GroupFile::Merge(intent) = &group.physical
             && let Some(issue) = self
@@ -736,19 +731,14 @@ impl Application {
             && confirmed_unpublished
             && let Some(target) = &target_path
         {
-            let group_identity = match &operation {
-                Operation::Group(group) => Some(&group.identity),
-                _ => None,
-            };
-            let folder_plan = match &operation {
-                Operation::Group(group) => group
-                    .primary
-                    .as_ref()
-                    .and_then(AlbumDestination::folder_plan),
-                _ => None,
-            };
+            let primary = group
+                .primary
+                .as_ref()
+                .context("Missing planned move destination")?;
+            ensure!(primary.path == *target, "Archive move destination changed");
+            let folder_plan = primary.folder_plan();
             if let Err(error) = self
-                .capture_track_sidecars(job, &source_path, target, group_identity, folder_plan)
+                .capture_track_sidecars(job, &source_path, &group.identity, primary)
                 .await
             {
                 if !error.is::<super::sidecars::DestinationPending>() {
@@ -768,14 +758,13 @@ impl Application {
         }
         if !published_only
             && confirmed_unpublished
-            && let Operation::Group(group) = &mut operation
             && let GroupFile::Merge(intent) = &group.physical
         {
             let alternate_links = self.capture_alternate_move_links(job, intent).await?;
             if group.alternate_links != alternate_links {
                 group.alternate_links = alternate_links;
                 self.store
-                    .save_intent(&job.id, &path, &serde_json::to_string(&operation)?)
+                    .save_intent(&job.id, &path, &serde_json::to_string(&group)?)
                     .await?;
             }
         }
@@ -783,9 +772,7 @@ impl Application {
             self.store
                 .mark_file_inventory_scope(&job.id, &path, &source_path, target)
                 .await?;
-        } else if (in_place_copy || in_place_assembly || output == ArchiveOutput::Link)
-            && !published_only
-        {
+        } else if (in_place_copy || in_place_assembly || link_output) && !published_only {
             self.store
                 .mark_file_inventory_scope(&job.id, &path, &source_path, &source_path)
                 .await?;
@@ -796,12 +783,11 @@ impl Application {
         let job_id = job.id.clone();
         let input = path.clone();
         let record_progress = job.selection.is_none()
-            || (output == ArchiveOutput::Move
-                && music::disposition::awaiting_publication(self, job, &path).await?);
+            || (moving && music::disposition::awaiting_publication(self, job, &path).await?);
         let relocations = if !published_only
-            && output == ArchiveOutput::Move
-            && matches!(&operation, Operation::Group(group) if group.assembly.is_none()
-                && group.music.as_ref().is_some_and(|report| report.content.is_some()))
+            && moving
+            && group.assembly.is_none()
+            && group.music.content.is_some()
         {
             music::disposition::content_relocations(self, job, &path).await?
         } else {
@@ -809,9 +795,6 @@ impl Application {
         };
         let ignored = job.output_ignore();
         let observed = super::queue::spawn_publication(self.activity.recording(move || {
-            let Operation::Group(mut group) = operation else {
-                anyhow::bail!("expected a file move");
-            };
             let primary = &group.primary;
             let mut moved = if let Some(assembly) = &group.assembly {
                 MovedFile {
@@ -849,7 +832,7 @@ impl Application {
                             merge_audio::reconcile(&root, &intent, evidence)?
                         } else {
                             if confirmed_unpublished {
-                                let source = group.source.as_ref().ok_or(discovery::ReadChanged)?;
+                                let source = &group.source;
                                 let current = discovery::observe_file(
                                     &root,
                                     intent.source_path(),
@@ -886,29 +869,24 @@ impl Application {
                         item
                     }
                 };
-                if let Some(report) = group.music.clone() {
-                    report.annotate(&mut item);
-                }
+                group.music.clone().annotate(&mut item);
                 MovedFile {
                     item,
                     identity: group.identity.clone(),
                     others: group.others.clone(),
-                    link_output: output == ArchiveOutput::Link,
+                    link_output,
                     source: group.source.clone(),
                     lyric_moves,
                     replacement: None,
                     replaced_targets: BTreeMap::new(),
                 }
             };
-            if output == ArchiveOutput::Move
+            if moving
                 && matches!(
                     moved.item.status,
                     ItemStatus::Updated | ItemStatus::Unchanged
                 )
-                && let Some(plan) = group
-                    .music
-                    .as_ref()
-                    .and_then(|report| report.content.as_ref())
+                && let Some(plan) = &group.music.content
             {
                 let save = |group: &GroupPlan| -> Result<()> {
                     let payload = serde_json::to_string(group)?;
@@ -973,10 +951,7 @@ impl Application {
                         }
                     }
                     if moved.identity != receipt.identity {
-                        let source = group
-                            .source
-                            .clone()
-                            .context("Missing archive assembly source")?;
+                        let source = group.source.clone();
                         moved.replacement = Some(AssemblyReplacement {
                             original: moved.identity.clone(),
                             source,
@@ -1011,7 +986,6 @@ impl Application {
             let mut new_receipt = false;
             if group.publication.is_none()
                 && record_progress
-                && group.music.is_some()
                 && group.primary.is_some()
                 && matches!(
                     moved.item.status,
@@ -1109,12 +1083,13 @@ impl Application {
             && primary.is_some_and(|primary| moved.item.actual_path == primary.path)
             && version.is_some();
         if published
+            && let Some(destination) = primary
             && (primary_folder.is_some() || (target_path.is_some() && moved.replacement.is_some()))
         {
             self.checkpoint_group_output(
                 job,
                 &source_path,
-                &moved.item.actual_path,
+                destination,
                 moved.replacement.as_ref(),
             )
             .await
@@ -1138,20 +1113,18 @@ impl Application {
         }
         moved.item.path = path;
         log_physical_details(job, &moved.item, &source_path, target_path.as_deref());
-        if let (Some(receipt), Some(frozen)) = (&group.publication, &group.source) {
-            if output == ArchiveOutput::Move {
-                if let Some(folder) = primary_folder
-                    && matches!(
-                        moved.item.status,
-                        ItemStatus::Updated | ItemStatus::Unchanged
-                    )
-                {
+        if let Some(receipt) = &group.publication {
+            let frozen = &group.source;
+            if let Some(destination) = primary {
+                if matches!(
+                    moved.item.status,
+                    ItemStatus::Updated | ItemStatus::Unchanged
+                ) {
                     self.confirm_album_contribution(
                         job,
                         &moved.item.path,
                         &source_path,
-                        &moved.item.actual_path,
-                        folder,
+                        destination,
                         &moved.identity,
                     )
                     .await?;
@@ -1179,15 +1152,18 @@ impl Application {
                 mapping_error(FileErrorStage::Verify, &moved.item.actual_path, error)
             })?;
             if moved.item.actual_path != source_path || group.assembly.is_some() {
-                moved.source = Some(GroupSource {
+                moved.source = GroupSource {
                     identity: receipt.identity.clone(),
                     version: receipt.version.clone(),
                     changed: receipt.changed,
-                });
+                };
             }
         }
-        if copy_mode {
-            let copies = std::mem::take(&mut moved.others);
+        let copies: Vec<_> = moved
+            .others
+            .extract_if(.., |d| d.policy.mode == ArchiveOutput::Copy)
+            .collect();
+        if !copies.is_empty() {
             if matches!(
                 moved.item.status,
                 ItemStatus::Updated | ItemStatus::Unchanged
@@ -1203,14 +1179,14 @@ impl Application {
                         &mut moved.item,
                         &moved.identity,
                         &source_path,
-                        moved.source.as_ref(),
+                        &moved.source,
                         copies,
                         &folders,
-                        group
-                            .music
-                            .as_ref()
-                            .filter(|report| report.output == ArchiveOutput::Copy)
-                            .and_then(|report| report.content.as_ref()),
+                        if moving {
+                            None
+                        } else {
+                            group.music.content.as_ref()
+                        },
                     )
                     .await?;
                 if matches!(progress, copies::CopyProgress::AwaitingResume) {

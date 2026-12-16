@@ -71,8 +71,8 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
   const copyNumber = (path: string) => numbers.get(path) ?? 0;
   const headingId = `duplicate-group-${group.id}`;
   const headingFile = files.find((file) => file.path === group.recommended) ?? files[0];
-  const headingName = headingFile === undefined ? '' : headingFile.media?.title || splitFilePath(headingFile.path).name;
-  const reasonKey = group.recommendation_reason == null ? null : `duplicates.recommendationReason.${group.recommendation_reason}`;
+  const headingName = headingFile === undefined ? '' : headingFile.media.title || splitFilePath(headingFile.path).name;
+  const reasonKey = `duplicates.recommendationReason.${group.recommendation_reason}`;
 
   function toggle(path: string) {
     const next = new Set(chosen);
@@ -96,11 +96,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
               {t('duplicates.group.count', { count: files.length })}
             </Badge>
           </Group>
-          {reasonKey === null && numbers.has(group.recommended) ? (
-            <Text size="sm" c="dimmed">
-              {t('duplicates.group.historicalRecommendation', { number: format.number(copyNumber(group.recommended)) })}
-            </Text>
-          ) : recommended !== undefined && reasonKey !== null && i18n.exists(reasonKey) ? (
+          {recommended !== undefined && i18n.exists(reasonKey) ? (
             <Text size="sm">
               {t('duplicates.group.recommendation', {
                 number: format.number(copyNumber(recommended.path)),
@@ -149,7 +145,7 @@ export function DuplicateGroupCard({ job, group, filter }: DuplicateGroupCardPro
                           <Text fw={700} size="sm">
                             {t('duplicates.group.copy', { number })}
                           </Text>
-                          {file === recommended && reasonKey !== null ? (
+                          {file === recommended ? (
                             <Badge size="xs" variant="outline">
                               {t('duplicates.group.recommended')}
                             </Badge>
@@ -372,12 +368,12 @@ function comparisonRows(t: ReturnType<typeof useTranslation>['t'], format: Forma
       key: 'lyrics',
       label: t('duplicates.row.lyrics'),
       cell: (file) => {
-        const bytes = file.scan_lyrics_bytes ?? file.media?.lyrics_bytes ?? 0;
-        const unknown = file.media?.lyrics_unknown === true;
+        const bytes = file.scan_lyrics_bytes;
+        const unknown = file.media.lyrics_unknown === true;
         const unverified = unknown ? t('duplicates.libraryLyrics', { summary: t('files.lyricsUnknown') }) : null;
         if (unverified !== null && bytes === 0) return unverified;
         const summary = bytes > 0 ? t('duplicates.lyricsBytes', { size: bytes }) : t('duplicates.noLyrics');
-        const evidence = t(file.scan_lyrics_bytes == null ? 'duplicates.libraryLyrics' : 'duplicates.scanLyrics', { summary });
+        const evidence = t('duplicates.scanLyrics', { summary });
         return unverified === null ? evidence : <Stack gap={2}><span>{evidence}</span><span>{unverified}</span></Stack>;
       },
     },

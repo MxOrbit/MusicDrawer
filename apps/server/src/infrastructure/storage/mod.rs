@@ -135,6 +135,36 @@ macro_rules! with_inventory_write {
     }};
 }
 
+macro_rules! record_own_removal {
+    ($conn:expr, $root:expr, $path:expr, $file:expr, $job:expr) => {{
+        sqlx::query(
+            "INSERT INTO own_removals (root_key, path, file_id, job_id) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (root_key, path) DO UPDATE SET file_id = excluded.file_id, job_id = excluded.job_id",
+        )
+        .bind($root)
+        .bind($path)
+        .bind($file)
+        .bind($job)
+        .execute($conn)
+        .await?;
+    }};
+}
+
+macro_rules! bind_path_observation {
+    ($conn:expr, $job:expr, $path:expr, $observed:expr) => {{
+        sqlx::query(
+            "INSERT INTO job_path_identities (job_id, path, identity) VALUES ($1, $2, $3)
+             ON CONFLICT (job_id, path) DO UPDATE SET identity = excluded.identity
+             WHERE job_path_identities.identity IS NULL",
+        )
+        .bind($job)
+        .bind($path)
+        .bind(serde_json::to_string($observed)?)
+        .execute($conn)
+        .await?;
+    }};
+}
+
 macro_rules! insert_inventory_input {
     ($conn:expr, $id:expr, $input:expr) => {{
         let input = $input;
@@ -214,8 +244,7 @@ macro_rules! insert_job {
             job.kind != $crate::domain::jobs::JobKind::LibraryDelete,
             "library deletion requires a confirmed cleanup plan"
         );
-        let root: Option<&str> = $root_key;
-        insert_queued_job!($conn, job, root);
+        insert_queued_job!($conn, job, $root_key);
     }};
 }
 
@@ -235,6 +264,8 @@ macro_rules! insert_queued_job {
 macro_rules! insert_job_record {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
+        let root: &str = $root_key;
+        anyhow::ensure!(!root.is_empty(), "job requires a music root");
         sqlx::query(
             "INSERT INTO jobs (
                 id, kind, directory, archive_music, created_at, status, reason, root_key,
@@ -249,7 +280,7 @@ macro_rules! insert_job_record {
         .bind(job.created_at)
         .bind($crate::infrastructure::storage::status_name(job.status))
         .bind(job.reason.as_deref())
-        .bind($root_key)
+        .bind(root)
         .bind(serde_json::to_string(&job.tagging)?)
         .bind(
             job.selection
@@ -325,11 +356,6 @@ impl Store {
         Ok(Self { pool })
     }
 
-    pub async fn create(&self, job: &Job) -> Result<()> {
-        self.insert_job(job, None, PreferenceUpdate::default())
-            .await
-    }
-
     pub async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
         self.create_scoped_with_preferences(job, root_key, PreferenceUpdate::default())
             .await
@@ -341,34 +367,24 @@ impl Store {
         root_key: &str,
         preferences: PreferenceUpdate,
     ) -> Result<()> {
-        self.insert_job(job, Some(root_key), preferences).await
-    }
-
-    pub async fn root_key(&self, id: &str) -> Result<Option<String>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let key: Option<Option<String>> =
-                sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            tx.commit().await?;
-            Ok(key.flatten())
-        })
-    }
-
-    async fn insert_job(
-        &self,
-        job: &Job,
-        root_key: Option<&str>,
-        preferences: PreferenceUpdate,
-    ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             insert_job!(&mut *tx, job, root_key);
             preferences::update!(&mut *tx, job, preferences);
             tx.commit().await?;
             Ok(())
+        })
+    }
+
+    pub async fn root_key(&self, id: &str) -> Result<Option<String>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let key = sqlx::query_scalar("SELECT root_key FROM jobs WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(key)
         })
     }
 
@@ -492,9 +508,6 @@ impl Store {
                             CASE WHEN updated + unchanged > 0 OR EXISTS (
                                 SELECT 1 FROM job_move_receipts r WHERE r.job_id = jobs.id
                                   AND r.old_path <> r.actual_path
-                            ) OR EXISTS (
-                                SELECT 1 FROM job_file_moves m WHERE m.job_id = jobs.id
-                                  AND m.source_path <> m.target_path
                             ) THEN 'partially_failed' ELSE 'failed' END
                         ELSE $2
                     END,
@@ -897,7 +910,6 @@ where
     };
     let status: JobStatus = enum_value(row.try_get("status")?)?;
     let sealed: bool = row.try_get("inputs_sealed")?;
-    let tagging: Option<&str> = row.try_get("tagging")?;
     let selection: Option<&str> = row.try_get("selection")?;
     let archive_music: Option<&str> = row.try_get("archive_music")?;
     let origin: Option<&str> = row.try_get("origin")?;
@@ -908,10 +920,7 @@ where
         directory: row.try_get("directory")?,
         archive_music: archive_music.map(serde_json::from_str).transpose()?,
         cleanup_scan: cleanup_scan.map(serde_json::from_str).transpose()?,
-        tagging: tagging
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default(),
+        tagging: serde_json::from_str(row.try_get("tagging")?)?,
         selection: selection.map(serde_json::from_str).transpose()?,
         selected_count: row.try_get("selected_count")?,
         origin: origin.map(serde_json::from_str).transpose()?,
