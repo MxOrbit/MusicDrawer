@@ -22,6 +22,10 @@ pub(super) struct Dependencies {
 }
 
 impl Dependencies {
+    pub(super) fn blocks_move(&self, original: &str) -> bool {
+        self.edges.values().any(|blocker| blocker == original)
+    }
+
     // A writer can keep us from reading tags at capture time. Its path is
     // nevertheless occupied by another authorized member, not a collision.
     pub fn reserve_unread(&mut self, path: &str) {

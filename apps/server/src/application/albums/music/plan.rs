@@ -362,6 +362,23 @@ impl MusicRun {
             others = allocated;
         }
         self.check_members(app, job, &edition).await?;
+        // An already placed target contributes no work of its own. Let the
+        // incoming tracks settle before counting it: peer_allowed will verify
+        // their committed moves on retry. A real path dependency takes priority.
+        if primary.path == *path
+            && others.is_empty()
+            && report.selection.is_none()
+            && self.evidence.contains_key(original)
+        {
+            let state = self.state.lock().unwrap();
+            if !state.graph.blocks_move(original)
+                && edition.members.iter().any(|(name, _)| {
+                    !self.evidence.contains_key(name) && state.pending.contains(name)
+                })
+            {
+                return Err(wait().into());
+            }
+        }
         Ok((primary, others, Some(edition)))
     }
 }

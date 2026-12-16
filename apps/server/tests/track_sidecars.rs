@@ -511,11 +511,24 @@ async fn group_resumes_both_discs_before_publishing_the_original_shared_sheet() 
     let result = app.finished(&repeated, JobStatus::Failed).await;
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755))?;
     let repeated = result?;
-    assert_eq!((repeated.updated, repeated.failed), (0, 1));
-    let blocked_result = app
-        .items(&repeated, &[])
-        .await?
-        .into_iter()
+    assert_eq!(
+        (
+            repeated.updated,
+            repeated.unchanged,
+            repeated.skipped,
+            repeated.failed
+        ),
+        (0, 0, 1, 1)
+    );
+    let rows = app
+        .items(&repeated, &[("include_unchanged", "true")])
+        .await?;
+    assert!(rows.iter().any(|row| {
+        row.result.path == "Albums/Record - Album Artist/One.wav"
+            && row.result.reason.as_deref() == Some("archive_peer_changed")
+    }));
+    let blocked_result = rows
+        .iter()
         .find(|row| row.result.path == "Inbox/CD2/b.wav")
         .context("missing blocked disc result")?;
     let repeated_detail: JobFileDetails = app

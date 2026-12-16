@@ -358,6 +358,21 @@ async fn a_weak_source_cannot_enroll_two_incompatible_destination_editions() -> 
 }
 
 #[tokio::test]
+async fn a_stationary_album_peer_releases_its_name_for_a_numbered_collision() -> Result<()> {
+    let library = library()?;
+    let app = library.start().await?;
+    let existing = Song::album("Box", "First").write(&library, "Albums/Box/song.wav")?;
+    let incoming = Song::album("Box", "Second").write(&library, "Inbox/song.wav")?;
+    let job = app
+        .run(archive("Inbox", json!({"albums":super::album_rule()})))
+        .await?;
+    assert_eq!((job.updated, job.unchanged, job.skipped), (1, 1, 0));
+    existing.check(&library, "Albums/Box/song.wav")?;
+    incoming.check(&library, "Albums/Box/song (2).wav")?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_numbered_collision_waits_for_an_earlier_occupant_to_vacate() -> Result<()> {
     let library = library()?;
     let app = library.start().await?;
