@@ -68,6 +68,13 @@ macro_rules! cancel_record {
         .fetch_optional($conn)
         .await?;
         if status.as_deref() == Some("cancelled") {
+            $crate::infrastructure::storage::cleanup::finish_stopped_library_delete!(
+                $conn,
+                $id,
+                "cancelled",
+                $now,
+                None::<&str>
+            );
             sqlx::query("UPDATE jobs SET ended_at = $2 WHERE id = $1 AND ended_at IS NULL")
                 .bind($id)
                 .bind($now)

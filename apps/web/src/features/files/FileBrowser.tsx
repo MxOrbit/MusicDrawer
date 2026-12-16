@@ -6,12 +6,13 @@ import {
   IconDiscountCheck,
   IconEdit,
   IconTag,
+  IconTrash,
   IconX,
 } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
 import type { FileJobKind, Job, JobKind } from '../../api/types';
@@ -61,7 +62,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const store = useViewStore();
   const [state, update] = useViewState(view);
   const selection = useSelection(view);
-  const { open, close, request, lastStarted } = useShell();
+  const { open, close, request, lastStarted, previewLibraryDeletion } = useShell();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const variant = source.kind === 'job' ? 'job' : 'console';
 
@@ -121,10 +123,12 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     ? confirmedMatches.length > 0
     : review.current && matching !== null && matching > 0 && selectedMatching === matching;
   const filtersActive = state.search.trim() !== '' || state.conditions.length > 0;
-  const scroll = useMemo(
-    () => ({ initial: store.readScroll(view), onChange: (offset: number) => store.writeScroll(view, offset) }),
-    [store, view],
-  );
+  const mountedAt = useRef(location.key);
+  const scroll = useMemo(() => ({
+    initial: store.readScroll(view),
+    onChange: (offset: number) => store.writeScroll(view, offset),
+    albumOrigin: source.kind === 'library' ? store.readAlbumOrigin(mountedAt.current) : null,
+  }), [store, view, source.kind]);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: source.kind === 'library' ? libraryKeys.all : jobFileKeys.all(source.jobId) });
@@ -348,6 +352,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     { id: 'archive', label: t('musicArchive.title'), icon: IconArchive, disabled: busy, run: () => openAction('archive_music') },
     { id: 'duplicates', label: t('selection.findDuplicates'), icon: IconCopy, disabled: busy, run: () => void findSelectedDuplicates() },
     { id: 'copy', label: t('selection.copyPaths'), icon: IconClipboardCopy, disabled: busy, run: () => void copySelectedPaths() },
+    ...(source.kind === 'library' ? [{
+      id: 'delete', label: t('libraryDeletion.preview'), icon: IconTrash, disabled: busy, opensDialog: true,
+      run: (trigger: HTMLElement) => previewLibraryDeletion({ kind: 'tracks', ids: [...selection.ids] }, trigger),
+    }] : []),
     { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, run: clearSelection },
   ];
 
@@ -382,6 +390,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           searchLabel={searchLabel}
           onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
           onSearchPending={setSearchPending}
+          saveSearchOnLeave={source.kind === 'library'}
           extraChips={files > 0 ? (
             <Chip checked={selectedOnly} onChange={(checked) => update({ selectedOnly: checked })} size="xs" variant="light">
               {t('filters.selectedOnly')}

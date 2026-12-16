@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use crate::domain::{
     },
     jobs::{ItemStatus, Job, JobItem, PreferenceUpdate},
     media::{Media, MediaCache},
+    organization::AlbumTags,
 };
 
 pub(super) const ACTIVE: &str = "availability IN ('available', 'unreadable')";
@@ -175,6 +176,28 @@ where
         availability: enum_value(row.try_get("availability")?)?,
         media: media.map(serde_json::from_str).transpose()?,
     })
+}
+
+fn decode_album_track<R: Row>(row: &R) -> Result<(FileRecord, Option<AlbumTags>)>
+where
+    for<'a> &'a str: ColumnIndex<R>,
+    for<'a> &'a str: Decode<'a, R::Database> + Type<R::Database>,
+    for<'a> String: Decode<'a, R::Database> + Type<R::Database>,
+    for<'a> i64: Decode<'a, R::Database> + Type<R::Database>,
+{
+    #[derive(Deserialize)]
+    struct AlbumCache {
+        albums: AlbumTags,
+    }
+    #[derive(Deserialize)]
+    struct Evidence {
+        cache: Option<AlbumCache>,
+    }
+    let media: Option<&str> = row.try_get("media")?;
+    let album_tags = media
+        .and_then(|json| serde_json::from_str::<Evidence>(json).ok())
+        .and_then(|evidence| evidence.cache.map(|cache| cache.albums));
+    Ok((decode_record(row)?, album_tags))
 }
 
 fn decode_input<R: Row>(row: &R) -> Result<InventoryInput>
@@ -708,6 +731,15 @@ macro_rules! list_scope {
                     .push(" OR lower(i.actual_path) LIKE lower(")
                     .push_bind(pattern)
                     .push(") ESCAPE '!'");
+            } else {
+                // The inventory tag columns are already lowercased in Rust.
+                let pattern = super::like_pattern(&normalized(search));
+                $query
+                    .push(" OR f.title LIKE ")
+                    .push_bind(pattern.clone())
+                    .push(" ESCAPE '!' OR f.album LIKE ")
+                    .push_bind(pattern)
+                    .push(" ESCAPE '!'");
             }
             $query.push(")");
         }
@@ -851,6 +883,69 @@ impl Store {
             ).bind(root).bind(id).fetch_optional(&mut *tx).await?;
             tx.commit().await?;
             row.as_ref().map(decode_record).transpose()
+        })
+    }
+
+    pub(crate) async fn inventory_album_track(
+        &self,
+        root: &str,
+        id: &str,
+    ) -> Result<Option<(FileRecord, Option<AlbumTags>)>> {
+        with_pool!(&self.pool, pool, {
+            let row = sqlx::query(
+                "SELECT id, path, revision, availability, media FROM inventory_files
+                 WHERE root_key = $1 AND id = $2 AND availability IN ('available', 'unreadable')",
+            )
+            .bind(root)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+            row.as_ref().map(decode_album_track).transpose()
+        })
+    }
+
+    /// Read a physical album's candidate paths together with their native tag evidence.
+    pub(crate) async fn inventory_album_tracks(
+        &self,
+        root: &str,
+        directory: &str,
+        discs: &BTreeSet<String>,
+    ) -> Result<Vec<(FileRecord, Option<AlbumTags>)>> {
+        ensure!(valid_path(directory), "invalid album directory");
+        let suffix_position = i64::try_from(directory.chars().count())? + 2;
+        with_pool!(&self.pool, pool, {
+            let mut query = QueryBuilder::new(
+                "SELECT id, path, revision, availability, media FROM inventory_files WHERE root_key = ",
+            );
+            query
+                .push_bind(root)
+                .push(" AND ")
+                .push(ACTIVE)
+                .push(" AND path >= ")
+                .push_bind(format!("{directory}/"))
+                .push(" AND path < ")
+                .push_bind(format!("{directory}0"))
+                .push(" AND (substr(path, CAST(")
+                .push_bind(suffix_position)
+                .push(" AS INTEGER)) NOT LIKE '%/%/%'");
+            for disc in discs
+                .iter()
+                .filter(|disc| valid_path(disc) && disc.contains('/'))
+            {
+                let parent = format!("{directory}/{disc}");
+                let suffix_position = i64::try_from(parent.chars().count())? + 2;
+                query
+                    .push(" OR (path >= ")
+                    .push_bind(format!("{parent}/"))
+                    .push(" AND path < ")
+                    .push_bind(format!("{parent}0"))
+                    .push(" AND substr(path, CAST(")
+                    .push_bind(suffix_position)
+                    .push(" AS INTEGER)) NOT LIKE '%/%')");
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(pool).await?;
+            rows.iter().map(decode_album_track).collect()
         })
     }
 

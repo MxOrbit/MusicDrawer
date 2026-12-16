@@ -353,6 +353,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Suppression de la bibliothèque",
     "cleanup_scan": "Nettoyage de la bibliothèque",
     "scan": "Analyse de la bibliothèque",
     "find_duplicates": "Rechercher les doublons",
@@ -466,6 +467,8 @@
     "archive_units_combined": "Contenu de la piste fusionné"
   },
   "errors": {
+    "library_delete_changed": "Les fichiers ont changé pendant la préparation de l’aperçu. Réessayez.",
+    "library_delete_unavailable": "Cette sélection ne peut plus être supprimée.",
     "invalid_cleanup_query": "La demande de nettoyage est invalide.",
     "cleanup_selection_unavailable": "Certains éléments sélectionnés sont indisponibles ou en cours de nettoyage dans une autre opération. Consultez les résultats ou relancez une analyse complète.",
     "cleanup_operation_not_found": "Cette opération de nettoyage est indisponible.",
@@ -1347,6 +1350,43 @@
     "active": "Actives",
     "finished": "Terminées",
     "empty": "Aucune tâche ne correspond."
+  },
+  "album": {
+    "back": "Retour à la bibliothèque",
+    "run": "Exécuter sur l’album",
+    "disc": "Disque {{number}}",
+    "tracks": "Pistes",
+    "unknownDisc": "Disque inconnu",
+    "origin": "Piste d’origine",
+    "notFound": "Aucun album vérifié n’est disponible pour cette piste."
+  },
+  "libraryDeletion": {
+    "preview": "Aperçu de la suppression",
+    "albumTitle": "Supprimer l’album",
+    "tracksTitle": "Supprimer les pistes",
+    "confirm": "Supprimer définitivement",
+    "loading": "Préparation de l’aperçu de la suppression…",
+    "changed": "Les fichiers ont changé depuis l’aperçu. Vérifiez la liste mise à jour avant de confirmer.",
+    "empty": "Aucun chemin à supprimer.",
+    "irreversible": "La suppression définitive est irréversible.",
+    "pathList": "Chemins dans l’aperçu de la suppression",
+    "remove": "Seront supprimés",
+    "retain": "Seront conservés",
+    "queuedTitle": "Suppression mise en file d’attente",
+    "viewJob": "Voir la tâche",
+    "previewFailed": "Impossible de charger l’aperçu de la suppression.",
+    "submitFailed": "Impossible de confirmer la suppression. Veuillez confirmer à nouveau.",
+    "results": "Résultats de la suppression",
+    "deleted": "Supprimé",
+    "itemChanged": "L’élément a changé depuis l’aperçu",
+    "kind": {
+      "audio": "Audio",
+      "lyrics": "Paroles et sous-titres",
+      "attachment": "Pièces jointes",
+      "directory": "Dossiers",
+      "managed_link": "Liens symboliques gérés",
+      "symlink": "Autres liens symboliques"
+    }
   },
   "library": {
     "back": "Bibliothèque",

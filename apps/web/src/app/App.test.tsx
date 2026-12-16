@@ -112,6 +112,39 @@ describe('library', () => {
     expect(await screen.findByText('3 files')).toBeInTheDocument();
   });
 
+  it('uses the verified album’s resolved positions for conventional and registered discs', async () => {
+    const directory = 'Artist/Record';
+    const tracks = [
+      makeFile(1, { path: `${directory}/CD1/z.wav`, media: { title: 'One', disc: 1, track: 1, has_cover: false } }),
+      makeFile(2, { path: `${directory}/CD1/a.wav`, media: { title: 'Two', track: 2, has_cover: false } }),
+      makeFile(3, { path: `${directory}/Disc 02/b.wav`, media: { title: 'Three', track: 1, has_cover: false } }),
+      makeFile(4, { path: `${directory}/Set 2/Part Two/c.wav`, media: { title: 'Four', disc: 1, track: 9, has_cover: false } }),
+      makeFile(5, { path: `${directory}/Unknown Disc/d.wav`, media: { title: 'Five', disc: 3, track: 8, has_cover: false } }),
+    ];
+    const album = {
+      title: 'Record', directory, tracks,
+      positions: {
+        'file-1': { disc: 1, track: 1 },
+        'file-2': { disc: 1, track: 2 },
+        'file-3': { disc: 2, track: 1 },
+        'file-4': { disc: 2, track: 2 },
+        'file-5': { disc: null, track: null },
+      },
+    };
+    renderApp('/albums/file-4', { libraryAlbums: { 'file-4': album } });
+
+    const linksIn = async (name: RegExp) => within((await screen.findByRole('heading', { name })).closest('section')!)
+      .getAllByRole('link').map((link) => link.textContent);
+    expect(await linksIn(/^Disc 1$/)).toEqual(['One', 'Two']);
+    expect(await linksIn(/^Disc 2$/)).toEqual(['Three', 'Four']);
+    expect(await linksIn(/^Unknown disc$/)).toEqual(['Five']);
+    const registered = within(screen.getByRole('link', { name: 'Four' }).closest('li')!);
+    expect(registered.getByText('2', { exact: true })).toBeVisible();
+    expect(registered.queryByText('9', { exact: true })).toBeNull();
+    const unnumbered = within(screen.getByRole('link', { name: 'Five' }).closest('li')!);
+    expect(unnumbered.queryByText('8', { exact: true })).toBeNull();
+  });
+
   it('marks unverified lyrics without hiding the valid lyrics recorded for the same file', async () => {
     const unknown = { has_cover: false, lyrics_unknown: true };
     renderApp('/', { files: [
@@ -1427,7 +1460,7 @@ describe('queue, resume and history', () => {
     const finished = screen.getByRole('table', { name: 'Finished' });
     expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
     expect(within(screen.getByRole('combobox', { name: 'Job' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value))
-      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'refine', 'workflow']);
+      .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow']);
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
     expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);

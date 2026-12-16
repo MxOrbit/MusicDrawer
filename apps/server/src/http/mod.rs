@@ -1,6 +1,7 @@
 mod cleanup;
 mod duplicates;
 mod library;
+mod library_delete;
 mod refinement;
 mod sources;
 mod viewer;
@@ -209,8 +210,10 @@ async fn create_job(
         JobKind::ArchiveMusic => albums.is_some_and(AlbumRule::lookup_enabled),
         _ => false,
     };
-    if matches!(input.kind, JobKind::Refine | JobKind::Workflow)
-        || input.kind != JobKind::Tag && input.tagging.is_some()
+    if matches!(
+        input.kind,
+        JobKind::Refine | JobKind::Workflow | JobKind::LibraryDelete
+    ) || input.kind != JobKind::Tag && input.tagging.is_some()
         || input.remember_sources.is_some() && !uses_matching
         || (input.kind == JobKind::ArchiveMusic) != input.archive_music.is_some()
         || albums.is_none()
@@ -714,6 +717,10 @@ async fn resume(
         library::records,
         library::scan_file,
         library::events,
+        library::album,
+        library_delete::preview,
+        library_delete::confirm,
+        library_delete::items,
         tagging_preferences,
         archive_preferences,
         create_job,
@@ -813,6 +820,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .merge(cleanup::routes())
         .merge(duplicates::routes())
         .merge(library::routes())
+        .merge(library_delete::routes())
         .merge(refinement::routes())
         .merge(sources::routes())
         .merge(viewer::routes())

@@ -85,7 +85,7 @@ export interface FileListProps {
   fetchNextPage: () => void;
   /** The rows shown are from the previous query while the new one loads. */
   stale?: boolean;
-  scroll: { initial: number; onChange: (offset: number) => void };
+  scroll: { initial: number; onChange: (offset: number) => void; albumOrigin?: { trackId: string; top: number } | null };
 }
 
 export interface MatchingCheckbox {
@@ -131,6 +131,7 @@ export function FileList({
   const virtualRows = virtualizer.getVirtualItems();
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const pendingFocus = useRef<string | null>(null);
+  const pendingAlbumOrigin = useRef(scroll.albumOrigin);
   const signatures = useRef(new Map<string, string>());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(new Set());
   const flashTimer = useRef(0);
@@ -215,6 +216,26 @@ export function FileList({
     if (element) {
       element.focus({ preventScroll: true });
       pendingFocus.current = null;
+    }
+  });
+
+  useEffect(() => {
+    const origin = pendingAlbumOrigin.current;
+    if (!origin || !restored.current || stale) return;
+    if (document.activeElement !== document.body) {
+      pendingAlbumOrigin.current = null;
+      return;
+    }
+    const link = listRef.current?.querySelector<HTMLAnchorElement>(`[data-row-key="${CSS.escape(origin.trackId)}"] [data-library-album-link]`);
+    if (link) {
+      pendingAlbumOrigin.current = null;
+      // Row measurements can differ after the virtual list remounts.
+      window.scrollBy(0, link.getBoundingClientRect().top - origin.top);
+      setActiveKey(origin.trackId);
+      link.focus({ preventScroll: true });
+    } else {
+      const index = rows.findIndex((row) => row.key === origin.trackId);
+      if (index !== -1) virtualizer.scrollToIndex(index, { align: 'center' });
     }
   });
 

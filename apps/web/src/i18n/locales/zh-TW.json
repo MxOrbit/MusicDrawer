@@ -352,6 +352,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "刪除音樂",
     "cleanup_scan": "音樂庫清理",
     "scan": "掃描音樂庫",
     "find_duplicates": "尋找重複檔案",
@@ -465,6 +466,8 @@
     "archive_units_combined": "已合併曲目內容"
   },
   "errors": {
+    "library_delete_changed": "準備預覽時檔案已變更。請重試。",
+    "library_delete_unavailable": "目前已無法刪除這些選取項目。",
     "invalid_cleanup_query": "清理要求無效。",
     "cleanup_selection_unavailable": "部分所選項目已無法清理，或正在由其他清理操作處理。請檢視結果，或重新完整掃描以取得最新候選項目。",
     "cleanup_operation_not_found": "此清理操作無法使用。",
@@ -1315,6 +1318,43 @@
     "active": "進行中",
     "finished": "已結束",
     "empty": "沒有符合條件的工作。"
+  },
+  "album": {
+    "back": "返回音樂庫",
+    "run": "對整張專輯執行",
+    "disc": "第 {{number}} 碟",
+    "tracks": "曲目",
+    "unknownDisc": "碟號未知",
+    "origin": "原曲目",
+    "notFound": "找不到這首曲目所屬的已驗證專輯。"
+  },
+  "libraryDeletion": {
+    "preview": "預覽刪除",
+    "albumTitle": "刪除專輯",
+    "tracksTitle": "刪除曲目",
+    "confirm": "永久刪除",
+    "loading": "正在準備刪除預覽…",
+    "changed": "預覽後檔案已變更。請查看更新後的清單再確認刪除。",
+    "empty": "沒有要刪除的路徑。",
+    "irreversible": "永久刪除後無法復原。",
+    "pathList": "刪除預覽路徑",
+    "remove": "將刪除",
+    "retain": "將保留",
+    "queuedTitle": "刪除作業已排入佇列",
+    "viewJob": "查看作業",
+    "previewFailed": "無法載入刪除預覽。",
+    "submitFailed": "無法確認刪除。請再次確認。",
+    "results": "刪除結果",
+    "deleted": "已刪除",
+    "itemChanged": "預覽後此項目已變更",
+    "kind": {
+      "audio": "音訊",
+      "lyrics": "歌詞與字幕",
+      "attachment": "附件",
+      "directory": "資料夾",
+      "managed_link": "受管理的符號連結",
+      "symlink": "其他符號連結"
+    }
   },
   "library": {
     "back": "音樂庫",

@@ -1,6 +1,7 @@
 import createClient from 'openapi-fetch';
 import type { CleanupFilters, CleanupRequest } from './cleanup';
 import { apiErrorFrom } from './errors';
+import type { LibraryDeleteConfirmation, LibraryDeleteScope } from './library';
 import { queryFields, type ListQuery } from './query';
 import {
   normalizeDetail,
@@ -65,6 +66,26 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
   }
 
   const api = {
+    async getAlbum(trackId: string, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/library/albums/{track_id}', {
+        params: { path: { track_id: trackId } }, signal, cache: 'no-store',
+      }));
+    },
+
+    async previewLibraryDeletion(scope: LibraryDeleteScope) {
+      return unwrap(await client.POST('/api/library/deletions/preview', { body: scope }));
+    },
+
+    async submitLibraryDeletion(body: LibraryDeleteConfirmation): Promise<Job> {
+      return unwrap(await client.POST('/api/library/deletions', { body }));
+    },
+
+    async listLibraryDeletionItems(jobId: string, query: { offset: number; limit: number }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/library/deletions/{job_id}/items', {
+        params: { path: { job_id: jobId }, query }, signal, cache: 'no-store',
+      }));
+    },
+
     async listDirectories(path: string, signal?: AbortSignal) {
       return unwrap(await client.GET('/api/directories', { params: { query: { path } }, signal }));
     },

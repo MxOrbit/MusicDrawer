@@ -510,9 +510,14 @@ impl Application {
     }
 
     pub(super) async fn finish_cancelled(&self, job: &Job, workflow: bool) -> Result<()> {
-        if job.kind == JobKind::CleanupScan {
-            self.cancel_automatic_cleanup(job).boxed().await?;
-            if workflow
+        if matches!(job.kind, JobKind::CleanupScan | JobKind::LibraryDelete) {
+            let library_delete = job.kind == JobKind::LibraryDelete;
+            if library_delete {
+                self.cancel_library_delete(job).boxed().await?;
+            } else {
+                self.cancel_automatic_cleanup(job).boxed().await?;
+            }
+            if (workflow || library_delete)
                 && let Some(operation) = self.store.cleanup_operation(&job.id, &job.id).await?
                 && operation.status == JobStatus::Interrupted
             {
@@ -530,7 +535,7 @@ impl Application {
                     )
                     .await;
             }
-            if workflow && self.store.has_pending_publication(&job.id).await? {
+            if (workflow || library_delete) && self.store.has_pending_publication(&job.id).await? {
                 anyhow::bail!("The cancelled cleanup step is still reconciling a publication");
             }
             return self

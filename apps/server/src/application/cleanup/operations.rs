@@ -12,7 +12,7 @@ use crate::domain::{
         CleanupResult, CleanupTrigger, CleanupWork,
     },
     diagnostics::{FileError, FileErrorStage},
-    jobs::{Job, JobPhase, JobStatus},
+    jobs::{Job, JobKind, JobPhase, JobStatus},
 };
 
 const PENDING_TARGETS: usize = 24;
@@ -101,10 +101,29 @@ impl Application {
     pub(super) async fn run_automatic_cleanup(&self, job: &Job) -> Result<()> {
         self.process_cleanup(job, &job.id, CleanupTrigger::Automatic, false)
             .await?;
+        self.finish_primary_cleanup(job).await
+    }
+
+    pub(crate) async fn run_library_delete(&self, job: &Job) -> Result<()> {
+        self.process_cleanup(job, &job.id, CleanupTrigger::Manual, false)
+            .await?;
+        self.finish_primary_cleanup(job).await
+    }
+
+    pub(crate) async fn cancel_library_delete(&self, job: &Job) -> Result<()> {
+        self.reconcile_cancelled_cleanup(job, &job.id, CleanupTrigger::Manual)
+            .await
+    }
+
+    async fn finish_primary_cleanup(&self, job: &Job) -> Result<()> {
         queue::check_cancelled()?;
         self.telemetry
             .set_progress(&job.id, JobPhase::Finalizing, None, None);
         let Some(operation) = self.store.cleanup_operation(&job.id, &job.id).await? else {
+            ensure!(
+                job.kind != JobKind::LibraryDelete,
+                "library deletion lacks a confirmed cleanup operation"
+            );
             return self
                 .store
                 .set_status(&job.id, JobStatus::Completed, None)
@@ -112,7 +131,7 @@ impl Application {
         };
         ensure!(
             operation.status.is_terminal(),
-            "automatic cleanup is still active"
+            "primary cleanup operation is still active"
         );
         let status = match operation.status {
             JobStatus::Interrupted => {
@@ -197,6 +216,13 @@ impl Application {
         let mut workers = FuturesUnordered::new();
         let mut after = None;
         let mut exhausted = false;
+        let library_delete = job.kind == JobKind::LibraryDelete;
+        let buffer_limit = if library_delete { 1 } else { PENDING_TARGETS };
+        let active_limit = if library_delete {
+            1
+        } else {
+            queue::ACTIVE_FILES
+        };
         loop {
             if run_error.is_none()
                 && let Err(error) = queue::check_cancelled()
@@ -205,7 +231,7 @@ impl Application {
             }
             if run_error.is_none() {
                 let checkpoint_only = cancel_only || conflict.is_some();
-                while !exhausted && pending.len() < PENDING_TARGETS {
+                while !exhausted && pending.len() < buffer_limit {
                     match self
                         .store
                         .next_cleanup_target(operation, after, checkpoint_only)
@@ -222,7 +248,7 @@ impl Application {
                         }
                     }
                 }
-                while run_error.is_none() && active.len() < queue::ACTIVE_FILES {
+                while run_error.is_none() && active.len() < active_limit {
                     // A candidate cannot execute while a prior path in its own
                     // directory or subtree is waiting to finish verification.
                     let Some(index) = pending.iter().enumerate().position(|(index, (scope, _))| {
@@ -236,7 +262,8 @@ impl Application {
                     };
                     let (scope, target) = pending.remove(index).expect("target in the queue");
                     let ordinal = target.ordinal;
-                    let refresh_members = scope.group.is_some() && !target.members.is_empty();
+                    let refresh_members =
+                        !library_delete && scope.group.is_some() && !target.members.is_empty();
                     active.push((ordinal, scope));
                     workers.push(async move {
                         let result = async {
@@ -326,15 +353,17 @@ impl Application {
             JobStatus::Interrupted
         } else if cancel_only {
             JobStatus::Cancelled
-        } else if self
-            .store
-            .cleanup_operation(&job.id, operation)
-            .await?
-            .is_some_and(|row| row.failed > 0)
-        {
-            JobStatus::Failed
         } else {
-            JobStatus::Completed
+            let row = self
+                .store
+                .cleanup_operation(&job.id, operation)
+                .await?
+                .context("cleanup operation disappeared while running")?;
+            if row.failed > 0 || library_delete && row.cleaned < row.processed {
+                JobStatus::Failed
+            } else {
+                JobStatus::Completed
+            }
         };
         self.store
             .finish_cleanup_operation(operation, status, conflict.as_deref())

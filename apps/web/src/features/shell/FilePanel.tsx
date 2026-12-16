@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import { IconCopy, IconFileOff, IconFileText, IconMusic } from '@tabler/icons-react';
+import { IconCopy, IconFileOff, IconFileText, IconMusic, IconTrash } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +16,7 @@ import { splitFilePath } from '../library/paths';
 import { PlayerControls } from '../player/PlayerControls';
 import { ScanFileControl } from '../scanFile/ScanFileControl';
 import { canRescanResult } from '../scanFile/conflict';
+import { useShell } from './ShellContext';
 import classes from './Inspector.module.css';
 
 export function filePanelTitle(row: ListRow | undefined, fallback: string): string {
@@ -110,6 +111,7 @@ interface FilePanelProps {
 export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProps) {
   const { t } = useTranslation();
   const api = useApi();
+  const { previewLibraryDeletion } = useShell();
   const query = useQuery({
     queryKey: ['viewer', fileId],
     queryFn: ({ signal }) => api.getViewerFile(fileId, signal),
@@ -130,7 +132,16 @@ export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProp
           ) : query.isError ? (
             <ViewerFailure error={query.error} onRetry={() => void query.refetch()} />
           ) : (
-            <FileHeader file={query.data} unreadable={row?.current?.availability === 'unreadable'} />
+            <Stack gap="xs" align="start">
+              <FileHeader file={query.data} unreadable={row?.current?.availability === 'unreadable'} />
+              <Button
+                size="compact-sm"
+                variant="default"
+                leftSection={<IconTrash size={14} aria-hidden />}
+                aria-haspopup="dialog"
+                onClick={(event) => previewLibraryDeletion({ kind: 'tracks', ids: [fileId] }, event.currentTarget)}
+              >{t('libraryDeletion.preview')}</Button>
+            </Stack>
           )}
           {editor}
         </Stack>

@@ -353,6 +353,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Eliminación de la biblioteca",
     "cleanup_scan": "Limpieza de la biblioteca",
     "scan": "Explorar biblioteca",
     "find_duplicates": "Buscar duplicados",
@@ -466,6 +467,8 @@
     "archive_units_combined": "Contenido de la pista combinado"
   },
   "errors": {
+    "library_delete_changed": "Los archivos cambiaron al preparar la vista previa. Inténtalo de nuevo.",
+    "library_delete_unavailable": "Esta selección ya no está disponible para eliminar.",
     "invalid_cleanup_query": "La solicitud de limpieza no es válida.",
     "cleanup_selection_unavailable": "Algunos elementos seleccionados no están disponibles o se están limpiando en otra operación. Revisa los resultados o ejecuta un escaneo completo.",
     "cleanup_operation_not_found": "Esta operación de limpieza no está disponible.",
@@ -1347,6 +1350,43 @@
     "active": "Activas",
     "finished": "Finalizadas",
     "empty": "Ninguna tarea coincide."
+  },
+  "album": {
+    "back": "Volver a la biblioteca",
+    "run": "Ejecutar en el álbum",
+    "disc": "Disco {{number}}",
+    "tracks": "Pistas",
+    "unknownDisc": "Disco desconocido",
+    "origin": "Pista de origen",
+    "notFound": "No hay ningún álbum verificado para esta pista."
+  },
+  "libraryDeletion": {
+    "preview": "Vista previa de eliminación",
+    "albumTitle": "Eliminar álbum",
+    "tracksTitle": "Eliminar pistas",
+    "confirm": "Eliminar permanentemente",
+    "loading": "Preparando la vista previa de eliminación…",
+    "changed": "Los archivos cambiaron después de la vista previa. Revisa la lista actualizada antes de confirmar.",
+    "empty": "No hay rutas que eliminar.",
+    "irreversible": "La eliminación permanente es irreversible.",
+    "pathList": "Rutas de la vista previa de eliminación",
+    "remove": "Se eliminarán",
+    "retain": "Se conservarán",
+    "queuedTitle": "Eliminación en cola",
+    "viewJob": "Ver tarea",
+    "previewFailed": "No se pudo cargar la vista previa de eliminación.",
+    "submitFailed": "No se pudo confirmar la eliminación. Intenta confirmar de nuevo.",
+    "results": "Resultados de eliminación",
+    "deleted": "Eliminado",
+    "itemChanged": "El elemento cambió después de la vista previa",
+    "kind": {
+      "audio": "Audio",
+      "lyrics": "Letras y subtítulos",
+      "attachment": "Adjuntos",
+      "directory": "Carpetas",
+      "managed_link": "Enlaces simbólicos gestionados",
+      "symlink": "Otros enlaces simbólicos"
+    }
   },
   "library": {
     "back": "Biblioteca",

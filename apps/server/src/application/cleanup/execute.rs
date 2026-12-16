@@ -1,4 +1,6 @@
 mod stage;
+#[cfg(test)]
+mod tests;
 mod validate;
 
 use std::{
@@ -20,6 +22,7 @@ use super::{
     Application, queue,
     recovery::{self, RecoveryEvidence},
     root_key,
+    scan::LibraryMount,
 };
 use crate::{
     application::{
@@ -31,8 +34,8 @@ use crate::{
             CleanupEntryKind, CleanupFindingKind, CleanupOutcome, CleanupReason, CleanupResult,
             CleanupTrigger, CleanupWork,
         },
-        inventory::{InventoryObservation, ObservationChange, Publish},
-        jobs::Job,
+        inventory::{FileVersion, InventoryObservation, ObservationChange, Publish},
+        jobs::{Job, JobKind},
     },
     infrastructure::{
         discovery,
@@ -97,6 +100,8 @@ struct Journal {
     unapplied_alias: Option<ManagedLink>,
     retarget: Option<RetargetState>,
     applied: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library_inventory: Option<FileVersion>,
 }
 
 pub(super) fn recovery_paths(payload: &str) -> Result<Vec<String>> {
@@ -171,6 +176,8 @@ impl Application {
         cancel_only: bool,
     ) -> Result<CleanupResult> {
         queue::check_cancelled()?;
+        let library_delete = job.kind == JobKind::LibraryDelete;
+        let scope = if library_delete { "" } else { &job.directory };
         let path = target.entry.entry.path.clone();
         let ordinal = target.ordinal;
         let checkpointed = target.checkpoint.is_some();
@@ -198,23 +205,28 @@ impl Application {
             ));
         }
 
-        let options = job
-            .cleanup_scan
-            .as_ref()
-            .context("cleanup scan lacks options")?;
+        let options = job.cleanup_scan.as_ref();
+        ensure!(
+            library_delete || options.is_some(),
+            "cleanup scan lacks options"
+        );
         let plan = if cancel_only {
             None
         } else {
             match Plan::build(
-                &job.directory,
+                scope,
                 target,
                 options,
                 trigger,
                 self.cleanup_grace_ms,
+                library_delete,
             ) {
                 Ok(plan) => {
                     if !checkpointed {
                         journal.planned = plan.paths.len();
+                        if library_delete {
+                            journal.library_inventory = plan.get(&path).proof.inventory.clone();
+                        }
                     }
                     Some(Arc::new(plan))
                 }
@@ -265,7 +277,7 @@ impl Application {
 
         loop {
             queue::check_cancelled()?;
-            self.publish_cleanup_effects(&key, operation, ordinal, &mut journal)
+            self.publish_cleanup_effects(&key, operation, ordinal, &mut journal, library_delete)
                 .await?;
             let settling = stopped.is_some();
             let Some(next_path) = journal
@@ -287,7 +299,6 @@ impl Application {
             };
             let next_path = next_path.to_owned();
             let root = self.root.clone();
-            let scope = job.directory.clone();
             let current_plan = plan.clone();
             let effects = journal.effects.clone();
             let protected = if settling {
@@ -298,7 +309,8 @@ impl Application {
                     .await?
                     .into_iter()
                     .map(|source| normalized_path(&source.config.directory))
-                    .chain([PathBuf::new(), normalized_path(&job.directory)])
+                    .chain([PathBuf::new()])
+                    .chain((!library_delete).then(|| normalized_path(scope)))
                     .collect::<Vec<_>>()
             };
             let root_binding = key.clone();
@@ -306,13 +318,17 @@ impl Application {
             let evidence = if settling {
                 RecoveryEvidence::default()
             } else {
-                RecoveryEvidence::load_for_execution(self, &scope, operation).await?
+                RecoveryEvidence::load_for_execution(self, scope, operation).await?
             };
-            let alias = if active.is_none() && !settling {
+            let alias = if !settling && (active.is_none() || library_delete) {
                 self.store.managed_link(&key, &next_path).await?
             } else {
                 None
             };
+            let source_pending = library_delete
+                && !settling
+                && active.is_none()
+                && self.store.inventory_path_pending(&key, &next_path).await?;
             let references = if !settling && current_plan.as_ref().is_some_and(|plan| !plan.edit) {
                 self.store.managed_links(&key, &next_path).await?
             } else {
@@ -324,6 +340,10 @@ impl Application {
             let worked = queue::spawn_publication(move || {
                 let next_path = operand;
                 ensure!(root_key(&root)? == root_binding, conflict(&next_path));
+                ensure!(
+                    !source_pending,
+                    Rejected::new(CleanupReason::Protected, &next_path)
+                );
                 let validation = Validation {
                     root: &root,
                     evidence: &evidence,
@@ -335,6 +355,14 @@ impl Application {
                     now: now_ms(),
                 };
                 if let Some(active) = active {
+                    let mount = library_delete
+                        .then(|| LibraryMount::open(&root))
+                        .transpose()?;
+                    if let Some(mount) = &mount {
+                        let (parent, name) = open_parent(&root, &next_path)
+                            .map_err(|error| conflict(&next_path).context(error))?;
+                        ensure!(mount.contains(&parent, name, None)?, conflict(&next_path));
+                    }
                     let workspace = active.workspace_path();
                     let step = active.step(
                         &root,
@@ -345,11 +373,29 @@ impl Application {
                                 workspace: Some(&workspace),
                                 ..validation
                             })?;
+                            if library_delete {
+                                verify_library_alias(
+                                    &root,
+                                    plan.get(&next_path),
+                                    alias.as_ref(),
+                                    false,
+                                )?;
+                            }
                             verify_references(&root, &references, &next_path)
                         },
                         |parent, private, stat| {
                             let plan = current_plan.as_ref().expect("live selection");
                             let member = plan.get(&next_path);
+                            if let Some(mount) = &mount {
+                                ensure!(
+                                    mount.contains(private, stage::SLOT, Some(stat))?,
+                                    Rejected::new(CleanupReason::Protected, &next_path)
+                                );
+                                verify_library_alias(&root, member, alias.as_ref(), true)?;
+                                // Moving this audio can change another stem's ownership.
+                                // Its own sidecar names still resolve in the original parent.
+                                member.check_library_lyrics(parent)?;
+                            }
                             plan.protect_scope(
                                 &next_path,
                                 member.snapshot.entry.kind == CleanupEntryKind::Directory,
@@ -404,25 +450,30 @@ impl Application {
                         && selected_version.identity == member.proof.version.identity,
                     Rejected::new(CleanupReason::Changed, &next_path)
                 );
-                let alias = match alias {
-                    Some(row)
-                        if member
-                            .snapshot
-                            .entry
-                            .link
-                            .as_ref()
-                            .is_some_and(|link| link.managed) =>
-                    {
-                        let receipt = row
-                            .proven_receipt()
-                            .ok_or_else(|| Rejected::new(CleanupReason::Changed, &next_path))?;
-                        ensure!(
-                            links::owns_alias(&root, &receipt)?,
-                            Rejected::new(CleanupReason::Changed, &next_path)
-                        );
+                let alias = if library_delete {
+                    verify_library_alias(&root, member, alias.as_ref(), false)?;
+                    alias.filter(|_| member.snapshot.entry.kind == CleanupEntryKind::Symlink)
+                } else {
+                    match alias {
                         Some(row)
+                            if member
+                                .snapshot
+                                .entry
+                                .link
+                                .as_ref()
+                                .is_some_and(|link| link.managed) =>
+                        {
+                            let receipt = row
+                                .proven_receipt()
+                                .ok_or_else(|| Rejected::new(CleanupReason::Changed, &next_path))?;
+                            ensure!(
+                                links::owns_alias(&root, &receipt)?,
+                                Rejected::new(CleanupReason::Changed, &next_path)
+                            );
+                            Some(row)
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 };
                 let stage = Stage::prepare(
                     &root,
@@ -540,6 +591,7 @@ impl Application {
         operation: &str,
         ordinal: i64,
         journal: &mut Journal,
+        library_delete: bool,
     ) -> Result<()> {
         while let Some(effect) = journal.effects.get(journal.applied) {
             if let Some(alias) = &journal.unapplied_alias {
@@ -605,6 +657,13 @@ impl Application {
                 let stamp = activity::entry_stamp(&self.root, &effect.path)?;
                 self.activity.record_entry(&effect.path, None, stamp);
             } else {
+                if library_delete {
+                    if let Some(confirmed) = &journal.library_inventory {
+                        self.retire_library_audio(key, &effect.path, confirmed)
+                            .await?;
+                    }
+                    self.forget_stale_library_links(key, &effect.path).await?;
+                }
                 let present = activity::entry_stamp(&self.root, &effect.path)?;
                 if present.is_none() {
                     self.activity.record_entry(&effect.path, None, None);
@@ -615,6 +674,64 @@ impl Application {
             journal.retarget = None;
             self.save_cleanup_checkpoint(operation, ordinal, journal)
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn retire_library_audio(
+        &self,
+        key: &str,
+        path: &str,
+        confirmed: &FileVersion,
+    ) -> Result<()> {
+        // The effect proves removal of the confirmed object even if a new
+        // object now occupies its name. A scan may have refreshed the old row.
+        while let Some(current) = self.store.inventory_path(key, path).await? {
+            if current.id != confirmed.id || current.identity != confirmed.identity {
+                break;
+            }
+            let saved = self
+                .store
+                .observe_file(
+                    key,
+                    &InventoryObservation {
+                        path: path.to_owned(),
+                        expected: Some(current),
+                        change: ObservationChange::Missing,
+                    },
+                )
+                .await?;
+            if saved != Publish::Stale {
+                break;
+            }
+            queue::check_cancelled()?;
+        }
+        Ok(())
+    }
+
+    async fn forget_stale_library_links(&self, key: &str, path: &str) -> Result<()> {
+        let references = self.store.managed_links(key, path).await?;
+        if references.is_empty() {
+            return Ok(());
+        }
+        let root = self.root.clone();
+        let stale = queue::spawn_publication(move || {
+            let mut stale = Vec::new();
+            for row in references {
+                queue::check_cancelled()?;
+                if let Some(receipt) = row.proven_receipt()
+                    && links::owns_alias(&root, &receipt)?
+                    && links::owns_target(&root, &receipt)?
+                {
+                    continue;
+                }
+                stale.push(row);
+            }
+            Ok::<_, anyhow::Error>(stale)
+        })
+        .await??;
+        for row in stale {
+            self.store.forget_managed_link(key, &row).await?;
         }
         Ok(())
     }
@@ -714,6 +831,29 @@ fn verify_references(root: &Path, references: &[ManagedLink], path: &str) -> Res
             .into());
         }
     }
+    Ok(())
+}
+
+fn verify_library_alias(
+    root: &Path,
+    member: &Member,
+    current: Option<&ManagedLink>,
+    staged: bool,
+) -> Result<()> {
+    if member.snapshot.entry.kind != CleanupEntryKind::Symlink {
+        return Ok(());
+    }
+    let path = member.path();
+    let changed = || Rejected::new(CleanupReason::Changed, path);
+    let frozen = member.proof.library_alias.as_ref().ok_or_else(changed)?;
+    ensure!(current == Some(frozen), changed());
+    let receipt = frozen.proven_receipt().ok_or_else(changed)?;
+    // After rename Stage verifies the displaced inode and checked_link_at
+    // rechecks its raw link contents using the original parent as the basis.
+    ensure!(
+        (staged || links::owns_alias(root, &receipt)?) && links::owns_target(root, &receipt)?,
+        changed()
+    );
     Ok(())
 }
 

@@ -1,4 +1,5 @@
 mod execute;
+pub(crate) mod library_delete;
 mod operations;
 mod recovery;
 mod scan;

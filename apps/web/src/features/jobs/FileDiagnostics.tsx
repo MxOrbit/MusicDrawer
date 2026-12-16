@@ -82,6 +82,7 @@ export function JobFailureAlert({ job }: { job: Job }) {
   const { t } = useTranslation();
   const failure = job.failure;
   if (job.status === 'failed') {
+    if (job.kind === 'library_delete' && !job.reason && failure == null) return null;
     return (
       <Alert color="red" title={t('detail.failureReason')} role="alert">
         {job.reason ? <Text size="sm">{reasonLabel(t, job.reason)}</Text> : null}

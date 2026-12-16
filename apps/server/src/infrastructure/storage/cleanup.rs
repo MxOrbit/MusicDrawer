@@ -1,3 +1,113 @@
+macro_rules! write_cleanup_records {
+    ($conn:expr, $job_id:expr, $records:expr, $replace:expr) => {{
+        use $crate::infrastructure::storage::cleanup::{WRITE_BATCH, category_bit, status_name};
+        let job_id = $job_id;
+        let records = $records;
+        for batch in records.chunks(WRITE_BATCH) {
+            let payloads = batch
+                .iter()
+                .map(|record| {
+                    let mut candidate = record.candidate.clone();
+                    candidate.member_count = i64::try_from(record.members.len())?;
+                    Ok(serde_json::to_string(&candidate)?)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut upsert = sqlx::QueryBuilder::new(
+                "INSERT INTO cleanup_candidates
+                    (job_id, id, path, search_path, categories, status, selectable, bytes, payload, stamp) ",
+            );
+            upsert.push_values(batch.iter().zip(&payloads), |mut row, (record, payload)| {
+                let candidate = &record.candidate;
+                let entry = &candidate.entry;
+                let categories = candidate
+                    .categories
+                    .iter()
+                    .fold(0, |mask, category| mask | category_bit(category));
+                row.push_bind(job_id)
+                    .push_bind(&entry.id)
+                    .push_bind(&entry.path)
+                    .push_bind(entry.path.to_lowercase())
+                    .push_bind(categories)
+                    .push_bind(status_name(&candidate.status))
+                    .push_bind(entry.selectable)
+                    .push_bind(entry.bytes)
+                    .push_bind(payload)
+                    .push_bind(record.stamp.as_deref());
+            });
+            if $replace {
+                upsert.push(
+                    " ON CONFLICT (job_id, id) DO UPDATE SET
+                        path = excluded.path, search_path = excluded.search_path,
+                        categories = excluded.categories, status = excluded.status, selectable = excluded.selectable,
+                        bytes = excluded.bytes, payload = excluded.payload, stamp = excluded.stamp",
+                );
+            }
+            upsert.build().persistent(false).execute($conn).await?;
+            if $replace {
+                let mut clear = sqlx::QueryBuilder::new("DELETE FROM cleanup_members WHERE job_id = ");
+                clear.push_bind(job_id).push(" AND candidate_id IN (");
+                let mut ids = clear.separated(", ");
+                for record in batch {
+                    ids.push_bind(&record.candidate.entry.id);
+                }
+                ids.push_unseparated(")");
+                clear.build().persistent(false).execute($conn).await?;
+            }
+        }
+
+        for record in records {
+            for batch in record.members.chunks(WRITE_BATCH) {
+                let payloads = batch
+                    .iter()
+                    .map(|member| serde_json::to_string(&member.entry))
+                    .collect::<serde_json::Result<Vec<_>>>()?;
+                let mut insert = sqlx::QueryBuilder::new(
+                    "INSERT INTO cleanup_members (job_id, candidate_id, id, path, payload, stamp)
+                    ",
+                );
+                insert.push_values(
+                    batch.iter().zip(&payloads),
+                    |mut row, (member, payload)| {
+                        row.push_bind(job_id)
+                            .push_bind(&record.candidate.entry.id)
+                            .push_bind(&member.entry.id)
+                            .push_bind(&member.entry.path)
+                            .push_bind(payload)
+                            .push_bind(member.stamp.as_deref());
+                    },
+                );
+                insert.build().persistent(false).execute($conn).await?;
+            }
+        }
+    }};
+}
+
+// Workers normally finish the operation before the job. An idle cancellation
+// or a fatal worker exit also closes the primary operation when it can be closed safely.
+macro_rules! finish_stopped_library_delete {
+    ($conn:expr, $id:expr, $status:expr, $now:expr, $error:expr) => {{
+        sqlx::query(
+            "UPDATE cleanup_operations SET
+                status = CASE WHEN error IS NOT NULL OR $2 = 'interrupted' THEN 'interrupted' ELSE $2 END,
+                cancel_requested = cancel_requested OR $2 = 'cancelled', finished_at = $3,
+                error = COALESCE(error, $4)
+             WHERE id = $1 AND status = 'running'
+               AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND kind = 'library_delete')
+               AND NOT EXISTS (SELECT 1 FROM cleanup_targets WHERE operation_id = $1
+                               AND checkpoint IS NOT NULL AND result IS NULL)",
+        )
+        .bind($id)
+        .bind($status)
+        .bind($now)
+        .bind($error)
+        .execute($conn)
+        .await?;
+    }};
+}
+pub(super) use finish_stopped_library_delete;
+
+mod library_delete;
+
 mod operations;
 mod targets;
 
@@ -141,17 +251,21 @@ impl Store {
             let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
             let mut cleaned = Vec::new();
             for page in paths.chunks(256) {
-                let mut query =
-                    QueryBuilder::new("SELECT path, stamp FROM cleanup_candidates WHERE job_id = ");
-                query.push_bind(job_id).push(
-                    " AND execution_status IN ('cleaned_automatically', 'cleaned_manually')
-                      AND stamp IS NOT NULL AND id IN (",
+                let mut query = QueryBuilder::new("WITH requested(id) AS (");
+                query.push_values(page, |mut row, path| {
+                    row.push_bind(entry_id(path));
+                });
+                query.push(
+                    "), owner AS (SELECT id, kind FROM jobs WHERE id = ",
+                ).push_bind(job_id).push(
+                    ") SELECT c.path, c.stamp FROM owner j JOIN cleanup_candidates c ON c.job_id = j.id
+                        WHERE c.id IN (SELECT id FROM requested)
+                          AND c.execution_status IN ('cleaned_automatically', 'cleaned_manually') AND c.stamp IS NOT NULL
+                       UNION ALL
+                       SELECT m.path, m.stamp FROM owner j JOIN cleanup_members m ON m.job_id = j.id
+                        WHERE j.kind = 'library_delete' AND m.id IN (SELECT id FROM requested)
+                          AND m.execution_status = 'cleaned_manually' AND m.stamp IS NOT NULL",
                 );
-                let mut ids = query.separated(", ");
-                for path in page {
-                    ids.push_bind(entry_id(path));
-                }
-                ids.push_unseparated(")");
                 cleaned.extend(
                     query
                         .build_query_as::<(String, String)>()
@@ -219,79 +333,7 @@ impl Store {
                 "cleanup scan {job_id} is unavailable for snapshot writes"
             );
 
-            for batch in records.chunks(WRITE_BATCH) {
-                let payloads = batch
-                    .iter()
-                    .map(|record| {
-                        let mut candidate = record.candidate.clone();
-                        candidate.member_count = i64::try_from(record.members.len())?;
-                        Ok(serde_json::to_string(&candidate)?)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let mut upsert = QueryBuilder::new(
-                    "INSERT INTO cleanup_candidates
-                        (job_id, id, path, search_path, categories, status, selectable, bytes, payload, stamp) ",
-                );
-                upsert.push_values(batch.iter().zip(&payloads), |mut row, (record, payload)| {
-                    let candidate = &record.candidate;
-                    let entry = &candidate.entry;
-                    let categories = candidate
-                        .categories
-                        .iter()
-                        .fold(0, |mask, category| mask | category_bit(category));
-                    row.push_bind(job_id)
-                        .push_bind(&entry.id)
-                        .push_bind(&entry.path)
-                        .push_bind(entry.path.to_lowercase())
-                        .push_bind(categories)
-                        .push_bind(status_name(&candidate.status))
-                        .push_bind(entry.selectable)
-                        .push_bind(entry.bytes)
-                        .push_bind(payload)
-                        .push_bind(record.stamp.as_deref());
-                });
-                upsert.push(
-                    " ON CONFLICT (job_id, id) DO UPDATE SET
-                        path = excluded.path, search_path = excluded.search_path,
-                        categories = excluded.categories, status = excluded.status, selectable = excluded.selectable,
-                        bytes = excluded.bytes, payload = excluded.payload, stamp = excluded.stamp",
-                );
-                upsert.build().persistent(false).execute(&mut *tx).await?;
-
-                let mut clear = QueryBuilder::new("DELETE FROM cleanup_members WHERE job_id = ");
-                clear.push_bind(job_id).push(" AND candidate_id IN (");
-                let mut ids = clear.separated(", ");
-                for record in batch {
-                    ids.push_bind(&record.candidate.entry.id);
-                }
-                ids.push_unseparated(")");
-                clear.build().persistent(false).execute(&mut *tx).await?;
-            }
-
-            for record in records {
-                for batch in record.members.chunks(WRITE_BATCH) {
-                    let payloads = batch
-                        .iter()
-                        .map(|member| serde_json::to_string(&member.entry))
-                        .collect::<serde_json::Result<Vec<_>>>()?;
-                    let mut insert = QueryBuilder::new(
-                        "INSERT INTO cleanup_members (job_id, candidate_id, id, path, payload, stamp)
-                        ",
-                    );
-                    insert.push_values(
-                        batch.iter().zip(&payloads),
-                        |mut row, (member, payload)| {
-                            row.push_bind(job_id)
-                                .push_bind(&record.candidate.entry.id)
-                                .push_bind(&member.entry.id)
-                                .push_bind(&member.entry.path)
-                                .push_bind(payload)
-                                .push_bind(member.stamp.as_deref());
-                        },
-                    );
-                    insert.build().persistent(false).execute(&mut *tx).await?;
-                }
-            }
+            write_cleanup_records!(&mut *tx, job_id, records, true);
             tx.commit().await?;
             Ok(())
         })

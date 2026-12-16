@@ -1,11 +1,353 @@
 use super::*;
 use crate::domain::{
+    admission::Scope,
     cleanup::{
         CleanupEntryKind, CleanupFinding, CleanupFindingKind, CleanupOptions, CleanupOutcome,
         CleanupPreviewKind, CleanupRequest, CleanupResult, CleanupTarget, CleanupTrigger, entry_id,
     },
     jobs::{Job, JobKind, JobRecovery, JobStatus, JobTrigger},
 };
+
+fn deletion_job() -> Job {
+    let mut job = job(&uuid::Uuid::new_v4().to_string(), JobKind::LibraryDelete);
+    job.status = JobStatus::Queued;
+    job.selected_count = Some(1);
+    job
+}
+
+#[tokio::test]
+async fn library_delete_confirmation_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let delete = deletion_job();
+    let id = delete.id.as_str();
+    let album = "Music/Album";
+    let track = "Music/Album/Track.flac";
+    let alias = "Links/Track.en.flac";
+    let paths = [album.to_owned(), alias.to_owned()];
+    let targets = [
+        selection(alias, None),
+        selection(album, Some(track)),
+        selection(album, None),
+    ];
+    let group = || directory_group(album, CleanupStatus::Pending, vec![entry(track, Some(3))]);
+
+    let mut existing = job(&uuid::Uuid::new_v4().to_string(), JobKind::Scan);
+    existing.status = JobStatus::Queued;
+    existing.directory = album.into();
+    store.create_scoped(&existing, &root).await?;
+    with_pool!(&store.pool, pool, {
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO source_runs (job_id, source_id, action, mode, settings, grace_seconds)
+             VALUES ($1, 'source', 'scan', 'scheduled', '{}', 0)",
+        )
+        .bind(&existing.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    });
+
+    assert!(
+        store
+            .enqueue_library_delete(
+                &delete,
+                &root,
+                "confirmed",
+                &[group(), record(alias, Some(-1))],
+                &targets,
+                &paths
+            )
+            .await
+            .is_err()
+    );
+    assert!(store.get(id).await?.is_none());
+    assert_eq!(store.library_delete_confirmation(&root, id).await?, None);
+    let records = [group(), record(alias, Some(3))];
+    let (first, retried) = tokio::try_join!(
+        store.enqueue_library_delete(&delete, &root, "confirmed", &records, &targets, &paths),
+        store.enqueue_library_delete(&delete, &root, "confirmed", &records, &targets, &paths),
+    )?;
+    assert!(first && retried);
+    assert!(
+        store
+            .enqueue_library_delete(&delete, &root, "confirmed", &[], &[], &[])
+            .await?
+    );
+    assert!(
+        !store
+            .enqueue_library_delete(&delete, &root, "different", &[], &[], &[])
+            .await?
+    );
+    assert!(
+        !store
+            .enqueue_library_delete(&delete, "other-root", "confirmed", &[], &[], &[])
+            .await?
+    );
+    assert_eq!(
+        store.library_delete_confirmation("other-root", id).await?,
+        None
+    );
+    let queued = store.snapshot(id).await?.unwrap();
+    assert_eq!(queued.kind, JobKind::LibraryDelete);
+    assert_eq!(queued.status, JobStatus::Queued);
+    assert_eq!(queued.selected_count, Some(1));
+    assert!(queued.cleanup_scan.is_none());
+    let operation = store.cleanup_operation(id, id).await?.unwrap();
+    assert_eq!(
+        (operation.status, operation.total, operation.processed),
+        (JobStatus::Running, 3, 0)
+    );
+    assert_eq!(store.cleanup_operations(id, 0, 10).await?.total, 0);
+    assert!(store.next_cleanup_target(id, None, false).await?.is_none());
+    let page = store.cleanup_operation_items(id, id, 0, 10).await?;
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        [alias, track, album]
+    );
+
+    drop(store);
+    let store = Store::connect(&url).await?;
+    assert_eq!(
+        store
+            .library_delete_confirmation(&root, id)
+            .await?
+            .as_deref(),
+        Some("confirmed")
+    );
+    let entries: Vec<_> = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .filter(|entry| entry.root_key.as_deref() == Some(&root))
+        .collect();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.job.id.as_str())
+            .collect::<Vec<_>>(),
+        [existing.id.as_str(), id]
+    );
+    let deletion = &entries[1];
+    assert!(deletion.cleanup_operation.is_none());
+    assert_eq!(deletion.paths.as_deref(), Some(paths.as_slice()));
+    assert!(deletion.scope().conflict(&entries[0].scope()).is_some());
+    assert!(
+        deletion
+            .scope()
+            .conflict(&Scope::deletion(&[alias.into()]))
+            .is_some()
+    );
+    assert!(
+        deletion
+            .scope()
+            .conflict(&Scope::deletion(&["Links/Track.lrc".into()]))
+            .is_none()
+    );
+    with_pool!(&store.pool, pool, {
+        let mut tx = pool.begin().await?;
+        let closed: bool =
+            sqlx::query_scalar("SELECT merge_closed FROM queue_entries WHERE job_id = $1")
+                .bind(&existing.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert!(closed);
+        tx.commit().await?;
+    });
+
+    assert!(store.request_cancel(id).await?);
+    assert_eq!(
+        store.snapshot(id).await?.unwrap().status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(
+        store.cleanup_operation(id, id).await?.unwrap().status,
+        JobStatus::Cancelled
+    );
+    assert!(store.prune_job_history(i64::MAX, 500).await? > 0);
+    assert!(store.get(id).await?.is_none());
+    assert_eq!(store.library_delete_confirmation(&root, id).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_delete_recovery_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let delete = deletion_job();
+    let missing = deletion_job();
+    let unreadable = deletion_job();
+    let id = delete.id.as_str();
+    let paths = ["Album/C.flac", "Album/B.flac", "Album/A.flac"].map(str::to_owned);
+    let records = [directory_group(
+        "Album",
+        CleanupStatus::Pending,
+        paths.iter().map(|path| entry(path, Some(3))).collect(),
+    )];
+    let targets = paths.each_ref().map(|path| selection("Album", Some(path)));
+    assert!(
+        store
+            .enqueue_library_delete(&delete, &root, "confirmed", &records, &targets, &paths)
+            .await?
+    );
+    let bad_path = "Other/A.flac";
+    for (deletion, path) in [(&missing, "Missing/A.flac"), (&unreadable, bad_path)] {
+        assert!(
+            store
+                .enqueue_library_delete(
+                    deletion,
+                    &root,
+                    "confirmed",
+                    &[record(path, Some(3))],
+                    &[selection(path, None)],
+                    &[path.into()],
+                )
+                .await?
+        );
+    }
+    let queue = store.admission_queue().await?;
+    let position = queue
+        .iter()
+        .find(|entry| entry.job.id == *id)
+        .unwrap()
+        .position;
+    for deletion in [&delete, &missing, &unreadable] {
+        let entry = queue
+            .iter()
+            .find(|entry| entry.job.id == deletion.id)
+            .unwrap();
+        assert!(store.claim_dispatch(&deletion.id, entry.position).await?);
+    }
+    store.start_job_attempt(id).await?;
+    let result = outcome(
+        id,
+        CleanupTrigger::Manual,
+        CleanupOutcome::Cleaned,
+        None,
+        Some(3),
+    );
+    store.record_cleanup_result(id, id, 1, &result).await?;
+    let proof = r#"{"planned":1,"effects":[],"applied":0}"#;
+    store.checkpoint_cleanup_target(id, 2, proof).await?;
+    store
+        .checkpoint_cleanup_target(&unreadable.id, 1, "unreadable")
+        .await?;
+    with_pool!(&store.pool, pool, {
+        let mut tx = pool.begin().await?;
+        sqlx::query("DELETE FROM cleanup_operations WHERE id = $1")
+            .bind(&missing.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    });
+
+    drop(store);
+    let store = Store::connect(&url).await?;
+    store.recover_queue(&root, 5).await?;
+    let queue = store.admission_queue().await?;
+    let recovered = queue.iter().find(|entry| entry.job.id == *id).unwrap();
+    assert_eq!(
+        (recovered.job.status, recovered.position),
+        (JobStatus::Queued, position)
+    );
+    assert_eq!(store.recovery_capability(id).await?, JobRecovery::Resume);
+    assert_eq!(store.cleanup_operation(id, id).await?.unwrap().processed, 1);
+    assert_eq!(
+        store.cleaned_cleanup_entries(id, &paths).await?,
+        [(paths[0].clone(), "member-proof".into())]
+    );
+    for blocked in [&missing, &unreadable] {
+        assert_eq!(
+            store.snapshot(&blocked.id).await?.unwrap().status,
+            JobStatus::Interrupted
+        );
+        assert_eq!(
+            store.recovery_capability(&blocked.id).await?,
+            JobRecovery::Unavailable
+        );
+        assert!(!store.resume(&blocked.id, &root).await?);
+    }
+    assert!(queue.iter().all(|entry| entry.job.id != missing.id));
+    let fence = queue
+        .iter()
+        .find(|entry| entry.job.id == unreadable.id)
+        .unwrap();
+    assert_eq!(fence.job.status, JobStatus::Interrupted);
+    assert!(fence.scope().conflict(&recovered.scope()).is_none());
+    assert!(
+        fence
+            .scope()
+            .conflict(&Scope::deletion(&[bad_path.into()]))
+            .is_some()
+    );
+    assert!(!store.claim_dispatch(&unreadable.id, fence.position).await?);
+
+    assert!(store.request_cancel(id).await?);
+    store.recover_queue(&root, 10).await?;
+    assert_eq!(
+        store.snapshot(id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    assert!(store.cancel_requested(id).await?);
+    let replay = store.next_cleanup_target(id, None, true).await?.unwrap();
+    assert_eq!(replay.ordinal, 2);
+    assert_eq!(replay.checkpoint.as_deref(), Some(proof));
+    assert!(
+        store
+            .next_cleanup_target(id, Some(2), false)
+            .await?
+            .is_none()
+    );
+    store
+        .record_cleanup_result(id, id, replay.ordinal, &result)
+        .await?;
+    store
+        .finish_cleanup_operation(id, JobStatus::Cancelled, None)
+        .await?;
+    store.set_status(id, JobStatus::Cancelled, None).await?;
+    assert!(store.resume(id, &root).await?);
+    let queue = store.admission_queue().await?;
+    let resumed = queue.iter().find(|entry| entry.job.id == *id).unwrap();
+    assert!(resumed.position > position);
+    assert_eq!(resumed.paths.as_deref(), Some(paths.as_slice()));
+    assert_eq!(store.cleanup_operation(id, id).await?.unwrap().processed, 2);
+    assert!(store.claim_dispatch(id, resumed.position).await?);
+    let last = store.next_cleanup_target(id, None, false).await?.unwrap();
+    assert_eq!(last.ordinal, 3);
+    store
+        .record_cleanup_result(id, id, last.ordinal, &result)
+        .await?;
+    store
+        .finish_cleanup_operation(id, JobStatus::Completed, None)
+        .await?;
+    store.set_status(id, JobStatus::Completed, None).await?;
+    assert_eq!(
+        store
+            .job_attempts(id)
+            .await?
+            .iter()
+            .map(|attempt| attempt.reason.as_str())
+            .collect::<Vec<_>>(),
+        ["initial", "service_restarted", "user_continued"]
+    );
+    store.prune_job_history(i64::MAX, 500).await?;
+    assert!(store.get(id).await?.is_none());
+    assert!(store.get(&unreadable.id).await?.is_some());
+    assert_eq!(
+        store.pending_cleanup_checkpoints(&root).await?,
+        [(unreadable.id, "unreadable".into())]
+    );
+    Ok(())
+}
 
 const JOB: &str = "cleanup-storage-primary";
 const OTHER: &str = "cleanup-storage-other";

@@ -352,6 +352,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "ライブラリから削除",
     "cleanup_scan": "ライブラリの整理",
     "scan": "ライブラリをスキャン",
     "find_duplicates": "重複を検索",
@@ -465,6 +466,8 @@
     "archive_units_combined": "トラックの内容を統合済み"
   },
   "errors": {
+    "library_delete_changed": "プレビューの準備中にファイルが変更されました。もう一度お試しください。",
+    "library_delete_unavailable": "選択した項目を削除できる状態ではありません。",
     "invalid_cleanup_query": "無効なクリーンアップリクエストです。",
     "cleanup_selection_unavailable": "選択項目の一部が利用できないか、別の操作で処理中です。結果を確認するか、全体を再スキャンして候補を更新してください。",
     "cleanup_operation_not_found": "このクリーンアップ操作は利用できません。",
@@ -1315,6 +1318,43 @@
     "active": "実行中",
     "finished": "完了",
     "empty": "該当するジョブはありません。"
+  },
+  "album": {
+    "back": "ライブラリに戻る",
+    "run": "アルバムに対して実行",
+    "disc": "ディスク {{number}}",
+    "tracks": "曲",
+    "unknownDisc": "ディスク番号不明",
+    "origin": "移動元の曲",
+    "notFound": "この曲が属するアルバムを確認できませんでした。"
+  },
+  "libraryDeletion": {
+    "preview": "削除内容を確認",
+    "albumTitle": "アルバムを削除",
+    "tracksTitle": "曲を削除",
+    "confirm": "完全に削除",
+    "loading": "削除内容を確認しています…",
+    "changed": "プレビューの後にファイルが変更されました。確認する前に更新された一覧を確認してください。",
+    "empty": "削除するパスがありません。",
+    "irreversible": "完全に削除すると元に戻せません。",
+    "pathList": "削除プレビューのパス",
+    "remove": "削除する項目",
+    "retain": "保持する項目",
+    "queuedTitle": "削除をキューに追加しました",
+    "viewJob": "ジョブを表示",
+    "previewFailed": "削除プレビューを読み込めませんでした。",
+    "submitFailed": "削除を確定できませんでした。もう一度確定してください。",
+    "results": "削除結果",
+    "deleted": "削除済み",
+    "itemChanged": "プレビューの後に項目が変更されました",
+    "kind": {
+      "audio": "音声",
+      "lyrics": "歌詞と字幕",
+      "attachment": "添付ファイル",
+      "directory": "フォルダー",
+      "managed_link": "管理対象のシンボリックリンク",
+      "symlink": "その他のシンボリックリンク"
+    }
   },
   "library": {
     "back": "ライブラリ",

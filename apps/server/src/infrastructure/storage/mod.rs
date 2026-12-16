@@ -224,6 +224,10 @@ macro_rules! close_merge_barriers {
 macro_rules! insert_job {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
+        anyhow::ensure!(
+            job.kind != $crate::domain::jobs::JobKind::LibraryDelete,
+            "library deletion requires a confirmed cleanup plan"
+        );
         let root: Option<&str> = $root_key;
         insert_job_unchecked_barrier!($conn, job, root);
         if let Some(root) = root {
@@ -294,9 +298,13 @@ macro_rules! insert_job_record {
         .bind(job.watch_batch.map(|batch| batch.first_event_at))
         .bind(job.watch_batch.map(|batch| batch.last_event_at))
         .bind(job.watch_batch.map_or(0, |batch| batch.file_count))
-        .bind(job.selection.as_ref().map(|selection| match selection {
-            $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
-        }))
+        .bind(if job.kind == $crate::domain::jobs::JobKind::LibraryDelete {
+            job.selected_count
+        } else {
+            job.selection.as_ref().map(|selection| match selection {
+                $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
+            })
+        })
         .bind($crate::infrastructure::storage::encode_cleanup_scan(job)?)
         .execute($conn)
         .await?;
@@ -505,9 +513,10 @@ impl Store {
     ) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
+            let now = jiff::Timestamp::now().as_millisecond();
             // Decide completion and cancellation under the same row lock used by
             // request_cancel. Retrying a runner must not revive a terminal job.
-            let effective: Option<String> = sqlx::query_scalar(
+            let effective: Option<(String, String)> = sqlx::query_as(
                 "UPDATE jobs SET
                     status = CASE
                         WHEN status NOT IN ('queued', 'running') THEN status
@@ -536,16 +545,16 @@ impl Store {
                         THEN COALESCE(ended_at, $4)
                         ELSE ended_at
                     END
-                 WHERE id = $1 AND (NOT $5 OR status IN ('queued', 'running')) RETURNING status",
+                 WHERE id = $1 AND (NOT $5 OR status IN ('queued', 'running')) RETURNING status, kind",
             )
             .bind(id)
             .bind(status_name(status))
             .bind(reason)
-            .bind(jiff::Timestamp::now().as_millisecond())
+            .bind(now)
             .bind(failure.is_some())
             .fetch_optional(&mut *tx)
             .await?;
-            let Some(effective) = effective.as_deref() else {
+            let Some((effective, kind)) = effective.as_ref() else {
                 let exists: bool =
                     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE id = $1)")
                         .bind(id)
@@ -555,23 +564,27 @@ impl Store {
                 tx.commit().await?;
                 return Ok(());
             };
-            match effective {
-                "running" => statistics::start_job_statistics!(
+            let effective = effective.as_str();
+            if kind == "library_delete"
+                && matches!(effective, "cancelled" | "failed" | "interrupted")
+            {
+                cleanup::finish_stopped_library_delete!(
                     &mut *tx,
                     id,
-                    jiff::Timestamp::now().as_millisecond()
-                ),
+                    effective,
+                    now,
+                    failure.map(|failure| failure.message.as_str())
+                );
+            }
+            match effective {
+                "running" => statistics::start_job_statistics!(&mut *tx, id, now),
                 "completed"
                 | "partially_completed"
                 | "partially_failed"
                 | "cancelled"
                 | "failed"
                 | "interrupted" => {
-                    statistics::finalize_job_statistics!(
-                        &mut *tx,
-                        id,
-                        jiff::Timestamp::now().as_millisecond()
-                    );
+                    statistics::finalize_job_statistics!(&mut *tx, id, now);
                     if let Some(failure) =
                         failure.filter(|_| matches!(effective, "failed" | "interrupted"))
                     {
@@ -846,6 +859,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         // Both read-only scans share a storage family. The persisted options
         // distinguish cleanup discovery from an inventory scan.
         JobKind::Scan | JobKind::CleanupScan => "scan",
+        JobKind::LibraryDelete => "library_delete",
         JobKind::Tag => "tag",
         JobKind::ArchiveMusic => "archive_music",
         JobKind::FindDuplicates => "find_duplicates",

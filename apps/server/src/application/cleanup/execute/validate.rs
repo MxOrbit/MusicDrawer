@@ -14,7 +14,7 @@ use crate::{
     application::{
         cleanup::{
             recovery::{RecoveryEvidence, is_private_staging_path},
-            scan::{self, CleanupDependency, ScanProof},
+            scan::{self, CleanupDependency, LibraryMount, ScanProof},
         },
         queue::check_cancelled,
     },
@@ -29,9 +29,10 @@ use crate::{
         music_unit::{is_lyric, stem, stem_key},
     },
     infrastructure::{
-        audio::is_music,
-        discovery::{in_scope, valid_segment},
+        audio::{is_music, open_regular_file},
+        discovery::{in_scope, physical_identity, valid_segment},
         filesystem::{
+            FileIdentity, PinnedDirectory,
             activity::{GuardResult, MoveBusy, try_guard},
             cleanup::stamp,
             lyrics, open_directory, open_parent,
@@ -47,6 +48,22 @@ pub(super) struct Member {
 impl Member {
     pub fn path(&self) -> &str {
         &self.snapshot.entry.path
+    }
+
+    pub fn check_library_lyrics(&self, parent: &PinnedDirectory) -> Result<()> {
+        let Some(expected) = &self.proof.library_lyrics else {
+            return Ok(());
+        };
+        let path = self.path();
+        let name = path.rsplit('/').next().expect("validated file name");
+        let observed = stamp(&fs::fstat(parent)?);
+        let mut names = lyrics::observed_names(parent, name)?;
+        names.sort_unstable();
+        ensure!(
+            names == *expected && stamp(&fs::fstat(parent)?) == observed,
+            Rejected::new(NewContents, path)
+        );
+        Ok(())
     }
 }
 
@@ -75,22 +92,30 @@ pub(super) struct Plan {
     trigger: CleanupTrigger,
     force: bool,
     grace_ms: i64,
+    library_delete: bool,
 }
 
 impl Plan {
     pub fn build(
         scope: &str,
         target: CleanupWork,
-        options: &CleanupOptions,
+        options: Option<&CleanupOptions>,
         trigger: CleanupTrigger,
         grace_ms: i64,
+        library_delete: bool,
     ) -> Result<Self> {
         let selected = target.entry.entry.path.clone();
         let candidate = &target.candidate;
         let automatic = trigger == CleanupTrigger::Automatic;
+        ensure!(
+            !library_delete || !automatic,
+            Rejected::new(Protected, &selected)
+        );
         let selected_member = target.target.member_id.is_some();
         let force = !automatic
-            || options.force_invalid_symlinks && options.auto_clean.contains(&InvalidSymlink);
+            || options.is_some_and(|options| {
+                options.force_invalid_symlinks && options.auto_clean.contains(&InvalidSymlink)
+            });
         let forced = force
             && automatic
             && candidate.categories.contains(&InvalidSymlink)
@@ -124,14 +149,16 @@ impl Plan {
             .categories
             .iter()
             .copied()
-            .filter(|category| !automatic || options.auto_clean.contains(category))
+            .filter(|category| {
+                !automatic || options.is_some_and(|options| options.auto_clean.contains(category))
+            })
             .collect();
         ensure!(
             !automatic || !categories.is_empty(),
             Rejected::new(Protected, &selected)
         );
-        let edit = !selected_member && categories.contains(&EmptyEmbeddedLyrics);
-        let artifact = candidate.categories.contains(&TemporaryArtifact);
+        let edit = !library_delete && !selected_member && categories.contains(&EmptyEmbeddedLyrics);
+        let artifact = !library_delete && candidate.categories.contains(&TemporaryArtifact);
         let group = if candidate.entry.kind == CleanupEntryKind::Directory
             && candidate.status != CleanupStatus::ScanIssue
         {
@@ -175,11 +202,32 @@ impl Plan {
                     .is_some_and(|result| result.outcome == CleanupOutcome::Cleaned);
             if !removed {
                 present_at_start.insert(path.clone());
-                if path == &selected || is_dir && in_scope(&selected, path) {
+                if path == &selected || !library_delete && is_dir && in_scope(&selected, path) {
                     ensure!(
                         member.entry.selectable && member.entry.kind != CleanupEntryKind::Other,
                         Rejected::new(Protected, path)
                     );
+                    if library_delete {
+                        match member.entry.kind {
+                            CleanupEntryKind::File if is_music(Path::new(path)) => {
+                                ensure!(
+                                    proof.inventory.is_some() && proof.library_lyrics.is_some(),
+                                    Rejected::new(Protected, path)
+                                );
+                            }
+                            CleanupEntryKind::Symlink => {
+                                ensure!(
+                                    member.entry.link.as_ref().is_some_and(|link| link.managed)
+                                        && proof.library_alias.as_ref().is_some_and(|alias| {
+                                            alias.link_path == *path
+                                                && alias.proven_receipt().is_some()
+                                        }),
+                                    Rejected::new(Protected, path)
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
                     paths.push(path.clone());
                 }
             }
@@ -222,6 +270,7 @@ impl Plan {
             trigger,
             force,
             grace_ms,
+            library_delete,
         })
     }
 
@@ -230,7 +279,7 @@ impl Plan {
     }
 
     pub fn invalid_direct(&self) -> bool {
-        self.group.is_none() && self.categories.contains(&InvalidSymlink)
+        !self.library_delete && self.group.is_none() && self.categories.contains(&InvalidSymlink)
     }
 
     pub fn force_link(&self) -> bool {
@@ -274,6 +323,10 @@ impl Plan {
             && (workspace.is_some()
                 || !effects.is_empty()
                 || self.present_at_start.len() < self.members.len());
+        let mount = self
+            .library_delete
+            .then(|| LibraryMount::open(root))
+            .transpose()?;
 
         if let Some(group) = &self.group {
             if !self.members.contains_key(group) {
@@ -299,6 +352,12 @@ impl Plan {
                 Rejected::new(Changed, path)
             );
             let stat = read_entry(&parent, name)?.ok_or_else(|| Rejected::new(Missing, path))?;
+            if let Some(mount) = &mount {
+                ensure!(
+                    mount.contains(&parent, name, Some(&stat))?,
+                    Rejected::new(Protected, path)
+                );
+            }
             let version = &member.proof.version;
             let changed_by_members = if directory {
                 !member.proof.dependencies.is_empty()
@@ -337,6 +396,21 @@ impl Plan {
                     evidence,
                     artifact_checked,
                 )?;
+                if self.library_delete
+                    && member.snapshot.entry.kind == CleanupEntryKind::File
+                    && is_music(Path::new(path))
+                {
+                    let inventory = member.proof.inventory.as_ref().expect("verified audio");
+                    let file = open_regular_file(&parent, name)
+                        .map_err(|error| path_error(error, path))?;
+                    ensure!(
+                        stamp(&fs::fstat(&file)?) == stamp(&stat)
+                            && physical_identity(&file, &FileIdentity::from_file(&file)?)?
+                                == inventory.identity,
+                        Rejected::new(Changed, path)
+                    );
+                    member.check_library_lyrics(&parent)?;
+                }
                 if self.trigger == CleanupTrigger::Automatic && self.grace_ms > 0 {
                     let changed =
                         if changed_by_members || removed_hardlinks != 0 || renamed_hardlink {
@@ -358,7 +432,9 @@ impl Plan {
                     }
                 }
             }
-            if member.snapshot.entry.kind == CleanupEntryKind::Symlink {
+            if member.snapshot.entry.kind == CleanupEntryKind::Symlink
+                && (!self.library_delete || member.snapshot.entry.selectable)
+            {
                 checked_link_at(
                     root,
                     &parent,
@@ -373,14 +449,16 @@ impl Plan {
         if self.group.is_none()
             && staged.is_none()
             && self.categories.contains(&OrphanLyrics)
-            && !self
-                .categories
-                .iter()
-                .any(|category| *category != OrphanLyrics)
+            && (self.library_delete
+                || self
+                    .categories
+                    .iter()
+                    .all(|category| *category == OrphanLyrics))
         {
             self.check_orphan(root, &self.paths[0], None, evidence)?;
         }
         if self.direct
+            && !self.library_delete
             && !self.edit
             && self.group.is_none()
             && let Some(album) = scan::protected_album_now(
@@ -415,7 +493,8 @@ impl Plan {
         }
         if kind == FileType::RegularFile && is_music(Path::new(path)) {
             ensure!(
-                self.edit
+                self.library_delete
+                    || self.edit
                     || is_private_staging_path(path)
                         && (artifact_checked || evidence.artifact(root, path)),
                 Rejected::new(Protected, path)
@@ -445,6 +524,7 @@ impl Plan {
         };
         ensure!(
             !pending
+                && (!self.library_delete || !is_private_staging_path(path))
                 && !protected_dirs
                     .iter()
                     .any(|root| root.starts_with(&normalized)),
@@ -506,13 +586,25 @@ impl Plan {
     ) -> Result<()> {
         if self.group.is_some()
             || !self.categories.contains(&OrphanLyrics)
-            || self.categories.contains(&EmptySidecarLyrics)
+            || !self.library_delete && self.categories.contains(&EmptySidecarLyrics)
         {
             return Ok(());
         }
         let (parent, name) = open_parent(root, path).map_err(|error| path_error(error, path))?;
         ensure!(is_lyric(name), Rejected::new(Changed, path));
         let observed = stamp(&fs::fstat(&parent)?);
+        if self.library_delete {
+            ensure!(
+                lyrics::owners(&parent, name)?.is_empty(),
+                Rejected::new(Associated, path)
+            );
+            let current = open_parent(root, path)?.0;
+            ensure!(
+                current.ancestors == parent.ancestors && stamp(&fs::fstat(&current)?) == observed,
+                Rejected::new(Changed, path)
+            );
+            return Ok(());
+        }
         let mut stems = HashSet::new();
         for entry in Dir::read_from(&parent)? {
             check_cancelled()?;

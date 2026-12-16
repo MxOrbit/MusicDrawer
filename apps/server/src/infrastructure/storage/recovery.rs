@@ -9,12 +9,15 @@ use crate::domain::jobs::{JobAttempt, JobRecovery};
 pub(super) const RECOVERY_EVIDENCE: &str = "
     SELECT CASE
         WHEN j.reason = 'invalid_intent' THEN 'invalid_intent'
-        WHEN j.kind NOT IN ('scan', 'find_duplicates', 'tag', 'archive_music', 'refine')
+        WHEN j.kind NOT IN ('scan', 'find_duplicates', 'tag', 'archive_music', 'refine', 'library_delete')
             THEN 'unsupported'
         WHEN EXISTS (SELECT 1 FROM duplicate_queue q WHERE q.job_id = j.id)
           OR EXISTS (SELECT 1 FROM duplicate_groups g WHERE g.job_id = j.id AND g.state <> 'open')
             THEN 'duplicate_action'
-        WHEN j.kind = 'scan' AND j.cleanup_scan IS NOT NULL THEN CASE
+        WHEN j.kind = 'library_delete' OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL) THEN CASE
+            WHEN j.kind = 'library_delete' AND (o.id IS NULL OR NOT EXISTS (
+                SELECT 1 FROM library_delete_confirmations c WHERE c.job_id = j.id
+            )) THEN 'missing_library_delete'
             WHEN o.error IS NOT NULL OR o.status IN ('queued', 'interrupted') OR EXISTS (
                 SELECT 1 FROM cleanup_targets t WHERE t.operation_id = j.id
                 AND t.checkpoint IS NOT NULL AND t.result IS NOT NULL
@@ -61,7 +64,7 @@ pub(super) const RECOVERY_EVIDENCE: &str = "
              ) THEN 'unsealed_selection'
         ELSE 'restart' END,
         o.error, o.id IS NOT NULL
-    FROM jobs j LEFT JOIN cleanup_operations o ON o.id = j.id
+    FROM jobs j LEFT JOIN cleanup_operations o ON o.id = j.id AND o.position IS NULL
     WHERE j.id = $1";
 
 pub(super) struct RecoveryDecision {
@@ -98,6 +101,7 @@ impl RecoveryDecision {
                     "missing_archive" => "The saved archive configuration is missing",
                     "missing_source" => "The saved source run is missing",
                     "missing_refinement" => "The approved refinement inputs are missing",
+                    "missing_library_delete" => "The confirmed library deletion plan is missing",
                     "invalid_intent" => "A stored file operation could not be decoded safely",
                     "unexpected_writes" => {
                         "The job has write evidence without a supported frozen input scope"
@@ -261,7 +265,7 @@ macro_rules! requeue_job {
             if recovery == JobRecovery::Restart {
                 $crate::infrastructure::storage::recovery::reset_job_progress!($conn, $id);
             } else {
-                // The explicit continuation of a cancelled automatic cleanup
+                // The explicit continuation of a cancelled primary cleanup
                 // uses the same targets, including all previously proven results.
                 sqlx::query(
                     "UPDATE cleanup_operations SET status = 'running', cancel_requested = FALSE, finished_at = NULL
@@ -343,7 +347,7 @@ macro_rules! interrupt_job {
     }};
 }
 
-macro_rules! interrupt_automatic_cleanup {
+macro_rules! interrupt_primary_cleanup {
     ($conn:expr, $id:expr, $detail:expr, $now:expr, $unreadable_checkpoint:expr) => {{
         // Keep the original checkpoint as a fence. A journal that cannot be
         // read has no dispatchable work, even when its result is still open.
@@ -474,7 +478,8 @@ impl Store {
                      OR (j.status IN ('queued', 'waiting_for_writes') AND (
                           j.cancel_requested = 1 OR ((p.cancel_requested = 1 OR p.status = 'cancelled')
                           AND EXISTS (SELECT 1 FROM run_attempts a WHERE a.job_id = j.id))))
-                     OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
+                     OR (j.kind = 'library_delete' AND j.status IN ('queued', 'waiting_for_writes'))
+                     OR ((j.kind = 'library_delete' OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL))
                          AND j.status IN ('cancelled', 'failed', 'partially_completed', 'partially_failed', 'interrupted')
                          AND (j.reason IS NULL OR j.reason <> 'recovery_unavailable')
                          AND EXISTS (SELECT 1 FROM cleanup_operations o JOIN cleanup_targets t ON t.operation_id = o.id
@@ -497,6 +502,22 @@ impl Store {
                 let Some((status, cancelled)) = state else {
                     continue;
                 };
+                if !parent_cancelled
+                    && !cancelled
+                    && matches!(status.as_str(), "queued" | "waiting_for_writes")
+                {
+                    let decision = classify_recovery!(&mut *tx, &id);
+                    if let Some(detail) = decision.detail {
+                        interrupt_primary_cleanup!(
+                            &mut *tx,
+                            &id,
+                            detail,
+                            now,
+                            decision.unreadable_checkpoint
+                        );
+                    }
+                    continue;
+                }
                 if parent_cancelled
                     && !cancelled
                     && matches!(status.as_str(), "running" | "queued" | "waiting_for_writes")
@@ -509,22 +530,23 @@ impl Store {
                     .await?;
                 }
                 if parent_cancelled || cancelled || status != "running" {
-                    let automatic: Option<(bool, Option<String>)> = sqlx::query_as(
+                    let primary_cleanup: Option<(bool, Option<String>)> = sqlx::query_as(
                         "SELECT o.status = 'running' AND EXISTS (
                             SELECT 1 FROM cleanup_targets t WHERE t.operation_id = $1
                             AND t.checkpoint IS NOT NULL AND t.result IS NULL
                          ), o.error FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
-                         WHERE o.id = $1 AND j.kind = 'scan' AND j.cleanup_scan IS NOT NULL",
+                         WHERE o.id = $1 AND o.position IS NULL
+                           AND (j.kind = 'library_delete' OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL))",
                     )
                     .bind(&id)
                     .fetch_optional(&mut *tx)
                     .await?;
-                    let cleanup_pending = matches!(automatic, Some((true, _)));
+                    let cleanup_pending = matches!(primary_cleanup, Some((true, _)));
                     if cleanup_pending || step_publication_pending {
                         if cleanup_pending
                             && let Some(detail) = cleanup_checkpoint_issue!(&mut *tx, &id)
                         {
-                            interrupt_automatic_cleanup!(&mut *tx, &id, detail, now, true);
+                            interrupt_primary_cleanup!(&mut *tx, &id, detail, now, true);
                             continue;
                         }
                         // The adapter drains the original checkpoint even if
@@ -540,7 +562,7 @@ impl Store {
                     if !matches!(status.as_str(), "running" | "queued" | "waiting_for_writes") {
                         continue;
                     }
-                    let cleanup_error = if let Some((_, error)) = automatic {
+                    let cleanup_error = if let Some((_, error)) = primary_cleanup {
                         sqlx::query(
                             "UPDATE cleanup_operations SET cancel_requested = TRUE, finished_at = $2,
                                     status = CASE WHEN error IS NULL THEN 'cancelled' ELSE 'interrupted' END
@@ -565,7 +587,7 @@ impl Store {
                 }
                 let decision = classify_recovery!(&mut *tx, &id);
                 if let Some(detail) = decision.detail {
-                    interrupt_automatic_cleanup!(
+                    interrupt_primary_cleanup!(
                         &mut *tx,
                         &id,
                         detail,

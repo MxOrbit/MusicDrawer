@@ -8,10 +8,12 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchPar
 import { LanguageSwitch } from '../../app/LanguageSwitch';
 import { ThemeSwitch } from '../../app/ThemeSwitch';
 import type { Job } from '../../api/types';
+import { useLibraryEvents } from '../files/queries';
 import { applyJobSnapshot } from '../jobs/queries';
 import { useFormatters } from '../../i18n/format';
 import { QueueProvider, useQueue } from '../queue/QueueProvider';
 import { CONSOLE_VIEW, useViewStore } from '../console/viewStore';
+import { LibraryDeletionModal } from '../library/LibraryDeletionModal';
 import { MiniPlayer } from '../player/MiniPlayer';
 import { PlayerProvider } from '../player/PlayerContext';
 import { FolderTree } from './FolderTree';
@@ -73,12 +75,16 @@ function ShellFrame() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const jobMatch = useMatch('/jobs/:id');
-  const { request, announcement, close } = useShell();
+  const { request, announcement, close, deletionScope, closeLibraryDeletion, jobStarted } = useShell();
+  useLibraryEvents();
   const [menuOpen, setMenuOpen] = useState(false);
   // Same breakpoint as the off-canvas sidebar in Sidebar.module.css.
   const narrow = useMediaQuery('(max-width: 63.99em)', undefined, { getInitialValueInEffect: false });
   const overlay = useMediaQuery('(max-width: 89.99em)', undefined, { getInitialValueInEffect: false });
-  const formOverlay = overlay && request?.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan');
+  const formOverlay = overlay && (
+    (request?.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan'))
+    || (request?.mode === 'file' && request.focusOnOpen)
+  );
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebarStart = useRef<HTMLAnchorElement>(null);
   const { graph } = useQueue();
@@ -104,8 +110,9 @@ function ShellFrame() {
       page.current = location.pathname;
       const showsAddressFile = request?.mode === 'file' && request.rowKey === params.get('file');
       if (!showsAddressFile) close();
+      closeLibraryDeletion(false);
     }
-  }, [location.pathname, close, request, params]);
+  }, [location.pathname, close, closeLibraryDeletion, request, params]);
 
   return (
     <div className={classes.root}>
@@ -170,6 +177,7 @@ function ShellFrame() {
         <Outlet />
       </main>
       <Inspector />
+      {deletionScope ? <LibraryDeletionModal scope={deletionScope} onClose={closeLibraryDeletion} onQueued={jobStarted} /> : null}
       <div className={classes.miniMobile} inert={formOverlay}>
         <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />
       </div>

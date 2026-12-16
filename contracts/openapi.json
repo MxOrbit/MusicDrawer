@@ -1412,7 +1412,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path.",
+            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1958,6 +1958,240 @@
         }
       }
     },
+    "/api/library/albums/{track_id}": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Resolve an indexed track to its physical album copy.",
+        "operationId": "album",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryAlbum"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/deletions": {
+      "post": {
+        "tags": [
+          "library_delete"
+        ],
+        "summary": "Queue the confirmed, unchanged preview. Retrying the confirmation returns the same job.",
+        "operationId": "confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryDeleteConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/deletions/preview": {
+      "post": {
+        "tags": [
+          "library_delete"
+        ],
+        "summary": "Review every path the selected tracks or album can permanently delete.",
+        "operationId": "preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryDeleteScope"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryDeletePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/deletions/{job_id}/items": {
+      "get": {
+        "tags": [
+          "library_delete"
+        ],
+        "summary": "Read the result for each confirmed path, including any pending work.",
+        "operationId": "library_delete_items",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupOperationItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/library/events": {
       "get": {
         "tags": [
@@ -1998,7 +2232,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path.",
+            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
             "required": false,
             "schema": {
               "type": "string"
@@ -4160,7 +4394,7 @@
               "string",
               "null"
             ],
-            "description": "Case-insensitive substring of the filename or path."
+            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names."
           },
           "reason": {
             "type": [
@@ -6017,6 +6251,7 @@
         "enum": [
           "scan",
           "cleanup_scan",
+          "library_delete",
           "find_duplicates",
           "tag",
           "refine",
@@ -6345,6 +6580,196 @@
           "automatic",
           "watch"
         ]
+      },
+      "LibraryAlbum": {
+        "type": "object",
+        "required": [
+          "title",
+          "directory",
+          "tracks",
+          "positions"
+        ],
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directory": {
+            "type": "string",
+            "description": "Album directory relative to the music root."
+          },
+          "positions": {
+            "type": "object",
+            "description": "Album-specific positions keyed by inventory file ID.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LibraryTrackPosition"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileRecord"
+            },
+            "description": "Current inventory records in disc, track and path order."
+          }
+        }
+      },
+      "LibraryDeleteConfirmation": {
+        "type": "object",
+        "required": [
+          "scope",
+          "confirmation_id",
+          "fingerprint"
+        ],
+        "properties": {
+          "confirmation_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/LibraryDeleteScope"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LibraryDeleteEntry": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LibraryDeleteKind"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "LibraryDeleteKind": {
+        "type": "string",
+        "enum": [
+          "directory",
+          "audio",
+          "lyrics",
+          "attachment",
+          "managed_link",
+          "symlink"
+        ]
+      },
+      "LibraryDeletePreview": {
+        "type": "object",
+        "required": [
+          "confirmation_id",
+          "fingerprint",
+          "items",
+          "retained"
+        ],
+        "properties": {
+          "confirmation_id": {
+            "type": "string"
+          },
+          "directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryDeleteEntry"
+            }
+          },
+          "retained": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryDeleteEntry"
+            }
+          }
+        }
+      },
+      "LibraryDeleteScope": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ids",
+              "kind"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tracks"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "track_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "album"
+                ]
+              },
+              "track_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "LibraryTrackPosition": {
+        "type": "object",
+        "required": [
+          "disc",
+          "track"
+        ],
+        "properties": {
+          "disc": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "LookupError": {
         "type": "object",

@@ -477,15 +477,20 @@ where
 macro_rules! close_bound_barriers {
     ($conn:expr, $id:expr, $root:expr) => {{
         let row = sqlx::query(
-            "SELECT j.*, q.trigger_count, q.single_edit, CAST(NULL AS TEXT) AS failure
-             FROM jobs j JOIN queue_entries q ON q.job_id = j.id WHERE j.id = $1",
+            "SELECT j.*, q.trigger_count, q.single_edit, CAST(NULL AS TEXT) AS failure, c.reservation_paths
+             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
+             LEFT JOIN library_delete_confirmations c ON c.job_id = j.id WHERE j.id = $1",
         )
         .bind($id)
         .fetch_one($conn)
         .await?;
         let job = super::decode_job(&row)?;
         let single_edit: bool = sqlx::Row::try_get(&row, "single_edit")?;
-        if !single_edit {
+        if job.kind == crate::domain::jobs::JobKind::LibraryDelete {
+            let paths: Vec<String> = serde_json::from_str(sqlx::Row::try_get(&row, "reservation_paths")?)?;
+            let scope = crate::domain::admission::Scope::library_delete(&paths);
+            close_merge_barriers!($conn, $root, &scope);
+        } else if !single_edit {
             Box::pin(super::admission::close_workflow_step_barriers(
                 $conn, $root, &job,
             ))
@@ -512,6 +517,9 @@ macro_rules! admission_claims {
             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
             WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
                OR (j.status = 'interrupted' AND EXISTS (SELECT 1 FROM interrupted_steps s WHERE s.run_id = j.id))
+               OR (j.kind = 'library_delete' AND EXISTS (
+                   SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL
+               ))
          ),
          workflow_steps_in_queue AS (
             SELECT s.run_id, s.step_id, s.ordinal, r.position, r.fenced,
@@ -557,10 +565,11 @@ impl Store {
                     FROM cleanup_operations WHERE position IS NOT NULL AND status IN ('queued', 'running')
                  )
                  SELECT j.*, a.position, a.single_edit, a.trigger_count, a.deletion, a.paths, a.started,
-                        a.cleanup_operation, r.wait_for, e.failure, a.run_id, a.ordinal, a.step_total
+                        a.cleanup_operation, r.wait_for, e.failure, a.run_id, a.ordinal, a.step_total, c.reservation_paths
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN source_runs r ON r.job_id = j.id
                  LEFT JOIN job_failures e ON e.job_id = j.id
+                 LEFT JOIN library_delete_confirmations c ON c.job_id = j.id
                  ORDER BY a.position, COALESCE(a.ordinal, 0)"
             ))
             .fetch_all(&mut *tx)
@@ -593,6 +602,16 @@ impl Store {
                     }
                 } else if job.kind == JobKind::Workflow {
                     None
+                } else if job.kind == JobKind::LibraryDelete {
+                    let reservation: Option<&str> = row.try_get("reservation_paths")?;
+                    // An unresolved checkpoint with missing authorization data
+                    // still fences writes until the saved state can be inspected.
+                    Some(
+                        reservation
+                            .map(serde_json::from_str)
+                            .transpose()?
+                            .unwrap_or_else(|| vec![String::new()]),
+                    )
                 } else {
                     let paths = selected_paths(&mut job);
                     if paths.is_some()
@@ -721,7 +740,7 @@ impl Store {
             }
             tx.commit().await?;
             for entry in &mut queue {
-                if entry.job.kind == JobKind::Workflow {
+                if matches!(entry.job.kind, JobKind::Workflow | JobKind::LibraryDelete) {
                     continue;
                 }
                 if entry.job.uses_shared_sheets()
@@ -789,6 +808,11 @@ impl Store {
                 "UPDATE jobs SET status = 'running'
                  WHERE id = $1 AND status IN ('queued', 'running')
                    AND EXISTS (SELECT 1 FROM queue_entries WHERE job_id = $1 AND position = $2)
+                   AND (kind <> 'library_delete' OR EXISTS (
+                       SELECT 1 FROM library_delete_confirmations c
+                       JOIN cleanup_operations o ON o.id = c.job_id AND o.position IS NULL
+                       WHERE c.job_id = $1
+                   ))
                    AND (cancel_requested = 0 OR status = 'running' OR ",
                 pending_publication!(),
                 " OR ",

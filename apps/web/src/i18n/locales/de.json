@@ -352,6 +352,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Löschen aus der Mediathek",
     "cleanup_scan": "Bibliothek bereinigen",
     "scan": "Musiksammlung durchsuchen",
     "find_duplicates": "Duplikate suchen",
@@ -465,6 +466,8 @@
     "archive_units_combined": "Titelinhalte zusammengeführt"
   },
   "errors": {
+    "library_delete_changed": "Die Dateien wurden während der Vorschau geändert. Versuche es erneut.",
+    "library_delete_unavailable": "Diese Auswahl kann nicht mehr gelöscht werden.",
     "invalid_cleanup_query": "Die Bereinigungsanfrage ist ungültig.",
     "cleanup_selection_unavailable": "Einige ausgewählte Einträge sind nicht verfügbar oder werden bereits bereinigt. Prüfe die Ergebnisse oder starte einen vollständigen Scan.",
     "cleanup_operation_not_found": "Diese Bereinigung ist nicht verfügbar.",
@@ -1315,6 +1318,43 @@
     "active": "Aktiv",
     "finished": "Abgeschlossen",
     "empty": "Keine passenden Aufträge."
+  },
+  "album": {
+    "back": "Zurück zur Mediathek",
+    "run": "Auf Album anwenden",
+    "disc": "Disc {{number}}",
+    "tracks": "Titel",
+    "unknownDisc": "Unbekannte Disc",
+    "origin": "Ursprünglicher Titel",
+    "notFound": "Für diesen Titel ist kein verifiziertes Album verfügbar."
+  },
+  "libraryDeletion": {
+    "preview": "Löschvorschau",
+    "albumTitle": "Album löschen",
+    "tracksTitle": "Titel löschen",
+    "confirm": "Endgültig löschen",
+    "loading": "Löschvorschau wird erstellt…",
+    "changed": "Die Dateien haben sich seit der Vorschau geändert. Prüfe die aktualisierte Liste vor dem Bestätigen.",
+    "empty": "Es gibt keine Pfade zum Löschen.",
+    "irreversible": "Endgültiges Löschen lässt sich nicht rückgängig machen.",
+    "pathList": "Pfade in der Löschvorschau",
+    "remove": "Wird gelöscht",
+    "retain": "Bleibt erhalten",
+    "queuedTitle": "Löschauftrag eingereiht",
+    "viewJob": "Auftrag ansehen",
+    "previewFailed": "Die Löschvorschau konnte nicht geladen werden.",
+    "submitFailed": "Das Löschen konnte nicht bestätigt werden. Bestätige erneut.",
+    "results": "Löschergebnisse",
+    "deleted": "Gelöscht",
+    "itemChanged": "Das Element wurde seit der Vorschau geändert",
+    "kind": {
+      "audio": "Audiodateien",
+      "lyrics": "Liedtexte und Untertitel",
+      "attachment": "Anhänge",
+      "directory": "Ordner",
+      "managed_link": "Verwaltete symbolische Links",
+      "symlink": "Andere symbolische Links"
+    }
   },
   "library": {
     "back": "Bibliothek",

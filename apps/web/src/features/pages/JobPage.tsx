@@ -21,6 +21,7 @@ import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { useWorkflowSummary } from '../jobs/workflowQueries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
+import { LibraryDeletionResults } from '../library/LibraryDeletionResults';
 import { useQueue } from '../queue/QueueProvider';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -99,7 +100,9 @@ function WorkflowJobPage({ job }: { job: Job }) {
 }
 
 function StepResults({ job }: { job: Job }) {
-  return job.kind === 'cleanup_scan' ? <CleanupResults job={job} /> : <JobResults job={job} />;
+  if (job.kind === 'cleanup_scan') return <CleanupResults job={job} />;
+  if (job.kind === 'library_delete') return <LibraryDeletionResults job={job} />;
+  return <JobResults job={job} />;
 }
 
 function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; step?: WorkflowStepSummary; children: ReactNode }) {

@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router';
+import { AlbumPage } from '../features/library/AlbumPage';
 import { AutomationPage } from '../features/pages/AutomationPage';
 import { HistoryPage } from '../features/pages/HistoryPage';
 import { JobPage } from '../features/pages/JobPage';
@@ -10,6 +11,7 @@ export function App() {
     <Routes>
       <Route element={<Shell />}>
         <Route index element={<LibraryPage />} />
+        <Route path="albums/:trackId" element={<AlbumPage />} />
         <Route path="jobs" element={<HistoryPage />} />
         <Route path="jobs/:id" element={<JobPage />} />
         <Route path="automation" element={<AutomationPage />} />

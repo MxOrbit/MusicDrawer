@@ -232,6 +232,8 @@ export interface FakeApiState {
   directories?: Record<string, string[]>;
   /** Files of the library. Without it the library holds every file the other state mentions. */
   files?: FileRecord[];
+  /** Verified albums keyed by the origin track ID. */
+  libraryAlbums?: Record<string, Awaited<ReturnType<Api['getAlbum']>>>;
   /** Paths of library files that tests only name by path. They get a generated ID. */
   libraryFiles?: string[];
   createFailure?: Error;
@@ -566,6 +568,20 @@ export function createFakeApi(state: FakeApiState) {
   }
 
   const api: Api = {
+    async getAlbum(trackId) {
+      const album = state.libraryAlbums?.[trackId];
+      if (!album) throw new ApiError(404, 'album_not_found', 'Album unavailable');
+      return album;
+    },
+    async previewLibraryDeletion() {
+      throw new ApiError(404, 'library_delete_unavailable', 'Deletion unavailable');
+    },
+    async submitLibraryDeletion() {
+      throw new ApiError(404, 'library_delete_unavailable', 'Deletion unavailable');
+    },
+    async listLibraryDeletionItems() {
+      return { items: [], total: 0 };
+    },
     async listDirectories(path) {
       return { path, directories: state.directories?.[path] ?? [] };
     },

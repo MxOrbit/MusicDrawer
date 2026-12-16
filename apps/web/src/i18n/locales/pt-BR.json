@@ -353,6 +353,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Exclusão da biblioteca",
     "cleanup_scan": "Limpeza da biblioteca",
     "scan": "Verificar biblioteca",
     "find_duplicates": "Encontrar duplicatas",
@@ -466,6 +467,8 @@
     "archive_units_combined": "Conteúdo da faixa combinado"
   },
   "errors": {
+    "library_delete_changed": "Os arquivos mudaram durante a preparação da prévia. Tente novamente.",
+    "library_delete_unavailable": "Esta seleção não está mais disponível para exclusão.",
     "invalid_cleanup_query": "A solicitação de limpeza é inválida.",
     "cleanup_selection_unavailable": "Alguns itens selecionados estão indisponíveis ou em outra operação de limpeza. Confira os resultados ou faça uma verificação completa.",
     "cleanup_operation_not_found": "Esta operação de limpeza está indisponível.",
@@ -1347,6 +1350,43 @@
     "active": "Ativas",
     "finished": "Concluídas",
     "empty": "Nenhuma tarefa corresponde."
+  },
+  "album": {
+    "back": "Voltar à biblioteca",
+    "run": "Executar no álbum",
+    "disc": "Disco {{number}}",
+    "tracks": "Faixas",
+    "unknownDisc": "Disco desconhecido",
+    "origin": "Faixa de origem",
+    "notFound": "Não há um álbum verificado para esta faixa."
+  },
+  "libraryDeletion": {
+    "preview": "Prévia da exclusão",
+    "albumTitle": "Excluir álbum",
+    "tracksTitle": "Excluir faixas",
+    "confirm": "Excluir permanentemente",
+    "loading": "Preparando a prévia da exclusão…",
+    "changed": "Os arquivos mudaram desde a prévia. Confira a lista atualizada antes de confirmar.",
+    "empty": "Não há caminhos a excluir.",
+    "irreversible": "A exclusão permanente é irreversível.",
+    "pathList": "Caminhos na prévia da exclusão",
+    "remove": "Serão excluídos",
+    "retain": "Serão mantidos",
+    "queuedTitle": "Exclusão na fila",
+    "viewJob": "Ver tarefa",
+    "previewFailed": "Não foi possível carregar a prévia da exclusão.",
+    "submitFailed": "Não foi possível confirmar a exclusão. Tente confirmar novamente.",
+    "results": "Resultados da exclusão",
+    "deleted": "Excluído",
+    "itemChanged": "O item mudou desde a prévia",
+    "kind": {
+      "audio": "Áudio",
+      "lyrics": "Letras e legendas",
+      "attachment": "Anexos",
+      "directory": "Pastas",
+      "managed_link": "Links simbólicos gerenciados",
+      "symlink": "Outros links simbólicos"
+    }
   },
   "library": {
     "back": "Biblioteca",

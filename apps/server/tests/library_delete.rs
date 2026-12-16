@@ -1,0 +1,391 @@
+#[allow(dead_code)]
+#[path = "console_refactor/fixture.rs"]
+mod fixture;
+
+use std::{collections::BTreeSet, fs, os::unix::fs::symlink, path::Path};
+
+use anyhow::{Context, Result, bail};
+use axum::http::StatusCode;
+use fixture::{Console, Library, until, write_wav};
+use lofty::{
+    config::WriteOptions,
+    prelude::{Accessor, TagExt},
+    tag::{ItemKey, Tag, TagType},
+};
+use musicdrawer::{
+    domain::{
+        inventory::FileRecord,
+        jobs::{Job, JobKind, JobStatus},
+    },
+    infrastructure::{
+        filesystem::{identity, links},
+        storage::{ManagedLink, Store},
+    },
+};
+use serde_json::{Value, json};
+
+async fn preview(app: &Console, scope: &Value) -> Result<Value> {
+    app.post(
+        "/api/library/deletions/preview",
+        scope.clone(),
+        StatusCode::OK,
+    )
+    .await
+}
+
+fn confirmation(scope: &Value, preview: &Value) -> Value {
+    json!({
+        "scope": scope,
+        "confirmation_id": preview["confirmation_id"],
+        "fingerprint": preview["fingerprint"],
+    })
+}
+
+async fn confirm(app: &Console, body: &Value) -> Result<Job> {
+    app.post("/api/library/deletions", body.clone(), StatusCode::ACCEPTED)
+        .await
+}
+
+fn paths(list: &Value) -> BTreeSet<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect()
+}
+
+fn write_disc(path: &Path, title: &str, disc: u32) -> Result<()> {
+    write_wav(path, None, None)?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title(title.into());
+    tag.set_album("Invisible Album".into());
+    tag.set_artist("Test Artist".into());
+    tag.insert_text(ItemKey::AlbumArtist, "Test Artist".into());
+    tag.insert_text(
+        ItemKey::MusicBrainzReleaseId,
+        "efad995a-70e6-4a4f-8128-01731137e367".into(),
+    );
+    tag.set_disk(disc);
+    tag.set_track(1);
+    tag.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+fn write_other_audio(path: &Path) -> Result<()> {
+    // A short silent FLAC with a STREAMINFO block and one audio frame.
+    const FLAC: &[u8] = b"fLaC\x00\x00\x00\x22\x00\x50\x00\x50\x00\x00\x00\x00\x00\xb5\x01\xf4\x00\xf0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x84\x00\x00\x0e\x06\x00\x00\x00ffmpeg\x00\x00\x00\x00\xff\xf8\x64\x08\x00\x4f\x09\x00\x00\x00\x7c\xa7";
+    fs::write(path, FLAC)?;
+    let mut tag = Tag::new(TagType::VorbisComments);
+    tag.set_title("Other track".into());
+    tag.set_album("Another Album".into());
+    tag.set_artist("Other artist".into());
+    tag.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+async fn create_link(
+    root: &Path,
+    store: &Store,
+    root_id: &str,
+    path: &str,
+    target: &str,
+) -> Result<()> {
+    let links::Preparation::Ready(mut intent) =
+        links::prepare_create(root, path, "Links", target, &identity(root, target)?)?
+    else {
+        bail!("expected a new managed link");
+    };
+    let receipt = loop {
+        match links::advance(root, &intent)? {
+            links::Step::Checkpoint(next) => intent = next,
+            links::Step::Done(receipt) => break receipt,
+            step => bail!("creating fixture link: {step:?}"),
+        }
+    };
+    assert!(
+        store
+            .save_managed_link(
+                root_id,
+                &ManagedLink {
+                    link_path: path.into(),
+                    target_path: target.into(),
+                    receipt: serde_json::to_string(&receipt)?,
+                },
+                None
+            )
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_confirm_removes_the_selected_physical_copy_and_updates_search() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let first = "A/CD1/one.wav";
+    let second = "A/CD2/two.wav";
+    let other_copy = "B/one.wav";
+    write_disc(&root.join(first), "Unique Title", 1)?;
+    write_disc(&root.join(second), "Track Two", 2)?;
+    write_disc(&root.join(other_copy), "Unique Title", 1)?;
+    fs::create_dir(root.join("Links"))?;
+    fs::write(root.join("A/CD1/one.zh.lrc"), "[00:01.00]Synthetic lyric\n")?;
+    fs::write(
+        root.join("A/CD2/two.en.vtt"),
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSynthetic subtitle\n",
+    )?;
+    fs::write(root.join("A/cover.jpg"), b"cover bytes")?;
+    fs::create_dir(root.join("A/Artwork"))?;
+    fs::write(root.join("A/Artwork/Manual.pdf"), b"manual bytes")?;
+    fs::write(root.join("A/rip.log"), b"rip log")?;
+    fs::write(
+        root.join("Album.cue"),
+        "FILE \"A/CD1/one.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+    )?;
+    fs::write(root.join("B/keep.txt"), b"independent copy")?;
+    let scan = app.scan("").await?;
+    let store = Store::connect(&library.database).await?;
+    let root_id = store.root_key(&scan.id).await?.context("music root key")?;
+    create_link(root, &store, &root_id, "Links/owned.wav", first).await?;
+    create_link(
+        root,
+        &store,
+        &root_id,
+        "Links/owned.lrc",
+        "A/CD1/one.zh.lrc",
+    )
+    .await?;
+    create_link(root, &store, &root_id, "Links/retargeted.wav", second).await?;
+    fs::remove_file(root.join("Links/retargeted.wav"))?;
+    symlink("../B/one.wav", root.join("Links/retargeted.wav"))?;
+    symlink("../A/CD2/two.wav", root.join("Links/user.wav"))?;
+
+    assert_eq!(app.files(&[("q", "Invisible Album")]).await?.len(), 3);
+    let anchor = app.file(first).await?;
+    let album: Value = app
+        .get(&format!("/api/library/albums/{}", anchor.id))
+        .await?;
+    let tracks: Vec<FileRecord> = serde_json::from_value(album["tracks"].clone())?;
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|track| track.path.as_str())
+            .collect::<Vec<_>>(),
+        [first, second]
+    );
+    let scope = json!({"kind":"album", "track_id":anchor.id});
+    let review = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&review["items"]),
+        BTreeSet::from([
+            "A",
+            "A/Artwork",
+            "A/Artwork/Manual.pdf",
+            "A/CD1",
+            "A/CD1/one.zh.lrc",
+            first,
+            "A/CD2",
+            "A/CD2/two.en.vtt",
+            second,
+            "A/cover.jpg",
+            "A/rip.log",
+            "Album.cue",
+            "Links/owned.wav",
+            "Links/owned.lrc",
+        ])
+    );
+    assert_eq!(
+        paths(&review["retained"]),
+        BTreeSet::from(["Links/retargeted.wav"])
+    );
+    let request = confirmation(&scope, &review);
+    let (left, right) = tokio::try_join!(confirm(&app, &request), confirm(&app, &request))?;
+    assert_eq!(left.id, right.id);
+    assert_eq!(left.kind, JobKind::LibraryDelete);
+    let terminal = until("library deletion to settle", || async {
+        let snapshot = app.job(&left.id).await?;
+        Ok(snapshot.status.is_terminal().then_some(snapshot))
+    })
+    .await?;
+    assert_eq!(confirm(&app, &request).await?.id, left.id);
+
+    let items: Value = app
+        .get(&format!("/api/library/deletions/{}/items", left.id))
+        .await?;
+    assert_eq!(terminal.status, JobStatus::Completed, "{items:#}");
+    assert_eq!(paths(&items["items"]), paths(&review["items"]));
+    assert!(
+        items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["result"]["outcome"] == "cleaned")
+    );
+    for path in paths(&review["items"]) {
+        assert!(
+            fs::symlink_metadata(root.join(path)).is_err(),
+            "still present: {path}"
+        );
+    }
+    assert_eq!(
+        fs::read_link(root.join("Links/user.wav"))?,
+        Path::new("../A/CD2/two.wav")
+    );
+    assert_eq!(
+        fs::read_link(root.join("Links/retargeted.wav"))?,
+        Path::new("../B/one.wav")
+    );
+    assert!(
+        store
+            .managed_link(&root_id, "Links/retargeted.wav")
+            .await?
+            .is_none()
+    );
+    assert!(root.join("B/keep.txt").exists());
+    let found = app.files(&[("q", "Invisible Album")]).await?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, other_copy);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_album_and_track_preview_keep_shared_files_and_require_reconfirmation() -> Result<()>
+{
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "Mixed/Song.wav";
+    let other = "Mixed/Song.flac";
+    write_wav(
+        &root.join(selected),
+        Some("Match Only This"),
+        Some("One Album"),
+    )?;
+    write_other_audio(&root.join(other))?;
+    fs::write(root.join("Mixed/Song.lrc"), "[00:01.00]Shared\n")?;
+    fs::write(root.join("Mixed/cover.jpg"), b"shared artwork")?;
+    app.scan("").await?;
+    let id = app.file(selected).await?.id;
+    let tracks = json!({"kind":"tracks","ids":[id]});
+    let original = preview(&app, &tracks).await?;
+    assert_eq!(paths(&original["items"]), BTreeSet::from([selected]));
+    assert_eq!(
+        paths(&original["retained"]),
+        BTreeSet::from(["Mixed/Song.lrc"])
+    );
+
+    fs::rename(root.join(other), root.join("Mixed/Other.flac"))?;
+    let refusal: Value = app
+        .post(
+            "/api/library/deletions",
+            confirmation(&tracks, &original),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(refusal["code"], "library_delete_changed");
+    assert!(root.join(selected).exists());
+    fs::rename(root.join("Mixed/Other.flac"), root.join(other))?;
+    let album = json!({"kind":"album", "track_id":id});
+    let reviewed = preview(&app, &album).await?;
+    assert_eq!(paths(&reviewed["items"]), BTreeSet::from([selected]));
+    assert_eq!(
+        paths(&reviewed["retained"]),
+        BTreeSet::from(["Mixed", "Mixed/Song.lrc"])
+    );
+    let job = confirm(&app, &confirmation(&album, &reviewed)).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    assert!(!root.join(selected).exists());
+    for path in [other, "Mixed/Song.lrc", "Mixed/cover.jpg"] {
+        assert!(root.join(path).exists(), "lost shared path {path}");
+    }
+    assert!(app.files(&[("q", "Match Only This")]).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let first = "Album/CD1/one.wav";
+    let second = "Album/CD2/two.wav";
+    let added = "Album/CD2/Added after confirmation.txt";
+    write_disc(&root.join(first), "Disc One", 1)?;
+    write_disc(&root.join(second), "Disc Two", 2)?;
+    fs::write(root.join("Album/Booklet.pdf"), b"existing manual")?;
+    app.scan("").await?;
+    let anchor = app.file(first).await?;
+    let scope = json!({"kind": "album", "track_id": anchor.id});
+    let reviewed = preview(&app, &scope).await?;
+    let guard = fs::File::open(root.join(first))?;
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let job = confirm(&app, &confirmation(&scope, &reviewed)).await?;
+    until("deletion to wait for the first track", || async {
+        let nodes: Vec<Value> = app.get("/api/queue").await?;
+        Ok(nodes
+            .iter()
+            .any(|node| {
+                node["id"] == job.id && node["file_waiting"].as_u64().unwrap_or_default() > 0
+            })
+            .then_some(()))
+    })
+    .await?;
+    fs::write(root.join(added), b"the user added this file")?;
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::Unlock)?;
+    app.finished(&job, JobStatus::Failed).await?;
+    let items: Value = app
+        .get(&format!("/api/library/deletions/{}/items", job.id))
+        .await?;
+    assert!(
+        items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["result"]["reason"] == "new_contents"),
+        "{items:#}"
+    );
+    assert!(!paths(&items["items"]).contains(added));
+    for path in [first, second, "Album/Booklet.pdf", added] {
+        assert!(root.join(path).is_file(), "the changed scope lost {path}");
+    }
+    assert_eq!(app.files(&[("q", "Invisible Album")]).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_deletion_keeps_shared_nested_cue_and_removes_its_own_attachments() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "A/one.wav";
+    let remaining = "B/other.wav";
+    let shared = "A/Artwork/shared.cue";
+    write_disc(&root.join(selected), "First Copy", 1)?;
+    write_disc(&root.join(remaining), "Second Copy", 1)?;
+    fs::create_dir(root.join("A/Artwork"))?;
+    fs::write(
+        root.join(shared),
+        "FILE \"../one.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\nFILE \"../../B/other.wav\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n",
+    )?;
+    fs::write(root.join("A/cover.jpg"), b"owned cover")?;
+    app.scan("").await?;
+    let anchor = app.file(selected).await?;
+    let scope = json!({"kind": "album", "track_id": anchor.id});
+    let reviewed = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&reviewed["retained"]),
+        BTreeSet::from(["A", "A/Artwork", shared])
+    );
+    assert_eq!(
+        paths(&reviewed["items"]),
+        BTreeSet::from([selected, "A/cover.jpg"])
+    );
+    let job = confirm(&app, &confirmation(&scope, &reviewed)).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    assert!(!root.join(selected).exists());
+    assert!(!root.join("A/cover.jpg").exists());
+    assert!(root.join(shared).is_file());
+    assert_eq!(app.file(remaining).await?.path, remaining);
+    Ok(())
+}

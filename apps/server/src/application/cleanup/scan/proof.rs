@@ -2,8 +2,11 @@ use rustix::fs::Stat;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::cleanup::CleanupFindingKind,
-    infrastructure::filesystem::{DirectoryId, cleanup::stamp},
+    domain::{cleanup::CleanupFindingKind, inventory::FileVersion},
+    infrastructure::{
+        filesystem::{DirectoryId, cleanup::stamp},
+        storage::ManagedLink,
+    },
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,6 +46,12 @@ pub(in crate::application::cleanup) struct ScanProof {
     pub link_finding: Option<CleanupFindingKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<CleanupDependency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<FileVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_lyrics: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_alias: Option<ManagedLink>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -58,6 +67,9 @@ impl ScanProof {
             parents: parents.to_vec(),
             link_finding: None,
             dependencies: Vec::new(),
+            inventory: None,
+            library_lyrics: None,
+            library_alias: None,
         }
     }
 

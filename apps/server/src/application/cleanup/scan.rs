@@ -9,13 +9,17 @@ mod tests;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use rustix::fs;
+#[cfg(target_os = "linux")]
+use rustix::fs::AtFlags;
+#[cfg(target_vendor = "apple")]
+use rustix::fs::FileType;
+use rustix::fs::{self, Stat};
 use tokio::sync::Semaphore;
 
 use super::recovery::{RecoveryEvidence, is_private_staging_path};
@@ -44,6 +48,68 @@ use tree::{DirectoryEntries, Node, Observation, changed, diagnostic, verify_dire
 
 pub(super) fn link_may_own_lyrics(root: &std::path::Path, path: &str, managed: bool) -> bool {
     files::LinkProbe(super::recovery::observe_link(root, path, managed)).may_own_lyrics()
+}
+
+pub(super) struct LibraryMount {
+    device: u64,
+    #[cfg(target_os = "linux")]
+    mount_id: u64,
+    #[cfg(target_vendor = "apple")]
+    mount_point: [std::ffi::c_char; 1024],
+}
+
+impl LibraryMount {
+    #[allow(clippy::unnecessary_cast)] // Stat widths vary by platform.
+    pub(super) fn open(root: &Path) -> Result<Self> {
+        let directory = open_directory(root, "")?;
+        Ok(Self {
+            device: fs::fstat(&directory)?.st_dev as u64,
+            #[cfg(target_os = "linux")]
+            mount_id: mount_id(&directory, "", AtFlags::EMPTY_PATH)?,
+            #[cfg(target_vendor = "apple")]
+            mount_point: fs::fstatfs(&directory)?.f_mntonname,
+        })
+    }
+
+    #[allow(clippy::unnecessary_cast)] // Stat widths vary by platform.
+    pub(super) fn contains(
+        &self,
+        parent: &PinnedDirectory,
+        _name: &str,
+        entry: Option<&Stat>,
+    ) -> Result<bool> {
+        if fs::fstat(parent)?.st_dev as u64 != self.device
+            || entry.is_some_and(|entry| entry.st_dev as u64 != self.device)
+        {
+            return Ok(false);
+        }
+        #[cfg(target_os = "linux")]
+        if mount_id(parent, "", AtFlags::EMPTY_PATH)? != self.mount_id
+            || entry.is_some()
+                && mount_id(parent, _name, AtFlags::SYMLINK_NOFOLLOW)? != self.mount_id
+        {
+            return Ok(false);
+        }
+        #[cfg(target_vendor = "apple")]
+        if fs::fstatfs(parent)?.f_mntonname != self.mount_point
+            || entry
+                .is_some_and(|entry| FileType::from_raw_mode(entry.st_mode) == FileType::Directory)
+                && fs::fstatfs(parent.open_child(_name.as_ref())?)?.f_mntonname != self.mount_point
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id(parent: &PinnedDirectory, name: &str, flags: AtFlags) -> Result<u64> {
+    let stat = fs::statx(parent, name, flags, fs::StatxFlags::MNT_ID)?;
+    ensure!(
+        fs::StatxFlags::from_bits_truncate(stat.stx_mask).contains(fs::StatxFlags::MNT_ID),
+        "The filesystem did not report a mount ID"
+    );
+    Ok(stat.stx_mnt_id)
 }
 
 pub(super) struct ScanInput {

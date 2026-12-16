@@ -6,6 +6,7 @@ import type { FileResult, InventoryChange, JobKind } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { isAttachmentRecoveryResult, reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
 import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
+import { LibraryAlbumLink } from '../library/albumLocation';
 import { splitFilePath } from '../library/paths';
 import { isSelectable, isTombstone, rowPath, rowState, type ListRow } from './model';
 import classes from './FileRow.module.css';
@@ -110,18 +111,18 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   return (
     <div className={classes.row} data-variant={variant} data-selected={selected || undefined} data-state={state} data-flash={flash || undefined}>
       {checkbox}
-      <CurrentFile row={row} path={path} name={name} tabbable={tabbable} onView={onView} copyButton={copyButton} />
+      <CurrentFile row={row} path={path} name={name} tabbable={tabbable} onView={onView} copyButton={copyButton} linkAlbum={variant === 'console'} />
       {run}
     </div>
   );
 });
 
-function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: ListRow; path: string; name: string; tabbable: boolean; onView: (row: ListRow) => void; copyButton: ReactNode }) {
+function CurrentFile({ row, path, name, tabbable, onView, copyButton, linkAlbum }: { row: ListRow; path: string; name: string; tabbable: boolean; onView: (row: ListRow) => void; copyButton: ReactNode; linkAlbum: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const media = row.current?.media ?? null;
   const title = media?.title || name;
-  const album = [media?.album, media?.date].filter((part): part is string => !!part).join(' · ');
+  const album = media?.album?.trim() ?? '';
   const numbers = media?.track == null
     ? ''
     : media.disc == null
@@ -156,7 +157,14 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton }: { row: L
         ) : (
           <>
             {media.artist ? <span className={classes.metaPrimary}>{media.artist}</span> : null}
-            {album === '' ? null : <span>{album}</span>}
+            {album !== '' || media.date ? (
+              <span>
+                {linkAlbum && album !== '' && row.fileId !== null ? (
+                  <LibraryAlbumLink trackId={row.fileId} className={classes.albumLink} tabIndex={tabbable ? 0 : -1}>{album}</LibraryAlbumLink>
+                ) : album}
+                {media.date ? `${album === '' ? '' : ' · '}${media.date}` : null}
+              </span>
+            ) : null}
           </>
         )}
       </div>

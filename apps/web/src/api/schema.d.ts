@@ -456,6 +456,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/library/albums/{track_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve an indexed track to its physical album copy. */
+        get: operations["album"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/library/deletions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue the confirmed, unchanged preview. Retrying the confirmation returns the same job. */
+        post: operations["confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/library/deletions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review every path the selected tracks or album can permanently delete. */
+        post: operations["preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/library/deletions/{job_id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the result for each confirmed path, including any pending work. */
+        get: operations["library_delete_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/library/events": {
         parameters: {
             query?: never;
@@ -959,7 +1027,7 @@ export interface components {
             offset?: number | null;
             /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
             outcomes?: string | null;
-            /** @description Case-insensitive substring of the filename or path. */
+            /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
             q?: string | null;
             /** @description Restrict job results by the reason recorded during the run. */
             reason?: string | null;
@@ -1409,7 +1477,7 @@ export interface components {
             units_combined?: boolean;
         };
         /** @enum {string} */
-        JobKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music" | "workflow";
+        JobKind: "scan" | "cleanup_scan" | "library_delete" | "find_duplicates" | "tag" | "refine" | "archive_music" | "workflow";
         JobOrigin: {
             batch_id?: string | null;
             source_id: string;
@@ -1502,6 +1570,51 @@ export interface components {
         JobStatus: "waiting_for_writes" | "queued" | "running" | "completed" | "partially_completed" | "partially_failed" | "failed" | "cancelled" | "interrupted";
         /** @enum {string} */
         JobTrigger: "manual" | "automatic" | "watch";
+        LibraryAlbum: {
+            artist?: string | null;
+            /** @description Album directory relative to the music root. */
+            directory: string;
+            /** @description Album-specific positions keyed by inventory file ID. */
+            positions: {
+                [key: string]: components["schemas"]["LibraryTrackPosition"];
+            };
+            title: string;
+            /** @description Current inventory records in disc, track and path order. */
+            tracks: components["schemas"]["FileRecord"][];
+        };
+        LibraryDeleteConfirmation: {
+            confirmation_id: string;
+            fingerprint: string;
+            scope: components["schemas"]["LibraryDeleteScope"];
+        };
+        LibraryDeleteEntry: {
+            kind: components["schemas"]["LibraryDeleteKind"];
+            path: string;
+        };
+        /** @enum {string} */
+        LibraryDeleteKind: "directory" | "audio" | "lyrics" | "attachment" | "managed_link" | "symlink";
+        LibraryDeletePreview: {
+            confirmation_id: string;
+            directory?: string | null;
+            fingerprint: string;
+            items: components["schemas"]["LibraryDeleteEntry"][];
+            retained: components["schemas"]["LibraryDeleteEntry"][];
+        };
+        LibraryDeleteScope: {
+            ids: string[];
+            /** @enum {string} */
+            kind: "tracks";
+        } | {
+            /** @enum {string} */
+            kind: "album";
+            track_id: string;
+        };
+        LibraryTrackPosition: {
+            /** Format: int32 */
+            disc: number | null;
+            /** Format: int32 */
+            track: number | null;
+        };
         LookupError: {
             field?: null | components["schemas"]["TagField"];
             message: string;
@@ -2859,7 +2972,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. */
+                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
                 q?: string;
                 title?: string;
                 artist?: string;
@@ -3182,6 +3295,169 @@ export interface operations {
             };
         };
     };
+    album: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryAlbum"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryDeleteConfirmation"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryDeleteScope"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryDeletePreview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    library_delete_items: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupOperationItemPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     events: {
         parameters: {
             query?: never;
@@ -3207,7 +3483,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. */
+                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
                 q?: string;
                 title?: string;
                 artist?: string;

@@ -18,15 +18,19 @@ use crate::{
 // commit. This also serializes cancellation with the first filesystem checkpoint.
 macro_rules! lock_parent {
     ($tx:ident, $operation:expr) => {{
-        let parent: Option<String> = sqlx::query_scalar(
+        let parent: Option<(String,)> = lock_parent!($tx, $operation, "id");
+        parent.map(|(id,)| id)
+    }};
+    ($tx:ident, $operation:expr, $columns:literal) => {{
+        sqlx::query_as(concat!(
             "UPDATE jobs SET revision = revision
              WHERE id = (SELECT job_id FROM cleanup_operations WHERE id = $1)
-             RETURNING id",
-        )
+             RETURNING ",
+            $columns,
+        ))
         .bind($operation)
         .fetch_optional(&mut *$tx)
-        .await?;
-        parent
+        .await?
     }};
 }
 pub(super) use lock_parent;
@@ -343,7 +347,11 @@ impl Store {
             .bind(total)
             .execute(&mut *tx)
             .await?;
-            targets::insert_selection!(&mut *tx, job_id, &id, selected);
+            let paths: Vec<_> = selected
+                .iter()
+                .map(|item| (&item.target, item.path.as_str()))
+                .collect();
+            targets::insert_selection!(&mut *tx, job_id, &id, paths);
 
             let links: Vec<(String, String)> = sqlx::query_as(
                 "SELECT target_path, link_path FROM managed_links WHERE root_key = $1",

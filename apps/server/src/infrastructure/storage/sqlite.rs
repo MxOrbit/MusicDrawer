@@ -143,6 +143,19 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     .execute(&mut *tx)
     .await
     .context("initializing run attempts")?;
+    let library_delete: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'library_delete_confirmations')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !library_delete {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/sqlite/0013_library_delete.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing library deletion jobs")?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

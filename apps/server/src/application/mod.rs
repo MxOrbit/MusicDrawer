@@ -7,6 +7,7 @@ mod companions;
 pub(crate) mod diagnostics;
 mod duplicates;
 pub(crate) use duplicates::DuplicateError;
+pub(crate) mod library_album;
 mod library_scan;
 pub(crate) use library_scan::FileScanError;
 mod refinement;
@@ -154,6 +155,9 @@ impl Application {
         tracing::info!(job = %job.id, kind = ?job.kind, "processing job");
         if job.kind == JobKind::CleanupScan {
             return self.run_cleanup_scan(job).boxed().await;
+        }
+        if job.kind == JobKind::LibraryDelete {
+            return self.run_library_delete(job).boxed().await;
         }
         if let Some(expected) = self.store.root_key(&job.id).await? {
             let checked = root_key(&self.root).and_then(|actual| {
@@ -412,7 +416,9 @@ impl Application {
         match job.kind {
             JobKind::Refine => anyhow::bail!("expected refinement executor"),
             JobKind::FindDuplicates => anyhow::bail!("expected duplicate scan executor"),
-            JobKind::CleanupScan => anyhow::bail!("expected cleanup scan executor"),
+            JobKind::CleanupScan | JobKind::LibraryDelete => {
+                anyhow::bail!("expected cleanup executor")
+            }
             JobKind::ArchiveMusic => {
                 archive_run
                     .context("music archive scope missing")?
@@ -519,9 +525,11 @@ impl Operation {
             })
         }
         match kind {
-            JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates | JobKind::Workflow => {
-                Err(serde::de::Error::custom("scans have no file intents"))
-            }
+            JobKind::Scan
+            | JobKind::CleanupScan
+            | JobKind::LibraryDelete
+            | JobKind::FindDuplicates
+            | JobKind::Workflow => Err(serde::de::Error::custom("scans have no file intents")),
             JobKind::ArchiveMusic => decode(payload, Self::Group),
             JobKind::Tag | JobKind::Refine => serde_json::from_str(payload).map(Self::Tag),
         }

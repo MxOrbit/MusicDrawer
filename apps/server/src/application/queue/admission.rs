@@ -40,7 +40,7 @@ impl Application {
             if status != JobStatus::Running {
                 continue;
             }
-            if kind == JobKind::CleanupScan {
+            if matches!(kind, JobKind::CleanupScan | JobKind::LibraryDelete) {
                 node.file_waiting = self.activity.observed_wait_count(id);
             }
             if node.cleanup_operation {

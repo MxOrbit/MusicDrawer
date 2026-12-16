@@ -76,7 +76,7 @@ pub(super) fn overlaps_pending_selection(selected: &[Selected], pending: &[Strin
     })
 }
 
-fn relative_entry(directory: &str, path: &str) -> bool {
+pub(super) fn relative_entry(directory: &str, path: &str) -> bool {
     !path.is_empty()
         && path
             .split('/')
@@ -229,13 +229,13 @@ macro_rules! insert_selection {
             let mut insert = sqlx::QueryBuilder::new(
                 "INSERT INTO cleanup_targets (job_id, operation_id, ordinal, candidate_id, member_id, path) ",
             );
-            insert.push_values((first..).zip(page), |mut row, (ordinal, target)| {
+            insert.push_values((first..).zip(page), |mut row, (ordinal, (target, path))| {
                 row.push_bind($job_id)
                     .push_bind($operation_id)
                     .push_bind(ordinal)
-                    .push_bind(&target.target.candidate_id)
-                    .push_bind(target.target.member_id.as_deref())
-                    .push_bind(&target.path);
+                    .push_bind(&target.candidate_id)
+                    .push_bind(target.member_id.as_deref())
+                    .push_bind(*path);
             });
             insert.build().persistent(false).execute($tx).await?;
             first += i64::try_from(page.len())?;
@@ -355,7 +355,8 @@ impl Store {
                  WHERE t.operation_id = $1 AND t.result IS NULL AND o.status = 'running'
                    AND (CAST($2 AS BIGINT) IS NULL OR t.ordinal > $2)
                    AND (t.checkpoint IS NOT NULL OR (NOT $3 AND o.error IS NULL AND NOT o.cancel_requested
-                        AND (o.position IS NOT NULL OR j.cancel_requested = 0)))
+                        AND (o.position IS NOT NULL OR j.cancel_requested = 0)
+                        AND (j.kind <> 'library_delete' OR j.status = 'running')))
                  ORDER BY t.ordinal LIMIT 1",
             )
             .bind(operation_id)
@@ -476,13 +477,7 @@ impl Store {
         result: &CleanupResult,
     ) -> Result<()> {
         ensure!(
-            result.operation_id == operation_id
-                && result.trigger
-                    == if job_id == operation_id {
-                        CleanupTrigger::Automatic
-                    } else {
-                        CleanupTrigger::Manual
-                    },
+            result.operation_id == operation_id,
             "cleanup result references a different operation"
         );
         ensure!(
@@ -493,14 +488,25 @@ impl Store {
             && result.reason == Some(CleanupReason::Interrupted);
         let result_json = serde_json::to_string(result)?;
         begin_write!(&self.pool, pool, tx, {
-            let parent = lock_parent!(tx, operation_id);
+            let parent: Option<(String, String, String)> =
+                lock_parent!(tx, operation_id, "id, kind, status");
+            let Some((_, kind, status)) = parent.filter(|(id, _, _)| id == job_id) else {
+                anyhow::bail!("cleanup operation {operation_id} does not belong to job {job_id}");
+            };
+            let library_delete = kind == "library_delete";
+            let trigger = if job_id == operation_id && !library_delete {
+                CleanupTrigger::Automatic
+            } else {
+                CleanupTrigger::Manual
+            };
             ensure!(
-                parent.as_deref() == Some(job_id),
-                "cleanup operation {operation_id} does not belong to scan {job_id}"
+                result.trigger == trigger,
+                "cleanup result references a different trigger"
             );
             let target: Option<(String, Option<String>, String)> = sqlx::query_as(
                 "UPDATE cleanup_targets SET result = $4, checkpoint = CASE WHEN $5 THEN checkpoint ELSE NULL END
                  WHERE job_id = $1 AND operation_id = $2 AND ordinal = $3 AND result IS NULL
+                   AND $6
                    AND EXISTS (SELECT 1 FROM cleanup_operations WHERE id = $2 AND status = 'running')
                  RETURNING candidate_id, member_id, path",
             )
@@ -509,6 +515,7 @@ impl Store {
             .bind(ordinal)
             .bind(&result_json)
             .bind(interrupted)
+            .bind(!library_delete || status == "running")
             .fetch_optional(&mut *tx)
             .await?;
             let Some((candidate, member, path)) = target else {
@@ -592,9 +599,9 @@ impl Store {
                 .await?;
                 entry.entry.kind == CleanupEntryKind::Directory
             };
-            // All covered descendants share the directory result for display.
-            // The directory target accounts for their physical effects once.
-            if cleaned && directory {
+            // T07 directory targets report their recursive effects through the
+            // parent. Library deletion records each confirmed member separately.
+            if cleaned && directory && !library_delete {
                 let mut covered = result.clone();
                 covered.freed_bytes = None;
                 let covered = serde_json::to_string(&covered)?;

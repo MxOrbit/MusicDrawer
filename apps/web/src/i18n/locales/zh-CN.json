@@ -352,6 +352,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "删除音乐",
     "cleanup_scan": "音乐库清理",
     "scan": "扫描音乐库",
     "find_duplicates": "查找重复音频",
@@ -465,6 +466,8 @@
     "archive_units_combined": "已合并曲目内容"
   },
   "errors": {
+    "library_delete_changed": "生成预览时文件发生了变化。请重试。",
+    "library_delete_unavailable": "此选区已无法删除。",
     "invalid_cleanup_query": "清理请求无效。",
     "cleanup_selection_unavailable": "部分所选项目已无法清理，或正在由其他清理操作处理。请查看结果，或重新完整扫描以获取最新候选项。",
     "cleanup_operation_not_found": "此清理操作不可用。",
@@ -1315,6 +1318,43 @@
     "active": "进行中",
     "finished": "已结束",
     "empty": "没有符合条件的任务。"
+  },
+  "album": {
+    "back": "返回音乐库",
+    "run": "对整张专辑运行",
+    "disc": "第 {{number}} 碟",
+    "tracks": "曲目",
+    "unknownDisc": "碟号未知",
+    "origin": "原曲目",
+    "notFound": "未找到这首曲目所属的已核验专辑。"
+  },
+  "libraryDeletion": {
+    "preview": "预览删除",
+    "albumTitle": "删除专辑",
+    "tracksTitle": "删除曲目",
+    "confirm": "永久删除",
+    "loading": "正在生成删除预览…",
+    "changed": "预览后文件发生了变化。请查看更新后的清单，再确认删除。",
+    "empty": "没有要删除的路径。",
+    "irreversible": "永久删除后无法恢复。",
+    "pathList": "删除预览路径",
+    "remove": "将删除",
+    "retain": "将保留",
+    "queuedTitle": "删除任务已排队",
+    "viewJob": "查看任务",
+    "previewFailed": "无法加载删除预览。",
+    "submitFailed": "无法确认删除。请再次确认。",
+    "results": "删除结果",
+    "deleted": "已删除",
+    "itemChanged": "预览后此项目发生了变化",
+    "kind": {
+      "audio": "音频",
+      "lyrics": "歌词和字幕",
+      "attachment": "附件",
+      "directory": "文件夹",
+      "managed_link": "受管符号链接",
+      "symlink": "其他符号链接"
+    }
   },
   "library": {
     "back": "音乐库",

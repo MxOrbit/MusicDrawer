@@ -35,7 +35,7 @@ export function ResumeButton({ job, restartStepName, onResumed, compact = false 
     },
   });
 
-  if (!job.can_resume || !job.recovery || job.recovery === 'unavailable' || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
+  if (job.kind === 'library_delete' || !job.can_resume || !job.recovery || job.recovery === 'unavailable' || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
     return null;
   }
   const workflow = job.kind === 'workflow';

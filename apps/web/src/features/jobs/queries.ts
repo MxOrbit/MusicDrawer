@@ -14,6 +14,7 @@ export const jobKeys = {
   deleteDuplicates: ['delete-duplicates'] as const,
   cancelDeletion: (id: string) => ['cancel-deletion', id] as const,
   list: ['jobs', 'list'] as const,
+  history: ['jobs', 'list', 'history'] as const,
   detail: (id: string) => ['jobs', 'detail', id] as const,
   stats: (id: string) => ['jobs', 'stats', id] as const,
   cancel: (id: string) => ['jobs', 'cancel', id] as const,
@@ -49,7 +50,7 @@ const HISTORY_PAGE_SIZE = 50;
 export function useJobHistory(enabled: boolean) {
   const api = useApi();
   return useInfiniteQuery({
-    queryKey: [...jobKeys.list, 'history'],
+    queryKey: jobKeys.history,
     enabled,
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => api.listJobs({ offset: pageParam, limit: HISTORY_PAGE_SIZE }, signal),

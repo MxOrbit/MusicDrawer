@@ -25,7 +25,7 @@ export function JobPanel({ jobId, onClose }: { jobId: string; onClose: () => voi
             {onJobPage ? null : <><JobFailureAlert job={job.data} /><JobRecoveryNotice job={job.data} /></>}
             <JobSettings job={job.data} />
             <JobAttempts job={job.data} />
-            {job.data.kind === 'cleanup_scan' ? null : <JobStatisticsPanel job={job.data} />}
+            {job.data.kind === 'cleanup_scan' || job.data.kind === 'library_delete' ? null : <JobStatisticsPanel job={job.data} />}
           </Stack>
         ) : job.isError ? (
           <Alert color="red" role="alert">

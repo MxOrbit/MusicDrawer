@@ -3,7 +3,7 @@ use std::{convert::Infallible, time::Duration};
 use axum::{
     Json, Router,
     extract::{
-        Query, State,
+        Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::StatusCode,
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
-    application::{Application, FileScanError},
+    application::{Application, FileScanError, library_album::LibraryAlbum},
     domain::{
         inventory::{
             FileFilter, FileRecord, FileScanResult, InventoryChange, JobOutcome, SelectionReview,
@@ -31,6 +31,7 @@ use super::{ApiError, ErrorBody, internal};
 pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/library/files", get(files))
+        .route("/library/albums/{track_id}", get(album))
         .route("/library/records", post(records))
         .route("/library/selection", post(selection))
         .route("/library/scan-file", post(scan_file))
@@ -73,7 +74,7 @@ pub(super) async fn scan_file(
 pub(super) struct BrowseQuery {
     /// Directory relative to the music root. Empty selects the root.
     pub(super) directory: Option<String>,
-    /// Case-insensitive substring of the filename or path.
+    /// Case-insensitive substring of the filename or path. Library searches also match track titles and album names.
     pub(super) q: Option<String>,
     pub(super) title: Option<String>,
     pub(super) artist: Option<String>,
@@ -242,6 +243,20 @@ pub(super) async fn files(
         .await
         .map_err(internal)?;
     Ok(Json(files))
+}
+
+/// Resolve an indexed track to its physical album copy.
+#[utoipa::path(get, path="/api/library/albums/{track_id}", params(("track_id"=String, Path)),
+    responses((status=200, body=LibraryAlbum), (status=404, body=ErrorBody)))]
+pub(super) async fn album(
+    State(app): State<Application>,
+    Path(track_id): Path<String>,
+) -> Result<Json<LibraryAlbum>, ApiError> {
+    app.library_album(&track_id)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "library_album_not_found"))
 }
 
 /// Capture all matching file IDs in one read, or review a current selection.

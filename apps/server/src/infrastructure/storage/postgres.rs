@@ -151,6 +151,18 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
     .execute(&mut *tx)
     .await
     .context("initializing run attempts")?;
+    let library_delete: bool =
+        sqlx::query_scalar("SELECT to_regclass('library_delete_confirmations') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if !library_delete {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/postgres/0013_library_delete.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing library deletion jobs")?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

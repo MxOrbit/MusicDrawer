@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 pub enum JobKind {
     Scan,
     CleanupScan,
+    LibraryDelete,
     FindDuplicates,
     Tag,
     Refine,

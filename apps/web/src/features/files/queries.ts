@@ -12,7 +12,10 @@ const REVIEW_DEBOUNCE_MS = 300;
 export type FileSource = { kind: 'library' } | { kind: 'job'; jobId: string };
 
 /** Every query of a list starts with one of these, so a single invalidation refreshes the whole list. */
-export const libraryKeys = { all: ['library'] as const };
+export const libraryKeys = {
+  all: ['library'] as const,
+  album: (trackId: string) => ['library', 'album', trackId] as const,
+};
 export const jobFileKeys = {
   /** The lists of every job. */
   everyJob: ['jobs', 'items'] as const,

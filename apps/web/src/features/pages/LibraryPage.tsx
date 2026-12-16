@@ -6,7 +6,6 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { isJobActive, type ConsoleJobKind } from '../../api/types';
 import { CONSOLE_VIEW, useViewState } from '../console/viewStore';
 import { FileBrowser } from '../files/FileBrowser';
-import { useLibraryEvents } from '../files/queries';
 import { useCreateJob, useJobs } from '../jobs/queries';
 import { pathSegments } from '../library/paths';
 import { libraryHref } from '../shell/FolderTree';
@@ -28,7 +27,6 @@ export function LibraryPage() {
   const dirParam = params.get('dir');
   // A bare address returns to the folder the console showed last, so the first render already asks for its rows.
   const directory = dirParam ?? state.directory;
-  useLibraryEvents();
 
   // A different folder starts at the top of its list. The first render keeps the saved scroll position.
   const shownDirectory = useRef(directory);

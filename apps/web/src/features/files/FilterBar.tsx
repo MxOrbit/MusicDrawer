@@ -1,7 +1,7 @@
 import { ActionIcon, Badge, Button, CloseButton, Group, NativeSelect, Popover, Stack, Text, TextInput } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconFilter, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NUMERIC_FILTER_FIELDS, TAG_FILTER_FIELDS, type TagCondition, type TagFilterField } from '../../api/query';
 import classes from './FilterBar.module.css';
@@ -22,15 +22,29 @@ interface FilterBarProps {
   searchLabel: string;
   onClear: () => void;
   onSearchPending?: (pending: boolean) => void;
+  saveSearchOnLeave?: boolean;
 }
 
-export function FilterBar({ search, onSearch, conditions, onConditions, conditionSource, trailing, extraChips, searchLabel, onClear, onSearchPending }: FilterBarProps) {
+export function FilterBar({ search, onSearch, conditions, onConditions, conditionSource, trailing, extraChips, searchLabel, onClear, onSearchPending, saveSearchOnLeave = false }: FilterBarProps) {
   const { t } = useTranslation();
   const [input, setInput] = useState(search);
   const [debounced] = useDebouncedValue(input.trim(), SEARCH_DEBOUNCE_MS);
   const emitted = useRef(search);
   const field = useRef<HTMLInputElement>(null);
   const pending = input.trim() !== search;
+  const commitDraft = useRef<() => void>(() => {});
+
+  useLayoutEffect(() => {
+    commitDraft.current = () => {
+      if (pending) onSearch(input.trim());
+    };
+  }, [input, pending, onSearch]);
+
+  // An album link can open before the search debounce finishes.
+  useEffect(() => {
+    if (!saveSearchOnLeave) return;
+    return () => commitDraft.current();
+  }, [saveSearchOnLeave]);
 
   useEffect(() => {
     onSearchPending?.(pending);

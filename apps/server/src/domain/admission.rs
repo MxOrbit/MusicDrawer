@@ -89,6 +89,7 @@ pub(crate) fn normalized_path(path: &str) -> PathBuf {
 impl Scope {
     pub(crate) fn for_job(job: &Job, single_edit: bool, paths: Option<&[String]>) -> Self {
         let access = match job.kind {
+            JobKind::LibraryDelete => return Self::library_delete(paths.unwrap_or_default()),
             JobKind::CleanupScan
                 if job
                     .cleanup_scan
@@ -145,6 +146,19 @@ impl Scope {
         for path in paths {
             scope.add_file(path);
         }
+        scope.compact();
+        scope
+    }
+
+    pub(crate) fn library_delete(paths: &[String]) -> Self {
+        let mut scope = Self {
+            access: Access::Move,
+            paths: paths
+                .iter()
+                .map(|path| (normalized_path(path), path.clone()))
+                .collect(),
+            companion_folders: Vec::new(),
+        };
         scope.compact();
         scope
     }

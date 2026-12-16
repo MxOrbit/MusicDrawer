@@ -232,7 +232,11 @@ async fn keeps_live_scan_results_after_cancel_and_freezes_all_6686_matching_ids(
     let wav = fs::read(&prospective)?;
     fs::remove_file(&prospective)?;
     fs::write(seed.with_file_name("Mix outside.wav"), &wav)?;
-    fs::write(library.root.join("Bulk/Unrelated.wav"), &wav)?;
+    write_wav(
+        &library.root.join("Bulk/Unrelated.wav"),
+        Some("Unrelated"),
+        Some("Collection"),
+    )?;
     for index in 0..COUNT {
         let folder = library.root.join(format!("Bulk/{:03}", index / 64));
         if index % 64 == 0 {

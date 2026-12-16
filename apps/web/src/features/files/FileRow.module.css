@@ -151,6 +151,12 @@ button.name:focus-visible {
   font-size: var(--mantine-font-size-sm);
 }
 
+.albumLink {
+  color: var(--md-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .numbers {
   font-variant-numeric: tabular-nums;
   text-align: end;

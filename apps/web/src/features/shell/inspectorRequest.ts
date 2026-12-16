@@ -18,7 +18,7 @@ export type ActionTarget =
  */
 export type InspectorRequest =
   /** `jobId` is set when the row belongs to a job's results, so the panel can ask why the run ended as it did. */
-  | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind; jobId?: string }
+  | { mode: 'file'; fileId: string; rowKey: string; row?: ListRow; jobKind?: JobKind; jobId?: string; focusOnOpen?: boolean }
   | { mode: 'record'; rowKey: string; jobId: string; row: ListRow; jobKind?: JobKind }
   | { mode: 'editor'; request: Exclude<EditorRequest, { mode: 'single' }>; scope?: SelectionScope; rowKey?: string }
   | { mode: 'action'; kind: ConsoleJobKind; target: Extract<ActionTarget, { kind: 'folder' }>; rowKey?: string }

@@ -1,7 +1,8 @@
-import { useIsMutating, useQuery } from '@tanstack/react-query';
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, type Job } from '../../api/types';
+import { libraryKeys } from '../files/queries';
 import { jobKeys, useJobs } from '../jobs/queries';
 import { indexQueue, type QueueGraph } from './graph';
 
@@ -20,6 +21,7 @@ const QueueContext = createContext<QueueState>({
 /** One polling observer for the whole shell, including active deletion nodes. */
 export function QueueProvider({ children }: { children: ReactNode }) {
   const api = useApi();
+  const client = useQueryClient();
   const jobs = useJobs();
   const confirmingDeletion = useIsMutating({ mutationKey: jobKeys.deleteDuplicates }) > 0;
   const { data, isError, isPending, refetch } = useQuery({
@@ -30,6 +32,19 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   });
   const graph = useMemo(() => indexQueue(isError ? [] : data ?? []), [data, isError]);
   const jobMap = useMemo(() => new Map(jobs.data?.map((job) => [job.id, job])), [jobs.data]);
+  const seenJobs = useRef<ReadonlyMap<string, Job> | null>(null);
+  useEffect(() => {
+    if (jobs.data === undefined) return;
+    const previous = seenJobs.current;
+    seenJobs.current = jobMap;
+    const deletionFinished = previous !== null && jobs.data.some((job) =>
+      job.kind === 'library_delete' && !isJobActive(job) && previous.get(job.id)?.status !== job.status);
+    if (deletionFinished) {
+      void client.invalidateQueries({ queryKey: jobKeys.history });
+      void client.invalidateQueries({ queryKey: libraryKeys.all });
+      void client.invalidateQueries({ queryKey: ['viewer'] });
+    }
+  }, [client, jobMap, jobs.data]);
   const value = useMemo(() => ({
     graph, jobs: jobMap, error: isError, pending: isPending,
     refresh: () => { void refetch(); },

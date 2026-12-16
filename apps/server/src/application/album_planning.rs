@@ -48,8 +48,8 @@ impl std::error::Error for UnreadableAudio {}
 
 /// Evidence attached to a confirmed directory, never inferred from its name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct NamingEvidence {
-    release: ReleaseIdentity,
+pub(super) struct NamingEvidence {
+    pub(super) release: ReleaseIdentity,
     proposed: String,
     attempt: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,7 +59,7 @@ struct NamingEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_identity: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    discs: BTreeSet<String>,
+    pub(super) discs: BTreeSet<String>,
     #[serde(default)]
     verified_multi_disc: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -123,7 +123,7 @@ struct LinkFolderEvidence {
     attempt: usize,
 }
 
-fn evidence(row: &AlbumDirectory) -> Result<Option<NamingEvidence>> {
+pub(super) fn evidence(row: &AlbumDirectory) -> Result<Option<NamingEvidence>> {
     row.evidence
         .as_deref()
         .map(serde_json::from_str)

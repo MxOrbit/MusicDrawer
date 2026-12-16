@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { LibraryDeleteScope } from '../../api/library';
 import type { Job } from '../../api/types';
 import type { InspectorRequest } from './inspectorRequest';
 
@@ -9,6 +10,9 @@ interface ShellState {
   /** Opens the inspector. The element that has focus now gets it back when it closes. */
   open: (request: InspectorRequest) => void;
   close: () => void;
+  deletionScope: LibraryDeleteScope | null;
+  previewLibraryDeletion: (scope: LibraryDeleteScope, trigger: HTMLElement) => void;
+  closeLibraryDeletion: (restoreFocus?: boolean) => void;
   /** A polite announcement for screen readers, such as "Tag job started". */
   announce: (message: string) => void;
   announcement: string;
@@ -27,6 +31,8 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
   const [actionInstance, setActionInstance] = useState(0);
   const [lastStarted, setLastStarted] = useState<Job | null>(null);
   const [announcement, setAnnouncement] = useState('');
+  const [deletionScope, setDeletionScope] = useState<LibraryDeleteScope | null>(null);
+  const deletionTrigger = useRef<HTMLElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const selectionArchive = useRef(false);
 
@@ -55,6 +61,25 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
     });
   }, []);
 
+  const previewLibraryDeletion = useCallback((scope: LibraryDeleteScope, trigger: HTMLElement) => {
+    deletionTrigger.current = trigger;
+    setDeletionScope(scope);
+  }, []);
+
+  const closeLibraryDeletion = useCallback((restoreFocus = true) => {
+    setDeletionScope(null);
+    const trigger = deletionTrigger.current;
+    deletionTrigger.current = null;
+    if (restoreFocus && trigger) {
+      window.requestAnimationFrame(() => {
+        const focus = trigger.isConnected ? trigger : document.querySelector<HTMLElement>('[data-selection-action="delete"]')
+          ?? document.querySelector<HTMLElement>('[data-selection-action="more"]')
+          ?? document.getElementById('main');
+        focus?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (lastStarted === null) return;
     const timer = window.setTimeout(() => setLastStarted(null), STARTED_NOTICE_MS);
@@ -68,8 +93,8 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
   }, [onJobStarted]);
 
   const value = useMemo(
-    () => ({ request, actionInstance, open, close, announce, announcement, lastStarted, jobStarted }),
-    [request, actionInstance, open, close, announce, announcement, lastStarted, jobStarted],
+    () => ({ request, actionInstance, open, close, deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted }),
+    [request, actionInstance, open, close, deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted],
   );
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
 }

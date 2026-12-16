@@ -353,6 +353,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Eliminazione dalla libreria",
     "cleanup_scan": "Pulizia della libreria",
     "scan": "Scansione della libreria",
     "find_duplicates": "Ricerca duplicati",
@@ -466,6 +467,8 @@
     "archive_units_combined": "Contenuto della traccia unito"
   },
   "errors": {
+    "library_delete_changed": "I file sono cambiati durante la preparazione dell’anteprima. Riprova.",
+    "library_delete_unavailable": "La selezione non è più disponibile per l’eliminazione.",
     "invalid_cleanup_query": "La richiesta di pulizia non è valida.",
     "cleanup_selection_unavailable": "Alcuni elementi selezionati non sono disponibili o sono in corso di pulizia in un’altra operazione. Controlla i risultati o avvia una scansione completa.",
     "cleanup_operation_not_found": "Questa operazione di pulizia non è disponibile.",
@@ -1347,6 +1350,43 @@
     "active": "Attivi",
     "finished": "Terminati",
     "empty": "Nessun lavoro corrisponde."
+  },
+  "album": {
+    "back": "Torna alla libreria",
+    "run": "Esegui sull’album",
+    "disc": "Disco {{number}}",
+    "tracks": "Tracce",
+    "unknownDisc": "Disco sconosciuto",
+    "origin": "Traccia di origine",
+    "notFound": "Non è disponibile alcun album verificato per questa traccia."
+  },
+  "libraryDeletion": {
+    "preview": "Anteprima eliminazione",
+    "albumTitle": "Elimina album",
+    "tracksTitle": "Elimina tracce",
+    "confirm": "Elimina definitivamente",
+    "loading": "Preparazione dell’anteprima di eliminazione…",
+    "changed": "I file sono cambiati dopo l’anteprima. Controlla l’elenco aggiornato prima di confermare.",
+    "empty": "Non ci sono percorsi da eliminare.",
+    "irreversible": "L’eliminazione definitiva è irreversibile.",
+    "pathList": "Percorsi nell’anteprima di eliminazione",
+    "remove": "Saranno eliminati",
+    "retain": "Saranno conservati",
+    "queuedTitle": "Eliminazione in coda",
+    "viewJob": "Visualizza attività",
+    "previewFailed": "Impossibile caricare l’anteprima di eliminazione.",
+    "submitFailed": "Impossibile confermare l’eliminazione. Prova a confermare di nuovo.",
+    "results": "Risultati dell’eliminazione",
+    "deleted": "Eliminato",
+    "itemChanged": "L’elemento è cambiato dopo l’anteprima",
+    "kind": {
+      "audio": "Audio",
+      "lyrics": "Testi e sottotitoli",
+      "attachment": "Allegati",
+      "directory": "Cartelle",
+      "managed_link": "Collegamenti simbolici gestiti",
+      "symlink": "Altri collegamenti simbolici"
+    }
   },
   "library": {
     "back": "Libreria",

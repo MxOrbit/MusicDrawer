@@ -9,13 +9,14 @@ export interface BarAction {
   id: string;
   label: string;
   icon: Icon;
-  run: () => void;
+  run: (trigger: HTMLElement) => void;
   disabled?: boolean;
   primary?: boolean;
   /** Shown after the "More" menu, as the last button. */
   last?: boolean;
   /** Kept in the bar ahead of the others while it fits. A pinned action that does not fit moves into the menu too. */
   pinned?: boolean;
+  opensDialog?: boolean;
 }
 
 const BUTTON_GAP = 4;
@@ -176,7 +177,8 @@ function ActionButton({ action, measuring = false }: { action: BarAction; measur
     );
   }
   return (
-    <Button {...BUTTON_SIZE} {...buttonProps(action)} data-selection-action={action.id} disabled={action.disabled} leftSection={icon} onClick={action.run}>
+    <Button {...BUTTON_SIZE} {...buttonProps(action)} data-selection-action={action.id} disabled={action.disabled}
+      aria-haspopup={action.opensDialog ? 'dialog' : undefined} leftSection={icon} onClick={(event) => action.run(event.currentTarget)}>
       {action.label}
     </Button>
   );
@@ -184,7 +186,11 @@ function ActionButton({ action, measuring = false }: { action: BarAction; measur
 
 function MenuEntry({ action }: { action: BarAction }) {
   return (
-    <Menu.Item leftSection={<action.icon size={16} aria-hidden />} disabled={action.disabled} onClick={action.run}>
+    <Menu.Item leftSection={<action.icon size={16} aria-hidden />} disabled={action.disabled}
+      aria-haspopup={action.opensDialog ? 'dialog' : undefined} onClick={(event) => {
+        const triggerId = event.currentTarget.closest('[role="menu"]')?.getAttribute('aria-labelledby');
+        action.run((triggerId && document.getElementById(triggerId)) || event.currentTarget);
+      }}>
       {action.label}
     </Menu.Item>
   );

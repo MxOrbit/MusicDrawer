@@ -352,6 +352,7 @@
     }
   },
   "jobKind": {
+    "library_delete": "Penghapusan dari pustaka",
     "cleanup_scan": "Pembersihan pustaka",
     "scan": "Pemindaian pustaka",
     "find_duplicates": "Cari duplikat",
@@ -465,6 +466,8 @@
     "archive_units_combined": "Isi trek digabungkan"
   },
   "errors": {
+    "library_delete_changed": "Berkas berubah saat pratinjau disiapkan. Coba lagi.",
+    "library_delete_unavailable": "Pilihan ini tidak lagi tersedia untuk dihapus.",
     "invalid_cleanup_query": "Permintaan pembersihan tidak valid.",
     "cleanup_selection_unavailable": "Beberapa item yang dipilih tidak tersedia atau sedang dibersihkan dalam operasi lain. Tinjau hasil atau jalankan pemindaian penuh.",
     "cleanup_operation_not_found": "Operasi pembersihan ini tidak tersedia.",
@@ -1315,6 +1318,43 @@
     "active": "Aktif",
     "finished": "Selesai",
     "empty": "Tidak ada tugas yang cocok."
+  },
+  "album": {
+    "back": "Kembali ke pustaka",
+    "run": "Jalankan pada album",
+    "disc": "Disk {{number}}",
+    "tracks": "Trek",
+    "unknownDisc": "Disk tidak diketahui",
+    "origin": "Trek asal",
+    "notFound": "Tidak ada album terverifikasi untuk trek ini."
+  },
+  "libraryDeletion": {
+    "preview": "Pratinjau penghapusan",
+    "albumTitle": "Hapus album",
+    "tracksTitle": "Hapus trek",
+    "confirm": "Hapus permanen",
+    "loading": "Menyiapkan pratinjau penghapusan…",
+    "changed": "Berkas berubah sejak pratinjau dibuat. Periksa daftar terbaru sebelum mengonfirmasi.",
+    "empty": "Tidak ada jalur yang akan dihapus.",
+    "irreversible": "Penghapusan permanen tidak dapat dibatalkan.",
+    "pathList": "Jalur dalam pratinjau penghapusan",
+    "remove": "Akan dihapus",
+    "retain": "Akan disimpan",
+    "queuedTitle": "Penghapusan masuk antrean",
+    "viewJob": "Lihat tugas",
+    "previewFailed": "Pratinjau penghapusan tidak dapat dimuat.",
+    "submitFailed": "Penghapusan tidak dapat dikonfirmasi. Coba konfirmasi lagi.",
+    "results": "Hasil penghapusan",
+    "deleted": "Dihapus",
+    "itemChanged": "Item berubah sejak pratinjau dibuat",
+    "kind": {
+      "audio": "Audio",
+      "lyrics": "Lirik dan takarir",
+      "attachment": "Lampiran",
+      "directory": "Folder",
+      "managed_link": "Tautan simbolis terkelola",
+      "symlink": "Tautan simbolis lainnya"
+    }
   },
   "library": {
     "back": "Pustaka",

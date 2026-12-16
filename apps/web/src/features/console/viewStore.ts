@@ -39,6 +39,11 @@ const WRITTEN_AT_SUFFIX = '.written';
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 
+export interface AlbumOrigin {
+  trackId: string;
+  top: number;
+}
+
 function parseOutcomes(stored: unknown): OutcomeChoice {
   if (stored === 'all') return 'all';
   return Array.isArray(stored) ? JOB_OUTCOMES.filter((outcome) => stored.includes(outcome)) : null;
@@ -85,6 +90,7 @@ function parseState(raw: string | null): ViewState {
 export class ViewStore {
   private readonly states = new Map<string, ViewState>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private albumOrigin: { locationKey: string; position: AlbumOrigin } | null = null;
 
   constructor(private readonly storage: StorageLike | null) {}
 
@@ -117,13 +123,22 @@ export class ViewStore {
     };
   }
 
-  readScroll(view: string): number {
-    const offset = Number(this.safely(() => this.storage?.getItem(KEY_PREFIX + view + SCROLL_SUFFIX) ?? null, null));
-    return Number.isFinite(offset) && offset > 0 ? offset : 0;
+  readScroll(view: string, fallback = 0): number {
+    const stored = this.safely(() => this.storage?.getItem(KEY_PREFIX + view + SCROLL_SUFFIX) ?? null, null);
+    const offset = Number(stored);
+    return stored !== null && Number.isFinite(offset) && offset >= 0 ? offset : fallback;
   }
 
   writeScroll(view: string, offset: number): void {
     this.safely(() => this.storage?.setItem(KEY_PREFIX + view + SCROLL_SUFFIX, String(Math.max(0, Math.round(offset)))), undefined);
+  }
+
+  rememberAlbumOrigin(locationKey: string, position: AlbumOrigin): void {
+    this.albumOrigin = { locationKey, position };
+  }
+
+  readAlbumOrigin(locationKey: string): AlbumOrigin | null {
+    return this.albumOrigin?.locationKey === locationKey ? this.albumOrigin.position : null;
   }
 
   /** Drops the stored state of job views that were last written before the cutoff. */

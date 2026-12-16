@@ -1,0 +1,394 @@
+use std::fs as disk;
+
+use super::*;
+use crate::{
+    application::{
+        cleanup::scan::{CleanupDependency, ScanProof},
+        queued,
+    },
+    domain::{
+        cleanup::{
+            CleanupCandidate, CleanupCategory, CleanupEntry, CleanupMember, CleanupRecord,
+            CleanupStatus, CleanupTarget, entry_id,
+        },
+        jobs::JobStatus,
+        media::Media,
+    },
+    infrastructure::{
+        filesystem::{identity, lyrics},
+        providers::Providers,
+        storage::Store,
+    },
+};
+
+async fn isolated_app(path: &Path) -> Result<Application> {
+    let mut app = Application::start(
+        path.canonicalize()?,
+        Store::connect("sqlite::memory:").await?,
+        Providers::new()?,
+    );
+    app.queue.wait_ready().await;
+    app.store = Store::connect("sqlite::memory:").await?;
+    Ok(app)
+}
+
+async fn register_audio(app: &Application, path: &str) -> Result<FileVersion> {
+    let key = app.inventory_root_key()?;
+    let file = identity(&app.root, path)?;
+    let observed = discovery::observe_file(&app.root, path, &file)?;
+    app.store
+        .observe_file(
+            key,
+            &InventoryObservation {
+                path: path.into(),
+                expected: app.store.inventory_path(key, path).await?,
+                change: ObservationChange::Read {
+                    identity: observed.identity,
+                    version: observed.version,
+                    media: Media::default(),
+                },
+            },
+        )
+        .await?;
+    app.store
+        .inventory_path(key, path)
+        .await?
+        .context("audio row")
+}
+
+fn snapshot(root: &Path, path: &str, kind: CleanupEntryKind) -> Result<(CleanupMember, ScanProof)> {
+    let (parent, name) = open_parent(root, path)?;
+    let mut proof = ScanProof::capture(
+        &read_entry(&parent, name)?.context("test entry")?,
+        &parent.ancestors,
+    );
+    if kind == CleanupEntryKind::File && crate::infrastructure::audio::is_music(Path::new(path)) {
+        let mut names = lyrics::observed_names(&parent, name)?;
+        names.sort_unstable();
+        proof.library_lyrics = Some(names);
+    }
+    Ok((
+        CleanupMember {
+            entry: CleanupEntry {
+                id: entry_id(path),
+                path: path.into(),
+                kind,
+                selectable: true,
+                bytes: None,
+                modified_at: None,
+                preview: None,
+                link: None,
+                result: None,
+            },
+            stamp: None,
+        },
+        proof,
+    ))
+}
+
+fn with_proof(mut member: CleanupMember, proof: &ScanProof) -> CleanupMember {
+    member.stamp = Some(proof.encode());
+    member
+}
+
+fn record(
+    member: CleanupMember,
+    categories: Vec<CleanupCategory>,
+    members: Vec<CleanupMember>,
+) -> CleanupRecord {
+    CleanupRecord {
+        candidate: CleanupCandidate {
+            entry: member.entry,
+            categories,
+            status: CleanupStatus::Pending,
+            findings: Vec::new(),
+            member_count: members.len() as i64,
+        },
+        stamp: member.stamp,
+        members,
+    }
+}
+
+fn target(path: &str, group: Option<&str>) -> CleanupTarget {
+    CleanupTarget {
+        candidate_id: entry_id(group.unwrap_or(path)),
+        member_id: group.map(|_| entry_id(path)),
+    }
+}
+
+async fn enqueue(
+    app: &Application,
+    directory: &str,
+    records: &[CleanupRecord],
+    targets: &[CleanupTarget],
+) -> Result<Job> {
+    let job = queued(JobKind::LibraryDelete, directory.into())?;
+    assert!(
+        app.store
+            .enqueue_library_delete(
+                &job,
+                app.inventory_root_key()?,
+                "confirmed",
+                records,
+                targets,
+                &[String::new()],
+            )
+            .await?
+    );
+    let position = app.store.admission_queue().await?[0].position;
+    assert!(app.store.claim_dispatch(&job.id, position).await?);
+    app.store.get(&job.id).await?.context("claimed library job")
+}
+
+#[tokio::test]
+async fn exclusive_album_checks_its_manifest_and_removes_one_path_per_target() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let album = "Album";
+    let disc = "Album/Disc 1";
+    let audio = "Album/Disc 1/Track.flac";
+    let lyric = "Album/Disc 1/Track.lrc";
+    let cue = "Album/Disc 1/Disc.cue";
+    disk::create_dir_all(app.root.join(disc))?;
+    disk::write(app.root.join(audio), "synthetic audio")?;
+    disk::write(app.root.join(lyric), "synthetic lyrics")?;
+    disk::write(app.root.join(cue), "synthetic cue")?;
+    let inventory = register_audio(&app, audio).await?;
+    let (track, mut track_proof) = snapshot(&app.root, audio, CleanupEntryKind::File)?;
+    track_proof.inventory = Some(inventory.clone());
+    let (sidecar, sidecar_proof) = snapshot(&app.root, lyric, CleanupEntryKind::File)?;
+    let (cue_member, mut cue_proof) = snapshot(&app.root, cue, CleanupEntryKind::File)?;
+    cue_proof.dependencies.push(CleanupDependency {
+        path: audio.into(),
+        stamp: track_proof.version.exact.clone(),
+    });
+    let (disc_member, disc_proof) = snapshot(&app.root, disc, CleanupEntryKind::Directory)?;
+    let (album_member, album_proof) = snapshot(&app.root, album, CleanupEntryKind::Directory)?;
+    let records = [record(
+        with_proof(album_member, &album_proof),
+        vec![],
+        vec![
+            with_proof(track, &track_proof),
+            with_proof(sidecar, &sidecar_proof),
+            with_proof(cue_member, &cue_proof),
+            with_proof(disc_member, &disc_proof),
+        ],
+    )];
+    let targets = [
+        target(audio, Some(album)),
+        target(lyric, Some(album)),
+        target(cue, Some(album)),
+        target(disc, Some(album)),
+        target(album, None),
+    ];
+    let job = enqueue(&app, album, &records, &targets).await?;
+    app.run_library_delete(&job).await?;
+    let operation = app
+        .store
+        .cleanup_operation(&job.id, &job.id)
+        .await?
+        .unwrap();
+    assert_eq!(
+        operation.status,
+        JobStatus::Completed,
+        "{:?}",
+        app.store
+            .cleanup_operation_items(&job.id, &job.id, 0, 5)
+            .await?
+            .items
+    );
+    assert!(!app.root.join(album).exists());
+    assert_eq!(operation.cleaned, 5);
+    assert!(
+        app.store
+            .inventory_input(app.inventory_root_key()?, &inventory.id)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sidecars_require_verified_owner_removal_and_a_fresh_ownership_check() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let audio = "Track.flac";
+    let lyric = "Track.lrc";
+    let added = "Track.en.lrc";
+    disk::write(app.root.join(audio), "synthetic audio")?;
+    disk::write(app.root.join(lyric), "synthetic lyrics")?;
+    let inventory = register_audio(&app, audio).await?;
+    let (track, mut track_proof) = snapshot(&app.root, audio, CleanupEntryKind::File)?;
+    track_proof.inventory = Some(inventory.clone());
+    let (sidecar, mut sidecar_proof) = snapshot(&app.root, lyric, CleanupEntryKind::File)?;
+    sidecar_proof.dependencies.push(CleanupDependency {
+        path: audio.into(),
+        stamp: track_proof.version.exact.clone(),
+    });
+    let records = [
+        record(with_proof(track, &track_proof), vec![], vec![]),
+        record(
+            with_proof(sidecar, &sidecar_proof),
+            vec![CleanupCategory::OrphanLyrics],
+            vec![],
+        ),
+    ];
+    let targets = [target(audio, None), target(lyric, None)];
+    let job = enqueue(&app, "", &records, &targets).await?;
+    disk::write(app.root.join(added), "new lyrics")?;
+    app.run_library_delete(&job).await?;
+    let items = app
+        .store
+        .cleanup_operation_items(&job.id, &job.id, 0, 2)
+        .await?;
+    assert_eq!(
+        items.items[0].result.as_ref().unwrap().reason,
+        Some(CleanupReason::NewContents)
+    );
+    assert_eq!(
+        items.items[1].result.as_ref().unwrap().reason,
+        Some(CleanupReason::Protected)
+    );
+    assert!(
+        app.root.join(audio).exists()
+            && app.root.join(lyric).exists()
+            && app.root.join(added).exists()
+    );
+    assert_eq!(
+        app.store
+            .inventory_path(app.inventory_root_key()?, audio)
+            .await?,
+        Some(inventory)
+    );
+
+    let job = enqueue(&app, "", &records, &targets).await?;
+    disk::remove_file(app.root.join(audio))?;
+    app.run_library_delete(&job).await?;
+    let items = app
+        .store
+        .cleanup_operation_items(&job.id, &job.id, 0, 2)
+        .await?;
+    assert_eq!(
+        items.items[0].result.as_ref().unwrap().reason,
+        Some(CleanupReason::Missing)
+    );
+    assert_eq!(
+        items.items[1].result.as_ref().unwrap().reason,
+        Some(CleanupReason::Protected)
+    );
+    assert!(app.root.join(lyric).exists() && app.root.join(added).exists());
+
+    disk::remove_file(app.root.join(added))?;
+    disk::write(app.root.join(audio), "synthetic audio")?;
+    let inventory = register_audio(&app, audio).await?;
+    let (track, mut track_proof) = snapshot(&app.root, audio, CleanupEntryKind::File)?;
+    track_proof.inventory = Some(inventory);
+    let (sidecar, mut sidecar_proof) = snapshot(&app.root, lyric, CleanupEntryKind::File)?;
+    sidecar_proof.dependencies.push(CleanupDependency {
+        path: audio.into(),
+        stamp: track_proof.version.exact.clone(),
+    });
+    let records = [
+        record(with_proof(track, &track_proof), vec![], vec![]),
+        record(
+            with_proof(sidecar, &sidecar_proof),
+            vec![CleanupCategory::OrphanLyrics],
+            vec![],
+        ),
+    ];
+    let job = enqueue(&app, "", &records, &targets).await?;
+    let first = app
+        .store
+        .next_cleanup_target(&job.id, None, false)
+        .await?
+        .unwrap();
+    let ordinal = first.ordinal;
+    let removed = app
+        .execute_cleanup_target(&job, &job.id, CleanupTrigger::Manual, first, false)
+        .await?;
+    assert_eq!(removed.outcome, CleanupOutcome::Cleaned);
+    app.store
+        .record_cleanup_result(&job.id, &job.id, ordinal, &removed)
+        .await?;
+    disk::write(app.root.join("Track.ogg"), "new owner")?;
+    app.run_library_delete(&job).await?;
+    let items = app
+        .store
+        .cleanup_operation_items(&job.id, &job.id, 0, 2)
+        .await?;
+    assert_eq!(
+        items.items[1].result.as_ref().unwrap().reason,
+        Some(CleanupReason::Associated)
+    );
+    assert!(app.root.join(lyric).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_replay_retires_the_old_audio_with_or_without_an_indexed_replacement()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let key = app.inventory_root_key()?;
+    for (audio, index_replacement) in [("First.flac", false), ("Second.flac", true)] {
+        disk::write(app.root.join(audio), "synthetic original")?;
+        let original = register_audio(&app, audio).await?;
+        let (entry, mut proof) = snapshot(&app.root, audio, CleanupEntryKind::File)?;
+        proof.inventory = Some(original.clone());
+        let job = enqueue(
+            &app,
+            "",
+            &[record(with_proof(entry, &proof), vec![], vec![])],
+            &[target(audio, None)],
+        )
+        .await?;
+        let (parent, name) = open_parent(&app.root, audio)?;
+        let prepared = Stage::prepare(
+            &app.root,
+            audio,
+            CleanupEntryKind::File,
+            &read_entry(&parent, name)?.context("original audio")?,
+            false,
+            &parent.ancestors,
+        )?;
+        let advance = |stage: &Stage| stage.step(&app.root, false, |_, _| Ok(()), |_, _, _| Ok(()));
+        let Step::Moved(moved) = advance(&prepared)? else {
+            panic!("expected staged audio")
+        };
+        let Step::Moved(authorized) = advance(&moved)? else {
+            panic!("expected unlink authorization")
+        };
+        let journal = Journal {
+            planned: 1,
+            active: Some(authorized.clone()),
+            library_inventory: Some(original.clone()),
+            ..Journal::default()
+        };
+        app.save_cleanup_checkpoint(&job.id, 1, &journal).await?;
+        assert!(matches!(advance(&authorized)?, Step::Finished(_)));
+        // Simulate the process restarting with the pre-unlink checkpoint.
+        disk::write(app.root.join(audio), "different audio")?;
+        let replacement = if index_replacement {
+            Some(register_audio(&app, audio).await?)
+        } else {
+            None
+        };
+        app.finish_cancelled(&job, false).await?;
+        assert_eq!(app.store.inventory_path(key, audio).await?, replacement);
+        assert!(
+            app.store
+                .inventory_input(key, &original.id)
+                .await?
+                .is_none()
+        );
+        assert_eq!(disk::read(app.root.join(audio))?, b"different audio");
+        let operation = app
+            .store
+            .cleanup_operation(&job.id, &job.id)
+            .await?
+            .unwrap();
+        assert_eq!(operation.status, JobStatus::Cancelled);
+        assert_eq!(operation.cleaned, 1);
+    }
+    Ok(())
+}

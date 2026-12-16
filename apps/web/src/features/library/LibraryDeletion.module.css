@@ -1,0 +1,80 @@
+.dialog {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialogTitle {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dialogBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  min-height: 0;
+}
+
+.folder {
+  overflow-wrap: anywhere;
+}
+
+.pathScroll {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  max-height: min(52dvh, 32rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-hover);
+}
+
+.previewSection {
+  display: grid;
+  min-width: 0;
+  gap: var(--mantine-spacing-xs);
+}
+
+.kind {
+  min-width: 0;
+}
+
+.kindTitle {
+  color: var(--md-ink-muted);
+  margin-bottom: 2px;
+}
+
+.previewPaths {
+  display: grid;
+  gap: 3px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font: var(--mantine-font-size-xs)/1.45 var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  margin-top: auto;
+}
+
+.actions :is(button, a) {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--button-height);
+  padding-block: 6px;
+}
+
+.actions :global(.mantine-Button-label) {
+  white-space: normal;
+  text-align: start;
+}
+
+@media (max-width: 36em) {
+  .pathScroll {
+    max-height: none;
+  }
+}
