@@ -1,0 +1,19 @@
+.batch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-xs);
+  padding-block: var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--md-rule);
+  overflow-wrap: anywhere;
+}
+
+.plan {
+  font-weight: 600;
+  color: var(--mantine-color-text);
+  text-decoration: none;
+}
+
+.plan:hover,
+.plan:focus-visible {
+  text-decoration: underline;
+}

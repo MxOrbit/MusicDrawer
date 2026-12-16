@@ -1,5 +1,5 @@
 import { Badge, Button, Group, NativeSelect, Text, VisuallyHidden } from '@mantine/core';
-import { IconArrowLeft, IconInfoCircle } from '@tabler/icons-react';
+import { IconInfoCircle } from '@tabler/icons-react';
 import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
@@ -12,6 +12,7 @@ import { JobStream } from '../jobs/JobStreams';
 import { jobScopeLabel } from '../jobs/labels';
 import { useJobStats } from '../jobs/queries';
 import { StatusBadge } from '../jobs/StatusBadge';
+import { RunBackLink } from '../listeners/ListenerPage';
 import { currentWorkflowStep, workflowStepLabel, workflowStepNotRun } from '../jobs/workflow';
 import { JobStateLine } from '../queue/JobStateLine';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
@@ -84,8 +85,9 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
       {active ? <JobStream jobId={job.id} /> : null}
       <div className={page.header}>
         <div className={page.jobTitle}>
-          <Link className={page.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
-          <h2 className={page.title}>{t('jobKind.workflow')}</h2>
+          <RunBackLink job={job} />
+          <h2 className={page.title}>{job.origin?.trigger === 'scan_added'
+            ? `${t('listenerDetail.batch')} · ${job.origin.plan_name}` : t('jobKind.workflow')}</h2>
           <StatusBadge status={job.status} />
           <TriggerChip job={job} />
           <span className={page.meta}>

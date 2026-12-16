@@ -27,12 +27,21 @@ export interface StepDraft {
   include_target_extras: boolean;
 }
 
-export interface TriggerDraft {
+export interface ScheduleTriggerDraft {
+  kind: 'schedule';
   id: string;
   enabled: boolean;
   schedule: ScheduleDraft;
   overrides: { step_id: string; mode: StepMode }[];
 }
+
+export interface ScanAddedTriggerDraft {
+  kind: 'scan_added';
+  id: string;
+  enabled: boolean;
+}
+
+export type TriggerDraft = ScheduleTriggerDraft | ScanAddedTriggerDraft;
 
 export interface PlanDraft {
   id: string;
@@ -76,8 +85,12 @@ export function newStep(kind: StepKind): StepDraft {
   };
 }
 
-export function newTrigger(): TriggerDraft {
-  return { id: newId(), enabled: true, schedule: newSchedule('daily'), overrides: [] };
+export function newScheduleTrigger(): ScheduleTriggerDraft {
+  return { kind: 'schedule', id: newId(), enabled: true, schedule: newSchedule('daily'), overrides: [] };
+}
+
+export function newScanAddedTrigger(): ScanAddedTriggerDraft {
+  return { kind: 'scan_added', id: newId(), enabled: true };
 }
 
 export function planDraft(plan?: AutomationPlan): PlanDraft {
@@ -92,13 +105,18 @@ export function planDraft(plan?: AutomationPlan): PlanDraft {
       }
       return { id, mode, include_target_extras, task };
     }),
-    triggers: triggers.map(({ id, enabled = true, schedule, overrides = [] }) => ({ id, enabled, schedule: scheduleDraft(schedule), overrides })),
+    triggers: triggers.map(({ id, enabled = true, schedule, event, overrides = [] }): TriggerDraft => {
+      if (event === 'scan_added') return { kind: 'scan_added', id, enabled };
+      if (!schedule) throw new Error('Plan trigger is missing its schedule or event');
+      return { kind: 'schedule', id, enabled, schedule: scheduleDraft(schedule), overrides };
+    }),
   });
 }
 
 export function allowsTargetExtras(step: StepDraft, triggers: readonly TriggerDraft[]): boolean {
   return taskKind(step.task) === 'archive_music' && (step.mode === 'scan'
-    || triggers.some(({ overrides }) => overrides.some(({ step_id, mode }) => step_id === step.id && mode === 'scan')));
+    || triggers.some((trigger) => trigger.kind === 'schedule'
+      && trigger.overrides.some(({ step_id, mode }) => step_id === step.id && mode === 'scan')));
 }
 
 export function clearUnusedTargetExtras(plan: PlanDraft): PlanDraft {
@@ -118,9 +136,11 @@ export function stepConfig(step: StepDraft, triggers: readonly TriggerDraft[], c
   return config && { ...base, task: { kind: 'inline', config } };
 }
 
-export function triggerConfig({ id, enabled, schedule: draft, overrides }: TriggerDraft): PlanTrigger | null {
-  const schedule = toSchedule(draft);
-  return schedule && { id, enabled, schedule, overrides };
+export function triggerConfig(trigger: TriggerDraft): PlanTrigger | null {
+  const { id, enabled } = trigger;
+  if (trigger.kind === 'scan_added') return { id, enabled, event: 'scan_added', overrides: [] };
+  const schedule = toSchedule(trigger.schedule);
+  return schedule && { id, enabled, schedule, overrides: trigger.overrides };
 }
 
 export function planConfig(draft: PlanDraft, catalogs: readonly Catalog[] | undefined, directory: string): AutomationPlan | null {
@@ -144,7 +164,9 @@ export function withoutStep(plan: PlanDraft, id: string): PlanDraft {
   return {
     ...plan,
     steps: plan.steps.filter((step) => step.id !== id),
-    triggers: plan.triggers.map((trigger) => ({ ...trigger, overrides: trigger.overrides.filter(({ step_id }) => step_id !== id) })),
+    triggers: plan.triggers.map((trigger) => trigger.kind === 'schedule'
+      ? { ...trigger, overrides: trigger.overrides.filter(({ step_id }) => step_id !== id) }
+      : trigger),
   };
 }
 
@@ -159,11 +181,15 @@ function planDraftValues({ id, name, enabled, steps, triggers }: PlanDraft) {
   return {
     id, name, enabled,
     steps: steps.map(({ task, ...step }) => ({ ...step, task: task.kind === 'inline' ? task.form : task })),
-    triggers: triggers.map(({ schedule, overrides, ...trigger }) => ({
-      ...trigger,
-      schedule: scheduleDraftValues(schedule),
-      overrides: [...overrides].sort((left, right) => left.step_id.localeCompare(right.step_id)),
-    })),
+    triggers: triggers.map((trigger) => {
+      if (trigger.kind === 'scan_added') return trigger;
+      const { schedule, overrides, ...identity } = trigger;
+      return {
+        ...identity,
+        schedule: scheduleDraftValues(schedule),
+        overrides: [...overrides].sort((left, right) => left.step_id.localeCompare(right.step_id)),
+      };
+    }),
   };
 }
 

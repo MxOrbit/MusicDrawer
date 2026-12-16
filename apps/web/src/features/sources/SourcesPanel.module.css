@@ -7,7 +7,7 @@
 
 .directoryList,
 .planList,
-.savedSchedules,
+.savedTriggers,
 .editList {
   list-style: none;
   margin: 0;
@@ -29,7 +29,7 @@
 .directory,
 .plan,
 .step,
-.schedule {
+.trigger {
   min-inline-size: 0;
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-md);
@@ -64,14 +64,14 @@
   font-size: var(--mantine-font-size-sm);
 }
 
-.savedSchedules {
+.savedTriggers {
   display: grid;
   gap: var(--mantine-spacing-xs);
   border-block-start: 1px solid var(--md-rule);
   padding-block-start: var(--mantine-spacing-xs);
 }
 
-.savedSchedules > li {
+.savedTriggers > li {
   padding-inline-start: var(--mantine-spacing-xs);
   border-inline-start: 2px solid var(--md-rule);
 }
@@ -82,11 +82,18 @@
 }
 
 .directoryActions button,
+.triggerActions button,
 .plan a {
   max-inline-size: 100%;
   white-space: normal;
   block-size: auto;
   min-block-size: 1.65rem;
+}
+
+.listener {
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
 }
 
 .path {

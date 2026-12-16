@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClie
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, isMainQueueNode, type CancelJob, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
+import { isListenerJob } from '../queue/listenerQueue';
 
 export const JOBS_PAGE_SIZE = 100;
 const ACTIVE_POLL_MS = 3_000;
@@ -103,7 +104,7 @@ export function useCancelJob(jobId: string) {
       ]);
       if (job.id === jobId) applyJobSnapshot(queryClient, job);
     },
-    onSettled: async (_job, _error, request) => {
+    onSettled: async (job, _error, request) => {
       const affectedId = request.confirmation?.step_id ?? jobId;
       const detailIds = new Set([jobId, affectedId]);
       await Promise.all([
@@ -112,6 +113,7 @@ export function useCancelJob(jobId: string) {
         queryClient.invalidateQueries({ queryKey: jobKeys.queue }),
         queryClient.invalidateQueries({ queryKey: jobKeys.stats(affectedId) }),
         queryClient.invalidateQueries({ queryKey: jobKeys.allItems(affectedId) }),
+        ...(job && isListenerJob(job) ? [queryClient.invalidateQueries({ queryKey: ['listeners'] })] : []),
       ]);
     },
   });

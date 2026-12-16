@@ -223,7 +223,6 @@ macro_rules! reset_job_progress {
             "DELETE FROM job_items WHERE job_id = $1",
             "DELETE FROM job_file_statistics WHERE job_id = $1",
             "DELETE FROM job_processed_albums WHERE job_id = $1",
-            "DELETE FROM inventory_scan_entries WHERE job_id = $1",
             "DELETE FROM duplicate_groups WHERE job_id = $1 AND state = 'open'",
             "DELETE FROM cleanup_candidates WHERE job_id = $1",
             "DELETE FROM job_music_evidence WHERE job_id = $1",

@@ -596,14 +596,35 @@
     "retry": "再試行",
     "openFolder": "「{{name}}」を開く"
   },
+  "listenerDetail": {
+    "title": "リスナーバッチ",
+    "batch": "リスナーバッチ",
+    "empty": "バッチはまだありません。",
+    "input_one": "{{count, number}} 件の新しい曲",
+    "input_other": "{{count, number}} 件の新しい曲",
+    "fromScan": "元のスキャン",
+    "trigger": "トリガー {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手動実行",
-      "schedule": "スケジュール実行"
+      "schedule": "スケジュール実行",
+      "scan_added": "スキャンで見つかった新しい音楽"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "イベント受信可能",
+      "paused": "受信を一時停止中",
+      "incident": "リスナーサービスの問題",
+      "unavailable": "リスナーの状態を取得できません。",
+      "backlog_one": "{{count, number}} 件のバッチが待機中",
+      "backlog_other": "{{count, number}} 件のバッチが待機中",
+      "history": "バッチを表示",
+      "currentBatch": "現在のバッチ · {{status}}",
+      "latestBatch": "最新のバッチ · {{status}}"
+    },
     "loadFailed": "自動化フォルダーを読み込めませんでした。",
     "retry": "再試行",
     "runNow": "今すぐ実行",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "トリガー",
+    "noTriggers": "トリガーはまだありません。",
+    "deleteWithTriggersConfirm": "「{{name}}」とそのトリガーを削除しますか？",
+    "scanAdded": {
+      "title": "スキャンで新しい音楽が見つかったとき",
+      "add": "スキャン検出トリガーを追加",
+      "enable": "スキャン検出トリガーを有効にする",
+      "remove": "スキャン検出トリガー {{position, number}} を削除",
+      "description": "手動およびスケジュールされたスキャンで、このプランをトリガーできます。初めて検出された音楽だけがバッチに入ります。",
+      "archive": "アーカイブでは、新しい音楽にデータベース増分を使用します。",
+      "scan": "スキャンのステップはフォルダーの範囲を使用します。検出した音楽は、同じバッチの後続ステップで利用できます。",
+      "cleanup": "クリーンアップはフォルダーの範囲を使用します。有効なクリーンアップルールは、その範囲内のファイルを変更または完全に削除することがあります。"
+    },
     "risks": {
       "remove": "完全に削除される可能性",
       "overwrite": "上書きされる可能性",
@@ -644,7 +678,6 @@
     "saved": "プランを保存しました。",
     "deleted": "プランを削除しました。",
     "delete": "プランを削除",
-    "deleteConfirm": "「{{name}}」とそのスケジュールを削除しますか？",
     "empty": "このフォルダーにはまだプランがありません。",
     "name": "プラン名",
     "nameRequired": "制御文字を含まない 1 から 128 文字のプラン名を入力してください。",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "保存先フォルダーのほかの楽曲も整理する（スキャン増分時のみ）",
     "schedules": "スケジュール",
-    "noSchedules": "スケジュールはまだありません。",
     "addSchedule": "スケジュールを追加",
     "removeSchedule": "スケジュール {{position, number}} を削除",
     "schedulePosition": "スケジュール {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "これらの設定は、このフォルダーと独自の自動化がないサブフォルダーに適用されます。"
     },
     "removeTitle": "フォルダーの自動化を削除",
-    "removeConfirm": "{{folder}} のすべてのプランとスケジュールを削除しますか？",
+    "removeWithTriggersConfirm": "{{folder}} のすべての自動化プランとトリガーを削除しますか？",
     "saved": "フォルダー設定を保存しました。",
     "deleted": "フォルダーの自動化を削除しました。"
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "パスをコピー"
   },
   "queue": {
+    "listener": {
+      "label": "リスナー",
+      "cancelBatch": "{{directory}} の現在のリスナーバッチをキャンセル",
+      "inputs_one": "入力ファイル {{count, number}} 件",
+      "inputs_other": "入力ファイル {{count, number}} 件",
+      "backlog_one": "さらに {{count, number}} 件のバッチが待機中",
+      "backlog_other": "さらに {{count, number}} 件のバッチが待機中",
+      "failures_one": "{{count, number}} 件の失敗",
+      "failures_other": "{{count, number}} 件の失敗",
+      "dismiss": "リマインダーを閉じる",
+      "dismissBatch": "{{directory}} のバッチ失敗に関するリマインダーを閉じる",
+      "serviceIssue": "リスナーサービスの問題",
+      "dismissIncident": "{{directory}} のリスナーサービスの問題に関するリマインダーを閉じる"
+    },
     "loadFailed": "現在のキューを読み込めませんでした。",
     "duplicateDeletion": "重複ファイルを削除",
     "deletionSubmitted": "削除を受け付けました。進捗はジョブキューで確認できます。",

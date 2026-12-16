@@ -2,6 +2,7 @@ mod cleanup;
 mod duplicates;
 mod library;
 mod library_delete;
+mod listeners;
 mod refinement;
 mod rules;
 mod sources;
@@ -770,6 +771,8 @@ async fn resume(
         refinement::release_detail,
         refinement::preview,
         refinement::create_job,
+        listeners::list,
+        listeners::batches,
         sources::list,
         sources::create,
         sources::update,
@@ -834,6 +837,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .merge(library_delete::routes())
         .merge(refinement::routes())
         .merge(rules::routes())
+        .merge(listeners::routes())
         .merge(sources::routes())
         .merge(viewer::routes())
         .route("/jobs/{id}/stats", get(stats))

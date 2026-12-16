@@ -81,6 +81,8 @@ export type StepTask = components['schemas']['StepTask'];
 export type StepMode = components['schemas']['StepMode'];
 export type Schedule = components['schemas']['Schedule'];
 export type SourceView = components['schemas']['SourceView'];
+export type ListenerView = components['schemas']['ListenerView'];
+export type ListenerBatch = components['schemas']['ListenerBatch'];
 export type AffectedRuns = components['schemas']['RunImpact'];
 
 export function hasMetadata(media: MediaSummary | null | undefined): media is MediaSummary {

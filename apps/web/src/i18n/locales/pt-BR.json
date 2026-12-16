@@ -597,14 +597,37 @@
     "retry": "Tentar novamente",
     "openFolder": "Abrir {{name}}"
   },
+  "listenerDetail": {
+    "title": "Lotes de monitoramento",
+    "batch": "Lote de monitoramento",
+    "empty": "Ainda não há lotes.",
+    "input_one": "{{count, number}} faixa nova",
+    "input_other": "{{count, number}} faixas novas",
+    "input_many": "{{count, number}} faixas novas",
+    "fromScan": "Varredura de origem",
+    "trigger": "Gatilho {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Execução manual",
-      "schedule": "Execução agendada"
+      "schedule": "Execução agendada",
+      "scan_added": "Música nova encontrada em uma varredura"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Pronto para eventos",
+      "paused": "Monitoramento em pausa",
+      "incident": "Problema no serviço de monitoramento",
+      "unavailable": "O status do monitoramento não está disponível.",
+      "backlog_one": "{{count, number}} lote aguardando",
+      "backlog_other": "{{count, number}} lotes aguardando",
+      "backlog_many": "{{count, number}} lotes aguardando",
+      "history": "Ver lotes",
+      "currentBatch": "Lote atual · {{status}}",
+      "latestBatch": "Último lote · {{status}}"
+    },
     "loadFailed": "Não foi possível carregar as pastas de automação.",
     "retry": "Tentar novamente",
     "runNow": "Executar agora",
@@ -631,6 +654,19 @@
     }
   },
   "plans": {
+    "triggers": "Gatilhos",
+    "noTriggers": "Ainda não há gatilhos.",
+    "deleteWithTriggersConfirm": "Excluir “{{name}}” e seus gatilhos?",
+    "scanAdded": {
+      "title": "Quando uma varredura encontra música nova",
+      "add": "Adicionar gatilho de descoberta de novas músicas pela varredura",
+      "enable": "Ativar gatilho de descoberta de novas músicas pela varredura",
+      "remove": "Remover gatilho de descoberta de novas músicas pela varredura {{position, number}}",
+      "description": "Varreduras manuais e agendadas podem acionar este plano. Só entra no lote a música descoberta pela primeira vez.",
+      "archive": "O arquivamento usa o incremento do banco de dados para a música nova.",
+      "scan": "As etapas de varredura usam o escopo da pasta. A música que elas descobrem fica disponível para as etapas seguintes no mesmo lote.",
+      "cleanup": "A limpeza usa o escopo da pasta. Regras de limpeza ativadas podem alterar ou excluir permanentemente arquivos dentro desse escopo."
+    },
     "risks": {
       "remove": "Pode remover permanentemente",
       "overwrite": "Pode sobrescrever",
@@ -646,7 +682,6 @@
     "saved": "Plano salvo.",
     "deleted": "Plano excluído.",
     "delete": "Excluir plano",
-    "deleteConfirm": "Excluir “{{name}}” e seus agendamentos?",
     "empty": "Ainda não há planos nesta pasta.",
     "name": "Nome do plano",
     "nameRequired": "Informe um nome de plano de 1 a 128 caracteres, sem caracteres de controle.",
@@ -682,7 +717,6 @@
     },
     "targetExtras": "Organizar também as outras músicas nas pastas de destino (somente no incremento da varredura)",
     "schedules": "Agendamentos",
-    "noSchedules": "Ainda não há agendamentos.",
     "addSchedule": "Adicionar agendamento",
     "removeSchedule": "Remover agendamento {{position, number}}",
     "schedulePosition": "Agendamento {{position, number}}",
@@ -1145,7 +1179,7 @@
       "standalonePreview": "Estas configurações se aplicam aqui e nas subpastas sem automação própria."
     },
     "removeTitle": "Remover automação da pasta",
-    "removeConfirm": "Remover todos os planos e agendamentos de {{folder}}?",
+    "removeWithTriggersConfirm": "Remover todos os planos e gatilhos da automação de {{folder}}?",
     "saved": "Configurações da pasta salvas.",
     "deleted": "Automação da pasta removida."
   },
@@ -1238,6 +1272,23 @@
     "copyPath": "Copiar caminho"
   },
   "queue": {
+    "listener": {
+      "label": "Monitoramento",
+      "cancelBatch": "Cancelar o lote de monitoramento atual para {{directory}}",
+      "inputs_one": "{{count, number}} arquivo de entrada",
+      "inputs_other": "{{count, number}} arquivos de entrada",
+      "inputs_many": "{{count, number}} arquivos de entrada",
+      "backlog_one": "Mais {{count, number}} lote na fila",
+      "backlog_other": "Mais {{count, number}} lotes na fila",
+      "backlog_many": "Mais {{count, number}} lotes na fila",
+      "failures_one": "{{count, number}} falha",
+      "failures_other": "{{count, number}} falhas",
+      "failures_many": "{{count, number}} falhas",
+      "dismiss": "Dispensar lembrete",
+      "dismissBatch": "Dispensar aviso de falha do lote para {{directory}}",
+      "serviceIssue": "Problema no serviço de monitoramento",
+      "dismissIncident": "Dispensar aviso de problema no serviço de monitoramento para {{directory}}"
+    },
     "loadFailed": "Não foi possível carregar a fila atual.",
     "duplicateDeletion": "Excluir arquivos duplicados",
     "deletionSubmitted": "A exclusão foi solicitada. Você pode acompanhá-la na fila de tarefas.",

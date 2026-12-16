@@ -12,8 +12,9 @@ import { RuleEditor } from '../rules/RuleEditor';
 import { isRuleNameValid, newRuleForm } from '../rules/form';
 import { ruleError, useRules } from '../rules/queries';
 import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
-import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newStep, newTrigger, pauseReason, planConfig, planDraft, stepConfig, stepKinds,
+import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newScanAddedTrigger, newScheduleTrigger, newStep, pauseReason, planConfig, planDraft, stepConfig, stepKinds,
   withoutStep, type StepDraft, type TriggerDraft } from './form';
+import { PlanScanAddedCard } from './PlanScanAddedCard';
 import { PlanScheduleCard } from './PlanScheduleCard';
 import { PlanStepCard } from './PlanStepCard';
 import { PlanWarnings } from './PlanWarnings';
@@ -77,6 +78,9 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
   const reason = pauseReason(folderEnabled, draft.enabled);
   const sourceCurrent = currentSource?.revision === source.revision;
   const dirty = hasPlanDraftChanges(draft, saved);
+  const hasSchedule = draft.triggers.some(({ kind }) => kind === 'schedule');
+  const hasScanEvent = draft.triggers.some(({ kind }) => kind === 'scan_added');
+  const triggerPositions = { schedule: 0, scan_added: 0 };
   const canRunSavedPlan = original !== undefined && sourceCurrent && !dirty && !ruleDialog;
   const directory = source.config.directory;
 
@@ -137,6 +141,13 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
     setDraft((current) => clearUnusedTargetExtras({
       ...current, triggers: current.triggers.map((trigger) => trigger.id === next.id ? next : trigger),
     }));
+  }
+
+  function addTrigger(trigger: TriggerDraft) {
+    setDraft((current) => {
+      if (trigger.kind === 'scan_added' && current.triggers.some(({ kind }) => kind === 'scan_added')) return current;
+      return { ...current, triggers: [...current.triggers, trigger] };
+    });
   }
 
   function removeTrigger(id: string) {
@@ -215,24 +226,31 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                   </ol>
                 </Stack>
               </section>
-              <section aria-labelledby="plan-schedules-heading">
+              <section aria-labelledby="plan-triggers-heading">
                 <Stack gap="xs">
                   <Group justify="space-between">
-                    <Title order={3} size="h5" id="plan-schedules-heading">{t('plans.schedules')}</Title>
-                    <Button variant="light" size="compact-sm" leftSection={<IconPlus size={15} />} onClick={() => {
-                      const trigger = newTrigger();
-                      setDraft((current) => ({ ...current, triggers: [...current.triggers, trigger] }));
-                    }}>{t('plans.addSchedule')}</Button>
+                    <Title order={3} size="h5" id="plan-triggers-heading">{t('plans.triggers')}</Title>
+                    <Group gap="xs" className={classes.triggerActions}>
+                      <Button variant="light" size="compact-sm" leftSection={<IconPlus size={15} />}
+                        onClick={() => addTrigger(newScheduleTrigger())}>{t('plans.addSchedule')}</Button>
+                      <Button variant="default" size="compact-sm" leftSection={<IconPlus size={15} />} disabled={hasScanEvent}
+                        onClick={() => addTrigger(newScanAddedTrigger())}>{t('plans.scanAdded.add')}</Button>
+                    </Group>
                   </Group>
-                  {draft.triggers.length === 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('plans.noSchedules')}</Text> : null}
+                  {draft.triggers.length === 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text> : null}
                   <ul className={classes.editList} role="list">
-                    {draft.triggers.map((trigger, index) => {
+                    {draft.triggers.map((trigger) => {
+                      const position = ++triggerPositions[trigger.kind];
                       const reason = pauseReason(folderEnabled, draft.enabled, trigger.enabled);
-                      return <PlanScheduleCard key={trigger.id} trigger={trigger} index={index} steps={draft.steps}
+                      const onRemove = () => removeTrigger(trigger.id);
+                      if (trigger.kind === 'scan_added') {
+                        return <PlanScanAddedCard key={trigger.id} trigger={trigger} position={position} steps={draft.steps}
+                          reason={reason} onChange={editTrigger} onRemove={onRemove} />;
+                      }
+                      return <PlanScheduleCard key={trigger.id} trigger={trigger} position={position} steps={draft.steps}
                         reason={reason} offerRun={canRunSavedPlan}
                         running={run.isPending && run.variables === trigger.id} error={run.variables === trigger.id ? run.error : null}
-                        showErrors={attempted} onChange={editTrigger}
-                        onRemove={() => removeTrigger(trigger.id)}
+                        showErrors={attempted} onChange={editTrigger} onRemove={onRemove}
                         onRun={() => { if (!busy && !deleting && canRunSavedPlan && !reason) run.mutate(trigger.id); }} />;
                     })}
                   </ul>
@@ -243,12 +261,12 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
         </Stack>
         <Stack component="footer" className={classes.planFooter} gap="xs">
           <PlanWarnings steps={draft.steps} rules={rules.data} />
-          {dirty && (draft.triggers.length > 0 || saved.triggers.length > 0) ? (
+          {dirty && (hasSchedule || saved.triggers.some(({ kind }) => kind === 'schedule')) ? (
             <Text role="status" size="xs" c="var(--md-ink-muted)">{t('sources.savedTriggerOnly')}</Text>
           ) : null}
           {save.error || deleting ? <Stack className={classes.planFeedback} gap="xs">
             {save.error ? <Alert color="red" role="alert">{sourceError(t, save.error, 'sources.form.saveFailed')}</Alert> : null}
-            {deleting ? <Text size="sm">{t('plans.deleteConfirm', { name: original?.name })}</Text> : null}
+            {deleting ? <Text size="sm">{t('plans.deleteWithTriggersConfirm', { name: original?.name })}</Text> : null}
           </Stack> : null}
           <Group gap="xs" justify={original && !deleting ? 'space-between' : 'flex-end'}>
             {original && !deleting ? <Button variant="subtle" color="red" disabled={busy} onClick={() => setDeleting(true)}>{t('plans.delete')}</Button> : null}

@@ -206,7 +206,7 @@ pub(super) async fn run(
     let trigger = plan
         .triggers
         .iter()
-        .find(|timer| timer.id == trigger_id)
+        .find(|timer| timer.id == trigger_id && timer.schedule.is_some())
         .ok_or_else(not_found)?;
     require_directory(&app, &source.config.directory).await?;
     let run = app
@@ -335,10 +335,11 @@ async fn validate(
             if !unique_id(&mut trigger_ids, &trigger.id) {
                 return Err(invalid());
             }
-            trigger
-                .schedule
-                .validate()
-                .map_err(|_| invalid_schedule())?;
+            match (&trigger.schedule, trigger.event) {
+                (Some(schedule), None) => schedule.validate().map_err(|_| invalid_schedule())?,
+                (None, Some(_)) if trigger.overrides.is_empty() => continue,
+                _ => return Err(invalid()),
+            }
             let mut overridden = HashSet::new();
             for entry in &trigger.overrides {
                 let step = plan

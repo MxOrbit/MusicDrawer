@@ -38,6 +38,7 @@ export function useSaveSource(source?: Source) {
       });
       void client.invalidateQueries({ queryKey: sourceKey });
       void client.invalidateQueries({ queryKey: ruleKey });
+      void client.invalidateQueries({ queryKey: ['listeners'] });
     },
   });
 }
@@ -52,6 +53,7 @@ export function useDeleteSource(source: Source) {
       client.setQueryData<SourceView[]>(sourceKey, (current) => current?.filter(({ id }) => id !== source.id));
       void client.invalidateQueries({ queryKey: sourceKey });
       void client.invalidateQueries({ queryKey: ruleKey });
+      void client.invalidateQueries({ queryKey: ['listeners'] });
     },
   });
 }

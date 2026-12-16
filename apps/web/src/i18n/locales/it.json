@@ -597,14 +597,37 @@
     "retry": "Riprova",
     "openFolder": "Apri {{name}}"
   },
+  "listenerDetail": {
+    "title": "Lotti di monitoraggio",
+    "batch": "Lotto di monitoraggio",
+    "empty": "Ancora nessun lotto.",
+    "input_one": "{{count, number}} nuova traccia",
+    "input_other": "{{count, number}} nuove tracce",
+    "input_many": "{{count, number}} nuove tracce",
+    "fromScan": "Scansione di origine",
+    "trigger": "Attivatore {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Esecuzione manuale",
-      "schedule": "Esecuzione pianificata"
+      "schedule": "Esecuzione pianificata",
+      "scan_added": "Nuova musica trovata da una scansione"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Pronto per gli eventi",
+      "paused": "Monitoraggio in pausa",
+      "incident": "Problema del servizio di monitoraggio",
+      "unavailable": "Lo stato del servizio di monitoraggio non è disponibile.",
+      "backlog_one": "{{count, number}} lotto in attesa",
+      "backlog_other": "{{count, number}} lotti in attesa",
+      "backlog_many": "{{count, number}} lotti in attesa",
+      "history": "Visualizza lotti",
+      "currentBatch": "Lotto attuale · {{status}}",
+      "latestBatch": "Ultimo lotto · {{status}}"
+    },
     "loadFailed": "Impossibile caricare le cartelle di automazione.",
     "retry": "Riprova",
     "runNow": "Esegui ora",
@@ -631,6 +654,19 @@
     }
   },
   "plans": {
+    "triggers": "Attivatori",
+    "noTriggers": "Ancora nessun attivatore.",
+    "deleteWithTriggersConfirm": "Eliminare «{{name}}» e i suoi attivatori?",
+    "scanAdded": {
+      "title": "Quando una scansione trova nuova musica",
+      "add": "Aggiungi attivatore per i nuovi brani rilevati dalla scansione",
+      "enable": "Abilita l’attivatore per i nuovi brani rilevati dalla scansione",
+      "remove": "Rimuovi l’attivatore per i nuovi brani rilevati dalla scansione {{position, number}}",
+      "description": "Le scansioni manuali e pianificate possono attivare questo piano. Solo la musica rilevata per la prima volta entra nel lotto.",
+      "archive": "L’archiviazione usa l’incremento del database per la nuova musica.",
+      "scan": "I passi di scansione usano l’ambito della cartella. La musica che rilevano è disponibile per i passi successivi nello stesso lotto.",
+      "cleanup": "La pulizia usa l’ambito della cartella. Le regole di pulizia abilitate possono modificare o eliminare definitivamente i file all’interno di tale ambito."
+    },
     "risks": {
       "remove": "Può rimuovere definitivamente",
       "overwrite": "Può sovrascrivere",
@@ -646,7 +682,6 @@
     "saved": "Piano salvato.",
     "deleted": "Piano eliminato.",
     "delete": "Elimina piano",
-    "deleteConfirm": "Eliminare «{{name}}» e le sue pianificazioni?",
     "empty": "Ancora nessun piano in questa cartella.",
     "name": "Nome del piano",
     "nameRequired": "Inserisci un nome del piano da 1 a 128 caratteri senza caratteri di controllo.",
@@ -682,7 +717,6 @@
     },
     "targetExtras": "Organizza anche gli altri brani nelle cartelle di destinazione (solo con incremento scansione)",
     "schedules": "Pianificazioni",
-    "noSchedules": "Ancora nessuna pianificazione.",
     "addSchedule": "Aggiungi pianificazione",
     "removeSchedule": "Rimuovi pianificazione {{position, number}}",
     "schedulePosition": "Pianificazione {{position, number}}",
@@ -1145,7 +1179,7 @@
       "standalonePreview": "Queste impostazioni si applicano qui e nelle sottocartelle senza automazione propria."
     },
     "removeTitle": "Rimuovi automazione della cartella",
-    "removeConfirm": "Rimuovere tutti i piani e le pianificazioni per {{folder}}?",
+    "removeWithTriggersConfirm": "Rimuovere tutti i piani e gli attivatori dell’automazione per {{folder}}?",
     "saved": "Impostazioni della cartella salvate.",
     "deleted": "Automazione della cartella rimossa."
   },
@@ -1238,6 +1272,23 @@
     "copyPath": "Copia percorso"
   },
   "queue": {
+    "listener": {
+      "label": "Monitoraggio",
+      "cancelBatch": "Annulla il lotto di monitoraggio attuale per {{directory}}",
+      "inputs_one": "{{count, number}} file di input",
+      "inputs_other": "{{count, number}} file di input",
+      "inputs_many": "{{count, number}} file di input",
+      "backlog_one": "{{count, number}} altro lotto in coda",
+      "backlog_other": "{{count, number}} altri lotti in coda",
+      "backlog_many": "{{count, number}} altri lotti in coda",
+      "failures_one": "{{count, number}} errore",
+      "failures_other": "{{count, number}} errori",
+      "failures_many": "{{count, number}} errori",
+      "dismiss": "Chiudi promemoria",
+      "dismissBatch": "Chiudi il promemoria dell’errore del lotto per {{directory}}",
+      "serviceIssue": "Problema del servizio di monitoraggio",
+      "dismissIncident": "Chiudi il promemoria del problema del servizio di monitoraggio per {{directory}}"
+    },
     "loadFailed": "Impossibile caricare la coda corrente.",
     "duplicateDeletion": "Elimina i file duplicati",
     "deletionSubmitted": "Eliminazione richiesta. Puoi seguirla nella coda delle attività.",

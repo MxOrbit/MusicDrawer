@@ -112,7 +112,7 @@ test('runs saved schedules and keeps the same steps and overrides after keyboard
   const source = await addFolder(page, directory, 'Excluded/**');
   expect(source.config.plans ?? []).toEqual([]);
   const create = await addPlan(page, directory, planName);
-  await expect(create.getByText(text('plans.noSchedules'), { exact: true })).toBeVisible();
+  await expect(create.getByText(text('plans.noTriggers'), { exact: true })).toBeVisible();
   await button(create, 'plans.addSchedule').click();
   const dailyRow = schedule(create, 1);
   const dailyZone = dailyRow.getByLabel(text('schedules.timezone'), { exact: true });
@@ -139,8 +139,8 @@ test('runs saved schedules and keeps the same steps and overrides after keyboard
   const editPlan = card.getByRole('link', { name: text('plans.edit'), exact: true });
   await editPlan.click();
   const edit = dialog(page, 'plans.edit');
-  const nextDaily = await expectNextRun(schedule(edit, 1), request, first.triggers![0]!.schedule);
-  await expectNextRun(schedule(edit, 2), request, first.triggers![1]!.schedule);
+  const nextDaily = await expectNextRun(schedule(edit, 1), request, first.triggers![0]!.schedule!);
+  await expectNextRun(schedule(edit, 2), request, first.triggers![1]!.schedule!);
   const single = await runSchedule(page, schedule(edit, 1), source, first, 0);
   expect(single.kind).toBe('scan');
   await waitForCompletion(request, single.id);
@@ -153,7 +153,7 @@ test('runs saved schedules and keeps the same steps and overrides after keyboard
   await expect(page).toHaveURL(`/jobs/${single.id}`);
   await page.goBack();
   await editPlan.click();
-  expect(await expectNextRun(schedule(edit, 1), request, first.triggers![0]!.schedule)).toBe(nextDaily);
+  expect(await expectNextRun(schedule(edit, 1), request, first.triggers![0]!.schedule!)).toBe(nextDaily);
 
   await addStep(edit, 'tag');
   await addStep(edit, 'tag');

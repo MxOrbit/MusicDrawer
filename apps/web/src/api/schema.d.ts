@@ -608,6 +608,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/listeners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_listeners"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/listeners/{id}/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_listener_batches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/queue": {
         parameters: {
             query?: never;
@@ -1669,6 +1701,30 @@ export interface components {
             /** Format: int32 */
             track: number | null;
         };
+        ListenerBatch: {
+            /** Format: int64 */
+            ended_at: number | null;
+            /** Format: int64 */
+            input_count: number;
+            job: components["schemas"]["Job"];
+            scan_id: string;
+        };
+        ListenerIncident: {
+            id: string;
+            message: string;
+        };
+        ListenerView: {
+            /** Format: int64 */
+            backlog: number;
+            current: null | components["schemas"]["ListenerBatch"];
+            directory: string;
+            enabled: boolean;
+            incident: null | components["schemas"]["ListenerIncident"];
+            latest: null | components["schemas"]["ListenerBatch"];
+            source_id: string;
+            /** Format: int64 */
+            visible_until: number | null;
+        };
         LookupError: {
             field?: null | components["schemas"]["TagField"];
             message: string;
@@ -1727,9 +1783,10 @@ export interface components {
         };
         PlanTrigger: {
             enabled?: boolean;
+            event?: null | components["schemas"]["ScanEvent"];
             id: string;
             overrides?: components["schemas"]["ModeOverride"][];
-            schedule: components["schemas"]["Schedule"];
+            schedule?: null | components["schemas"]["Schedule"];
         };
         PreviewSelection: {
             paths: string[];
@@ -1816,6 +1873,8 @@ export interface components {
             id: string;
             job_id: string;
             kind: components["schemas"]["JobKind"];
+            listener_directory?: string | null;
+            listener_source_id?: string | null;
             progress?: null | components["schemas"]["JobProgress"];
             provider_waiting: components["schemas"]["ProviderWaiting"][];
             status: components["schemas"]["JobStatus"];
@@ -1943,6 +2002,8 @@ export interface components {
         SavedSource: components["schemas"]["Source"] & {
             affected_runs: string[];
         };
+        /** @enum {string} */
+        ScanEvent: "scan_added";
         ScanFileRequest: {
             /** @description Path of the music file relative to the configured music root. */
             path: string;
@@ -2173,7 +2234,7 @@ export interface components {
             unit_selection?: components["schemas"]["UnitSelection"];
         };
         /** @enum {string} */
-        Trigger: "manual" | "schedule";
+        Trigger: "manual" | "schedule" | "scan_added";
         UnitSelection: {
             directory?: string | null;
             disposition?: components["schemas"]["LoserDisposition"];
@@ -3768,6 +3829,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelectionSnapshot"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_listeners: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenerView"][];
+                };
+            };
+        };
+    };
+    list_listener_batches: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenerBatch"][];
                 };
             };
             400: {

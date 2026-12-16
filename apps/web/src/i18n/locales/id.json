@@ -596,14 +596,35 @@
     "retry": "Coba lagi",
     "openFolder": "Buka {{name}}"
   },
+  "listenerDetail": {
+    "title": "Batch pemantau",
+    "batch": "Batch pemantau",
+    "empty": "Belum ada batch.",
+    "input_one": "{{count, number}} trek baru",
+    "input_other": "{{count, number}} trek baru",
+    "fromScan": "Pemindaian sumber",
+    "trigger": "Pemicu {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Eksekusi manual",
-      "schedule": "Eksekusi terjadwal"
+      "schedule": "Eksekusi terjadwal",
+      "scan_added": "Musik baru yang ditemukan oleh pemindaian"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Siap menerima peristiwa",
+      "paused": "Pemantauan dijeda",
+      "incident": "Masalah layanan pemantau",
+      "unavailable": "Status pemantau tidak tersedia.",
+      "backlog_one": "{{count, number}} batch menunggu",
+      "backlog_other": "{{count, number}} batch menunggu",
+      "history": "Lihat batch",
+      "currentBatch": "Batch saat ini · {{status}}",
+      "latestBatch": "Batch terbaru · {{status}}"
+    },
     "loadFailed": "Folder otomatisasi tidak dapat dimuat.",
     "retry": "Coba lagi",
     "runNow": "Jalankan sekarang",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "Pemicu",
+    "noTriggers": "Belum ada pemicu.",
+    "deleteWithTriggersConfirm": "Hapus “{{name}}” beserta pemicunya?",
+    "scanAdded": {
+      "title": "Saat pemindaian menemukan musik baru",
+      "add": "Tambah pemicu musik baru hasil pemindaian",
+      "enable": "Aktifkan pemicu musik baru hasil pemindaian",
+      "remove": "Hapus pemicu musik baru hasil pemindaian {{position, number}}",
+      "description": "Pemindaian manual dan terjadwal dapat memicu rencana ini. Hanya musik yang pertama kali ditemukan yang masuk ke batch.",
+      "archive": "Pengarsipan menggunakan inkremen basis data untuk musik baru.",
+      "scan": "Langkah pemindaian menggunakan cakupan folder. Musik yang ditemukannya tersedia untuk langkah berikutnya dalam batch yang sama.",
+      "cleanup": "Pembersihan menggunakan cakupan folder. Aturan pembersihan yang aktif dapat mengubah atau menghapus file secara permanen dalam cakupan tersebut."
+    },
     "risks": {
       "remove": "Dapat menghapus secara permanen",
       "overwrite": "Dapat menimpa",
@@ -644,7 +678,6 @@
     "saved": "Rencana disimpan.",
     "deleted": "Rencana dihapus.",
     "delete": "Hapus rencana",
-    "deleteConfirm": "Hapus “{{name}}” beserta jadwalnya?",
     "empty": "Belum ada rencana di folder ini.",
     "name": "Nama rencana",
     "nameRequired": "Masukkan nama rencana 1 hingga 128 karakter tanpa karakter kontrol.",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "Tata juga musik lain di folder tujuan (hanya inkremen pemindaian)",
     "schedules": "Jadwal",
-    "noSchedules": "Belum ada jadwal.",
     "addSchedule": "Tambah jadwal",
     "removeSchedule": "Hapus jadwal {{position, number}}",
     "schedulePosition": "Jadwal {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "Pengaturan ini berlaku di sini dan di subfolder yang tidak memiliki otomatisasi sendiri."
     },
     "removeTitle": "Hapus otomatisasi folder",
-    "removeConfirm": "Hapus semua rencana dan jadwal untuk {{folder}}?",
+    "removeWithTriggersConfirm": "Hapus semua rencana dan pemicu otomatisasi untuk {{folder}}?",
     "saved": "Pengaturan folder disimpan.",
     "deleted": "Otomatisasi folder dihapus."
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "Salin jalur"
   },
   "queue": {
+    "listener": {
+      "label": "Pemantau",
+      "cancelBatch": "Batalkan batch pemantau saat ini untuk {{directory}}",
+      "inputs_one": "{{count, number}} file masukan",
+      "inputs_other": "{{count, number}} file masukan",
+      "backlog_one": "Masih ada {{count, number}} batch dalam antrean",
+      "backlog_other": "Masih ada {{count, number}} batch dalam antrean",
+      "failures_one": "{{count, number}} kegagalan",
+      "failures_other": "{{count, number}} kegagalan",
+      "dismiss": "Tutup pengingat",
+      "dismissBatch": "Tutup pengingat kegagalan batch untuk {{directory}}",
+      "serviceIssue": "Masalah layanan pemantau",
+      "dismissIncident": "Tutup pengingat masalah layanan pemantau untuk {{directory}}"
+    },
     "loadFailed": "Antrean saat ini tidak dapat dimuat.",
     "duplicateDeletion": "Hapus berkas duplikat",
     "deletionSubmitted": "Penghapusan telah diajukan. Anda dapat memantaunya di antrean tugas.",

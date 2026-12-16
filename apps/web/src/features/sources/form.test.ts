@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { AutomationPlan, Schedule } from '../../api/types';
+import type { AutomationPlan, PlanTrigger, Schedule } from '../../api/types';
 import { makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
-import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newStep, newTrigger, pauseReason, planConfig, planDraft, withoutStep } from './form';
+import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newScheduleTrigger, newStep, pauseReason, planConfig, planDraft, withoutStep } from './form';
 import { changeScheduleKind, newSchedule, scheduleDraft, toSchedule } from './scheduleForm';
 import { folderScope } from './scope';
 
@@ -52,7 +52,7 @@ describe('plan form', () => {
 
   it('sets valid task-specific modes and stable IDs for a new single-step plan', () => {
     const draft = planDraft();
-    const plan = planConfig({ ...draft, name: '  Scan overnight  ', triggers: [newTrigger()] }, undefined, '');
+    const plan = planConfig({ ...draft, name: '  Scan overnight  ', triggers: [newScheduleTrigger()] }, undefined, '');
     expect(plan).toMatchObject({ name: 'Scan overnight', enabled: true, steps: [{ task: { kind: 'scan' }, mode: 'whole_directory' }] });
     for (const id of [plan?.id, plan?.steps[0]?.id, plan?.triggers?.[0]?.id]) expect(id).toMatch(/^[a-zA-Z0-9_-]+$/);
     expect(newStep('tag').mode).toBe('incremental');
@@ -62,18 +62,31 @@ describe('plan form', () => {
 
   it('detects edits to the whole plan, including incomplete schedule drafts', () => {
     const saved = planDraft(initial);
-    const trigger = saved.triggers[0]!;
+    const trigger = saved.triggers.find((entry) => entry.kind === 'schedule')!;
     expect(hasPlanDraftChanges(planDraft(initial), saved)).toBe(false);
     expect(hasPlanDraftChanges({ ...saved, name: 'Another plan' }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, enabled: false }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, steps: moveStep(saved.steps, 0, 1) }, saved)).toBe(true);
-    expect(hasPlanDraftChanges({ ...saved, triggers: [...saved.triggers, newTrigger()] }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, triggers: [...saved.triggers, newScheduleTrigger()] }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [] }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [{ ...trigger, overrides: [] }] }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [{ ...trigger, schedule: { ...trigger.schedule, weekdays: [] } }] }, saved)).toBe(true);
     const [step, ...remaining] = saved.steps;
     if (step?.task.kind !== 'inline') throw new Error('Expected an independent tagging step');
     expect(hasPlanDraftChanges({ ...saved, steps: [{ ...step, task: { kind: 'inline', form: step.task.form } }, ...remaining] }, saved)).toBe(false);
+  });
+
+  it('preserves all saved scan event triggers and their order when editing a mixed plan', () => {
+    const first: PlanTrigger = { id: 'first-scan', enabled: true, event: 'scan_added', overrides: [] };
+    const second: PlanTrigger = { id: 'second-scan', enabled: true, event: 'scan_added', overrides: [] };
+    const paused: PlanTrigger = { id: 'paused-scan', enabled: false, event: 'scan_added', overrides: [] };
+    const timer = initial.triggers![0]!;
+    const plan = { ...initial, triggers: [first, timer, second, paused] };
+    const saved = planDraft(plan);
+
+    expect(hasPlanDraftChanges(planDraft(plan), saved)).toBe(false);
+    const edited = withoutStep({ ...saved, name: 'Keep both subscriptions' }, 'relaxed');
+    expect(planConfig(edited, undefined, 'Inbox')?.triggers).toEqual([first, { ...timer, overrides: [] }, second, paused]);
   });
 
   it('preserves independently paused settings and reports the outermost pause', () => {

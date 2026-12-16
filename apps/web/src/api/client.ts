@@ -30,6 +30,8 @@ import type {
   JobFile,
   JobFileDetails,
   JobOutcomeCount,
+  ListenerBatch,
+  ListenerView,
   QueueNode,
   ReasonCounts,
   RefinementPreview,
@@ -231,6 +233,16 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
           params: { path: { id, group_id: groupId } },
         }),
       );
+    },
+
+    async listListeners(signal?: AbortSignal): Promise<ListenerView[]> {
+      return unwrap(await client.GET('/api/listeners', { signal, cache: 'no-store' }));
+    },
+
+    async listBatches(id: string, query: { offset: number; limit: number }, signal?: AbortSignal): Promise<ListenerBatch[]> {
+      return unwrap(await client.GET('/api/listeners/{id}/batches', {
+        params: { path: { id }, query }, signal, cache: 'no-store',
+      }));
     },
 
     async listSources(signal?: AbortSignal): Promise<SourceView[]> {

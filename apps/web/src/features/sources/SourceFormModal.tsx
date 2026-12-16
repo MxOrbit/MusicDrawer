@@ -97,7 +97,7 @@ export function DeleteSourceModal({ source, onClose, onSaved }: Omit<Props, 'sou
       closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: remove.isPending }}
       closeOnEscape={!remove.isPending} closeOnClickOutside={!remove.isPending}>
       <Stack gap="sm">
-        <Text className={classes.notice}>{t('folderAutomation.removeConfirm', { folder: sourceFolderLabel(t, source.config.directory) })}</Text>
+        <Text className={classes.notice}>{t('folderAutomation.removeWithTriggersConfirm', { folder: sourceFolderLabel(t, source.config.directory) })}</Text>
         {remove.error ? <Alert color="red" role="alert">{sourceError(t, remove.error, 'sources.deleteFailed')}</Alert> : null}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" data-autofocus disabled={remove.isPending} onClick={onClose}>{t('controls.cancel')}</Button>

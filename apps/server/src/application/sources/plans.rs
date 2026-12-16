@@ -8,8 +8,8 @@ use crate::{
         organization::{ArchiveMode, MusicArchiveOptions, valid_music_archive_options},
         rules::RuleConfig,
         sources::{
-            AutomationPlan, JobOrigin, PlanStep, PlanTrigger, Source, StepMode, StepTask, Trigger,
-            contains_path,
+            AutomationPlan, JobOrigin, PlanStep, PlanTrigger, ScanPublication, Source, StepMode,
+            StepTask, Trigger, contains_path,
         },
     },
 };
@@ -23,20 +23,93 @@ impl Application {
         tick: Option<i64>,
     ) -> Result<Job> {
         ensure!(
+            trigger.schedule.is_some() && trigger.event.is_none(),
+            SourceChanged
+        );
+        let sources = self.store.sources_for_root(&source.root_key).await?;
+        let (run, steps) = self
+            .resolve_plan(&sources, source, plan, trigger, tick)
+            .await?;
+        ensure!(
+            self.store.enqueue_plan(source, &run, &steps, tick).await?,
+            SourceChanged
+        );
+        self.wake.notify_one();
+        Ok(run)
+    }
+
+    pub(in crate::application) async fn publish_scan(&self, job: &Job) -> Result<()> {
+        let internal = job
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.trigger == Trigger::ScanAdded);
+        loop {
+            crate::application::queue::check_cancelled()?;
+            let publication = if internal {
+                ScanPublication::default()
+            } else {
+                match self.prepare_scan_publication().await {
+                    Err(error) if error.is::<SourceChanged>() => continue,
+                    result => result?,
+                }
+            };
+            if self.store.finish_scan(job, &publication).await? {
+                self.wake.notify_one();
+                return Ok(());
+            }
+        }
+    }
+
+    async fn prepare_scan_publication(&self) -> Result<ScanPublication> {
+        let mut sources = self
+            .store
+            .sources_for_root(self.inventory_root_key()?)
+            .await?;
+        // Resolve actual spellings before matching nested owners. A folder
+        // can be renamed by case alone on a case-insensitive volume.
+        self.normalize_directory_paths(
+            sources
+                .iter_mut()
+                .map(|source| &mut source.config.directory),
+        )
+        .await?;
+        let mut batches = Vec::new();
+        for source in sources.iter().filter(|source| source.config.enabled) {
+            for plan in &source.config.plans {
+                if let Some(trigger) = plan.scan_trigger() {
+                    batches.push(
+                        self.resolve_plan(&sources, source, plan, trigger, None)
+                            .await?,
+                    );
+                }
+            }
+        }
+        Ok(ScanPublication { sources, batches })
+    }
+
+    async fn resolve_plan(
+        &self,
+        sources: &[Source],
+        source: &Source,
+        plan: &AutomationPlan,
+        trigger: &PlanTrigger,
+        tick: Option<i64>,
+    ) -> Result<(Job, Vec<WorkflowStep>)> {
+        ensure!(
             source.config.enabled && plan.enabled && trigger.enabled,
             SourceChanged
         );
-        ensure!(root_key(&self.root)? == source.root_key, SourceChanged);
+        ensure!(
+            root_key(&self.root)? == source.root_key,
+            "music root changed during submission"
+        );
         let directory = &source.config.directory;
-        let mut excluded_directories: Vec<_> = self
-            .store
-            .sources_for_root(&source.root_key)
-            .await?
-            .into_iter()
+        let mut excluded_directories: Vec<_> = sources
+            .iter()
             .filter(|other| {
                 other.id != source.id && !contains_path(&other.config.directory, directory)
             })
-            .map(|other| other.config.directory)
+            .map(|other| other.config.directory.clone())
             .collect();
         self.normalize_directory_paths(&mut excluded_directories)
             .await?;
@@ -45,25 +118,32 @@ impl Application {
             plan_id: plan.id.clone(),
             plan_name: plan.name.clone(),
             trigger_id: trigger.id.clone(),
-            trigger: if tick.is_some() {
+            trigger: if trigger.is_scan_event() {
+                Trigger::ScanAdded
+            } else if tick.is_some() {
                 Trigger::Schedule
             } else {
                 Trigger::Manual
             },
-            schedule: Some(trigger.schedule.clone()),
+            schedule: trigger.schedule.clone(),
             tick,
             ignore: source.config.ignore.clone(),
             excluded_directories,
             grace_seconds: source.config.grace_seconds,
             ..Default::default()
         };
-        let reason = if tick.is_some() {
+        let reason = if tick.is_some() || trigger.is_scan_event() {
             JobTrigger::Automatic
         } else {
             JobTrigger::Manual
         };
         let mut steps = Vec::with_capacity(plan.steps.len());
-        for step in &plan.steps {
+        let configured: Vec<_> = if trigger.is_scan_event() {
+            plan.listener_steps().collect()
+        } else {
+            plan.steps.iter().collect()
+        };
+        for step in configured {
             let mut job = queued(step.task.kind(), directory.clone())?;
             job.trigger = reason;
             let mut resolved = origin.clone();
@@ -103,12 +183,7 @@ impl Application {
                 run
             }
         };
-        ensure!(
-            self.store.enqueue_plan(source, &run, &steps, tick).await?,
-            SourceChanged
-        );
-        self.wake.notify_one();
-        Ok(run)
+        Ok((run, steps))
     }
 
     async fn apply_plan_options(

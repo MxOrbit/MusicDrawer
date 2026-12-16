@@ -1083,7 +1083,8 @@ impl Store {
                     &observation.change,
                     ObservationChange::Read { .. } | ObservationChange::Move { .. }
                 ) {
-                    // An empty provenance records a successful scan without an owning job.
+                    // A single-file refresh makes this file available to imported
+                    // mode. The first directory scan still owns event publication.
                     sqlx::query("UPDATE inventory_files SET first_scan_job_id = '' WHERE id = $1 AND first_scan_job_id IS NULL")
                         .bind(&id)
                         .execute(&mut *tx)
@@ -1251,11 +1252,15 @@ impl Store {
                 {
                     sqlx::query(
                         "INSERT INTO inventory_scan_entries (job_id, file_id, file_revision)
-                         SELECT $1, id, revision FROM inventory_files WHERE id = $2 AND first_scan_job_id IS NULL
+                         SELECT $1, id, revision FROM inventory_files
+                         WHERE id = $2 AND (first_scan_job_id IS NULL OR first_scan_job_id = '')
                          ON CONFLICT (job_id, file_id) DO UPDATE SET
                             file_revision = excluded.file_revision",
-                    ).bind(job_id).bind(file_id.as_deref())
-                        .execute(&mut *tx).await?;
+                    )
+                    .bind(job_id)
+                    .bind(file_id.as_deref())
+                    .execute(&mut *tx)
+                    .await?;
                 }
             }
             tx.commit().await?;

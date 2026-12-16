@@ -1,6 +1,6 @@
 import { Alert, Button, Group, Loader, NativeSelect, Text } from '@mantine/core';
 import { IconChevronRight } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, isMainQueueNode, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
@@ -9,15 +9,18 @@ import { jobScopeLabel, progressLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
+import { ListenerQueueRow } from '../queue/ListenerQueueRow';
+import { isListenerJob } from '../queue/listenerQueue';
 import { useQueue } from '../queue/QueueProvider';
 import { CancelDeletionButton, QueueWaits } from '../queue/QueueWaits';
 import { ResumeButton } from '../queue/ResumeButton';
 import { TriggerChip } from '../queue/TriggerChip';
+import historyClasses from './HistoryPage.module.css';
 import classes from './Page.module.css';
 
 const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow'];
 const STATUSES: readonly JobStatus[] = ['queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
-const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic'];
+const TRIGGERS = ['manual', 'automatic', 'scan_added'] as const;
 
 type HistoryRow = { node: QueueNode; job?: Job } | { node?: undefined; job: Job };
 
@@ -80,33 +83,44 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
 
 export function HistoryPage() {
   const { t } = useTranslation();
-  const { graph, jobs, error, pending, refresh } = useQueue();
+  const { graph, jobs, entries, error, pending, refresh } = useQueue();
   const history = useJobHistory(true);
+  const activeHeadingId = useId();
   const [kind, setKind] = useState('');
   const [status, setStatus] = useState('');
   const [trigger, setTrigger] = useState('');
-  const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | undefined) =>
+  const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | 'scan_added' | undefined) =>
     KINDS.includes(kindValue) && (kind === '' || kindValue === kind)
     && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
-  const pinned = graph.nodes
+  const listeners = entries.flatMap((entry) => {
+    if (entry.kind !== 'listener' || !entry.listener.active) return [];
+    const { batch, node } = entry.listener;
+    const cleanup = entry.listener.cleanup.filter((operation) => matches(operation.kind, operation.status, 'manual'));
+    const showBatch = batch && isJobActive(batch.job) && matches(batch.job.kind, node?.status ?? batch.job.status, 'scan_added');
+    if (!showBatch && cleanup.length === 0) return [];
+    return [{ ...entry.listener, cleanup, batch: showBatch ? batch : null, node: showBatch ? node : undefined }];
+  });
+  const pinned = entries.flatMap((entry) => entry.kind === 'job' ? [entry.node] : [])
     .filter((node) => !node.cleanup_operation)
     .map((node) => ({ node, job: jobs.get(node.job_id) }))
     .filter(({ node, job }) => matches(node.kind, node.status, node.deletion ? undefined : job?.trigger));
   const finished = (history.data?.pages.flat() ?? [])
-    .filter((job) => !isJobActive(job) && !graph.byJob.get(job.id)?.some(isMainQueueNode) && matches(job.kind, job.status, job.trigger))
+    .filter((job) => !isListenerJob(job) && !isJobActive(job) && !graph.byJob.get(job.id)?.some(isMainQueueNode) && matches(job.kind, job.status, job.trigger))
     .map((job) => ({ job }));
 
   return (
     <div className={classes.page}>
       <div className={classes.header}>
-        <h2 className={classes.title}>{t('history.heading')}</h2>
+        <h2 className={classes.title} tabIndex={-1}>{t('history.heading')}</h2>
         <div className={classes.actions}>
           <NativeSelect size="xs" aria-label={t('history.kind')} value={kind} onChange={(event) => setKind(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allKinds') }, ...KINDS.map((value) => ({ value, label: t(`jobKind.${value}`) }))]} />
           <NativeSelect size="xs" aria-label={t('history.status')} value={status} onChange={(event) => setStatus(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allStatuses') }, ...STATUSES.map((value) => ({ value, label: t(`jobStatus.${value}`) }))]} />
           <NativeSelect size="xs" aria-label={t('history.trigger')} value={trigger} onChange={(event) => setTrigger(event.currentTarget.value)}
-            data={[{ value: '', label: t('history.allTriggers') }, ...TRIGGERS.map((value) => ({ value, label: t(`trigger.${value}`) }))]} />
+            data={[{ value: '', label: t('history.allTriggers') }, ...TRIGGERS.map((value) => ({
+              value, label: value === 'scan_added' ? t('origin.trigger.scan_added') : t(`trigger.${value}`),
+            }))]} />
         </div>
       </div>
 
@@ -126,11 +140,16 @@ export function HistoryPage() {
       ) : null}
       {history.isPending ? <Group justify="center" p="md" role="status" aria-label={t('jobControl.loading')}><Loader size="sm" /></Group> : null}
 
-      {pinned.length > 0 ? (
-        <>
-          <h3 className={classes.section}>{t('history.active')}</h3>
-          <JobTable rows={pinned} label={t('history.active')} />
-        </>
+      {listeners.length > 0 || pinned.length > 0 ? (
+        <section aria-labelledby={activeHeadingId} className={historyClasses.active}>
+          <h3 id={activeHeadingId} className={classes.section} tabIndex={-1}>{t('history.active')}</h3>
+          {listeners.length > 0 ? (
+            <ul className={historyClasses.listeners}>
+              {listeners.map((listener) => <ListenerQueueRow key={listener.directory} item={listener} />)}
+            </ul>
+          ) : null}
+          {pinned.length > 0 ? <JobTable rows={pinned} label={t('history.active')} /> : null}
+        </section>
       ) : null}
       {finished.length > 0 ? (
         <>
@@ -138,7 +157,7 @@ export function HistoryPage() {
           <JobTable rows={finished} label={t('history.finished')} />
         </>
       ) : null}
-      {history.isSuccess && !pending && !error && pinned.length === 0 && finished.length === 0 ? (
+      {history.isSuccess && !pending && !error && listeners.length === 0 && pinned.length === 0 && finished.length === 0 ? (
         <div className={classes.empty}><Text fw={500}>{t('history.empty')}</Text></div>
       ) : null}
       {history.hasNextPage ? (

@@ -597,14 +597,37 @@
     "retry": "Réessayer",
     "openFolder": "Ouvrir {{name}}"
   },
+  "listenerDetail": {
+    "title": "Lots de surveillance",
+    "batch": "Lot de surveillance",
+    "empty": "Aucun lot pour le moment.",
+    "input_one": "{{count, number}} nouvelle piste",
+    "input_other": "{{count, number}} nouvelles pistes",
+    "input_many": "{{count, number}} nouvelles pistes",
+    "fromScan": "Analyse d’origine",
+    "trigger": "Déclencheur {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Exécution manuelle",
-      "schedule": "Exécution planifiée"
+      "schedule": "Exécution planifiée",
+      "scan_added": "Nouvelle musique détectée par une analyse"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Prêt pour les événements",
+      "paused": "Surveillance en pause",
+      "incident": "Problème du service de surveillance",
+      "unavailable": "L’état du service de surveillance n’est pas disponible.",
+      "backlog_one": "{{count, number}} lot en attente",
+      "backlog_other": "{{count, number}} lots en attente",
+      "backlog_many": "{{count, number}} lots en attente",
+      "history": "Voir les lots",
+      "currentBatch": "Lot actuel · {{status}}",
+      "latestBatch": "Dernier lot · {{status}}"
+    },
     "loadFailed": "Impossible de charger les dossiers d’automatisation.",
     "retry": "Réessayer",
     "runNow": "Exécuter maintenant",
@@ -631,6 +654,19 @@
     }
   },
   "plans": {
+    "triggers": "Déclencheurs",
+    "noTriggers": "Aucun déclencheur pour le moment.",
+    "deleteWithTriggersConfirm": "Supprimer « {{name}} » et ses déclencheurs ?",
+    "scanAdded": {
+      "title": "Lorsqu’une analyse détecte de la nouvelle musique",
+      "add": "Ajouter un déclencheur de détection par analyse",
+      "enable": "Activer le déclencheur de détection par analyse",
+      "remove": "Retirer le déclencheur de détection par analyse {{position, number}}",
+      "description": "Les analyses manuelles et planifiées peuvent déclencher ce plan. Seule la musique découverte pour la première fois entre dans le lot.",
+      "archive": "L’archivage utilise l’incrément de la base de données pour la nouvelle musique.",
+      "scan": "Les étapes d’analyse utilisent le périmètre du dossier. La musique qu’elles découvrent est disponible pour les étapes suivantes du même lot.",
+      "cleanup": "Le nettoyage utilise le périmètre du dossier. Les règles de nettoyage activées peuvent modifier ou supprimer définitivement des fichiers dans ce périmètre."
+    },
     "risks": {
       "remove": "Suppression définitive possible",
       "overwrite": "Écrasement possible",
@@ -646,7 +682,6 @@
     "saved": "Plan enregistré.",
     "deleted": "Plan supprimé.",
     "delete": "Supprimer le plan",
-    "deleteConfirm": "Supprimer « {{name}} » et ses planifications ?",
     "empty": "Aucun plan dans ce dossier pour le moment.",
     "name": "Nom du plan",
     "nameRequired": "Saisissez un nom de plan de 1 à 128 caractères, sans caractères de contrôle.",
@@ -682,7 +717,6 @@
     },
     "targetExtras": "Organiser aussi les autres morceaux des dossiers de destination (incrément de l’analyse uniquement)",
     "schedules": "Planifications",
-    "noSchedules": "Aucune planification pour le moment.",
     "addSchedule": "Ajouter une planification",
     "removeSchedule": "Retirer la planification {{position, number}}",
     "schedulePosition": "Planification {{position, number}}",
@@ -1145,7 +1179,7 @@
       "standalonePreview": "Ces réglages s’appliquent ici et dans les sous-dossiers sans automatisation propre."
     },
     "removeTitle": "Supprimer l’automatisation du dossier",
-    "removeConfirm": "Supprimer tous les plans et planifications de {{folder}} ?",
+    "removeWithTriggersConfirm": "Supprimer tous les plans et déclencheurs de l’automatisation de {{folder}} ?",
     "saved": "Réglages du dossier enregistrés.",
     "deleted": "Automatisation du dossier supprimée."
   },
@@ -1238,6 +1272,23 @@
     "copyPath": "Copier le chemin"
   },
   "queue": {
+    "listener": {
+      "label": "Surveillance",
+      "cancelBatch": "Annuler le lot de surveillance actuel pour {{directory}}",
+      "inputs_one": "{{count, number}} fichier d’entrée",
+      "inputs_other": "{{count, number}} fichiers d’entrée",
+      "inputs_many": "{{count, number}} fichiers d’entrée",
+      "backlog_one": "{{count, number}} lot supplémentaire en file d’attente",
+      "backlog_other": "{{count, number}} lots supplémentaires en file d’attente",
+      "backlog_many": "{{count, number}} lots supplémentaires en file d’attente",
+      "failures_one": "{{count, number}} échec",
+      "failures_other": "{{count, number}} échecs",
+      "failures_many": "{{count, number}} échecs",
+      "dismiss": "Masquer le rappel",
+      "dismissBatch": "Masquer l’échec du lot pour {{directory}}",
+      "serviceIssue": "Problème du service de surveillance",
+      "dismissIncident": "Masquer le problème du service de surveillance pour {{directory}}"
+    },
     "loadFailed": "Impossible de charger la file d’attente en cours.",
     "duplicateDeletion": "Supprimer les fichiers en double",
     "deletionSubmitted": "La suppression a été demandée. Vous pouvez la suivre dans la file des tâches.",

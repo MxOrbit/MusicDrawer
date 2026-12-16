@@ -20,6 +20,10 @@ pub(crate) struct QueueNode {
     /// Unique queue operation. A deletion opens its original duplicate scan.
     pub id: String,
     pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener_source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener_directory: Option<String>,
     pub kind: JobKind,
     pub status: JobStatus,
     #[serde(skip_serializing_if = "Option::is_none")]

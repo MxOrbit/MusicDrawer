@@ -58,6 +58,12 @@ macro_rules! delete_deferred {
 
 macro_rules! delete_job_deferrals {
     ($conn:expr, $job:expr) => {{
+        // First imports are provisional until the owning scan commits. A
+        // cancelled attempt must also release these references on restart.
+        sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
+            .bind($job)
+            .execute($conn)
+            .await?;
         sqlx::query("DELETE FROM job_deferred_files WHERE job_id = $1")
             .bind($job)
             .execute($conn)
@@ -294,6 +300,7 @@ mod archive_scope;
 mod cleanup;
 mod duplicates;
 pub(crate) mod inventory;
+pub(crate) mod listeners;
 mod managed_links;
 mod preferences;
 mod queue;
@@ -375,6 +382,7 @@ impl Store {
                         updated, unchanged, skipped, failed, missing_tags, trigger, revision, inputs_sealed,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs WHERE NOT EXISTS (SELECT 1 FROM workflow_steps s WHERE s.step_id = jobs.id)
+                   AND NOT EXISTS (SELECT 1 FROM listener_batches b WHERE b.run_id = jobs.id)
                  ORDER BY CASE WHEN status IN ('queued', 'running') THEN 0 ELSE 1 END,
                                     created_at DESC, id DESC
                  LIMIT $1 OFFSET $2",

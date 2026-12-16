@@ -45,12 +45,14 @@ impl Application {
     ) -> Result<()> {
         for plan in source.config.plans.iter().filter(|plan| plan.enabled) {
             for trigger in plan.triggers.iter().filter(|trigger| trigger.enabled) {
+                let Some(schedule) = &trigger.schedule else {
+                    continue;
+                };
                 let key = TimerKey {
                     source: source.id.clone(),
                     plan: plan.id.clone(),
                     trigger: trigger.id.clone(),
                 };
-                let schedule = &trigger.schedule;
                 let mut due = match timers.get(&key) {
                     Some(previous) if previous.schedule == *schedule => previous.due,
                     _ => schedule.next_after(now)?,

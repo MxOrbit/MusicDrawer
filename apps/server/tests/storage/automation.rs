@@ -6,8 +6,8 @@ use musicdrawer::{
         jobs::{Job, JobKind, JobStatus, JobTrigger, WorkflowStep},
         rules::{RuleConfig, RuleReference, TaskRule},
         sources::{
-            AutomationPlan, JobOrigin, PlanStep, PlanTrigger, Schedule, Source, StepMode, StepTask,
-            Trigger,
+            AutomationPlan, JobOrigin, PlanStep, PlanTrigger, ScanEvent, ScanPublication, Schedule,
+            Source, StepMode, StepTask, Trigger,
         },
         tagging::TaggingOptions,
     },
@@ -57,10 +57,11 @@ fn plan(id: &str, steps: Vec<PlanStep>) -> AutomationPlan {
             .map(|id| PlanTrigger {
                 id: id.into(),
                 enabled: true,
-                schedule: Schedule::Daily {
+                schedule: Some(Schedule::Daily {
                     timezone: "UTC".into(),
                     time: "01:00".into(),
-                },
+                }),
+                event: None,
                 overrides: Vec::new(),
             })
             .collect(),
@@ -82,20 +83,22 @@ fn prepare_run(
         plan_id: plan.id.clone(),
         plan_name: plan.name.clone(),
         trigger_id: trigger.id.clone(),
-        trigger: if tick.is_some() {
+        trigger: if trigger.is_scan_event() {
+            Trigger::ScanAdded
+        } else if tick.is_some() {
             Trigger::Schedule
         } else {
             Trigger::Manual
         },
         tick,
-        schedule: Some(trigger.schedule.clone()),
+        schedule: trigger.schedule.clone(),
         ignore: source.config.ignore.clone(),
         grace_seconds: source.config.grace_seconds,
         ..Default::default()
     };
     let mut run = job(id, at);
     run.directory.clone_from(&source.config.directory);
-    run.trigger = if tick.is_some() {
+    run.trigger = if tick.is_some() || trigger.is_scan_event() {
         JobTrigger::Automatic
     } else {
         JobTrigger::Manual
@@ -550,7 +553,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         reordered[0].job.origin
     );
 
-    scan_import_contract(store, fixture).await?;
+    scan_import_contract(store, &reopened, fixture).await?;
     Ok(())
 }
 
@@ -603,7 +606,11 @@ async fn conflicting_disposition_rolls_back_with_concurrent_reference(store: &St
     Ok(())
 }
 
-async fn scan_import_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
+async fn scan_import_contract(
+    store: &Store,
+    reopened: &Store,
+    fixture: &mut Fixture,
+) -> Result<()> {
     let mut folder = source("automation-scan", "automation-scan-root", "");
     folder.config.plans = vec![plan(
         "scan",
@@ -614,6 +621,24 @@ async fn scan_import_contract(store: &Store, fixture: &mut Fixture) -> Result<()
             include_target_extras: false,
         }],
     )];
+    let mut listener = plan(
+        "listener",
+        vec![PlanStep {
+            id: "new-tracks".into(),
+            task: StepTask::Inline {
+                config: tagging_rule(1, false).config,
+            },
+            mode: StepMode::WholeDirectory,
+            include_target_extras: false,
+        }],
+    );
+    listener
+        .steps
+        .insert(0, folder.config.plans[0].steps[0].clone());
+    listener.triggers.truncate(1);
+    listener.triggers[0].schedule = None;
+    listener.triggers[0].event = Some(ScanEvent::ScanAdded);
+    folder.config.plans.push(listener);
     assert!(store.create_folder_automation(&folder).await?);
     let (scan, steps) = prepare_run(
         "automation-scan-job",
@@ -644,8 +669,74 @@ async fn scan_import_contract(store: &Store, fixture: &mut Fixture) -> Result<()
             &item(&observation.path),
         )
         .await?;
-    store.finish_scan(&scan).await?;
-    store.finish_scan(&scan).await?;
+    let mut publication = ScanPublication {
+        sources: vec![folder.clone()],
+        batches: vec![prepare_run(
+            "listener-run",
+            131,
+            &folder,
+            &folder.config.plans[1],
+            0,
+            None,
+            &tagging_rule(1, false),
+        )],
+    };
+    publication.sources[0].revision += 1;
+    assert!(!store.finish_scan(&scan, &publication).await?);
+    assert_eq!(
+        store.snapshot(&scan.id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    publication.sources[0].revision = folder.revision;
+    assert!(store.finish_scan(&scan, &publication).await?);
+    assert!(reopened.finish_scan(&scan, &publication).await?);
+    let batch = reopened.get("listener-run").await?.unwrap();
+    let internal = &publication.batches[0].1[0].job;
+    let downstream = &publication.batches[0].1[1].job;
+    assert_eq!(
+        reopened.get(&downstream.id).await?.unwrap().selected_count,
+        Some(1)
+    );
+    assert_eq!(batch.origin.unwrap().trigger, Trigger::ScanAdded);
+    assert!(
+        !reopened
+            .list_job_page(0, 100)
+            .await?
+            .iter()
+            .any(|job| job.id == batch.id)
+    );
+    store
+        .set_status(&batch.id, JobStatus::Running, None)
+        .await?;
+    store
+        .set_status(&internal.id, JobStatus::Running, None)
+        .await?;
+    let discovered = InventoryObservation {
+        path: "inside.flac".into(),
+        expected: None,
+        change: ObservationChange::Read {
+            identity: "inside-identity".into(),
+            version: "inside-version".into(),
+            media: Default::default(),
+        },
+    };
+    store
+        .record_scan_observation(
+            &folder.root_key,
+            &internal.id,
+            &discovered,
+            &item(&discovered.path),
+        )
+        .await?;
+    assert!(
+        store
+            .finish_scan(internal, &ScanPublication::default())
+            .await?
+    );
+    assert_eq!(
+        reopened.get(&downstream.id).await?.unwrap().selected_count,
+        Some(2)
+    );
     let cancelled = Job {
         kind: JobKind::Scan,
         directory: String::new(),
@@ -663,13 +754,20 @@ async fn scan_import_contract(store: &Store, fixture: &mut Fixture) -> Result<()
         .record_scan_observation(&folder.root_key, &cancelled.id, &extra, &item(&extra.path))
         .await?;
     assert!(store.request_cancel(&cancelled.id).await?);
-    store.finish_scan(&cancelled).await?;
+    assert!(store.finish_scan(&cancelled, &publication).await?);
     assert_eq!(
         store.snapshot(&cancelled.id).await?.unwrap().status,
         JobStatus::Cancelled
     );
     with_fixture!(fixture, conn, {
         let mut tx = conn.begin().await?;
+        let batches: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT scan_id, input_count FROM listener_batches WHERE source_id = $1",
+        )
+        .bind(&folder.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(batches, [(scan.id.clone(), 1)]);
         let imported: Option<String> = sqlx::query_scalar(
             "SELECT first_scan_job_id FROM inventory_files
              WHERE root_key = 'automation-scan-root' AND path = 'found.flac'",
@@ -693,7 +791,9 @@ async fn scan_import_contract(store: &Store, fixture: &mut Fixture) -> Result<()
         tx.commit().await?;
     });
     let latest = store.latest_plan_runs(&folder.id).await?;
-    assert_eq!(latest[0].status, JobStatus::Completed);
-    assert_eq!(latest[0].job_id, scan.id);
+    assert_eq!(latest.len(), 2);
+    assert_eq!(latest[0].job_id, batch.id);
+    assert_eq!(latest[1].status, JobStatus::Completed);
+    assert_eq!(latest[1].job_id, scan.id);
     Ok(())
 }

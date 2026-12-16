@@ -1,13 +1,13 @@
 mod ignore;
 mod schedule;
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    jobs::{JobKind, JobStatus},
+    jobs::{Job, JobKind, JobStatus, WorkflowStep},
     rules::RuleConfig,
 };
 pub use ignore::validate_ignore;
@@ -67,6 +67,32 @@ pub struct AutomationPlan {
     pub steps: Vec<PlanStep>,
     #[serde(default)]
     pub triggers: Vec<PlanTrigger>,
+}
+
+impl AutomationPlan {
+    /// A shared rule runs at its first position in a listener batch. Inline
+    /// steps have independent identities even when their parameters coincide.
+    pub fn listener_steps(&self) -> impl Iterator<Item = &PlanStep> {
+        let mut rules = HashSet::new();
+        self.steps.iter().filter(move |step| match &step.task {
+            StepTask::Rule { rule_id, .. } => rules.insert(rule_id),
+            _ => true,
+        })
+    }
+
+    pub fn scan_trigger(&self) -> Option<&PlanTrigger> {
+        self.triggers
+            .iter()
+            .find(|trigger| self.enabled && trigger.enabled && trigger.is_scan_event())
+    }
+}
+
+/// Prepared outside the scan transaction. Storage rechecks the directory
+/// set and rule versions before assigning the newly imported identities.
+#[derive(Default)]
+pub struct ScanPublication {
+    pub sources: Vec<Source>,
+    pub batches: Vec<(Job, Vec<WorkflowStep>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -140,9 +166,18 @@ pub struct PlanTrigger {
     pub id: String,
     #[serde(default = "enabled")]
     pub enabled: bool,
-    pub schedule: Schedule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<ScanEvent>,
     #[serde(default)]
     pub overrides: Vec<ModeOverride>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanEvent {
+    ScanAdded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -153,7 +188,18 @@ pub struct ModeOverride {
 }
 
 impl PlanTrigger {
+    pub fn is_scan_event(&self) -> bool {
+        self.event == Some(ScanEvent::ScanAdded) && self.schedule.is_none()
+    }
+
     pub fn mode(&self, step: &PlanStep) -> StepMode {
+        if self.is_scan_event() {
+            return match step.task.kind() {
+                JobKind::ArchiveMusic => StepMode::Database,
+                JobKind::Tag => StepMode::Imported,
+                _ => step.mode,
+            };
+        }
         self.overrides
             .iter()
             .find(|entry| entry.step_id == step.id)
@@ -178,6 +224,7 @@ pub enum Trigger {
     #[default]
     Manual,
     Schedule,
+    ScanAdded,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

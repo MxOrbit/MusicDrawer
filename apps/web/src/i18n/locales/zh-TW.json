@@ -596,14 +596,35 @@
     "retry": "重試",
     "openFolder": "開啟 {{name}}"
   },
+  "listenerDetail": {
+    "title": "監聽批次",
+    "batch": "監聽批次",
+    "empty": "尚無批次。",
+    "input_one": "{{count, number}} 首新曲目",
+    "input_other": "{{count, number}} 首新曲目",
+    "fromScan": "來源掃描",
+    "trigger": "觸發器 {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手動執行",
-      "schedule": "排程執行"
+      "schedule": "排程執行",
+      "scan_added": "掃描發現的新音樂"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "已準備好接收事件",
+      "paused": "監聽已暫停",
+      "incident": "監聽服務異常",
+      "unavailable": "監聽狀態無法使用。",
+      "backlog_one": "{{count, number}} 個批次等待中",
+      "backlog_other": "{{count, number}} 個批次等待中",
+      "history": "查看批次",
+      "currentBatch": "目前批次 · {{status}}",
+      "latestBatch": "最近批次 · {{status}}"
+    },
     "loadFailed": "無法載入自動化資料夾。",
     "retry": "重試",
     "runNow": "立即執行",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "觸發器",
+    "noTriggers": "尚無觸發器。",
+    "deleteWithTriggersConfirm": "刪除「{{name}}」及其觸發器？",
+    "scanAdded": {
+      "title": "掃描發現新音樂時",
+      "add": "新增掃描發現觸發器",
+      "enable": "啟用掃描發現觸發器",
+      "remove": "移除掃描發現觸發器 {{position, number}}",
+      "description": "手動與排程掃描都能觸發此計畫。只有首次發現的音樂才會進入批次。",
+      "archive": "歸檔新音樂時使用資料庫增量。",
+      "scan": "掃描步驟使用資料夾範圍。掃描發現的音樂可供同一批次中的後續步驟使用。",
+      "cleanup": "清理使用資料夾範圍。已啟用的清理規則可能會變更或永久刪除該範圍內的檔案。"
+    },
     "risks": {
       "remove": "可能永久刪除",
       "overwrite": "可能覆寫",
@@ -644,7 +678,6 @@
     "saved": "計畫已儲存。",
     "deleted": "計畫已刪除。",
     "delete": "刪除計畫",
-    "deleteConfirm": "刪除「{{name}}」及其排程？",
     "empty": "此資料夾尚無計畫。",
     "name": "計畫名稱",
     "nameRequired": "請輸入 1 至 128 個字元且不含控制字元的計畫名稱。",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "同時整理目標資料夾中的其他音樂（僅掃描增量）",
     "schedules": "排程",
-    "noSchedules": "尚無排程。",
     "addSchedule": "新增排程",
     "removeSchedule": "移除排程 {{position, number}}",
     "schedulePosition": "排程 {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "這些設定套用至此資料夾及沒有自身自動化的子資料夾。"
     },
     "removeTitle": "移除資料夾自動化",
-    "removeConfirm": "移除 {{folder}} 的所有計畫和排程？",
+    "removeWithTriggersConfirm": "移除 {{folder}} 的所有自動化計畫及觸發器？",
     "saved": "資料夾設定已儲存。",
     "deleted": "資料夾自動化已移除。"
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "複製路徑"
   },
   "queue": {
+    "listener": {
+      "label": "監聽",
+      "cancelBatch": "取消 {{directory}} 目前的監聽批次",
+      "inputs_one": "{{count, number}} 個輸入檔案",
+      "inputs_other": "{{count, number}} 個輸入檔案",
+      "backlog_one": "佇列中還有 {{count, number}} 個批次",
+      "backlog_other": "佇列中還有 {{count, number}} 個批次",
+      "failures_one": "{{count, number}} 個失敗項目",
+      "failures_other": "{{count, number}} 個失敗項目",
+      "dismiss": "關閉提醒",
+      "dismissBatch": "關閉 {{directory}} 的批次失敗提醒",
+      "serviceIssue": "監聽服務異常",
+      "dismissIncident": "關閉 {{directory}} 的監聽服務異常提醒"
+    },
     "loadFailed": "無法載入即時佇列。",
     "duplicateDeletion": "刪除重複檔案",
     "deletionSubmitted": "已提交刪除作業，可在工作佇列中查看進度。",

@@ -1,0 +1,15 @@
+.active {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+}
+
+.listeners {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.listeners > li {
+  border-bottom: 1px solid var(--md-rule);
+}

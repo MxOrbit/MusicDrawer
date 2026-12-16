@@ -92,6 +92,20 @@ where
             cancelled_with_run BOOLEAN NOT NULL DEFAULT FALSE,
             PRIMARY KEY (run_id, ordinal),
             UNIQUE (run_id, step_key)
+        );
+        CREATE TABLE IF NOT EXISTS listener_batches (
+            run_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL,
+            scan_id TEXT NOT NULL,
+            input_count BIGINT NOT NULL CHECK (input_count > 0),
+            ordinal BIGINT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS listener_batches_by_source
+            ON listener_batches (source_id, ordinal DESC);
+        CREATE TABLE IF NOT EXISTS listener_incidents (
+            source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            incident_id TEXT NOT NULL,
+            message TEXT NOT NULL
         )",
     )
     .execute(&mut **tx)

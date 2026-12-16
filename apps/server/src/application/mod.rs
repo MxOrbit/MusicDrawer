@@ -12,6 +12,7 @@ mod library_scan;
 pub(crate) use library_scan::FileScanError;
 mod refinement;
 pub(crate) use refinement::RefinementError;
+pub(crate) mod listeners;
 pub(crate) mod queue;
 mod relocation;
 mod sidecars;
@@ -116,6 +117,7 @@ impl Application {
         };
         tokio::spawn(app.clone().work().boxed());
         tokio::spawn(app.clone().monitor_sources(reload));
+        tokio::spawn(app.clone().monitor_listener_health());
         app
     }
 
@@ -244,7 +246,7 @@ impl Application {
         {
             self.telemetry
                 .set_progress(&job.id, JobPhase::Finalizing, None, None);
-            self.store.finish_scan(job).await?;
+            self.publish_scan(job).boxed().await?;
         }
         Ok(())
     }

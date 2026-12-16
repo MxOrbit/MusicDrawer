@@ -90,6 +90,7 @@
 }
 
 .title {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--mantine-font-size-lg);
   font-weight: 600;

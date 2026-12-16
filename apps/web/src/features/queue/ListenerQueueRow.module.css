@@ -1,0 +1,125 @@
+.row {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.45rem var(--mantine-spacing-xs);
+  border-radius: var(--mantine-radius-sm);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.row[data-selected] {
+  background: var(--md-selected);
+  box-shadow: inset 3px 0 0 var(--md-accent);
+}
+
+.heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(36%) auto;
+  align-items: start;
+  column-gap: 0.4rem;
+}
+
+.batchLink {
+  display: grid;
+  gap: 0.1rem;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--mantine-radius-xs);
+}
+
+.batchLink:hover .directory {
+  text-decoration: underline;
+}
+
+.label {
+  font-weight: 600;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.directory {
+  font-family: var(--mantine-font-family-monospace);
+}
+
+.status {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding-top: 0.2rem;
+  text-align: end;
+  color: var(--md-ink-muted);
+}
+
+.status[data-failed] {
+  color: var(--mantine-color-orange-text);
+}
+
+.status svg,
+.incidentTitle svg {
+  flex: none;
+  align-self: center;
+}
+
+.cancel {
+  display: contents;
+}
+
+.cancel > :not(button) {
+  grid-column: 1 / -1;
+}
+
+.cancelTooltip {
+  max-width: min(16rem, calc(100vw - 2rem));
+  overflow-wrap: anywhere;
+}
+
+.details {
+  display: grid;
+  gap: 0.15rem;
+  color: var(--md-ink-muted);
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.65rem;
+}
+
+.incident {
+  display: grid;
+  gap: 0.2rem;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 2px solid var(--mantine-color-red-text);
+}
+
+.incidentTitle {
+  display: flex;
+  gap: 0.25rem;
+  font-weight: 600;
+  color: var(--mantine-color-red-text);
+}
+
+.healthLink {
+  color: inherit;
+  text-underline-offset: 0.15em;
+}
+
+.dismiss {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.row :is(a, button):focus-visible {
+  outline: 2px solid var(--md-accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .row .dismiss,
+  .cancel > button {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}

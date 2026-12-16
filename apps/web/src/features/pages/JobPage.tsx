@@ -22,6 +22,7 @@ import { useWorkflowSummary } from '../jobs/workflowQueries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { LibraryDeletionResults } from '../library/LibraryDeletionResults';
+import { RunBackLink } from '../listeners/ListenerPage';
 import { useQueue } from '../queue/QueueProvider';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -112,15 +113,16 @@ function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; ste
   const active = isJobActive(run);
   const cleanup = job.kind === 'cleanup_scan';
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
-  const repeat = !active && run === job && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
+  const listener = run.origin?.trigger === 'scan_added';
+  const repeat = !listener && !active && run === job && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
 
   return (
     <div className={classes.page}>
       {active ? <JobStream jobId={run.id} /> : null}
       <div className={classes.header}>
         <div className={classes.jobTitle}>
-          <Link className={classes.back} to="/" aria-label={t('library.backLabel')}><IconArrowLeft size={14} aria-hidden />{t('library.back')}</Link>
-          <h2 className={classes.title}>{t(`jobKind.${job.kind}`)}</h2>
+          <RunBackLink job={run} />
+          <h2 className={classes.title}>{listener ? `${t('listenerDetail.batch')} · ${run.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
           <StatusBadge status={run.status} />
           <TriggerChip job={run} />
           <span className={classes.meta}>

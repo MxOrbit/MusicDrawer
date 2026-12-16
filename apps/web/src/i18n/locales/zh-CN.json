@@ -596,14 +596,35 @@
     "retry": "重试",
     "openFolder": "打开 {{name}}"
   },
+  "listenerDetail": {
+    "title": "监听批次",
+    "batch": "监听批次",
+    "empty": "尚无批次。",
+    "input_one": "{{count, number}} 首新曲目",
+    "input_other": "{{count, number}} 首新曲目",
+    "fromScan": "来源扫描",
+    "trigger": "触发器 {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手动运行",
-      "schedule": "定时运行"
+      "schedule": "定时运行",
+      "scan_added": "扫描发现的新音乐"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "已准备好接收事件",
+      "paused": "监听已暂停",
+      "incident": "监听服务异常",
+      "unavailable": "监听状态不可用。",
+      "backlog_one": "{{count, number}} 个批次等待中",
+      "backlog_other": "{{count, number}} 个批次等待中",
+      "history": "查看批次",
+      "currentBatch": "当前批次 · {{status}}",
+      "latestBatch": "最近批次 · {{status}}"
+    },
     "loadFailed": "无法加载自动化目录。",
     "retry": "重试",
     "runNow": "立即运行",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "触发器",
+    "noTriggers": "尚无触发器。",
+    "deleteWithTriggersConfirm": "删除“{{name}}”及其触发器？",
+    "scanAdded": {
+      "title": "扫描发现新音乐时",
+      "add": "添加扫描发现触发器",
+      "enable": "启用扫描发现触发器",
+      "remove": "移除扫描发现触发器 {{position, number}}",
+      "description": "手动扫描和定时扫描都可以触发此计划。只有首次发现的音乐才会进入批次。",
+      "archive": "归档新音乐时使用数据库增量。",
+      "scan": "扫描步骤使用目录范围。扫描发现的音乐可供同一批次中的后续步骤使用。",
+      "cleanup": "清理使用目录范围。已启用的清理规则可能会更改或永久删除该范围内的文件。"
+    },
     "risks": {
       "remove": "可能永久删除",
       "overwrite": "可能覆盖",
@@ -644,7 +678,6 @@
     "saved": "计划已保存。",
     "deleted": "计划已删除。",
     "delete": "删除计划",
-    "deleteConfirm": "删除“{{name}}”及其定时？",
     "empty": "此目录中还没有计划。",
     "name": "计划名称",
     "nameRequired": "请输入 1 到 128 个字符且不含控制字符的计划名称。",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "同时整理目标目录中的其他音乐（仅扫描增量）",
     "schedules": "定时",
-    "noSchedules": "尚无定时。",
     "addSchedule": "添加定时",
     "removeSchedule": "移除定时 {{position, number}}",
     "schedulePosition": "定时 {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "这些设置适用于此目录及没有自身自动化的子目录。"
     },
     "removeTitle": "移除目录自动化",
-    "removeConfirm": "移除 {{folder}} 的所有计划和定时？",
+    "removeWithTriggersConfirm": "移除 {{folder}} 的所有自动化计划及触发器？",
     "saved": "目录设置已保存。",
     "deleted": "目录自动化已移除。"
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "复制路径"
   },
   "queue": {
+    "listener": {
+      "label": "监听",
+      "cancelBatch": "取消 {{directory}} 的当前监听批次",
+      "inputs_one": "{{count, number}} 个输入文件",
+      "inputs_other": "{{count, number}} 个输入文件",
+      "backlog_one": "队列中还有 {{count, number}} 个批次",
+      "backlog_other": "队列中还有 {{count, number}} 个批次",
+      "failures_one": "{{count, number}} 个失败项",
+      "failures_other": "{{count, number}} 个失败项",
+      "dismiss": "关闭提醒",
+      "dismissBatch": "关闭 {{directory}} 的批次失败提醒",
+      "serviceIssue": "监听服务异常",
+      "dismissIncident": "关闭 {{directory}} 的监听服务异常提醒"
+    },
     "loadFailed": "无法加载实时队列。",
     "duplicateDeletion": "删除重复文件",
     "deletionSubmitted": "已提交删除操作，可在任务队列中查看进度。",

@@ -292,9 +292,6 @@ fn extra_paths(
 }
 
 fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
-    if job.origin.is_some() {
-        return None;
-    }
     match job.selection.take() {
         Some(TagSelection::Paths { paths }) => Some(paths),
         None if job.kind == JobKind::Refine => Some(Vec::new()),
@@ -393,9 +390,21 @@ impl Store {
             let mut queue = Vec::with_capacity(rows.len());
             let mut step_order = HashMap::new();
             let mut bound_jobs = HashMap::new();
+            let mut expanding_run = None;
             for row in rows {
                 let mut job = decode_job(&row)?;
+                let mut may_expand = false;
                 if let Some(run_id) = row.try_get::<Option<String>, _>("run_id")? {
+                    // A pending listener scan can add any newly imported file
+                    // under this folder to the selections of later steps.
+                    if job.kind == JobKind::Scan
+                        && job.origin.as_ref().is_some_and(|origin| {
+                            origin.trigger == crate::domain::sources::Trigger::ScanAdded
+                        })
+                    {
+                        expanding_run = Some(run_id.clone());
+                    }
+                    may_expand = expanding_run.as_ref() == Some(&run_id);
                     step_order.insert(
                         queue.len(),
                         (run_id, row.try_get("ordinal")?, row.try_get("step_total")?),
@@ -416,7 +425,7 @@ impl Store {
                     } else {
                         None
                     }
-                } else if job.kind == JobKind::Workflow {
+                } else if job.kind == JobKind::Workflow || may_expand {
                     None
                 } else if job.kind == JobKind::LibraryDelete {
                     let reservation: Option<&str> = row.try_get("reservation_paths")?;
@@ -458,8 +467,8 @@ impl Store {
                     " SELECT i.job_id, i.path, f.path FROM file_claims a JOIN jobs j ON j.id = a.job_id
                      JOIN job_inventory_inputs i ON i.job_id = j.id
                      JOIN inventory_files f ON f.id = i.file_id AND f.root_key = j.root_key
-                     WHERE j.origin IS NULL AND (j.selection IS NOT NULL OR j.kind = 'refine'
-                            OR (j.inputs_sealed AND j.directory <> ''))
+                     WHERE (j.selection IS NOT NULL OR j.kind = 'refine'
+                            OR (j.origin IS NULL AND j.inputs_sealed AND j.directory <> ''))
                        AND (j.kind = 'refine' OR i.path <> f.path)"
                 ))
                 .fetch_all(&mut *tx)
@@ -504,7 +513,7 @@ impl Store {
                     " SELECT s.job_id, s.directory FROM file_claims a JOIN jobs j ON j.id = a.job_id
                      JOIN job_sidecars s ON s.job_id = j.id
                      WHERE (j.status IN ('queued', 'running') OR a.run_id IS NOT NULL)
-                       AND j.kind = 'archive_music' AND j.origin IS NULL AND j.selection IS NOT NULL"
+                       AND j.kind = 'archive_music' AND j.selection IS NOT NULL"
                 ))
                 .fetch_all(&mut *tx)
                 .await?;

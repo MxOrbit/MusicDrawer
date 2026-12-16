@@ -69,6 +69,8 @@ macro_rules! lock_root {
     };
 }
 
+mod scan;
+
 // Walk back only exact, verified transitions at this path. Cross-path moves
 // are resolved by a bound inventory ID.
 macro_rules! source_version_ancestors {
@@ -367,56 +369,6 @@ impl Store {
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    /// Publish first successful scan observations together with the scan's terminal state.
-    pub async fn finish_scan(&self, job: &Job) -> Result<()> {
-        let root = self.root_key(&job.id).await?.context("scan missing root")?;
-        let now = jiff::Timestamp::now().as_millisecond();
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &root);
-            let status: Option<String> = sqlx::query_scalar(
-                "UPDATE jobs SET status = CASE
-                     WHEN cancel_requested = 1 THEN 'cancelled'
-                     WHEN failed = 0 THEN 'completed'
-                     WHEN updated + unchanged > 0 THEN 'partially_failed'
-                     ELSE 'failed' END,
-                     ended_at = $3
-                 WHERE id = $1 AND root_key = $2 AND kind = 'scan' AND cleanup_scan IS NULL
-                   AND status = 'running'
-                 RETURNING status",
-            )
-            .bind(&job.id)
-            .bind(&root)
-            .bind(now)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(status) = status {
-                if status != "cancelled" {
-                    sqlx::query(
-                        "UPDATE inventory_files SET first_scan_job_id = $1
-                         WHERE root_key = $2 AND first_scan_job_id IS NULL AND availability = 'available'
-                           AND EXISTS (
-                               SELECT 1 FROM inventory_scan_entries e WHERE e.job_id = $1
-                               AND e.file_id = inventory_files.id AND e.file_revision = inventory_files.revision
-                           )",
-                    )
-                    .bind(&job.id)
-                    .bind(&root)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
-                    .bind(&job.id)
-                    .execute(&mut *tx)
-                    .await?;
-                clear_job_failure!(&mut *tx, &job.id);
-                super::queue::record_job_end!(&mut *tx, &job.id, now);
-                delete_job_deferrals!(&mut *tx, &job.id);
             }
             tx.commit().await?;
             Ok(())
@@ -1472,7 +1424,10 @@ mod tests {
             refinement::Catalog,
             rules::RuleConfig,
             source_cache::{Confidence, MatchedSource},
-            sources::{AutomationPlan, JobOrigin, PlanStep, PlanTrigger, Schedule, StepTask},
+            sources::{
+                AutomationPlan, JobOrigin, PlanStep, PlanTrigger, ScanPublication, Schedule,
+                StepTask,
+            },
         },
         infrastructure::filesystem::observe_identity,
     };
@@ -1505,10 +1460,11 @@ mod tests {
                         triggers: vec![PlanTrigger {
                             id: "daily".into(),
                             enabled: true,
-                            schedule: Schedule::Daily {
+                            schedule: Some(Schedule::Daily {
                                 timezone: "UTC".into(),
                                 time: "05:00".into(),
-                            },
+                            }),
+                            event: None,
                             overrides: Vec::new(),
                         }],
                     })
@@ -1528,7 +1484,7 @@ mod tests {
             plan_id: plan.id.clone(),
             plan_name: plan.name.clone(),
             trigger_id: trigger.id.clone(),
-            schedule: Some(trigger.schedule.clone()),
+            schedule: trigger.schedule.clone(),
             step_id: Some(step.id.clone()),
             mode: step.mode,
             ..Default::default()
@@ -1984,7 +1940,17 @@ mod tests {
                 .await?
                 .is_empty()
         );
-        store.finish_scan(&scan).await?;
+        assert!(
+            store
+                .finish_scan(
+                    &scan,
+                    &ScanPublication {
+                        sources: vec![source.clone()],
+                        batches: Vec::new(),
+                    }
+                )
+                .await?
+        );
         let original = store
             .imported_source_page(ROOT, "", "", 10)
             .await?

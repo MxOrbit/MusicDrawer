@@ -597,14 +597,37 @@
     "retry": "Reintentar",
     "openFolder": "Abrir {{name}}"
   },
+  "listenerDetail": {
+    "title": "Lotes de monitorización",
+    "batch": "Lote de monitorización",
+    "empty": "Aún no hay lotes.",
+    "input_one": "{{count, number}} pista nueva",
+    "input_other": "{{count, number}} pistas nuevas",
+    "input_many": "{{count, number}} pistas nuevas",
+    "fromScan": "Escaneo de origen",
+    "trigger": "Disparador {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Ejecución manual",
-      "schedule": "Ejecución programada"
+      "schedule": "Ejecución programada",
+      "scan_added": "Música nueva detectada en un escaneo"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Listo para recibir eventos",
+      "paused": "Monitorización en pausa",
+      "incident": "Problema en el servicio de monitorización",
+      "unavailable": "El estado del servicio de monitorización no está disponible.",
+      "backlog_one": "{{count, number}} lote en espera",
+      "backlog_other": "{{count, number}} lotes en espera",
+      "backlog_many": "{{count, number}} lotes en espera",
+      "history": "Ver lotes",
+      "currentBatch": "Lote actual · {{status}}",
+      "latestBatch": "Último lote · {{status}}"
+    },
     "loadFailed": "No se pudieron cargar las carpetas de automatización.",
     "retry": "Reintentar",
     "runNow": "Ejecutar ahora",
@@ -631,6 +654,19 @@
     }
   },
   "plans": {
+    "triggers": "Disparadores",
+    "noTriggers": "Aún no hay disparadores.",
+    "deleteWithTriggersConfirm": "¿Eliminar «{{name}}» y sus disparadores?",
+    "scanAdded": {
+      "title": "Cuando un escaneo encuentra música nueva",
+      "add": "Añadir disparador de detección por escaneo",
+      "enable": "Activar disparador de detección por escaneo",
+      "remove": "Quitar disparador de detección por escaneo {{position, number}}",
+      "description": "Los escaneos manuales y programados pueden activar este plan. Solo entra en el lote la música descubierta por primera vez.",
+      "archive": "El archivado usa el incremento de la base de datos para la música nueva.",
+      "scan": "Los pasos de escaneo usan el alcance de la carpeta. La música que detectan está disponible para los pasos posteriores del mismo lote.",
+      "cleanup": "La limpieza usa el alcance de la carpeta. Las reglas de limpieza activadas pueden modificar o eliminar permanentemente archivos dentro de ese alcance."
+    },
     "risks": {
       "remove": "Puede eliminar permanentemente",
       "overwrite": "Puede sobrescribir",
@@ -646,7 +682,6 @@
     "saved": "Plan guardado.",
     "deleted": "Plan eliminado.",
     "delete": "Eliminar plan",
-    "deleteConfirm": "¿Eliminar «{{name}}» y sus programaciones?",
     "empty": "Aún no hay planes en esta carpeta.",
     "name": "Nombre del plan",
     "nameRequired": "Introduce un nombre de plan de 1 a 128 caracteres sin caracteres de control.",
@@ -682,7 +717,6 @@
     },
     "targetExtras": "Organizar también el resto de la música de las carpetas de destino (solo con incremento de escaneo)",
     "schedules": "Programaciones",
-    "noSchedules": "Aún no hay programaciones.",
     "addSchedule": "Añadir programación",
     "removeSchedule": "Quitar programación {{position, number}}",
     "schedulePosition": "Programación {{position, number}}",
@@ -1145,7 +1179,7 @@
       "standalonePreview": "Estos ajustes se aplican aquí y en las subcarpetas sin automatización propia."
     },
     "removeTitle": "Quitar la automatización de la carpeta",
-    "removeConfirm": "¿Quitar todos los planes y programaciones de {{folder}}?",
+    "removeWithTriggersConfirm": "¿Quitar todos los planes y disparadores de automatización para {{folder}}?",
     "saved": "Ajustes de la carpeta guardados.",
     "deleted": "Automatización de la carpeta eliminada."
   },
@@ -1238,6 +1272,23 @@
     "copyPath": "Copiar ruta"
   },
   "queue": {
+    "listener": {
+      "label": "Monitorización",
+      "cancelBatch": "Cancelar el lote de monitorización actual para {{directory}}",
+      "inputs_one": "{{count, number}} archivo de entrada",
+      "inputs_other": "{{count, number}} archivos de entrada",
+      "inputs_many": "{{count, number}} archivos de entrada",
+      "backlog_one": "{{count, number}} lote más en cola",
+      "backlog_other": "{{count, number}} lotes más en cola",
+      "backlog_many": "{{count, number}} lotes más en cola",
+      "failures_one": "{{count, number}} fallo",
+      "failures_other": "{{count, number}} fallos",
+      "failures_many": "{{count, number}} fallos",
+      "dismiss": "Descartar recordatorio",
+      "dismissBatch": "Descartar fallo del lote para {{directory}}",
+      "serviceIssue": "Problema en el servicio de monitorización",
+      "dismissIncident": "Descartar problema del servicio de monitorización para {{directory}}"
+    },
     "loadFailed": "No se pudo cargar la cola actual.",
     "duplicateDeletion": "Eliminar archivos duplicados",
     "deletionSubmitted": "Se ha solicitado la eliminación. Puedes seguirla en la cola de tareas.",

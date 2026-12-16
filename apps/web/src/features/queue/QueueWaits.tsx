@@ -17,10 +17,20 @@ const PREVIEW_SIZE = 2;
 export function QueueJobLink({ node, onNavigate, reference = false }: { node: QueueNode; onNavigate?: () => void; reference?: boolean }) {
   const { t } = useTranslation();
   const kind = t(node.cleanup_operation ? 'cleanup.manualOperation' : node.deletion ? 'queue.duplicateDeletion' : `jobKind.${node.kind}`);
+  const directory = node.listener_directory;
+  const listener = node.listener_source_id != null;
+  const step = node.step ? t(`jobKind.${node.step.kind}`) : kind;
 
   return (
     <Link className={classes.link} to={`/jobs/${encodeURIComponent(node.job_id)}`} onClick={onNavigate} title={`${kind} · ${node.id}`}>
-      {reference ? null : <>{kind} </>}<code dir="ltr">#{node.id.slice(0, 8)}</code>
+      {listener ? (
+        <>
+          {t('queue.listener.label')}
+          {directory != null ? <> · <bdi>{directory === '' ? t('directoryPicker.root') : `/${directory}`}</bdi></> : null}
+          {' · '}{step}{' '}
+        </>
+      ) : reference ? null : <>{kind} </>}
+      <code dir="ltr">#{node.id.slice(0, 8)}</code>
     </Link>
   );
 }
@@ -139,6 +149,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
   const inherited = useWaitNotes(graph.upstreamWait.get(node.id));
   const primary = own[0] ?? inherited[0];
   const count = blockers.length;
+  const direct = blockers[0]?.node;
   const preview = !compact && count > 0 ? blockerRows(graph, node, PREVIEW_SIZE + 1) : [];
   const expandable = compact ? count > 0 || own.length > 1 || Boolean(own[0]?.paths.length) : preview.length > PREVIEW_SIZE;
   const rows = expanded ? blockerRows(graph, node) : preview.slice(0, PREVIEW_SIZE);
@@ -167,9 +178,9 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
       {compact ? (
         <>
           <div className={classes.summary}>
-            {count === 1 && !expanded ? (
-              <span className={classes.ellipsis}>
-                <Trans i18nKey="queue.waitingForJob" components={{ job: <QueueJobLink node={blockers[0]!.node} onNavigate={onNavigate} /> }} />
+            {count === 1 && direct && !expanded ? (
+              <span className={direct.listener_source_id != null ? classes.listenerSummary : classes.ellipsis}>
+                <Trans i18nKey="queue.waitingForJob" components={{ job: <QueueJobLink node={direct} onNavigate={onNavigate} /> }} />
               </span>
             ) : count > 0 ? <span>{t('queue.blockedBy', { count })}</span> : note}
             {toggle}

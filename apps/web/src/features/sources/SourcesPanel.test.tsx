@@ -2,10 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/errors';
-import type { AutomationPlan, PlanStep, TaskRule } from '../../api/types';
+import type { AutomationPlan, ListenerView, PlanStep, PlanTrigger, TaskRule } from '../../api/types';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
-import { createFakeApi, makeSource } from '../../test/fakeApi';
+import { createFakeApi, makeJob, makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
 
@@ -84,6 +84,138 @@ it('shows the overriding folder pause and keeps the trigger choice when pausing 
   await user.click(editor.getByRole('button', { name: t('plans.save') }));
   await screen.findByText(t('plans.saved'));
   expect(sourceRequests[0]).toMatchObject({ config: { enabled: false, plans: [{ enabled: false, triggers: [{ enabled: true }] }] } });
+});
+
+it('saves a scan discovery trigger alongside a schedule and refreshes the folder listener', async () => {
+  const timer: PlanTrigger = { ...plan.triggers![0]!, overrides: [{ step_id: 'archive', mode: 'scan' }] };
+  const source = makeSource({ grace_seconds: 42, plans: [{ ...plan, steps: [
+    ...plan.steps,
+    { id: 'archive', mode: 'full', task: { kind: 'inline', config: {
+      kind: 'archive_music', archive_music: { tracks: { destination: 'Library' } },
+    } } },
+    { id: 'cleanup', mode: 'whole_directory', task: { kind: 'inline', config: {
+      kind: 'cleanup_scan', cleanup_scan: { auto_clean: ['empty_directory'] },
+    } } },
+  ], triggers: [timer] }] });
+  const listener: ListenerView = { source_id: source.id, directory: source.config.directory, enabled: true,
+    incident: null, current: null, backlog: 0, latest: null, visible_until: null };
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source], listeners: [listener] });
+  const listeners = vi.spyOn(api, 'listListeners').mockResolvedValueOnce([]);
+  const preview = vi.spyOn(api, 'previewSchedule');
+  const run = vi.spyOn(api, 'runPlanTrigger');
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const add = editor.getByRole('button', { name: t('plans.scanAdded.add') });
+  await user.click(add);
+  expect(add).toBeDisabled();
+  const eventCard = within(editor.getByText(t('plans.scanAdded.title')).closest('li')!);
+  expect(eventCard.getByRole('switch', { name: t('plans.scanAdded.enable') })).toBeChecked();
+  for (const key of ['description', 'archive', 'scan', 'cleanup']) {
+    expect(eventCard.getByText(t(`plans.scanAdded.${key}`))).toBeVisible();
+  }
+  expect(eventCard.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(eventCard.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]?.config?.grace_seconds).toBe(42);
+  expect(sourceRequests[0]?.config?.plans?.[0]?.triggers).toEqual([
+    timer, { id: expect.any(String), event: 'scan_added', enabled: true, overrides: [] },
+  ]);
+
+  expect(await screen.findByText(t('sources.listener.ready'))).toBeVisible();
+  expect(listeners.mock.calls.length).toBeGreaterThanOrEqual(2);
+  await user.click(screen.getByRole('link', { name: t('plans.edit') }));
+  const reopened = within(await screen.findByRole('dialog'));
+  expect(reopened.getAllByRole('button', { name: t('sources.runNow') })).toHaveLength(1);
+  expect(reopened.getByRole('combobox', { name: t('plans.overrideLabel', { position: 2, task: t('jobKind.archive_music') }) })).toHaveValue('scan');
+  await waitFor(() => expect(preview).toHaveBeenCalled());
+  for (const [schedule] of preview.mock.calls) expect(schedule).toEqual(timer.schedule);
+  await user.click(reopened.getByRole('button', { name: t('sources.runNow') }));
+  await waitFor(() => expect(run).toHaveBeenCalledWith(source.id, plan.id, timer.id, 2));
+});
+
+it('reports the pause source at all three levels and saves or removes a paused event', async () => {
+  const trigger: PlanTrigger = { id: 'discover', enabled: true, event: 'scan_added', overrides: [] };
+  const source = makeSource({ plans: [{ ...plan, triggers: [trigger] }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const preview = vi.spyOn(api, 'previewSchedule');
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const eventSwitch = { name: t('plans.scanAdded.enable') };
+  const planSwitch = editor.getByRole('switch', { name: t('plans.enabled') });
+  const eventCard = within(editor.getByText(t('plans.scanAdded.title')).closest('li')!);
+  const enabled = eventCard.getByRole('switch', eventSwitch);
+  await user.click(planSwitch);
+  expect(eventCard.getByText(t('sources.status.plan'))).toBeVisible();
+  expect(enabled).toBeChecked();
+  await user.click(planSwitch);
+  await user.click(enabled);
+  expect(eventCard.getByText(t('sources.status.trigger'))).toBeVisible();
+  expect(editor.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+  expect(editor.queryByText(t('sources.savedTriggerOnly'))).not.toBeInTheDocument();
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]?.config?.plans?.[0]).toMatchObject({ enabled: true, triggers: [{ ...trigger, enabled: false }] });
+
+  await user.click(screen.getByRole('button', { name: t('folderAutomation.editTitle') }));
+  const settings = within(await screen.findByRole('dialog'));
+  await user.click(settings.getByRole('switch', { name: t('folderAutomation.enable') }));
+  await user.click(settings.getByRole('button', { name: t('folderAutomation.save') }));
+  await screen.findByText(t('folderAutomation.saved'));
+  expect(sourceRequests[1]?.config).toMatchObject({ enabled: false, plans: [{ enabled: true, triggers: [{ ...trigger, enabled: false }] }] });
+
+  await user.click(screen.getByRole('link', { name: t('plans.edit') }));
+  const reopened = within(await screen.findByRole('dialog'));
+  expect(reopened.getByRole('switch', eventSwitch)).not.toBeChecked();
+  const pausedCard = within(reopened.getByText(t('plans.scanAdded.title')).closest('li')!);
+  expect(pausedCard.getByText(t('sources.status.directory'))).toBeVisible();
+  await user.click(reopened.getByRole('button', { name: t('plans.scanAdded.remove', { position: 1 }) }));
+  expect(reopened.getByRole('button', { name: t('plans.scanAdded.add') })).toBeEnabled();
+  await user.click(reopened.getByRole('button', { name: t('plans.save') }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(sourceRequests[2]?.config?.plans?.[0]?.triggers).toEqual([]);
+  expect(preview).not.toHaveBeenCalled();
+});
+
+it('shows listener health and batch links for each folder and refreshes listeners on removal', async () => {
+  const paused = makeSource({ directory: 'Paused', enabled: false }, 'paused-source');
+  const failed = makeSource({ directory: 'Offline' }, 'offline-source');
+  const current = { job: makeJob({ id: 'current-batch', status: 'running' }), scan_id: 'scan-1', input_count: 12, ended_at: null };
+  const latest = { job: makeJob({ id: 'latest-batch', status: 'failed' }), scan_id: 'scan-2', input_count: 4, ended_at: 500 };
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [paused, failed], listeners: [
+    { source_id: failed.id, directory: failed.config.directory, enabled: true, incident: { id: 'incident-1', message: 'Storage is offline' },
+      current: null, backlog: 0, latest, visible_until: null },
+    { source_id: paused.id, directory: paused.config.directory, enabled: false, incident: null,
+      current, backlog: 2, latest: current, visible_until: null },
+  ] });
+  const listeners = vi.spyOn(api, 'listListeners');
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  const pausedFolder = within((await screen.findByRole('heading', { name: '/Paused' })).closest('li')!);
+  expect(await pausedFolder.findByText(t('sources.listener.paused'))).toBeVisible();
+  expect(pausedFolder.getByText(t('sources.listener.backlog', { count: 2 }))).toBeVisible();
+  expect(pausedFolder.getByRole('link', { name: t('sources.listener.history') })).toHaveAttribute('href', '/automation/listeners/paused-source');
+  expect(pausedFolder.getByRole('link', { name: t('sources.listener.currentBatch', { status: t('jobStatus.running') }) }))
+    .toHaveAttribute('href', '/jobs/current-batch');
+  const offlineFolder = within(screen.getByRole('heading', { name: '/Offline' }).closest('li')!);
+  expect(offlineFolder.getByText(t('sources.listener.incident'))).toBeVisible();
+  expect(offlineFolder.getByText('Storage is offline')).toBeVisible();
+  expect(offlineFolder.getByRole('link', { name: t('sources.listener.latestBatch', { status: t('jobStatus.failed') }) }))
+    .toHaveAttribute('href', '/jobs/latest-batch');
+
+  await user.click(pausedFolder.getByRole('button', { name: t('folderAutomation.removeTitle') }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await user.click(dialog.getByRole('button', { name: t('folderAutomation.removeTitle') }));
+  await screen.findByText(t('folderAutomation.deleted'));
+  expect(listeners.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(screen.queryByRole('heading', { name: '/Paused' })).not.toBeInTheDocument();
 });
 
 it('reorders steps with both controls and drag while keeping overrides on the same step', async () => {

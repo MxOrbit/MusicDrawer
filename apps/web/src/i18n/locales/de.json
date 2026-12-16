@@ -596,14 +596,35 @@
     "retry": "Erneut versuchen",
     "openFolder": "{{name}} öffnen"
   },
+  "listenerDetail": {
+    "title": "Listener-Batches",
+    "batch": "Listener-Batch",
+    "empty": "Noch keine Batches.",
+    "input_one": "{{count, number}} neuer Titel",
+    "input_other": "{{count, number}} neue Titel",
+    "fromScan": "Quell-Scan",
+    "trigger": "Auslöser {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Manueller Lauf",
-      "schedule": "Geplanter Lauf"
+      "schedule": "Geplanter Lauf",
+      "scan_added": "Durch Scan gefundene neue Musik"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "Bereit für Ereignisse",
+      "paused": "Überwachung pausiert",
+      "incident": "Problem beim Listener-Dienst",
+      "unavailable": "Der Listener-Status ist nicht verfügbar.",
+      "backlog_one": "{{count, number}} Batch wartet",
+      "backlog_other": "{{count, number}} Batches warten",
+      "history": "Batches anzeigen",
+      "currentBatch": "Aktueller Batch · {{status}}",
+      "latestBatch": "Letzter Batch · {{status}}"
+    },
     "loadFailed": "Automatisierungsordner konnten nicht geladen werden.",
     "retry": "Erneut versuchen",
     "runNow": "Jetzt ausführen",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "Auslöser",
+    "noTriggers": "Noch keine Auslöser.",
+    "deleteWithTriggersConfirm": "„{{name}}“ und seine Auslöser löschen?",
+    "scanAdded": {
+      "title": "Wenn ein Scan neue Musik findet",
+      "add": "Auslöser für Scan-Funde hinzufügen",
+      "enable": "Auslöser für Scan-Funde aktivieren",
+      "remove": "Auslöser für Scan-Funde {{position, number}} entfernen",
+      "description": "Manuelle und geplante Scans können diesen Plan auslösen. Nur Musik, die zum ersten Mal entdeckt wird, kommt in den Batch.",
+      "archive": "Die Archivierung verwendet für die neue Musik das Datenbankinkrement.",
+      "scan": "Scan-Schritte verwenden den Ordnerumfang. Die dabei entdeckte Musik steht späteren Schritten im selben Batch zur Verfügung.",
+      "cleanup": "Die Bereinigung verwendet den Ordnerumfang. Aktivierte Bereinigungsregeln können Dateien innerhalb dieses Umfangs ändern oder dauerhaft löschen."
+    },
     "risks": {
       "remove": "Kann dauerhaft entfernen",
       "overwrite": "Kann überschreiben",
@@ -644,7 +678,6 @@
     "saved": "Plan gespeichert.",
     "deleted": "Plan gelöscht.",
     "delete": "Plan löschen",
-    "deleteConfirm": "„{{name}}“ und seine Zeitpläne löschen?",
     "empty": "Noch keine Pläne in diesem Ordner.",
     "name": "Planname",
     "nameRequired": "Gib einen Plannamen mit 1 bis 128 Zeichen ohne Steuerzeichen ein.",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "Nur bei Scaninkrementen auch andere Musik in den Zielordnern organisieren",
     "schedules": "Zeitpläne",
-    "noSchedules": "Noch keine Zeitpläne.",
     "addSchedule": "Zeitplan hinzufügen",
     "removeSchedule": "Zeitplan {{position, number}} entfernen",
     "schedulePosition": "Zeitplan {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "Diese Einstellungen gelten hier und in Unterordnern ohne eigene Automatisierung."
     },
     "removeTitle": "Ordnerautomatisierung entfernen",
-    "removeConfirm": "Alle Pläne und Zeitpläne für {{folder}} entfernen?",
+    "removeWithTriggersConfirm": "Alle Automatisierungspläne und Auslöser für {{folder}} entfernen?",
     "saved": "Ordnereinstellungen gespeichert.",
     "deleted": "Ordnerautomatisierung entfernt."
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "Pfad kopieren"
   },
   "queue": {
+    "listener": {
+      "label": "Listener",
+      "cancelBatch": "Aktuellen Listener-Batch für {{directory}} abbrechen",
+      "inputs_one": "{{count, number}} Eingabedatei",
+      "inputs_other": "{{count, number}} Eingabedateien",
+      "backlog_one": "{{count, number}} weiterer Batch in der Warteschlange",
+      "backlog_other": "{{count, number}} weitere Batches in der Warteschlange",
+      "failures_one": "{{count, number}} Fehler",
+      "failures_other": "{{count, number}} Fehler",
+      "dismiss": "Erinnerung ausblenden",
+      "dismissBatch": "Batch-Fehler für {{directory}} ausblenden",
+      "serviceIssue": "Problem beim Listener-Dienst",
+      "dismissIncident": "Problem beim Listener-Dienst für {{directory}} ausblenden"
+    },
     "loadFailed": "Die aktuelle Warteschlange konnte nicht geladen werden.",
     "duplicateDeletion": "Doppelte Dateien löschen",
     "deletionSubmitted": "Der Löschauftrag wurde eingereicht. Sie können ihn in der Warteschlange verfolgen.",

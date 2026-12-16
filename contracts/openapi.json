@@ -2537,6 +2537,92 @@
         }
       }
     },
+    "/api/listeners": {
+      "get": {
+        "tags": [
+          "listeners"
+        ],
+        "operationId": "list_listeners",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListenerView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/listeners/{id}/batches": {
+      "get": {
+        "tags": [
+          "listeners"
+        ],
+        "operationId": "list_listener_batches",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListenerBatch"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/queue": {
       "get": {
         "tags": [],
@@ -7129,6 +7215,114 @@
           }
         }
       },
+      "ListenerBatch": {
+        "type": "object",
+        "required": [
+          "job",
+          "scan_id",
+          "input_count",
+          "ended_at"
+        ],
+        "properties": {
+          "ended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "input_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job": {
+            "$ref": "#/components/schemas/Job"
+          },
+          "scan_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ListenerIncident": {
+        "type": "object",
+        "required": [
+          "id",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ListenerView": {
+        "type": "object",
+        "required": [
+          "source_id",
+          "directory",
+          "enabled",
+          "incident",
+          "current",
+          "backlog",
+          "latest",
+          "visible_until"
+        ],
+        "properties": {
+          "backlog": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ListenerBatch"
+              }
+            ]
+          },
+          "directory": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "incident": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ListenerIncident"
+              }
+            ]
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ListenerBatch"
+              }
+            ]
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "visible_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "LookupError": {
         "type": "object",
         "required": [
@@ -7364,12 +7558,21 @@
       "PlanTrigger": {
         "type": "object",
         "required": [
-          "id",
-          "schedule"
+          "id"
         ],
         "properties": {
           "enabled": {
             "type": "boolean"
+          },
+          "event": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScanEvent"
+              }
+            ]
           },
           "id": {
             "type": "string"
@@ -7381,7 +7584,14 @@
             }
           },
           "schedule": {
-            "$ref": "#/components/schemas/Schedule"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Schedule"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -7619,6 +7829,18 @@
           },
           "kind": {
             "$ref": "#/components/schemas/JobKind"
+          },
+          "listener_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "listener_source_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "progress": {
             "oneOf": [
@@ -8176,6 +8398,12 @@
               }
             }
           }
+        ]
+      },
+      "ScanEvent": {
+        "type": "string",
+        "enum": [
+          "scan_added"
         ]
       },
       "ScanFileRequest": {
@@ -8929,7 +9157,8 @@
         "type": "string",
         "enum": [
           "manual",
-          "schedule"
+          "schedule",
+          "scan_added"
         ]
       },
       "UnitSelection": {

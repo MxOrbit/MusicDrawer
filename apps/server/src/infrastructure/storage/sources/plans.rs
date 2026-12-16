@@ -4,13 +4,13 @@ use anyhow::{Context, Result, ensure};
 
 use super::super::{
     Pool, Store, enum_value,
+    listeners::clear_paused_listener_incident,
     task_rules::{RuleConflict, check_rule_directories, lock_task_rule, task_rule_kind_name},
-    workflows::write_workflow,
 };
 use crate::domain::{
     jobs::{Job, JobKind, WorkflowStep},
     sources::{
-        AutomationPlan, JobOrigin, PlanResult, PlanTrigger, Source, SourceConfig, StepTask, Trigger,
+        JobOrigin, PlanResult, PlanStep, PlanTrigger, Source, SourceConfig, StepTask, Trigger,
     },
 };
 
@@ -183,40 +183,92 @@ macro_rules! remove_retired_progress {
     }};
 }
 
-macro_rules! record_run {
-    ($conn:expr, $run:expr, $job:expr) => {{
-        let job = $job;
-        let origin = job
-            .origin
-            .as_ref()
-            .context("missing automation job origin")?;
-        sqlx::query(
-            "INSERT INTO source_runs (job_id, run_id, source_id, plan_id, trigger_id, step_id,
-                rule_id, rule_version, mode) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        )
-        .bind(&job.id)
-        .bind(&$run.id)
-        .bind(&origin.source_id)
-        .bind(&origin.plan_id)
-        .bind(&origin.trigger_id)
-        .bind(origin.step_id.as_deref())
-        .bind(origin.rule_id.as_deref())
-        .bind(origin.rule_version)
-        .bind(origin.mode.as_str())
-        .execute($conn)
-        .await?;
+macro_rules! write_plan {
+    ($conn:expr, $pg:expr, $root:expr, $run:expr, $steps:expr) => {{
+        let run = $run;
+        let steps = $steps;
+        $crate::infrastructure::storage::workflows::write_workflow!($conn, $pg, $root, run, steps);
+        let parent = (steps.len() > 1).then_some(run);
+        for job in parent.into_iter().chain(steps.iter().map(|step| &step.job)) {
+            let origin = job
+                .origin
+                .as_ref()
+                .context("missing automation job origin")?;
+            sqlx::query(
+                "INSERT INTO source_runs (job_id, run_id, source_id, plan_id, trigger_id, step_id,
+                    rule_id, rule_version, mode) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            )
+            .bind(&job.id)
+            .bind(&run.id)
+            .bind(&origin.source_id)
+            .bind(&origin.plan_id)
+            .bind(&origin.trigger_id)
+            .bind(origin.step_id.as_deref())
+            .bind(origin.rule_id.as_deref())
+            .bind(origin.rule_version)
+            .bind(origin.mode.as_str())
+            .execute($conn)
+            .await?;
+        }
     }};
 }
+pub(super) use write_plan;
 
-fn resolved_rules<'a>(
-    plan: &AutomationPlan,
+pub(super) type RuleVersions<'a> = BTreeMap<&'a str, (i64, JobKind)>;
+
+macro_rules! lock_rule_versions {
+    ($conn:expr, $pg:expr, $versions:expr) => {{
+        use $crate::infrastructure::storage::task_rules::{
+            RuleConflict, lock_task_rule, task_rule_kind_name,
+        };
+        let mut current = true;
+        for (id, (version, kind)) in $versions {
+            match lock_task_rule!($conn, $pg, id) {
+                Some((saved_version, saved_kind, _)) if saved_version == version => {
+                    anyhow::ensure!(saved_kind == task_rule_kind_name(kind), RuleConflict);
+                }
+                _ => {
+                    current = false;
+                    break;
+                }
+            }
+        }
+        current
+    }};
+}
+pub(super) use lock_rule_versions;
+
+pub(super) fn plan_run_origin<'a>(run: &'a Job, steps: &[WorkflowStep]) -> Result<&'a JobOrigin> {
+    let origin = run
+        .origin
+        .as_ref()
+        .context("missing automation run origin")?;
+    match steps {
+        [] => anyhow::bail!("an automation run must have steps"),
+        [step] => ensure!(
+            run == &step.job,
+            "single-step automation must use its step as the run"
+        ),
+        _ => ensure!(
+            run.kind == JobKind::Workflow
+                && origin.step_id.is_none()
+                && origin.rule_id.is_none()
+                && origin.rule_version.is_none(),
+            "multi-step automation requires a workflow run"
+        ),
+    }
+    Ok(origin)
+}
+
+pub(super) fn resolved_rules<'a, 'config>(
+    mut configs: impl Iterator<Item = &'config PlanStep>,
     trigger: &PlanTrigger,
     origin: &JobOrigin,
     steps: &'a [WorkflowStep],
-) -> Result<BTreeMap<&'a str, (i64, JobKind)>> {
-    ensure!(plan.steps.len() == steps.len(), "incomplete automation run");
+) -> Result<RuleVersions<'a>> {
     let mut rules = BTreeMap::new();
-    for (config, step) in plan.steps.iter().zip(steps) {
+    for step in steps {
+        let config = configs.next().context("unexpected automation step")?;
         let job = &step.job;
         let step_origin = job
             .origin
@@ -258,6 +310,7 @@ fn resolved_rules<'a>(
             "automation step does not match its task"
         );
     }
+    ensure!(configs.next().is_none(), "incomplete automation run");
     Ok(rules)
 }
 
@@ -308,6 +361,7 @@ impl Store {
                 .bind(next)
                 .execute(&mut *tx)
                 .await?;
+            clear_paused_listener_incident!(&mut *tx, source, &old);
             let affected = active_source_runs!(&mut *tx, &source.id)
                 .into_iter()
                 .filter(|(_, plan, trigger)| affects_run(&old, &source.config, plan, trigger))
@@ -352,29 +406,13 @@ impl Store {
         steps: &[WorkflowStep],
         tick: Option<i64>,
     ) -> Result<bool> {
-        let origin = run
-            .origin
-            .as_ref()
-            .context("missing automation run origin")?;
+        let origin = plan_run_origin(run, steps)?;
         ensure!(
             origin.source_id == source.id
+                && matches!(origin.trigger, Trigger::Manual | Trigger::Schedule)
                 && (origin.trigger == Trigger::Schedule) == tick.is_some(),
             "automation run origin does not match its submission"
         );
-        match steps {
-            [] => anyhow::bail!("an automation run must have steps"),
-            [step] => ensure!(
-                run == &step.job,
-                "single-step automation must use its step as the run"
-            ),
-            _ => ensure!(
-                run.kind == JobKind::Workflow
-                    && origin.step_id.is_none()
-                    && origin.rule_id.is_none()
-                    && origin.rule_version.is_none(),
-                "multi-step automation requires a workflow run"
-            ),
-        }
         with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
             let Some(config) = source_for_update!(&mut *tx, pg, source) else {
                 tx.commit().await?;
@@ -387,7 +425,12 @@ impl Store {
             let Some((plan, trigger)) = plan.and_then(|plan| {
                 plan.triggers
                     .iter()
-                    .find(|trigger| trigger.enabled && trigger.id == origin.trigger_id)
+                    .find(|trigger| {
+                        trigger.enabled
+                            && trigger.id == origin.trigger_id
+                            && trigger.schedule.is_some()
+                            && trigger.event.is_none()
+                    })
                     .map(|trigger| (plan, trigger))
             }) else {
                 tx.commit().await?;
@@ -418,22 +461,10 @@ impl Store {
                     return Ok(false);
                 }
             }
-            for (id, (version, kind)) in resolved_rules(plan, trigger, origin, steps)? {
-                let current = lock_task_rule!(&mut *tx, pg, id);
-                if !current.is_some_and(|(saved_version, saved_kind, _)| {
-                    saved_version == version && saved_kind == task_rule_kind_name(kind)
-                }) {
-                    return Err(RuleConflict.into());
-                }
-            }
+            let versions = resolved_rules(plan.steps.iter(), trigger, origin, steps)?;
+            ensure!(lock_rule_versions!(&mut *tx, pg, versions), RuleConflict);
             lock_queue!(&mut *tx);
-            write_workflow!(&mut *tx, pg, source.root_key.as_str(), run, steps);
-            if steps.len() > 1 {
-                record_run!(&mut *tx, run, run);
-            }
-            for step in steps {
-                record_run!(&mut *tx, run, &step.job);
-            }
+            write_plan!(&mut *tx, pg, source.root_key.as_str(), run, steps);
             tx.commit().await?;
             Ok(true)
         })

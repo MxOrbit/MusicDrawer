@@ -77,8 +77,7 @@ impl Application {
     }
 
     pub(super) async fn claim_job(&self, id: &str, position: i64) -> Result<Option<Job>> {
-        // A Watch collection can reopen, and a user can cancel and resume
-        // between the snapshot and this transition. Freeze before loading.
+        // A user can cancel and resume between the snapshot and this transition.
         if !self.store.claim_dispatch(id, position).await? {
             return Ok(None);
         }
@@ -127,10 +126,16 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             }
         }
         predecessors.push((entry.root_key, id.clone(), scopes));
+        let listener = job
+            .origin
+            .as_ref()
+            .filter(|origin| origin.trigger == crate::domain::sources::Trigger::ScanAdded);
         nodes.push(QueueNode {
             position: entry.position,
             id,
             job_id: job.id,
+            listener_source_id: listener.map(|origin| origin.source_id.clone()),
+            listener_directory: listener.map(|_| job.directory),
             kind: job.kind,
             status: job.status,
             progress: None,

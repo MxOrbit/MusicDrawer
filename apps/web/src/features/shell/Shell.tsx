@@ -87,8 +87,7 @@ function ShellFrame() {
   );
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebarStart = useRef<HTMLAnchorElement>(null);
-  const { graph } = useQueue();
-  const activeCount = graph.nodes.length;
+  const { activeCount } = useQueue();
   const rememberedDirectory = useRememberedDirectory();
   // The same fallback as the library page, so the tree highlights the folder the list shows.
   const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? rememberedDirectory) : null;

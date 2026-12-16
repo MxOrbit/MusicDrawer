@@ -30,12 +30,18 @@
   color: var(--md-ink-muted);
 }
 
+.listenerSummary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .toggle {
   flex: none;
 }
 
 .link,
 .path {
+  overflow-wrap: anywhere;
   color: inherit;
   text-decoration-line: underline;
   text-decoration-color: var(--md-rule);

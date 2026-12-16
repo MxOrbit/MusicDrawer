@@ -8,6 +8,8 @@ import { CancelActions } from '../jobs/CancelActions';
 import { progressLabel } from '../jobs/labels';
 import { useCancelQueuedDeletion } from '../jobs/queries';
 import { RunProgress } from '../jobs/RunProgress';
+import { ListenerQueueRow } from '../queue/ListenerQueueRow';
+import { isListenerJob } from '../queue/listenerQueue';
 import { useQueue } from '../queue/QueueProvider';
 import { QueueWaits } from '../queue/QueueWaits';
 import classes from './Sidebar.module.css';
@@ -103,19 +105,23 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
 /** The active queue in admission order, followed by the latest finished jobs. */
 export function QueueSection({ selectedId, onNavigate }: { selectedId: string | null; onNavigate: () => void }) {
   const { t } = useTranslation();
-  const { graph, jobs, error, pending, refresh } = useQueue();
+  const { graph, jobs, entries, error, pending, refresh } = useQueue();
   const cleanupScans = new Set<string>();
-  const visibleNodes = graph.nodes.filter((node) => {
+  const visibleEntries = entries.filter((entry) => {
+    if (entry.kind === 'listener') return true;
+    const { node } = entry;
     if (!node.cleanup_operation) return true;
     if (cleanupScans.has(node.job_id)) return false;
     cleanupScans.add(node.job_id);
     return true;
   });
-  const recent = [...jobs.values()].filter((job) => !isJobActive(job) && !graph.byJob.get(job.id)?.some((node) => !node.deletion)).slice(0, RECENT_FINISHED);
+  const recent = [...jobs.values()]
+    .filter((job) => !isListenerJob(job) && !isJobActive(job) && !graph.byJob.get(job.id)?.some((node) => !node.deletion))
+    .slice(0, RECENT_FINISHED);
 
   return (
     <section className={`${classes.section} ${classes.queue}`} aria-label={t('jobControl.queue')}>
-      <h2 className={classes.sectionTitle}>{t('queue.heading')}</h2>
+      <h2 className={classes.sectionTitle} tabIndex={-1}>{t('queue.heading')}</h2>
       <div className={classes.scroll}>
         {error ? (
           <div className={classes.stateLine} role="alert">
@@ -124,10 +130,12 @@ export function QueueSection({ selectedId, onNavigate }: { selectedId: string | 
           </div>
         ) : null}
         {pending ? <div className={classes.stateLine} role="status">{t('jobControl.loading')}</div> : null}
-        {!pending && !error && graph.nodes.length === 0 && recent.length === 0 ? <div className={classes.stateLine}>{t('queue.summaryIdle')}</div> : null}
+        {!pending && !error && visibleEntries.length === 0 && recent.length === 0 ? <div className={classes.stateLine}>{t('queue.summaryIdle')}</div> : null}
         <ul className={classes.queueList}>
-          {visibleNodes.map((node) => (
-            <QueueRow key={node.id} node={node} job={jobs.get(node.job_id)} selected={!node.deletion && node.job_id === selectedId} onNavigate={onNavigate} />
+          {visibleEntries.map((entry) => entry.kind === 'listener' ? (
+            <ListenerQueueRow key={`listener:${entry.listener.directory}`} item={entry.listener} selected={entry.listener.batch?.job.id === selectedId} onNavigate={onNavigate} />
+          ) : (
+            <QueueRow key={entry.node.id} node={entry.node} job={jobs.get(entry.node.job_id)} selected={!entry.node.deletion && entry.node.job_id === selectedId} onNavigate={onNavigate} />
           ))}
           {recent.map((job) => <QueueRow key={job.id} job={job} selected={job.id === selectedId} onNavigate={onNavigate} />)}
         </ul>

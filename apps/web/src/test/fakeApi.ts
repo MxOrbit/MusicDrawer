@@ -25,6 +25,8 @@ import {
   type JobFileDetails,
   type JobKind,
   type JobOutcome,
+  type ListenerView,
+  type ListenerBatch,
   type QueueNode,
   type ReasonCounts,
   type MediaSummary,
@@ -230,6 +232,8 @@ export interface FakeApiState {
   /** Files for the viewer, keyed by file ID or by path. */
   viewerFiles?: Record<string, ViewerFile>;
   sources?: Source[];
+  listeners?: ListenerView[];
+  batches?: ListenerBatch[];
   /** Fails the next resume once with this error. */
   resumeFailure?: Error;
   /** Duplicate groups per job id. */
@@ -883,6 +887,12 @@ export function createFakeApi(state: FakeApiState) {
     async keepDuplicates(id, groupId) {
       kept.push(groupId);
       return replaceGroup(id, groupId, { state: 'kept' });
+    },
+    async listListeners() {
+      return state.listeners ?? [];
+    },
+    async listBatches(id, { offset, limit }) {
+      return (state.batches ?? []).filter(({ job }) => job.origin?.source_id === id).slice(offset, offset + limit);
     },
     async listSources() {
       return sources.map((source) => ({ ...source, latest_runs: [] }));

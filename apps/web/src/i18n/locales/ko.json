@@ -596,14 +596,35 @@
     "retry": "다시 시도",
     "openFolder": "{{name}} 열기"
   },
+  "listenerDetail": {
+    "title": "리스너 배치",
+    "batch": "리스너 배치",
+    "empty": "아직 배치가 없습니다.",
+    "input_one": "새 트랙 {{count, number}}개",
+    "input_other": "새 트랙 {{count, number}}개",
+    "fromScan": "원본 스캔",
+    "trigger": "트리거 {{id}}"
+  },
   "origin": {
     "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "수동 실행",
-      "schedule": "예약 실행"
+      "schedule": "예약 실행",
+      "scan_added": "스캔에서 발견된 새 음악"
     }
   },
   "sources": {
+    "listener": {
+      "ready": "이벤트 수신 준비 완료",
+      "paused": "수신 일시 중지됨",
+      "incident": "리스너 서비스 문제",
+      "unavailable": "리스너 상태를 확인할 수 없습니다.",
+      "backlog_one": "대기 중인 배치 {{count, number}}개",
+      "backlog_other": "대기 중인 배치 {{count, number}}개",
+      "history": "배치 보기",
+      "currentBatch": "현재 배치 · {{status}}",
+      "latestBatch": "최근 배치 · {{status}}"
+    },
     "loadFailed": "자동화 폴더를 불러올 수 없습니다.",
     "retry": "다시 시도",
     "runNow": "지금 실행",
@@ -629,6 +650,19 @@
     }
   },
   "plans": {
+    "triggers": "트리거",
+    "noTriggers": "아직 트리거가 없습니다.",
+    "deleteWithTriggersConfirm": "“{{name}}” 및 해당 트리거를 삭제할까요?",
+    "scanAdded": {
+      "title": "스캔에서 새 음악을 발견했을 때",
+      "add": "스캔에서 새 음악 발견 시 트리거 추가",
+      "enable": "스캔에서 새 음악 발견 시 트리거 사용",
+      "remove": "스캔에서 새 음악 발견 시 트리거 {{position, number}} 제거",
+      "description": "수동 및 예약 스캔으로 이 계획을 트리거할 수 있습니다. 처음 발견된 음악만 배치에 들어갑니다.",
+      "archive": "보관 시 새 음악에는 데이터베이스 증분을 사용합니다.",
+      "scan": "스캔 단계는 폴더 범위를 사용합니다. 스캔에서 발견한 음악은 같은 배치의 이후 단계에서 사용할 수 있습니다.",
+      "cleanup": "정리는 폴더 범위를 사용합니다. 사용하도록 설정된 정리 규칙은 해당 범위의 파일을 변경하거나 영구 삭제할 수 있습니다."
+    },
     "risks": {
       "remove": "영구 삭제될 수 있는 항목",
       "overwrite": "덮어쓸 수 있는 항목",
@@ -644,7 +678,6 @@
     "saved": "계획을 저장했습니다.",
     "deleted": "계획을 삭제했습니다.",
     "delete": "계획 삭제",
-    "deleteConfirm": "“{{name}}” 및 해당 일정을 삭제할까요?",
     "empty": "이 폴더에는 아직 계획이 없습니다.",
     "name": "계획 이름",
     "nameRequired": "제어 문자 없이 1~128자의 계획 이름을 입력하세요.",
@@ -680,7 +713,6 @@
     },
     "targetExtras": "대상 폴더의 다른 음악도 정리 (스캔 증분만 해당)",
     "schedules": "일정",
-    "noSchedules": "아직 일정이 없습니다.",
     "addSchedule": "일정 추가",
     "removeSchedule": "일정 {{position, number}} 제거",
     "schedulePosition": "일정 {{position, number}}",
@@ -1126,7 +1158,7 @@
       "standalonePreview": "이 설정은 이 폴더와 자체 자동화가 없는 하위 폴더에 적용됩니다."
     },
     "removeTitle": "폴더 자동화 제거",
-    "removeConfirm": "{{folder}}의 모든 계획과 일정을 제거할까요?",
+    "removeWithTriggersConfirm": "{{folder}}의 모든 자동화 계획과 트리거를 제거할까요?",
     "saved": "폴더 설정을 저장했습니다.",
     "deleted": "폴더 자동화를 제거했습니다."
   },
@@ -1219,6 +1251,20 @@
     "copyPath": "경로 복사"
   },
   "queue": {
+    "listener": {
+      "label": "리스너",
+      "cancelBatch": "{{directory}}의 현재 리스너 배치 취소",
+      "inputs_one": "입력 파일 {{count, number}}개",
+      "inputs_other": "입력 파일 {{count, number}}개",
+      "backlog_one": "대기열에 배치 {{count, number}}개 추가 대기 중",
+      "backlog_other": "대기열에 배치 {{count, number}}개 추가 대기 중",
+      "failures_one": "실패 {{count, number}}개",
+      "failures_other": "실패 {{count, number}}개",
+      "dismiss": "알림 닫기",
+      "dismissBatch": "{{directory}}의 배치 실패 알림 닫기",
+      "serviceIssue": "리스너 서비스 문제",
+      "dismissIncident": "{{directory}}의 리스너 서비스 문제 알림 닫기"
+    },
     "loadFailed": "실시간 대기열을 불러올 수 없습니다.",
     "duplicateDeletion": "중복 파일 삭제",
     "deletionSubmitted": "삭제를 요청했습니다. 작업 대기열에서 진행 상황을 확인할 수 있습니다.",

@@ -3,7 +3,8 @@ import { IconFolder, IconPlus } from '@tabler/icons-react';
 import { useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import type { AutomationPlan, Job, PlanTrigger, Source, SourceView } from '../../api/types';
+import type { AutomationPlan, Job, ListenerView, PlanTrigger, Schedule, Source, SourceView } from '../../api/types';
+import { useListeners } from '../listeners/useListeners';
 import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
 import { FolderScope } from './FolderScope';
 import { DEFAULT_GRACE_SECONDS, pauseReason, taskKind } from './form';
@@ -21,6 +22,7 @@ type Dialog = { kind: 'folder'; source?: Source } | { kind: 'plan' | 'delete'; s
 export function SourcesPanel({ onJobStarted }: { onJobStarted: (job: Job) => void }) {
   const { t } = useTranslation();
   const sources = useSources();
+  const listeners = useListeners();
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notice, setNotice] = useState<AutomationNotice | null>(null);
@@ -44,6 +46,11 @@ export function SourcesPanel({ onJobStarted }: { onJobStarted: (job: Job) => voi
   }
 
   const entries = [...(sources.data ?? [])].sort((left, right) => left.config.directory.localeCompare(right.config.directory));
+  const listenersBySource = new Map(listeners.data?.map((listener) => [listener.source_id, listener]));
+  const configured = new Set(entries.map((source) => source.id));
+  const retained = sources.isSuccess
+    ? listeners.data?.filter((listener) => listener.latest && !configured.has(listener.source_id)) ?? []
+    : [];
 
   return (
     <section aria-labelledby="sources-heading" className={classes.panel}>
@@ -63,14 +70,26 @@ export function SourcesPanel({ onJobStarted }: { onJobStarted: (job: Job) => voi
             </Group>
           </Alert>
         ) : null}
-        {sources.isSuccess && entries.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('folderAutomation.empty')}</Text> : null}
+        {sources.isSuccess && entries.length === 0 && retained.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('folderAutomation.empty')}</Text> : null}
         {entries.length > 0 ? (
           <ul className={classes.directoryList} role="list" aria-label={t('rules.directories')}>
             {entries.map((source) => <DirectoryCard key={source.id} source={source} sources={entries}
+              listener={listenersBySource.get(source.id)} listenerUnavailable={listeners.isError && !listeners.data}
               onSettings={() => setDialog({ kind: 'folder', source })}
               onAddPlan={() => setDialog({ kind: 'plan', source })}
               onDelete={() => setDialog({ kind: 'delete', source })} />)}
           </ul>
+        ) : null}
+        {retained.length > 0 ? (
+          <Stack gap="xs">
+            <Title order={3} size="h5">{t('listenerDetail.title')}</Title>
+            {retained.map((listener) => (
+              <Anchor key={listener.source_id} component={Link} to={`/automation/listeners/${encodeURIComponent(listener.source_id)}`}
+                size="sm" style={{ overflowWrap: 'anywhere' }}>
+                <bdi>{sourceFolderLabel(t, listener.directory)}</bdi> · {listener.latest?.job.origin?.plan_name} · {t('sources.listener.history')}
+              </Anchor>
+            ))}
+          </Stack>
         ) : null}
       </Stack>
       {dialog?.kind === 'folder' ? <SourceFormModal source={dialog.source} sources={entries}
@@ -108,9 +127,11 @@ function LinkedPlanEditor({ location, sources, onClose, onSaved, onJobStarted }:
     focusStepId={location.step_id} focusKey={key} onClose={onClose} onSaved={onSaved} onJobStarted={onJobStarted} />;
 }
 
-function DirectoryCard({ source, sources, onSettings, onAddPlan, onDelete }: {
+function DirectoryCard({ source, sources, listener, listenerUnavailable, onSettings, onAddPlan, onDelete }: {
   source: SourceView;
   sources: readonly SourceView[];
+  listener?: ListenerView;
+  listenerUnavailable: boolean;
   onSettings: () => void;
   onAddPlan: () => void;
   onDelete: () => void;
@@ -138,6 +159,9 @@ function DirectoryCard({ source, sources, onSettings, onAddPlan, onDelete }: {
           <Text size="xs" fw={600}>{t('folderAutomation.ignore')}</Text>
           <Text size="xs" className={classes.path}><bdi>{ignore.join(' · ')}</bdi></Text>
         </div> : null}
+        {listener ? <DirectoryListener listener={listener} headingId={`${titleId}-name`} /> : null}
+        {listenerUnavailable && plans.some((plan) => plan.triggers?.some(({ event }) => event === 'scan_added'))
+          ? <Text size="sm" c="var(--md-ink-muted)">{t('sources.listener.unavailable')}</Text> : null}
         {plans.length > 0 ? (
           <ul className={classes.planList} role="list" aria-label={sourceFolderLabel(t, directory)}>
             {plans.map((plan) => <PlanSummary key={plan.id} source={source} plan={plan} />)}
@@ -153,6 +177,31 @@ function DirectoryCard({ source, sources, onSettings, onAddPlan, onDelete }: {
         </Group>
       </Stack>
     </li>
+  );
+}
+
+function DirectoryListener({ listener, headingId }: { listener: ListenerView; headingId: string }) {
+  const { t } = useTranslation();
+  const { source_id, enabled, incident, current, backlog, latest } = listener;
+  const health = incident ? 'incident' : enabled ? 'ready' : 'paused';
+  const batch = current ?? latest;
+
+  return (
+    <Stack gap={4} className={classes.listener}>
+      <Group gap="xs" justify="space-between">
+        <Group gap="xs">
+          <Badge color={incident ? 'yellow' : enabled ? 'teal' : 'gray'} variant="light">{t(`sources.listener.${health}`)}</Badge>
+          <Text size="xs" c="var(--md-ink-muted)">{t('sources.listener.backlog', { count: backlog })}</Text>
+        </Group>
+        <Anchor component={Link} to={`/automation/listeners/${encodeURIComponent(source_id)}`} size="sm" aria-describedby={headingId}>
+          {t('sources.listener.history')}
+        </Anchor>
+      </Group>
+      {incident ? <Text size="sm"><bdi>{incident.message}</bdi></Text> : null}
+      {batch ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(batch.job.id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
+        {t(current ? 'sources.listener.currentBatch' : 'sources.listener.latestBatch', { status: t(`jobStatus.${batch.job.status}`) })}
+      </Anchor> : null}
+    </Stack>
   );
 }
 
@@ -179,11 +228,11 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
           {plan.steps.map(({ id, task }) => <li key={id}>{t(`jobKind.${taskKind(task)}`)}</li>)}
         </ol>
         {plan.triggers?.length ? (
-          <ul className={classes.savedSchedules} role="list">
-            {plan.triggers.map((trigger) => <SavedSchedule key={trigger.id} trigger={trigger}
+          <ul className={classes.savedTriggers} role="list">
+            {plan.triggers.map((trigger) => <SavedTrigger key={trigger.id} trigger={trigger}
               reason={pauseReason(source.config.enabled, plan.enabled, trigger.enabled)} />)}
           </ul>
-        ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noSchedules')}</Text>}
+        ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text>}
         {latest ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(latest.job_id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
           {t('plans.latest', { status: t(`jobStatus.${latest.status}`) })}
         </Anchor> : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noRuns')}</Text>}
@@ -192,16 +241,27 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
   );
 }
 
-function SavedSchedule({ trigger, reason }: { trigger: PlanTrigger; reason: ReturnType<typeof pauseReason> }) {
+function SavedTrigger({ trigger, reason }: { trigger: PlanTrigger; reason: ReturnType<typeof pauseReason> }) {
   const { t } = useTranslation();
-  const preview = useSchedulePreview(reason ? null : trigger.schedule);
 
   return (
     <li>
-      <Text size="sm"><ScheduleDescription schedule={trigger.schedule} /></Text>
+      {trigger.schedule ? <SavedSchedule schedule={trigger.schedule} paused={reason !== undefined} />
+        : <Text size="sm">{t('plans.scanAdded.title')}</Text>}
       {reason ? <Text size="xs" c="var(--md-ink-muted)">{t(`sources.status.${reason}`)}</Text> : null}
-      {preview.data ? <NextRunTime nextAt={preview.data.next_at} timezone={trigger.schedule.timezone} /> : null}
-      {preview.isError ? <Text size="xs" c="var(--md-ink-muted)">{t('schedules.previewFailed')}</Text> : null}
     </li>
+  );
+}
+
+function SavedSchedule({ schedule, paused }: { schedule: Schedule; paused: boolean }) {
+  const { t } = useTranslation();
+  const preview = useSchedulePreview(paused ? null : schedule);
+
+  return (
+    <>
+      <Text size="sm"><ScheduleDescription schedule={schedule} /></Text>
+      {preview.data ? <NextRunTime nextAt={preview.data.next_at} timezone={schedule.timezone} /> : null}
+      {preview.isError ? <Text size="xs" c="var(--md-ink-muted)">{t('schedules.previewFailed')}</Text> : null}
+    </>
   );
 }

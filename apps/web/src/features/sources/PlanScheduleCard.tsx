@@ -2,30 +2,29 @@ import { ActionIcon, Alert, Button, Group, NativeSelect, SimpleGrid, Stack, Swit
 import { IconTrash } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import { stepModes, taskKind, type StepDraft, type TriggerDraft } from './form';
+import { stepModes, taskKind, type ScheduleTriggerDraft, type StepDraft } from './form';
 import { sourceError, useSchedulePreview } from './queries';
 import { NextRunTime, ScheduleFields } from './ScheduleFields';
 import { toSchedule } from './scheduleForm';
 import classes from './SourcesPanel.module.css';
 
 interface Props {
-  trigger: TriggerDraft;
-  index: number;
+  trigger: ScheduleTriggerDraft;
+  position: number;
   steps: readonly StepDraft[];
   reason?: 'directory' | 'plan' | 'trigger';
   offerRun: boolean;
   running: boolean;
   error: Error | null;
   showErrors: boolean;
-  onChange: (trigger: TriggerDraft) => void;
+  onChange: (trigger: ScheduleTriggerDraft) => void;
   onRemove: () => void;
   onRun: () => void;
 }
 
-export function PlanScheduleCard({ trigger, index, steps, reason, offerRun, running, error, showErrors,
+export function PlanScheduleCard({ trigger, position, steps, reason, offerRun, running, error, showErrors,
   onChange, onRemove, onRun }: Props) {
   const { t } = useTranslation();
-  const position = index + 1;
   const schedule = toSchedule(trigger.schedule);
   const preview = useSchedulePreview(schedule);
   const invalidSchedule = preview.error instanceof ApiError && preview.error.code === 'invalid_schedule';
@@ -35,7 +34,7 @@ export function PlanScheduleCard({ trigger, index, steps, reason, offerRun, runn
   });
 
   return (
-    <li className={classes.schedule}>
+    <li className={classes.trigger}>
       <Stack gap="sm">
         <Group justify="space-between" align="flex-start">
           <div>
